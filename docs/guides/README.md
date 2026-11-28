@@ -27,5 +27,8 @@ Step by step, for a task; the reference is [configuration](../configuration.md),
 - [Model servers](model-servers.md): Ollama, LM Studio, MTPLX or any OpenAI- or
   Anthropic-compatible server, on this machine, your network or the internet, beside the
   cloud.
+- [Live shares](live-shares.md): another env's folder or one of this machine kept up to date
+  in an env as it changes, its watchers firing; code an agent writes run against data it must
+  not see.
 - [Moving an env](moving-envs.md): to the release from a source build, or to another machine,
   with its workspace and home, and what stays behind.

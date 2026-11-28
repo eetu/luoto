@@ -28,8 +28,8 @@ faster, often with their permission prompts off.
 
 luoto gives each project a sandbox where that doesn't work:
 
-- **It sees only the project.** The project is copied in, with any folder you share; your
-  home folder, SSH keys and other repositories stay on your machine.
+- **It sees only the project.** The project is copied in, with any folder you share (another
+  env's too, live); your home folder, SSH keys and other repositories stay on your machine.
 - **It reaches only what you allowed.** Every request leaves through a gate with per-host
   rules, read-only by default beyond what installs and the agent's model need. Anything else
   is blocked and shown to you, with a one-click allow.
@@ -147,6 +147,7 @@ An env cloned from a remote has no folder here, so it always takes `-e`.
 | environment variables: a plain value, or a secret the code reads                                     | `luoto var set RUST_LOG=debug`<br>`luoto var set DATABASE_URL`<br>`luoto var`                                                      |
 | a private package feed (Azure DevOps, GitHub Packages, Gitea, Forgejo, GitLab)                       | `luoto feed add <feed URL>`<br>`luoto feed`                                                                                        |
 | a folder of this machine the env reads, read-only (recordings, datasets)                             | `luoto share add ~/Recordings`<br>`luoto share sync`                                                                               |
+| another env's folder, or one of this machine, kept live (its watchers fire; nothing goes back)       | `luoto share add -e prod --from pipeline`                                                                                          |
 | a dev server in your browser                                                                         | run it: its port is forwarded to localhost here (`luoto status` lists it)<br>`luoto forward 8080:5173` (to another local port)     |
 | your work out: push from the env (with a GitHub, Azure DevOps or SSH credential), or copy files back | `git push`<br>`luoto pull`                                                                                                         |
 | an agent's changes in your folder when its env stops, with nobody reviewing them                     | `luoto pull --on-stop on`<br>`luoto run --dangerously-pull`                                                                        |

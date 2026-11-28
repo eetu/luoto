@@ -9,6 +9,11 @@ release may break.
 
 ### Added
 
+- `luoto share add --from <env>` keeps another env's folder, or one of this machine, live at
+  `/live/<name>`: each change arrives as it settles and the env's file watchers fire; nothing
+  goes back. [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/live-shares.md).
+- An agent in an env knows its live shares (`sandbox status`), and suggests an env without an
+  agent, the code shared into it live, as a safe place to work with production data.
 - gRPC works under an ordinary rule (`--write --path '/<package.Service>/*'`), inspected and
   with credentials added: the gate speaks HTTP/2 with clients and servers that take it.
 - A gRPC call the gate refuses fails with `PERMISSION_DENIED` and the gate's explanation, and

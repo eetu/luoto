@@ -16,7 +16,7 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state and net) + init.sh + AGENTS.md
+             agent-setup, state, net, live-watch and live-apply) + init.sh + AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -33,6 +33,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 
 ## Conventions
 
+- luoto enforces where the sandbox meets this machine, its secrets and the gate. Between
+  sandboxes the user links, and in other deliberate choices, it shows what flows (one line at
+  setup, then status) and leaves opinions to the guides: no refusal, no question.
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
   container's resolver and default route are the gate, set by luoto.
@@ -148,6 +151,20 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   one VM restart). Only the env's own file names one (`import` drops an archive's);
   `shares::checked` (inside home but not home or app data, or on a disk; never a key folder)
   runs at every sync.
+- `live.rs` owns `[live.<name>]` (`luoto share add --from`): another env's `/workspace` (or a
+  folder under it) or a folder of this machine, kept live at `/live/<name>` in a volume of the
+  receiving env's own, mounted only while it has a live share. `liverelay.rs` runs in the
+  watcher: `sandbox live-watch` in the source (or the same `luoto_shared::live::source`
+  engine reading a folder here with `notify`) joined to `sandbox live-apply` in the receiver
+  over `exec`. Every frame passes `liverelay::Check` (plain paths, kinds, a file's bytes no
+  more than listed and matching their hash); bytes stay in memory. The source sends no more
+  than the credit granted, returned as the receiver takes the bytes, so neither env waits on
+  the other; a relay's `Drop` kills its helpers and never joins its threads. The receiver
+  writes without following links (`fstatat` then `openat` and an inode check: gVisor ignores
+  `O_NOFOLLOW` with `O_DIRECTORY`), lands a file by rename once hashed, never deletes by a
+  file's absence and removes a folder only once empty. Nothing is read back for the source.
+  `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
+  receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the

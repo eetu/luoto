@@ -173,8 +173,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   the env can log in with a key of its own, to any account at that forge, and push what it
   read. An SSH credential opens that channel out of the env. Prefer a deploy key, and HTTPS
   credentials where repo scoping or that channel matters.
-- **Filesystem.** The sandbox sees only its env's folder and the folders of the repos you add
-  to it (a repository's `luoto.toml` names remotes only). It gets a copy, without what git
+- **Filesystem.** The sandbox sees only its env's folder, the folders of the repos you add
+  to it (a repository's `luoto.toml` names remotes only), and what you share into it. It gets a copy, without what git
   ignores in a repository, and never writes to the host; work leaves through git pushes or a
   `pull`, reviewed unless you say otherwise (Unattended pulls, below). luoto keeps a
   fingerprint of each file it copied in, so a pull offers what the env changed: a file you
@@ -254,6 +254,18 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   gave the remote. A shell or editor you open in it starts mise there, and an agent you start
   there reads the clone's files and can run the hooks and MCP servers the clone configures
   for it. git's output on the way, the remote's messages included, is shown escaped.
+- **Live shares** (`luoto share add --from`). A folder of another env, or of this machine, is
+  kept up to date at `/live/<name>` in the env whose own file names it (never a `luoto.toml`;
+  `import` drops an archive's). luoto's watcher joins `sandbox live-watch` in the source to
+  `sandbox live-apply` in the receiver, each over `exec`; no network, credential or vault
+  channel joins the envs. Every frame is checked on this machine before it crosses: plain
+  relative paths, files, folders and links only (no FIFOs or sockets), permission bits only,
+  a file's bytes no more than listed and matching its hash; the bytes stay in memory, never on
+  this machine's disk or in a log. The receiver writes as its own user, never through a link
+  (each folder of a path is checked, then opened only if it is still what was checked), and a
+  file lands by rename once its bytes match. Nothing goes back: luoto never reads the
+  receiver's copy for the source. A folder of this machine is checked as a share is, and its
+  key folders never cross.
 - **Moving an env** (`luoto export`, `luoto import`). An archive holds no secret value, CA
   key or vault token: the config's refs stay refs, read where the env is imported, and import
   makes a new CA, vault token and subnet. The archive is untrusted input (the sandbox wrote
@@ -418,6 +430,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Risky pulls.** `luoto pull --include-risky` writes the sandbox's symlinks. Each target is
   checked to stay in the folder as written, but it can lead through another link (one on the
   host, or one the same pull writes) that points elsewhere.
+- **Live shares.** Code from the source env reaches the receiver as it is saved, and runs
+  there with the receiver's credentials and egress when you run it: what you'd review in a
+  pull, a live share doesn't wait for. `.git` crosses too, so its config and hooks
+  (`core.fsmonitor`, filters) run on the receiver's next git command; `--exclude` them where
+  that matters. A source can fill the receiver's volume up to the share's caps (10 GiB,
+  200,000 files). Splitting an agent from data it must not see holds only while nothing of the
+  receiver's reaches the agent's env some other way (a pull into a folder the agent's env
+  reads, what you paste into its chat).
 - **Social engineering.** Access requests are written by code in the sandbox. Read the host
   and access, not the reason; grant less than asked where that will do (`luoto approve --read`,
   `--path`, `--host`, `--inspect`). A request may ask for what a rule of yours may be (a wildcard, an address range,

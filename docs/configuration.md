@@ -120,6 +120,11 @@ RUST_LOG = "debug"
 [shares]                      # folders of this machine the env reads at /shares/<name>
 recordings = "/Users/me/Recordings"   # `luoto share add` writes these
 
+[live.code]                   # a folder kept live at /live/<name>: `luoto share add --from`
+from = "pipeline"             # an env, `pipeline:/workspace/jobs`, or a folder of this machine
+exclude = [".envrc"]          # left out besides what .gitignore leaves out
+include = ["dist/client/**"]  # taken back from what .gitignore leaves out
+
 [cas.corp]                    # an internal CA, trusted for these hosts only
 hosts = ["*.corp.example", "nexus.tools.example"]
 file = "~/certs/corp-ca.pem"  # or `pem = """…"""`, as accepting a project's [needs.ca] writes it
@@ -194,6 +199,14 @@ until its next `luoto up`). A share is a folder inside your home folder, never h
 dot-folder or `~/Library`, or on a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key
 folder (`.ssh`, `.aws`, …) or one inside it; only its plain files are cloned, never what a link
 in it points to, and only the env's own file names one. Not on Windows yet.
+
+`[live.<name>]` keeps a folder live at `/live/<name>`: another env's `/workspace` (or a folder
+under it) or a folder of this machine, relayed by the background watcher as each change
+settles, so the env's file watchers see it ([live shares](guides/live-shares.md)).
+`luoto share add --from <source> [--name <name>] [--include <glob>] [--exclude <glob>]` adds
+one, `luoto share sync` lists its source again, `luoto share rm` removes it and its folder.
+Nothing written at `/live` goes back. A folder of this machine is checked as a share is. Only
+the env's own file names one; `luoto import` leaves an archive's out.
 
 A GitHub App for luoto needs only repository permissions such as Contents and Pull requests;
 luoto refuses Workflows, Actions, Secrets and Administration

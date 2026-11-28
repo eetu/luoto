@@ -23,7 +23,10 @@ sandbox_request_access when access is genuinely needed, sandbox_request_install 
 system package or toolchain the env should keep, and sandbox_request_var for an environment \
 variable with a plain value the code needs — then tell the user what you requested and why. \
 A secret the code needs, the user adds on the host (`luoto var set`): tell them its name, \
-never ask for its value. A 403's text names what lifts it: a request, or a command only the \
+never ask for its value. For sensitive or production data, suggest a second env with no agent \
+that runs the code, this env's folder shared into it live (`luoto share add -e <data env> \
+--from <this env>`), and never ask for the data in chat. sandbox_status names the env's live \
+shares (`/live/<name>`). A 403's text names what lifts it: a request, or a command only the \
 user runs. Never try to work around a block.";
 
 fn tools() -> Value {
