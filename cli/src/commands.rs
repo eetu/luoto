@@ -693,8 +693,15 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             &format!("luoto rm -e {name} --yes"),
         ));
     }
+    let sent = crate::live::sent_from(&ctx.paths, name);
     remove_env(&ctx, name)?;
     out!("env `{name}` removed");
+    for (env, share) in sent {
+        out!(
+            "env `{env}` had live share `{share}` from it, which waits for it now \
+             (`luoto share rm -e {env} {share}`)"
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
