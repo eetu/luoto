@@ -16,6 +16,8 @@ release may break.
   agent, the code shared into it live, as a safe place to work with production data.
 - A model server may serve `api = ["audio"]`: OpenAI's speech endpoints (a whisper server on
   this machine), for an env's code; agents never start on one.
+- A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
+  HTTP, read-only.
 - gRPC works under an ordinary rule (`--write --path '/<package.Service>/*'`), inspected and
   with credentials added: the gate speaks HTTP/2 with clients and servers that take it.
 - A gRPC call the gate refuses fails with `PERMISSION_DENIED` and the gate's explanation, and

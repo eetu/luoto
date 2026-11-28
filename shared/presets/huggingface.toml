@@ -1,0 +1,23 @@
+description = "Hugging Face Hub downloads (read-only): models and datasets for huggingface_hub, transformers and git"
+
+[[rule]]
+host = "huggingface.co"
+note = "the Hub: its API, repos' files, and git"
+
+# Files stored with Xet (huggingface_hub with hf_xet): the client asks Xet's server where a
+# file's parts are, and reads them from the CDN by the signed URLs it answers with.
+[[rule]]
+host = "cas-server.xethub.hf.co"
+note = "where a Xet file's parts are; its telemetry stays refused"
+
+[[rule]]
+host = "us.aws.cdn.hf.co"
+paths = ["/xorbs/**"]
+note = "the parts of Xet files, by signed URL"
+
+# A large file fetched over plain HTTP (curl, HF_HUB_DISABLE_XET=1) redirects to a signed URL
+# on the CDN, and only that URL opens.
+[[redirect]]
+host = "huggingface.co"
+paths = ["/*/*/resolve/**", "/datasets/*/*/resolve/**", "/spaces/*/*/resolve/**"]
+to = ["us.aws.cdn.hf.co"]

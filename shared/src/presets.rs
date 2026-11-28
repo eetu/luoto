@@ -61,6 +61,7 @@ const PRESETS: &[(&str, &str)] = crate::embed!(
     "composer",
     "terraform",
     "opentofu",
+    "huggingface",
 );
 
 pub fn names() -> impl Iterator<Item = &'static str> {
