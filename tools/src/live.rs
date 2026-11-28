@@ -8,20 +8,20 @@
 //! (gVisor opens a link to a folder despite `O_NOFOLLOW`), and a file lands by rename once
 //! its bytes match their hash.
 
-use std::path::Path;
-
-use anyhow::Result;
-
 #[cfg(target_os = "linux")]
 pub use linux::{apply, watch};
 
 #[cfg(not(target_os = "linux"))]
-pub fn watch(_root: &Path, _exclude: &[String], _include: &[String]) -> Result<()> {
+pub fn watch(
+    _root: &std::path::Path,
+    _exclude: &[String],
+    _include: &[String],
+) -> anyhow::Result<()> {
     anyhow::bail!("live shares run only on Linux")
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn apply(_root: &Path) -> Result<()> {
+pub fn apply(_root: &std::path::Path) -> anyhow::Result<()> {
     anyhow::bail!("live shares run only on Linux")
 }
 
