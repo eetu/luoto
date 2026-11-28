@@ -80,6 +80,8 @@ pub struct Source {
     idle_seq: u64,
     idle_sent: bool,
     rescan: bool,
+    /// The set of folders changed since the event source last asked.
+    folders_changed: bool,
 }
 
 impl Source {
@@ -101,6 +103,7 @@ impl Source {
             idle_seq: 0,
             idle_sent: false,
             rescan: true,
+            folders_changed: true,
         }
     }
 
@@ -116,6 +119,11 @@ impl Source {
                 .filter(|e| e.kind == Kind::Dir)
                 .map(|e| e.path.as_str()),
         )
+    }
+
+    /// Whether the folders to watch changed since the last call.
+    pub fn take_folders_changed(&mut self) -> bool {
+        std::mem::take(&mut self.folders_changed)
     }
 
     /// List the whole folder again before anything else is sent.
@@ -219,6 +227,7 @@ impl Source {
         self.known.clear();
         self.skipped.clear();
         self.total = 0;
+        self.folders_changed = true;
         self.dirty.clear();
         self.queue.retain(|m| matches!(m, Msg::Hello { .. }));
         self.queue.push_back(Msg::Begin { scan: self.scan });
@@ -393,6 +402,7 @@ impl Source {
             match self.look(&path) {
                 Look::Entry(e) => {
                     let new_dir = e.kind == Kind::Dir && !self.known.contains_key(&path);
+                    self.folders_changed |= new_dir;
                     if self.known.get(&path) != Some(&e) {
                         self.known.insert(path.clone(), e.clone());
                         self.queue.push_back(Msg::Entry(e));
@@ -437,6 +447,7 @@ impl Source {
         for k in under.iter().rev() {
             if let Some(e) = self.known.remove(k) {
                 self.total = self.total.saturating_sub(e.size);
+                self.folders_changed |= e.kind == Kind::Dir;
             }
             self.queue.push_back(Msg::Gone { path: k.clone() });
         }

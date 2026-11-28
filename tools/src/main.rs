@@ -4,6 +4,7 @@
 
 mod agent_setup;
 mod gate;
+mod live;
 mod mcp;
 mod net;
 mod selftest;
@@ -109,6 +110,18 @@ enum Cmd {
         #[arg(long, default_value = "/run/luoto-net/net.sock")]
         socket: std::path::PathBuf,
     },
+    /// List a folder and send its changes, for a live share (run by luoto's watcher).
+    #[command(hide = true)]
+    LiveWatch {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        exclude: Vec<String>,
+        #[arg(long)]
+        include: Vec<String>,
+    },
+    /// Write what a live share sends under a folder (run by luoto's watcher).
+    #[command(hide = true)]
+    LiveApply { root: std::path::PathBuf },
     /// Link the luoto briefing and register the MCP server for an agent (used by `luoto agent add`).
     #[command(hide = true)]
     AgentSetup {
@@ -191,6 +204,12 @@ fn main() -> ExitCode {
         Cmd::Mcp => mcp::serve(),
         Cmd::SshAgent { socket } => ssh_agent::serve(&socket).map(|()| ExitCode::SUCCESS),
         Cmd::Net { socket } => net::serve(&socket).map(|()| ExitCode::SUCCESS),
+        Cmd::LiveWatch {
+            root,
+            exclude,
+            include,
+        } => live::watch(&root, &exclude, &include).map(|()| ExitCode::SUCCESS),
+        Cmd::LiveApply { root } => live::apply(&root).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());
