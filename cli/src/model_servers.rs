@@ -17,7 +17,9 @@ use crate::wizard::{Question, Secret, SecretAsk, Step, ask_menu, secret};
 
 pub const ANTHROPIC: &str = "anthropic";
 pub const OPENAI: &str = "openai";
-pub const APIS: [&str; 2] = [ANTHROPIC, OPENAI];
+/// OpenAI's speech endpoints (a whisper server): never an agent's model.
+pub const AUDIO: &str = "audio";
+pub const APIS: [&str; 3] = [ANTHROPIC, OPENAI, AUDIO];
 
 /// This machine as the sandbox reaches it ([`luoto_shared::THIS_MACHINE`]).
 pub const HOST: &str = luoto_shared::THIS_MACHINE;
@@ -159,6 +161,13 @@ pub fn endpoints(apis: &[String], base: &str) -> Vec<String> {
             "/v1/embeddings",
         ]);
     }
+    if apis.iter().any(|a| a == AUDIO) {
+        paths.extend([
+            "/v1/audio/transcriptions",
+            "/v1/audio/translations",
+            "/v1/audio/speech",
+        ]);
+    }
     paths.iter().map(|p| format!("{base}{p}")).collect()
 }
 
@@ -178,10 +187,10 @@ pub fn check(name: &str, s: &ModelServer) -> Result<Endpoint> {
         bail!("{at}: a name is lowercase letters, digits, `-` and `_`");
     }
     if s.api.is_empty() {
-        bail!("{at}: `api` names what it serves: \"anthropic\", \"openai\" or both");
+        bail!("{at}: `api` names what it serves: \"anthropic\", \"openai\", \"audio\"");
     }
     if let Some(a) = s.api.iter().find(|a| !APIS.contains(&a.as_str())) {
-        bail!("{at}: api `{a}` is not \"anthropic\" or \"openai\"");
+        bail!("{at}: api `{a}` is not \"anthropic\", \"openai\" or \"audio\"");
     }
     let ep = Endpoint::parse(&s.url).map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
     if s.token.is_some() && !ep.https && !ep.this_machine() {
@@ -1234,6 +1243,9 @@ mod tests {
 
     #[test]
     fn only_the_model_endpoints_of_its_apis() {
+        let audio = endpoints(&["audio".into()], "");
+        assert!(audio.contains(&"/v1/audio/transcriptions".to_string()));
+        assert!(!audio.contains(&"/v1/chat/completions".to_string()));
         let anthropic = endpoints(&["anthropic".into()], "");
         assert!(anthropic.contains(&"/v1/messages".to_string()));
         assert!(!anthropic.iter().any(|p| p.contains("chat")));

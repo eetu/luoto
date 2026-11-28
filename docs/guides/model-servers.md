@@ -38,6 +38,11 @@ model = "qwen3-coder"
 
 A team's `luoto.toml` can't hold either: which server an agent uses is each developer's own.
 
+A speech server (whisper.cpp's server, faster-whisper behind an OpenAI-compatible API) serves
+`api = ["audio"]`: the env's code reaches its `/v1/audio/transcriptions`, `/translations` and
+`/speech`, with its token added by the gate; agents never start on one. Run it on this
+machine to use its GPU, which an env doesn't reach.
+
 ## Cloud and server side by side
 
 The env can keep its cloud credential and have servers too. The first menu of `luoto agent
