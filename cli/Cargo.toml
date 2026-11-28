@@ -11,6 +11,7 @@ name = "luoto"
 path = "src/main.rs"
 
 [dependencies]
+notify.workspace = true
 luoto-shared.workspace = true
 anyhow.workspace = true
 serde.workspace = true

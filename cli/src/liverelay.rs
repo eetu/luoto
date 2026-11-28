@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use luoto_shared::frame::{Decoder, MAX_FRAME};
+use luoto_shared::live::source::{Caps, Filter, Source as Watched};
 use luoto_shared::live::{self, Entry, Frame, Msg, check_entry, check_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -266,9 +267,6 @@ impl Relay {
             from,
             ..LiveStatus::default()
         }));
-        let Source::Env { env: src, path } = &spec.source else {
-            anyhow::bail!("a folder of this machine as a source isn't relayed by this luoto");
-        };
         let receiver = crate::names::dev(&spec.env);
         let target = crate::live::in_env(&spec.name);
         if !rt.exec_sh(&receiver, UID, "test -d /live -a -w /live") {
@@ -278,14 +276,36 @@ impl Relay {
             }
             .into());
         }
-        let mut watch_argv: Vec<String> = vec!["sandbox".into(), "live-watch".into(), path.clone()];
-        for g in &spec.exclude {
-            watch_argv.extend(["--exclude".into(), g.clone()]);
-        }
-        for g in &spec.include {
-            watch_argv.extend(["--include".into(), g.clone()]);
-        }
-        let mut a = spawn(rt, &crate::names::dev(src), &watch_argv)?;
+        // The watching side: a helper in the source env, or this machine's folder read here.
+        let mut children = Vec::new();
+        let (mut a_out, a_in, a_err): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) =
+            match &spec.source {
+                Source::Env { env: src, path } => {
+                    let mut argv: Vec<String> =
+                        vec!["sandbox".into(), "live-watch".into(), path.clone()];
+                    for g in &spec.exclude {
+                        argv.extend(["--exclude".into(), g.clone()]);
+                    }
+                    for g in &spec.include {
+                        argv.extend(["--include".into(), g.clone()]);
+                    }
+                    let mut a = spawn(rt, &crate::names::dev(src), &argv)?;
+                    let out = a.stdout.take().context("stdout")?;
+                    let inp = a.stdin.take().context("stdin")?;
+                    let err = a.stderr.take().context("stderr")?;
+                    children.push(a);
+                    (Box::new(out), Box::new(inp), Some(err))
+                }
+                Source::Folder(root) => {
+                    let filter = Filter {
+                        exclude: spec.exclude.clone(),
+                        include: spec.include.clone(),
+                        never: crate::shares::KEYS.iter().map(|k| k.to_string()).collect(),
+                    };
+                    let (out, inp) = folder_source(root.clone(), filter)?;
+                    (Box::new(out), Box::new(inp), None)
+                }
+            };
         let mut b = match spawn(
             rt,
             &receiver,
@@ -293,16 +313,13 @@ impl Relay {
         ) {
             Ok(b) => b,
             Err(e) => {
-                let _ = a.kill();
-                let _ = a.wait();
+                for mut c in children {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
                 return Err(e);
             }
         };
-        let (mut a_out, a_in, a_err) = (
-            a.stdout.take().context("stdout")?,
-            a.stdin.take().context("stdin")?,
-            a.stderr.take().context("stderr")?,
-        );
         let (mut b_out, mut b_in, b_err) = (
             b.stdout.take().context("stdout")?,
             b.stdin.take().context("stdin")?,
@@ -463,9 +480,11 @@ impl Relay {
             }
         });
 
+        let a_err = a_err.map(|e| -> Box<dyn Read + Send> { Box::new(e) });
+        let b_err: Option<Box<dyn Read + Send>> = Some(Box::new(b_err));
         for (side, err) in [("source", a_err), ("receiver", b_err)] {
+            let Some(mut err) = err else { continue };
             let errors = errors.clone();
-            let mut err = err;
             std::thread::spawn(move || {
                 let mut text = Vec::new();
                 let _ = (&mut err).take(ERR_CAP).read_to_end(&mut text);
@@ -481,9 +500,10 @@ impl Relay {
             });
         }
 
+        children.push(b);
         Ok(Relay {
             ended,
-            children: Arc::new(Mutex::new(vec![a, b])),
+            children: Arc::new(Mutex::new(children)),
             status,
             control,
         })
@@ -502,6 +522,112 @@ impl Relay {
     pub fn rescan(&self) {
         let _ = self.control.send(Msg::Rescan);
     }
+}
+
+/// What the thread reading a folder of this machine is told.
+enum In {
+    Changed(std::path::PathBuf),
+    Lost,
+    Control(Msg),
+    End,
+}
+
+/// A folder of this machine as a share's watching side: the `Source` the helper runs in an
+/// env, fed by this machine's file events, its frames read from a pipe as a helper's stdout
+/// is, and what the relay sends it written to another. Both pipes closing ends it.
+fn folder_source(
+    root: std::path::PathBuf,
+    filter: Filter,
+) -> Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    use notify::Watcher;
+    let (frames_r, mut frames_w) = std::io::pipe()?;
+    let (control_r, control_w) = std::io::pipe()?;
+    let (tx, rx) = mpsc::channel::<In>();
+    let events = tx.clone();
+    let mut watcher =
+        notify::recommended_watcher(move |res: notify::Result<notify::Event>| match res {
+            Ok(ev) => {
+                if ev.need_rescan() {
+                    let _ = events.send(In::Lost);
+                }
+                for p in ev.paths {
+                    let _ = events.send(In::Changed(p));
+                }
+            }
+            Err(_) => {
+                let _ = events.send(In::Lost);
+            }
+        })
+        .context("watch the folder")?;
+    watcher
+        .watch(&root, notify::RecursiveMode::Recursive)
+        .with_context(|| format!("watch {}", root.display()))?;
+    std::thread::spawn(move || {
+        let mut control_r = control_r;
+        let mut dec = Decoder::new(MAX_FRAME);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match control_r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    dec.push(&buf[..n]);
+                    while let Ok(Some(body)) = dec.next_frame() {
+                        if let Ok(Frame::Msg(m)) = live::decode(body) {
+                            let _ = tx.send(In::Control(m));
+                        }
+                    }
+                }
+            }
+        }
+        let _ = tx.send(In::End);
+    });
+    std::thread::spawn(move || {
+        // Held for the thread's life: dropping it stops the events.
+        let _watcher = watcher;
+        let mut src = Watched::new(root.clone(), filter, Caps::default());
+        let rel = |p: &std::path::Path| -> Option<String> {
+            let r = p.strip_prefix(&root).ok()?;
+            let parts: Option<Vec<&str>> = r.components().map(|c| c.as_os_str().to_str()).collect();
+            Some(parts?.join("/"))
+        };
+        loop {
+            let mut out = Vec::new();
+            src.pump(std::time::Instant::now(), &mut out);
+            if !out.is_empty() && frames_w.write_all(&out).is_err() {
+                return;
+            }
+            let wait = src
+                .next_due()
+                .map_or(std::time::Duration::from_millis(500), |d| {
+                    d.saturating_duration_since(std::time::Instant::now())
+                })
+                .min(std::time::Duration::from_millis(500));
+            let first = match rx.recv_timeout(wait) {
+                Ok(m) => Some(m),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
+            for m in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| rx.try_recv().ok()))
+            {
+                match m {
+                    In::Changed(p) => {
+                        if let Some(r) = rel(&p) {
+                            src.changed(&r, std::time::Instant::now());
+                        }
+                    }
+                    In::Lost => src.lost_track(),
+                    In::Control(Msg::Credit { bytes }) => src.grant(bytes),
+                    In::Control(Msg::Want { path, sha256 }) => src.want(path, sha256),
+                    In::Control(Msg::Rescan) => src.request_rescan(),
+                    In::Control(_) => {}
+                    In::End => return,
+                }
+            }
+        }
+    });
+    Ok((frames_r, control_w))
 }
 
 /// How long a live share that ended or couldn't start waits before the next try.
@@ -563,12 +689,10 @@ impl Relays {
                 from: spec.source.shown(),
                 ..LiveStatus::default()
             };
-            if let Some(state) = blocked {
-                let error = (*state == State::Ended)
-                    .then(|| "a folder of this machine as a source isn't relayed yet".to_string());
+            if let Some((state, error)) = blocked {
                 let st = LiveStatus {
                     state: *state,
-                    error,
+                    error: error.clone(),
                     ..base
                 };
                 self.waiting.insert(key, (spec.clone(), st, now));
@@ -621,19 +745,37 @@ impl Relays {
 }
 
 /// The live shares the running envs receive: each with the reason it can't run yet, if any.
-pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Option<State>)> {
+/// Why a wanted share can't run yet: the state status shows, and what was said.
+pub type Blocked = Option<(State, Option<String>)>;
+
+pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Blocked)> {
     let mut out = Vec::new();
     for env in running {
         let Ok(f) = crate::config::EnvFile::load(&ctx.paths, env) else {
             continue;
         };
         for (name, share) in &f.cfg.live {
-            let Ok(source) = share.source() else { continue };
+            let Ok(mut source) = share.source() else {
+                continue;
+            };
             let blocked = match &source {
                 Source::Env { env: src, .. } if src == env => continue,
-                Source::Env { env: src, .. } if !running.contains(src) => Some(State::Waiting),
+                Source::Env { env: src, .. } if !running.contains(src) => {
+                    Some((State::Waiting, None))
+                }
                 Source::Env { .. } => None,
-                Source::Folder(_) => Some(State::Ended),
+                // Checked at every start as a share is: inside home, never a key folder.
+                Source::Folder(p) => {
+                    match crate::shares::checked(&ctx.paths, name, &p.to_string_lossy()) {
+                        Ok(real) => {
+                            source = Source::Folder(real);
+                            None
+                        }
+                        Err(e) => {
+                            Some((State::Ended, Some(crate::text::display(&format!("{e:#}")))))
+                        }
+                    }
+                }
             };
             out.push((
                 Spec {
