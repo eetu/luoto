@@ -1133,6 +1133,27 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         j.insert("ports".into(), urls.into());
         rows.push(("ports", ports_text(name, &p)));
     }
+    if !f.cfg.live.is_empty() {
+        let lines = crate::live::lines(&ctx.paths, name, &f.cfg, dev == "running");
+        let seen = crate::liverelay::statuses(&ctx.paths, name);
+        j.insert(
+            "live".into(),
+            serde_json::to_value(seen).unwrap_or_default(),
+        );
+        rows.push((
+            "live",
+            lines.join(
+                "
+",
+            ),
+        ));
+    }
+    let sent = crate::live::sent_from(&ctx.paths, name);
+    if !sent.is_empty() {
+        let to: Vec<String> = sent.iter().map(|(e, n)| format!("{n} to {e}")).collect();
+        j.insert("live_to".into(), to.clone().into());
+        rows.push(("live to", to.join(", ")));
+    }
     if gate == "running" {
         let s = ctl::gate_status(&ctx.rt, name)?;
         let current = crate::ca::load(&ca_dir).ok().flatten();

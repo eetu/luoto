@@ -580,6 +580,10 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     for v in ["home", "gate"] {
         create_volume(ctx, env, v)?;
     }
+    // Only an env that receives a live share has one: an env without keeps its spec.
+    if !p.cfg.live.is_empty() {
+        create_volume(ctx, env, "live")?;
+    }
     crate::progress::wait("copying luoto's tools into the env", || {
         populate_tools(ctx, env, &state, &ids.tools, &trust)
     })?;
@@ -1245,11 +1249,20 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     let base = RunSpec {
         name: names::dev(env),
         image: p.image.clone(),
-        mounts: vec![
+        mounts: [
             (names::volume(env, "work"), "/workspace".into(), false),
             (names::volume(env, "home"), state.home().into(), false),
             (names::volume(env, "tools"), "/opt/luoto".into(), true),
-        ],
+        ]
+        .into_iter()
+        .chain((!cfg.live.is_empty()).then(|| {
+            (
+                names::volume(env, "live"),
+                crate::live::IN_ENV.into(),
+                false,
+            )
+        }))
+        .collect(),
         binds: crate::shares::mount_source(ctx, env, cfg)?
             .into_iter()
             .map(|src| (src, crate::shares::IN_ENV.to_string()))
@@ -1608,7 +1621,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
             ctx.rt.run(["network", "rm", &n])?;
         }
     }
-    for v in ["tools", "gate", "work", "home"] {
+    for v in ["tools", "gate", "work", "home", "live"] {
         let name = names::volume(env, v);
         if ctx.rt.volume_exists(&name) {
             ctx.rt.run(["volume", "rm", &name])?;

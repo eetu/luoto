@@ -472,7 +472,7 @@ fn own_names(env: &str) -> Vec<String> {
         names::internal_net(env),
         names::egress_net(env),
     ];
-    v.extend(["tools", "gate", "work", "home"].map(|w| names::volume(env, w)));
+    v.extend(["tools", "gate", "work", "home", "live"].map(|w| names::volume(env, w)));
     v
 }
 

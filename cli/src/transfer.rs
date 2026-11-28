@@ -181,6 +181,8 @@ impl Drop for VolumeBox<'_> {
 fn keep_this_machines_own(cfg: &mut EnvFile) {
     cfg.doc.remove("shares");
     cfg.cfg.shares.clear();
+    cfg.doc.remove("live");
+    cfg.cfg.live.clear();
     let files: Vec<String> = cfg
         .cfg
         .cas
@@ -1091,7 +1093,7 @@ fn clear_leftovers(ctx: &Ctx, name: &str) -> Result<()> {
         );
     }
     let vols = volumes(&ctx.rt)?;
-    if let Some(v) = ["work", "home", "tools", "gate"]
+    if let Some(v) = ["work", "home", "tools", "gate", "live"]
         .map(|w| names::volume(name, w))
         .into_iter()
         .find(|v| vols.contains(v))

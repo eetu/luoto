@@ -30,7 +30,7 @@ pub const IN_ENV: &str = "/shares";
 
 /// Folders that hold keys and tokens: never shared, nor what holds them, nor cloned from
 /// inside a shared folder.
-const KEYS: [&str; 7] = [
+pub(crate) const KEYS: [&str; 7] = [
     ".ssh",
     ".gnupg",
     ".aws",
@@ -55,7 +55,7 @@ fn env_dir(env: &str) -> Result<PathBuf> {
     Ok(root()?.join(names::instance()).join(env))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -66,7 +66,7 @@ fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-fn name_error(name: &str) -> anyhow::Error {
+pub(crate) fn name_error(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "`{}` is not a share name (lowercase letters, digits, `-` and `_`)",
         display(name)
@@ -570,7 +570,7 @@ pub fn sync_for_ui(ctx: &Ctx, env: &str) -> Result<SyncedShares> {
 }
 
 /// The name a folder is shared under by default: its last part, made a share name.
-fn default_name(folder: &Path) -> String {
+pub(crate) fn default_name(folder: &Path) -> String {
     let base = folder
         .file_name()
         .map(|n| {
@@ -691,6 +691,10 @@ pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
     }
     let paths = Paths::get()?;
     if !EnvFile::load(&paths, env)?.remove_from_table("shares", name)? {
+        let ctx = Ctx::load()?;
+        if crate::live::rm(&ctx, env, name)? {
+            return Ok(ExitCode::SUCCESS);
+        }
         bail!(
             "env `{env}` has no share `{}` (`luoto share list -e {env}` lists its shares)",
             display(name)
@@ -705,8 +709,21 @@ pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
 pub fn list(env: &str) -> Result<ExitCode> {
     let paths = Paths::get()?;
     let cfg = EnvFile::load(&paths, env)?.cfg;
+    if !cfg.live.is_empty() {
+        let running = Ctx::load()
+            .map(|ctx| ctx.rt.is_running(&names::dev(env)))
+            .unwrap_or(false);
+        for line in crate::live::lines(&paths, env, &cfg, running) {
+            out_text!("{}/{line}", crate::live::IN_ENV);
+        }
+    }
     if cfg.shares.is_empty() {
-        out!("env `{env}` shares no folder of this machine (`luoto share add -e {env} <folder>`)");
+        if cfg.live.is_empty() {
+            out!(
+                "env `{env}` has no share (`luoto share add -e {env} <folder>`, or `--from \
+                 <env>` for another env's folder, live)"
+            );
+        }
         return Ok(ExitCode::SUCCESS);
     }
     for s in status(&paths, env, &cfg) {

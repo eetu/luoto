@@ -625,6 +625,10 @@ pub struct EnvConfig {
     /// `shares.rs`). Only the env's own file names them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shares: BTreeMap<String, String>,
+    /// Folders kept live in this env at `/live/<name>`, from another env or this machine
+    /// (`luoto share add --from`, `live.rs`). Only the env's own file names them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub live: BTreeMap<String, crate::live::LiveShare>,
     /// Transparent catch-all for tools that ignore the proxy settings (default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent: Option<bool>,
@@ -1018,6 +1022,7 @@ impl EnvFile {
         let cfg: EnvConfig =
             toml::from_str(&up.text).with_context(|| format!("parse {}", path.display()))?;
         crate::shares::check_config(&cfg.shares).with_context(|| path.display().to_string())?;
+        crate::live::check_config(&cfg.live).with_context(|| path.display().to_string())?;
         let doc: DocumentMut = up
             .text
             .parse()

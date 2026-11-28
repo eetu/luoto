@@ -251,6 +251,7 @@ pub fn watch() -> Result<ExitCode> {
         .and_then(|m| m.modified().ok());
     let mut seen = wanted(&ctx.paths);
     let mut forwards: HashMap<(String, u16), ports::Forward> = HashMap::new();
+    let mut live = crate::liverelay::Relays::default();
     // Apple: each running dev container's tun link, joined to its gate.
     #[cfg(unix)]
     let mut links: HashMap<String, crate::tunlink::Link> = HashMap::new();
@@ -310,6 +311,7 @@ pub fn watch() -> Result<ExitCode> {
         {
             println!("{} handing over to {}", Utc::now(), exe.display());
             drop(forwards);
+            drop(live);
             drop(listeners);
             #[cfg(unix)]
             {
@@ -371,6 +373,7 @@ pub fn watch() -> Result<ExitCode> {
             }
         }
         ran.clone_from(&running);
+        live.keep(&ctx, &running);
         #[cfg(unix)]
         if ctx.rt.flavor == crate::runtime::Flavor::Apple {
             links.retain(|e, _| running.contains(e));
@@ -419,6 +422,7 @@ pub fn watch() -> Result<ExitCode> {
         listeners.retain(|e, _| running.contains(e));
         if running.is_empty() {
             forwards.clear();
+            live.clear();
             refused.clear();
             record(&ctx.paths, &forwards, &refused, &mut recorded);
             // An env being stopped is still to be reported.

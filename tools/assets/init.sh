@@ -101,7 +101,7 @@ HOME_DIR="$(pw 6)"
 HOME_DIR="${HOME_DIR:-/home/$USER_NAME}"
 mkdir -p "$HOME_DIR"
 # A new volume on a runtime that formats it (Apple's) is root's and holds an empty lost+found.
-for d in /workspace "$HOME_DIR"; do
+for d in /workspace "$HOME_DIR" /live; do
   [ "$(ls -A "$d" 2>/dev/null)" = "lost+found" ] && rmdir "$d/lost+found" 2>/dev/null
 done
 [ "$(stat -c %u "$HOME_DIR" 2>/dev/null)" = "$USER_UID" ] || chown "$USER_UID:$USER_UID" "$HOME_DIR"
@@ -114,9 +114,11 @@ if have zsh; then
     chown "$USER_UID:$USER_UID" "$HOME_DIR/.zshrc"
   fi
 fi
-if [ -d /workspace ] && [ "$(stat -c %u /workspace 2>/dev/null)" = "0" ] && [ -z "$(ls -A /workspace 2>/dev/null)" ]; then
-  chown "$USER_UID:$USER_UID" /workspace
-fi
+for d in /workspace /live; do
+  if [ -d "$d" ] && [ "$(stat -c %u "$d" 2>/dev/null)" = "0" ] && [ -z "$(ls -A "$d" 2>/dev/null)" ]; then
+    chown "$USER_UID:$USER_UID" "$d"
+  fi
+done
 # The proxy and CA variables the gate sets: kept through sudo, written to the profile.
 VARS="HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE PIP_CERT CARGO_HTTP_CAINFO GIT_SSL_CAINFO DENO_CERT GRPC_DEFAULT_SSL_ROOTS_FILE_PATH NODE_USE_ENV_PROXY LUOTO_ENV"
 if [ -d /etc/sudoers.d ] || have sudo; then
