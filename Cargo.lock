@@ -1977,12 +1977,15 @@ name = "luoto-shared"
 version = "0.7.6"
 dependencies = [
  "chrono",
+ "hex",
  "idna",
  "ipnet",
  "libc",
  "psl",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "toml",
