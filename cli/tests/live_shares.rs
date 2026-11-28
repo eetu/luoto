@@ -1,0 +1,153 @@
+//! Live shares end to end, against the container runtime this build's instance uses
+//! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes two envs there,
+//! `e2e-live-src-<pid>` and `e2e-live-dst-<pid>`, and removes them again.
+//!
+//! What only real envs show: the watcher relaying `sandbox live-watch` in one env to
+//! `sandbox live-apply` in the other, a change arriving as written inside the receiver (so a
+//! watcher there sees it), what `.gitignore` keeps out, a link carried as a link, a delete, a
+//! local edit written over, `luoto status` on both ends, and waiting while the source stops.
+
+#![cfg(unix)]
+
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+
+fn luoto(args: &[&str]) -> Output {
+    Command::new(LUOTO)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// stdout and stderr of a luoto that must have exited with `code`.
+fn said(args: &[&str], code: i32) -> String {
+    let out = luoto(args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    text
+}
+
+fn sh(env: &str, script: &str) -> String {
+    said(&["shell", "-e", env, "--", "sh", "-c", script], 0)
+}
+
+/// What `script` prints in `env`, however it exits (a poll for what isn't there yet).
+fn peek(env: &str, script: &str) -> String {
+    let out = luoto(&["shell", "-e", env, "--", "sh", "-c", script]);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Poll `check` until it holds, or fail with what it last saw.
+fn eventually(what: &str, mut check: impl FnMut() -> Option<String>) {
+    let start = Instant::now();
+    let mut last = String::new();
+    while start.elapsed() < Duration::from_secs(60) {
+        match check() {
+            None => return,
+            Some(seen) => last = seen,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("{what}: still {last}");
+}
+
+/// Removes the env however the test ends.
+struct Env(String);
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+    }
+}
+
+#[test]
+#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+fn another_envs_folder_stays_live_and_nothing_comes_back() {
+    let pid = std::process::id();
+    let src = Env(format!("e2e-live-src-{pid}"));
+    let dst = Env(format!("e2e-live-dst-{pid}"));
+    let (a, b) = (src.0.as_str(), dst.0.as_str());
+    said(&["init", "--virtual", "--name", a, "--yes"], 0);
+    // The receiver's first `up` comes after the share: it starts with /live.
+    said(&["init", "--virtual", "--name", b, "--yes"], 0);
+    said(&["down", "-e", b], 0);
+    let added = said(&["share", "add", "-e", b, "--from", a, "--name", "code"], 0);
+    assert!(
+        added.contains("from") && added.contains("/live/code"),
+        "{added}"
+    );
+    said(&["up", "-e", b, "--recreate"], 0);
+
+    sh(
+        a,
+        "mkdir -p /workspace/pkg /workspace/dist && printf 'dist/\\n' > /workspace/.gitignore \
+         && echo built > /workspace/dist/out.js && printf 'print(1)\\n' > /workspace/pkg/job.py \
+         && ln -sf /etc/passwd /workspace/leak",
+    );
+    eventually("the folder arrives", || {
+        let seen = peek(b, "cat /live/code/pkg/job.py; readlink /live/code/leak");
+        (!(seen.contains("print(1)") && seen.contains("/etc/passwd"))).then_some(seen)
+    });
+    let listed = sh(b, "cd /live/code && find . | sort");
+    assert!(
+        !listed.contains("dist"),
+        "what .gitignore leaves out stays out: {listed}"
+    );
+
+    // A change lands as a new file of the receiver's own (by rename), which its watchers see.
+    let before = sh(b, "stat -c %i /live/code/pkg/job.py");
+    sh(a, "printf 'print(2)\\n' > /workspace/pkg/job.py");
+    eventually("the change arrives as a new file", || {
+        let seen = peek(
+            b,
+            "cat /live/code/pkg/job.py; stat -c %i /live/code/pkg/job.py",
+        );
+        (!(seen.contains("print(2)") && !seen.contains(before.trim()))).then_some(seen)
+    });
+    let sandbox = sh(b, "sandbox status");
+    assert!(
+        sandbox.contains("/live/code") && sandbox.contains(a),
+        "{sandbox}"
+    );
+
+    // A local edit is written over by the source's next change; a delete crosses.
+    sh(b, "echo mine > /live/code/pkg/job.py");
+    sh(
+        a,
+        "printf 'print(3)\\n' > /workspace/pkg/job.py && rm /workspace/leak",
+    );
+    eventually("the source wins and the delete crosses", || {
+        let seen = peek(b, "cat /live/code/pkg/job.py; ls /live/code");
+        (!(seen.contains("print(3)") && !seen.contains("leak"))).then_some(seen)
+    });
+    eventually("status counts it", || {
+        let st = said(&["status", "-e", b], 0);
+        (!st.contains("written over")).then_some(st)
+    });
+    let st = said(&["status", "-e", a], 0);
+    assert!(st.contains(&format!("code to {b}")), "{st}");
+
+    // While the source stops, the share waits; it resumes as the source starts.
+    said(&["down", "-e", a], 0);
+    eventually("it waits", || {
+        let st = said(&["status", "-e", b], 0);
+        (!st.contains("waiting for")).then_some(st)
+    });
+    said(&["up", "-e", a], 0);
+    sh(a, "echo after > /workspace/pkg/after.txt");
+    eventually("it resumes", || {
+        let seen = peek(b, "cat /live/code/pkg/after.txt");
+        (!seen.contains("after")).then_some(seen)
+    });
+
+    said(&["share", "rm", "-e", b, "code"], 0);
+    let gone = sh(b, "ls -A /live");
+    assert!(!gone.contains("code"), "{gone}");
+}
