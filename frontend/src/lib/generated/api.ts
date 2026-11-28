@@ -156,6 +156,10 @@ export type EnvDetail = {
   pull_on_stop: boolean;
   /** Its last unattended pull. */
   last_pull: PullSummary | null;
+  /** The live shares it receives, one line each as `luoto status` says it. */
+  live: string[];
+  /** Where its folders go live, as `<share> to <env>`. */
+  live_to: string[];
 };
 
 /** One env's disk use. */

@@ -37,6 +37,36 @@ pub const TEMP_PREFIX: &str = ".luoto-live-";
 const TAG_MSG: u8 = 0;
 const TAG_DATA: u8 = 1;
 
+/// Where luoto writes an env's [`View`] of its live shares.
+pub const VIEW_FILE: &str = "/run/luoto/live.json";
+
+/// An env's live shares, as `sandbox status` tells the code in it: what it receives and where
+/// its own folders go.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct View {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receives: Vec<Received>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<Sent>,
+}
+
+/// A share this env receives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Received {
+    pub name: String,
+    /// Another env's folder (`api`, `api:/workspace/app`) or one of the user's machine.
+    pub from: String,
+    /// Where it is here.
+    pub path: String,
+}
+
+/// A folder of this env another env receives.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub to: String,
+    pub folder: String,
+}
+
 /// What an entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

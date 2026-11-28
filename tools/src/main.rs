@@ -255,6 +255,31 @@ where
     }
 }
 
+/// This env's live shares, as luoto wrote them.
+fn live_view() -> luoto_shared::live::View {
+    std::fs::read(luoto_shared::live::VIEW_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn live_text(v: &luoto_shared::live::View) -> String {
+    let mut out = String::new();
+    if !v.receives.is_empty() {
+        out.push_str("\nlive shares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
+        for r in &v.receives {
+            out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
+        }
+    }
+    for s in &v.sends {
+        out.push_str(&format!(
+            "\n{} is shared live with env {}: what you save there reaches it as you save it\n",
+            s.folder, s.to
+        ));
+    }
+    out
+}
+
 pub fn render_status(s: &SandboxStatus) -> String {
     render_status_in(s, &chrono::Local)
 }
@@ -310,6 +335,7 @@ where
             s.credentialed_hosts.join(", ")
         ));
     }
+    out.push_str(&live_text(&live_view()));
     if !s.recent_denials.is_empty() {
         out.push_str("\nrecent denials:\n");
         for e in s.recent_denials.iter().take(10) {
@@ -833,6 +859,32 @@ mod tests {
             ..r
         };
         assert!(!describe_filed(&exact).contains("risks"));
+    }
+
+    #[test]
+    fn status_says_what_is_shared_live_and_which_way() {
+        use luoto_shared::live::{Received, Sent, View};
+        assert_eq!(live_text(&View::default()), "");
+        let said = live_text(&View {
+            receives: vec![Received {
+                name: "code".into(),
+                from: "pipeline".into(),
+                path: "/live/code".into(),
+            }],
+            sends: vec![Sent {
+                to: "prod".into(),
+                folder: "/workspace".into(),
+            }],
+        });
+        assert!(
+            said.contains("/live/code") && said.contains("from pipeline"),
+            "{said}"
+        );
+        assert!(said.contains("overwritten and reaches nobody"), "{said}");
+        assert!(
+            said.contains("/workspace is shared live with env prod"),
+            "{said}"
+        );
     }
 
     #[test]

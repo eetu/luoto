@@ -205,6 +205,7 @@ pub fn add(
         values.push(("exclude", globs(exclude)));
     }
     f.set_in_tables(&["live", &name], values)?;
+    write_views(&ctx, &[env, source.env().unwrap_or(env)]);
     let shown = parse_from(&stored)?.shown();
     let flows = match &source {
         Source::Env { env: src, .. } => {
@@ -243,9 +244,17 @@ pub fn add(
 /// Remove live share `name` from env `env`, and its folder from the running env; whether env
 /// `env` had one.
 pub fn rm(ctx: &Ctx, env: &str, name: &str) -> Result<bool> {
-    if !EnvFile::load(&ctx.paths, env)?.remove_from_table("live", name)? {
+    let mut f = EnvFile::load(&ctx.paths, env)?;
+    let source = f.cfg.live.get(name).and_then(|s| s.source().ok());
+    if !f.remove_from_table("live", name)? {
         return Ok(false);
     }
+    let from = source
+        .as_ref()
+        .and_then(Source::env)
+        .unwrap_or(env)
+        .to_string();
+    write_views(ctx, &[env, &from]);
     let dev = crate::names::dev(env);
     if ctx.rt.is_running(&dev) {
         let _ = ctx
@@ -334,6 +343,57 @@ fn state_text(env: &str, s: &LiveStatus) -> String {
         }
     }
     out
+}
+
+/// Env `env`'s [`luoto_shared::live::View`], as JSON for `/run/luoto/live.json`.
+pub fn view_json(paths: &Paths, env: &str) -> String {
+    let receives = EnvFile::load(paths, env)
+        .map(|f| {
+            f.cfg
+                .live
+                .iter()
+                .map(|(name, s)| luoto_shared::live::Received {
+                    name: name.clone(),
+                    from: s
+                        .source()
+                        .map(|s| s.shown())
+                        .unwrap_or_else(|_| s.from.clone()),
+                    path: in_env(name),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let sends = sent_from(paths, env)
+        .into_iter()
+        .filter_map(|(to, name)| {
+            let f = EnvFile::load(paths, &to).ok()?;
+            match f.cfg.live.get(&name)?.source().ok()? {
+                Source::Env { path, .. } => Some(luoto_shared::live::Sent { to, folder: path }),
+                Source::Folder(_) => None,
+            }
+        })
+        .collect();
+    let view = luoto_shared::live::View { receives, sends };
+    serde_json::to_string(&view).unwrap_or_default()
+}
+
+/// Bring `/run/luoto/live.json` up to date in the running envs among `envs`.
+pub fn write_views(ctx: &Ctx, envs: &[&str]) {
+    for env in envs {
+        let dev = crate::names::dev(env);
+        if !ctx.rt.is_running(&dev) {
+            continue;
+        }
+        let json = view_json(&ctx.paths, env);
+        let _ = ctx.rt.run_stdin(
+            crate::runtime::exec(&dev).stdin().user("0").argv([
+                "sh",
+                "-c",
+                "umask 022; cat > /run/luoto/live.json",
+            ]),
+            json.as_bytes(),
+        );
+    }
 }
 
 /// The live shares other envs receive from env `env`, as (receiving env, share name).

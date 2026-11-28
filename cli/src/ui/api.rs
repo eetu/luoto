@@ -495,6 +495,10 @@ struct EnvDetail {
     pull_on_stop: bool,
     /// Its last unattended pull.
     last_pull: Option<crate::autopull::Summary>,
+    /// The live shares it receives, one line each as `luoto status` says it.
+    live: Vec<String>,
+    /// Where its folders go live, as `<share> to <env>`.
+    live_to: Vec<String>,
 }
 
 async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
@@ -517,7 +521,14 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             ctx.global.gvisor.is_some(),
         )
         .into();
+        let live = crate::live::lines(&ctx.paths, &name, &p.cfg, dev == "running");
+        let live_to = crate::live::sent_from(&ctx.paths, &name)
+            .into_iter()
+            .map(|(env, share)| format!("{share} to {env}"))
+            .collect();
         Ok(EnvDetail {
+            live,
+            live_to,
             ports,
             isolation,
             pull_on_stop: crate::autopull::on(&ctx.paths, &name),

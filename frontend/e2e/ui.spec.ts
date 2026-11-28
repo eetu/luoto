@@ -939,6 +939,30 @@ test("with desktop notifications on, the page shows none of its own", async ({ p
   await expect(page.getByRole("button", { name: "browser notifications" })).toHaveCount(0);
 });
 
+test("an env's live shares show as luoto status says them, with the sync command", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route(
+    (url) => url.pathname === "/api/envs/web",
+    (route) =>
+      route.fulfill({
+        json: {
+          ...fixture("env"),
+          live: ["code from pipeline: live, 3 written, last just now"],
+          live_to: ["docs to prod"],
+        },
+      }),
+  );
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+
+  await expect(page.getByText("live shares")).toBeVisible();
+  await expect(page.getByText("/live/code from pipeline: live, 3 written")).toBeVisible();
+  await expect(page.getByText("docs to prod: this env's files reach it")).toBeVisible();
+  await expect(page.getByText("luoto share sync -e web")).toBeVisible();
+});
+
 test("an env's disk use is measured when its panel shows and on refresh", async ({ page }) => {
   await mockApi(page);
   let reads = 0;
