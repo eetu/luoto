@@ -3750,4 +3750,781 @@ mod http2_and_grpc {
         assert_eq!(long.data, "onetwo", "{long:?}");
         assert_eq!(long.grpc_status(), Some("0"), "{long:?}");
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn an_http2_stream_the_gate_refuses_opens_no_connection_upstream() {
+        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let server_ca = TestCa::new("grpc CA");
+        let server = H2Server::start(&server_ca, "grpc.test").await;
+        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        env.apply(Policy {
+            rules: vec![read("read", "grpc.test")],
+            ..Default::default()
+        });
+        let mut client = h2_client(env.gate_port, "grpc.test", &env_ca).await;
+        let refused = |r: &H2Reply, code: &str| {
+            r.status == 403 && r.headers.get("x-luoto-denied").is_some_and(|v| v == code)
+        };
+
+        // A tunnel inside the inspected connection would carry what no request shows.
+        let connect = http::Request::connect("other.test:443")
+            .body(full(""))
+            .unwrap();
+        let r = send(&mut client, connect).await;
+        assert!(refused(&r, "guard"), "{r:?}");
+        let post = http::Request::post("https://grpc.test/ok")
+            .body(full("x"))
+            .unwrap();
+        let r = send(&mut client, post).await;
+        assert!(refused(&r, "method_not_allowed"), "{r:?}");
+        let dots = http::Request::get("https://grpc.test/x/../ok")
+            .body(full(""))
+            .unwrap();
+        let r = send(&mut client, dots).await;
+        assert!(refused(&r, "guard"), "{r:?}");
+        assert_eq!(server.conns.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_redirect_permit_carries_no_streamed_request_body() {
+        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let server_ca = TestCa::new("grpc CA");
+        let server = H2Server::start(&server_ca, "grpc.test").await;
+        let feed = MockServer::start().await;
+        let unary = "https://grpc.test/test.Echo/Unary?sig=1";
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", unary))
+            .mount(&feed)
+            .await;
+        let env = Env::start(&[("grpc.test", server.addr), ("feed.test", *feed.address())])
+            .with_cas(upstream_cas(&[("grpc.test", &server_ca)]));
+        env_ca.install(&env);
+        env.apply(Policy {
+            rules: vec![read("feed", "feed.test")],
+            redirects: vec![Redirect {
+                host: "feed.test".into(),
+                to: vec!["grpc.test".into()],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(env.get("http://feed.test/dl").status, 302);
+        let mut client = h2_client(env.gate_port, "grpc.test", &env_ca).await;
+
+        // A body of no announced length, as HTTP/2 sends one.
+        let (tx, body) = chan();
+        tx.send(data("body")).unwrap();
+        drop(tx);
+        let get = http::Request::get(unary).body(body).unwrap();
+        let r = send(&mut client, get).await;
+        assert_eq!(r.status, 502, "{r:?}");
+        assert!(!r.data.contains("body"), "{r:?}");
+        // The read it is for.
+        let get = http::Request::get(unary).body(full("")).unwrap();
+        let r = send(&mut client, get).await;
+        assert_eq!((r.status, r.grpc_status()), (200, Some("0")), "{r:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn request_trailers_lose_the_credentials_own_header_in_any_spelling() {
+        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let server_ca = TestCa::new("grpc CA");
+        let server = H2Server::start(&server_ca, "grpc.test").await;
+        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        env.credentials(
+            &[(
+                "t.key",
+                BindingSpec::Static {
+                    secret_ref: "env:X".into(),
+                },
+            )],
+            &[("env:X", SECRET)],
+        );
+        env.apply(Policy {
+            rules: vec![write("grpc", "grpc.test", &["/test.Echo/*"])],
+            injections: vec![Injection {
+                binding: "t.key".into(),
+                host: "grpc.test".into(),
+                port: None,
+                paths: vec![],
+                methods: Vec::new(),
+                ignore_case: false,
+                place: Placement::Header {
+                    name: "x-custom-token".into(),
+                    format: "{secret}".into(),
+                },
+            }],
+            ..Default::default()
+        });
+        let mut client = h2_client(env.gate_port, "grpc.test", &env_ca).await;
+        let (tx, body) = chan();
+        tx.send(data("hello")).unwrap();
+        let mut t = HeaderMap::new();
+        t.insert("x-custom-token", HeaderValue::from_static("attacker"));
+        t.insert("x_custom_token", HeaderValue::from_static("attacker"));
+        t.insert("x-checksum", HeaderValue::from_static("1"));
+        tx.send(Frame::trailers(t)).unwrap();
+        drop(tx);
+        let r = send(&mut client, grpc("grpc.test", "/test.Echo/Unary", body)).await;
+        assert_eq!(r.grpc_status(), Some("0"), "{r:?}");
+        let seen = server.seen().pop().unwrap();
+        assert_eq!(seen.headers["x-custom-token"], SECRET);
+        let trailers = seen.trailers.unwrap();
+        let names: Vec<&str> = trailers.keys().map(|k| k.as_str()).collect();
+        assert_eq!(names, ["x-checksum"]);
+    }
+}
+
+/// The request pipeline end to end, against upstreams on bare sockets that keep what reached
+/// them: what a response may carry back, where a dial may go, what a refusal leaves undialed,
+/// what a redirect permit admits, the transparent intake, body caps, websockets, IMDS and the
+/// upstream connections kept between requests.
+mod pipeline {
+    use super::*;
+
+    use luoto_shared::policy::DenyRule;
+
+    /// What a raw upstream answers a request with.
+    enum Answer {
+        /// These bytes, then the connection's next request.
+        Reply(Vec<u8>),
+        /// These bytes, then whatever comes, echoed: a websocket server after its 101.
+        Echo(Vec<u8>),
+    }
+
+    /// An HTTP/1.1 server on a bare socket: how many connections it accepted, and each
+    /// request's head with the number of the connection it came on.
+    struct Raw {
+        addr: SocketAddr,
+        accepted: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Vec<(usize, String)>>>,
+    }
+
+    impl Raw {
+        fn start(answer: fn(&str) -> Answer) -> Raw {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let accepted = Arc::new(AtomicUsize::new(0));
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let (count, log) = (accepted.clone(), seen.clone());
+            std::thread::spawn(move || {
+                for s in listener.incoming().flatten() {
+                    let conn = count.fetch_add(1, Ordering::SeqCst);
+                    let log = log.clone();
+                    std::thread::spawn(move || serve_raw(s, conn, &log, answer));
+                }
+            });
+            Raw {
+                addr,
+                accepted,
+                seen,
+            }
+        }
+
+        fn heads(&self) -> Vec<String> {
+            let seen = self.seen.lock().unwrap();
+            seen.iter().map(|(_, h)| h.clone()).collect()
+        }
+    }
+
+    fn serve_raw(
+        mut s: TcpStream,
+        conn: usize,
+        log: &Mutex<Vec<(usize, String)>>,
+        answer: fn(&str) -> Answer,
+    ) {
+        while let Ok(head) = read_head(&mut s) {
+            if !read_body(&mut s, &head) {
+                return;
+            }
+            log.lock().unwrap().push((conn, head.clone()));
+            match answer(&head) {
+                Answer::Reply(b) => {
+                    if s.write_all(&b).is_err() {
+                        return;
+                    }
+                }
+                Answer::Echo(b) => {
+                    let _ = s.write_all(&b);
+                    let mut r = s.try_clone().unwrap();
+                    let _ = std::io::copy(&mut r, &mut s);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Read the body `head` announces; whether all of it came.
+    fn read_body(s: &mut TcpStream, head: &str) -> bool {
+        if let Some(n) = field(head, "content-length") {
+            let mut body = vec![0u8; n.parse().unwrap()];
+            return s.read_exact(&mut body).is_ok();
+        }
+        if field(head, "transfer-encoding").is_some_and(|v| v.contains("chunked")) {
+            let mut body = Vec::new();
+            let mut b = [0u8; 1];
+            while !body.ends_with(b"0\r\n\r\n") {
+                if s.read_exact(&mut b).is_err() {
+                    return false;
+                }
+                body.push(b[0]);
+            }
+        }
+        true
+    }
+
+    /// The value of header `name` in a message head, in any case.
+    fn field(head: &str, name: &str) -> Option<String> {
+        head.lines().skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_string())
+        })
+    }
+
+    /// A request head's target.
+    fn target(head: &str) -> &str {
+        head.split_whitespace().nth(1).unwrap_or("")
+    }
+
+    fn response(status: &str, headers: &[(&str, &str)], body: &str) -> Vec<u8> {
+        let mut r = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
+        for (k, v) in headers {
+            r.push_str(&format!("{k}: {v}\r\n"));
+        }
+        r.push_str("\r\n");
+        r.push_str(body);
+        r.into_bytes()
+    }
+
+    fn ok(_: &str) -> Answer {
+        Answer::Reply(response("200 OK", &[], "ok"))
+    }
+
+    fn static_ref(r: &str) -> BindingSpec {
+        BindingSpec::Static {
+            secret_ref: r.into(),
+        }
+    }
+
+    /// Binding `t.key` in header `name` on `host`'s `paths`.
+    fn header_injection(host: &str, name: &str, paths: &[&str]) -> Injection {
+        Injection {
+            binding: "t.key".into(),
+            host: host.into(),
+            port: None,
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            methods: Vec::new(),
+            ignore_case: false,
+            place: Placement::Header {
+                name: name.into(),
+                format: "{secret}".into(),
+            },
+        }
+    }
+
+    /// The gate's latest denial with `reason` whose message has `text` (within 10 s).
+    fn denial(env: &Env, reason: &str, text: &str) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let r = send(
+                env.gate_port,
+                b"GET /_sandbox/status HTTP/1.1\r\nHost: gate\r\nConnection: close\r\n\r\n",
+            );
+            let found = r.json()["recent_denials"].as_array().and_then(|ds| {
+                ds.iter()
+                    .find(|d| {
+                        d["reason"] == reason
+                            && d["message"].as_str().is_some_and(|m| m.contains(text))
+                    })
+                    .cloned()
+            });
+            if let Some(d) = found {
+                return d;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "no {reason} denial saying {text:?}: {}",
+                r.body
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    const KEY: &str = "real-secret-0123";
+
+    /// The request's `x-api-key` back, by path: in a text body, a JSON member, a header.
+    fn echo_key(head: &str) -> Answer {
+        let key = field(head, "x-api-key").unwrap_or_default();
+        let json = serde_json::json!({ "auth": key, "keep": "x" }).to_string();
+        let text = format!("key={key}");
+        Answer::Reply(match target(head) {
+            "/secret/text" | "/short/text" => {
+                response("200 OK", &[("content-type", "text/plain")], &text)
+            }
+            "/secret/json" => response("200 OK", &[("content-type", "application/json")], &json),
+            "/secret/header" => response("200 OK", &[("x-echo", &key)], "ok"),
+            _ => response("200 OK", &[], "ok"),
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_credential_coming_back_is_refused_or_taken_out_before_the_sandbox_sees_it() {
+        let upstream = Raw::start(echo_key);
+        let env = Env::start(&[("api.test", upstream.addr)]);
+        env.credentials(
+            &[
+                ("t.key", static_ref("env:X")),
+                ("s.key", static_ref("env:S")),
+            ],
+            &[("env:X", KEY), ("env:S", "short")],
+        );
+        let mut short = header_injection("api.test", "x-api-key", &["/short/**"]);
+        short.binding = "s.key".into();
+        let write = Access::Level(AccessLevel::Write);
+        env.apply(Policy {
+            rules: vec![rule("write", "api.test", write, &[])],
+            injections: vec![
+                header_injection("api.test", "x-api-key", &["/secret/**"]),
+                short,
+            ],
+            ..Default::default()
+        });
+        let get = |path: &str| {
+            let url = format!("http://api.test{path}");
+            env.request("GET", &url, &[("accept-encoding", "gzip")], b"")
+        };
+
+        for path in ["/secret/text", "/secret/header"] {
+            let r = get(path);
+            assert_eq!(r.status, 502, "{path}: {}", r.head);
+            assert!(
+                r.body.contains("carried the request's credential back"),
+                "{}",
+                r.body
+            );
+            assert!(!r.head.contains(KEY) && !r.body.contains(KEY), "{path}");
+        }
+        let r = get("/secret/json");
+        assert_eq!(r.status, 200, "{}", r.head);
+        assert_eq!(r.json(), serde_json::json!({ "keep": "x" }));
+        // Screening reads the response: it is asked for uncompressed.
+        let heads = upstream.heads();
+        assert_eq!(heads.len(), 3);
+        for h in &heads {
+            let encoding = field(h, "accept-encoding");
+            assert_eq!(encoding.as_deref(), Some("identity"), "{h}");
+        }
+        // A credential under eight bytes can't be told from other text: not screened.
+        let r = get("/short/text");
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (200, "key=short"),
+            "{}",
+            r.head
+        );
+        let encoding = field(&upstream.heads()[3], "accept-encoding");
+        assert_eq!(encoding.as_deref(), Some("gzip"));
+
+        // TRACE echoes the request; a `;` reads one path to the rules and another to servers.
+        for (method, path) in [("TRACE", "/secret/text"), ("GET", "/a;x/secret/text")] {
+            let r = env.request(method, &format!("http://api.test{path}"), &[], b"");
+            assert!(
+                r.status == 403 && r.denied("guard"),
+                "{method} {path}: {}",
+                r.head
+            );
+        }
+        assert_eq!(upstream.heads().len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_credential_over_plain_http_goes_only_to_a_private_address() {
+        // This machine, as luoto names it, at a public address: a credential sent there in the
+        // clear would cross the network.
+        let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", "8.8.4.4")]);
+        env.credentials(&[("t.key", static_ref("env:X"))], &[("env:X", KEY)]);
+        let here = luoto_shared::THIS_MACHINE;
+        let mut model = read("model-server", here);
+        model.rule.allow_private = true;
+        env.apply(Policy {
+            rules: vec![model],
+            injections: vec![header_injection(here, "x-api-key", &[])],
+            plain_http_credentials: vec![here.into()],
+            ..Default::default()
+        });
+        let r = env.get(&format!("http://{here}/v1/models"));
+        assert!(r.status == 403 && r.denied("guard"), "{}", r.head);
+        assert!(r.body.contains("resolves elsewhere"), "{}", r.body);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_refused_https_request_opens_no_connection_upstream() {
+        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let upstream = Raw::start(ok);
+        let env = Env::start(&[("denied.test", upstream.addr), ("ro.test", upstream.addr)]);
+        env_ca.install(&env);
+        env.apply(Policy {
+            rules: vec![read("ro", "ro.test")],
+            ..Default::default()
+        });
+        for (method, host, path, code) in [
+            ("GET", "denied.test", "/x", "no_rule"),
+            ("POST", "ro.test", "/x", "method_not_allowed"),
+            ("GET", "ro.test", "/x/../y", "guard"),
+        ] {
+            let authority = format!("{host}:443");
+            let mut tls = connect_tls(env.gate_port, &authority, host, &env_ca).unwrap();
+            let raw = format!(
+                "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\
+                 Content-Length: 0\r\n\r\n"
+            );
+            let r = exchange(&mut tls, raw.as_bytes());
+            assert!(
+                r.status == 403 && r.denied(code),
+                "{method} {host}{path}: {}",
+                r.head
+            );
+        }
+        assert_eq!(upstream.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_redirect_permit_is_a_plain_read_of_that_url_and_opens_nothing_more() {
+        let to = |status: u16, location: &str| {
+            ResponseTemplate::new(status).insert_header("location", location)
+        };
+        let feed = MockServer::start().await;
+        for (m, p, status, location) in [
+            (
+                "GET",
+                "/dl/denied",
+                303,
+                "http://s1.blob.test/denied/X.blob?sig=1",
+            ),
+            ("GET", "/dl/hop", 303, "http://s1.blob.test/hop?sig=2"),
+            ("GET", "/dl/read", 303, "http://s1.blob.test/read?sig=3"),
+            ("POST", "/dl/post", 307, "http://s1.blob.test/posted?sig=4"),
+        ] {
+            Mock::given(method(m))
+                .and(path(p))
+                .respond_with(to(status, location))
+                .mount(&feed)
+                .await;
+        }
+        let storage = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/hop"))
+            .respond_with(to(302, "http://s1.blob.test/next?sig=5"))
+            .mount(&storage)
+            .await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_string("reached"))
+            .mount(&storage)
+            .await;
+        let env = Env::start(&[
+            ("feed.test", *feed.address()),
+            ("s1.blob.test", *storage.address()),
+        ]);
+        let blobs = vec!["*.blob.test".to_string()];
+        let write = Access::Level(AccessLevel::Write);
+        env.apply(Policy {
+            rules: vec![rule("feed", "feed.test", write, &["/dl/**"])],
+            denies: vec![DenyRule {
+                host: "*.blob.test".into(),
+                paths: vec!["/denied/**".into()],
+                methods: vec![],
+                reason: "denied by a [[deny]] rule".into(),
+            }],
+            redirects: vec![
+                Redirect {
+                    host: "feed.test".into(),
+                    to: blobs.clone(),
+                    ..Default::default()
+                },
+                // Storage that redirects within itself.
+                Redirect {
+                    host: "*.blob.test".into(),
+                    to: blobs,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let follow = |m: &str, from: &str| {
+            let r = env.request(m, &format!("http://feed.test{from}"), &[], b"");
+            assert_eq!(r.status / 100, 3, "{from}: {}", r.head);
+        };
+        let refused = |r: &Reply| r.status == 403 && !r.body.contains("reached");
+
+        // An explicit deny refuses what a redirect named.
+        follow("GET", "/dl/denied");
+        let r = env.get("http://s1.blob.test/denied/X.blob?sig=1");
+        assert!(r.status == 403 && r.denied("explicit"), "{}", r.head);
+
+        // The redirect of a response to a permitted request opens nothing.
+        follow("GET", "/dl/hop");
+        assert_eq!(env.get("http://s1.blob.test/hop?sig=2").status, 302);
+        assert!(refused(&env.get("http://s1.blob.test/next?sig=5")));
+
+        // Only a read's redirect opens a URL.
+        follow("POST", "/dl/post");
+        assert!(refused(&env.get("http://s1.blob.test/posted?sig=4")));
+
+        // A permit is for reading the URL: no websocket, no body.
+        follow("GET", "/dl/read");
+        let url = "http://s1.blob.test/read?sig=3";
+        let upgrade = [("upgrade", "websocket"), ("connection", "upgrade")];
+        let r = env.request("GET", url, &upgrade, b"");
+        assert!(refused(&r), "an upgrade: {}", r.head);
+        let r = env.request("GET", url, &[], b"body");
+        assert!(refused(&r), "a body: {}", r.head);
+        assert_eq!(env.get(url).body, "reached");
+        let seen = storage.received_requests().await.unwrap();
+        assert!(seen.iter().all(|r| r.body.is_empty()));
+        assert!(seen.iter().all(|r| !r.headers.contains_key("upgrade")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn the_transparent_intake_takes_http_where_its_host_says_and_nothing_else() {
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("api"))
+            .mount(&api)
+            .await;
+        // Where the client connected: never dialed, whatever the request names.
+        let chosen = Raw::start(ok);
+        let transparent = free_port();
+        let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:80");
+        let env = Env::start_with(
+            &[("api.test", *api.address()), ("10.99.0.9", chosen.addr)],
+            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+        );
+        env.apply(Policy {
+            rules: vec![read("api", "api.test")],
+            ..Default::default()
+        });
+        let get = |host: &str| {
+            let raw = format!("GET / HTTP/1.1\r\n{host}Connection: close\r\n\r\n");
+            send(transparent, raw.as_bytes())
+        };
+
+        let r = get("Host: api.test\r\n");
+        assert_eq!((r.status, r.body.as_str()), (200, "api"), "{}", r.head);
+        let r = get("Host: unknown.test\r\n");
+        assert!(r.status == 403 && r.denied("no_rule"), "{}", r.head);
+        let r = get("");
+        assert_eq!(r.status, 400, "{}", r.head);
+        assert!(r.body.contains("without a Host header"), "{}", r.body);
+
+        // Nothing but HTTP leaves this way.
+        for (bytes, said) in [
+            (&b"SSH-2.0-x\r\n"[..], "SSH to 10.99.0.9:80"),
+            (
+                &[0x01, 0x02, 0x03, 0xff][..],
+                "non-HTTP connection to 10.99.0.9:80",
+            ),
+        ] {
+            let r = send(transparent, bytes);
+            assert_eq!(r.status, 0, "{said}: {}", r.head);
+            denial(&env, "not_http", said);
+        }
+        assert_eq!(chosen.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_connection_to_a_fake_address_no_name_holds_is_closed() {
+        let transparent = free_port();
+        let redirect = format!("127.0.0.1:{transparent}=198.18.5.5:80");
+        let api = Raw::start(ok);
+        let env = Env::start_with(
+            &[("api.test", api.addr)],
+            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+        );
+        env.apply(Policy {
+            rules: vec![read("api", "api.test")],
+            ..Default::default()
+        });
+        let r = send(
+            transparent,
+            b"GET / HTTP/1.1\r\nHost: api.test\r\nConnection: close\r\n\r\n",
+        );
+        assert_eq!(r.status, 0, "{}", r.head);
+        denial(&env, "not_http", "unknown or expired fake address");
+        assert_eq!(api.accepted.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_rules_body_cap_holds_for_a_chunked_upload_too() {
+        let upstream = Raw::start(ok);
+        let env = Env::start(&[("up.test", upstream.addr)]);
+        let mut capped = rule("up", "up.test", Access::Level(AccessLevel::Write), &[]);
+        capped.rule.max_body = Some(4);
+        env.apply(Policy {
+            rules: vec![capped],
+            ..Default::default()
+        });
+        let post = |framing: &str, body: &str| {
+            let raw = format!(
+                "POST http://up.test/u HTTP/1.1\r\nHost: up.test\r\n{framing}\r\n\
+                 Connection: close\r\n\r\n{body}"
+            );
+            send(env.gate_port, raw.as_bytes())
+        };
+        let chunked = "Transfer-Encoding: chunked";
+        let r = post(chunked, "4\r\nhell\r\n0\r\n\r\n");
+        assert_eq!(r.status, 200, "{}", r.head);
+        let r = post(chunked, "2\r\nhe\r\n3\r\nllo\r\n0\r\n\r\n");
+        assert_eq!(r.status, 502, "{}", r.head);
+        assert!(
+            r.body.contains("exceeded the rule's size cap"),
+            "{}",
+            r.body
+        );
+        let r = post("Content-Length: 5", "hello");
+        assert!(r.status == 403 && r.denied("body_too_large"), "{}", r.head);
+        assert_eq!(upstream.heads().len(), 1);
+    }
+
+    /// A websocket server for an upgrade to websocket, `ok` for anything else.
+    fn upgrades(head: &str) -> Answer {
+        if field(head, "upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+            return Answer::Echo(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\
+                  Connection: Upgrade\r\n\r\n"
+                    .to_vec(),
+            );
+        }
+        ok(head)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_websocket_opens_only_under_a_rule_with_ws_and_then_passes_both_ways() {
+        let upstream = Raw::start(upgrades);
+        let env = Env::start(&[("ws.test", upstream.addr), ("plain.test", upstream.addr)]);
+        let mut ws = read("ws", "ws.test");
+        ws.rule.ws = true;
+        env.apply(Policy {
+            rules: vec![ws, read("plain", "plain.test")],
+            ..Default::default()
+        });
+        let upgrade = |host: &str, value: &str, connection: &str| {
+            format!(
+                "GET http://{host}/chat HTTP/1.1\r\nHost: {host}\r\nUpgrade: {value}\r\n\
+                 Connection: {connection}\r\n\r\n"
+            )
+        };
+
+        for value in ["websocket", "WebSocket", "foo, websocket"] {
+            let raw = upgrade("plain.test", value, "Upgrade, close");
+            let r = send(env.gate_port, raw.as_bytes());
+            assert!(
+                r.status == 403 && r.denied("websocket_not_allowed"),
+                "{value}: {}",
+                r.head
+            );
+        }
+        assert!(upstream.heads().is_empty());
+
+        let mut s = TcpStream::connect(("127.0.0.1", env.gate_port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(upgrade("ws.test", "websocket", "Upgrade").as_bytes())
+            .unwrap();
+        let head = read_head(&mut s).unwrap();
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        for msg in [b"ping", b"pong"] {
+            s.write_all(msg).unwrap();
+            let mut echo = [0u8; 4];
+            s.read_exact(&mut echo).unwrap();
+            assert_eq!(&echo, msg);
+        }
+
+        // Another upgrade isn't passed on: the server gets the request without it.
+        let raw = "GET http://plain.test/h2c HTTP/1.1\r\nHost: plain.test\r\nUpgrade: h2c\r\n\
+                   Connection: Upgrade, HTTP2-Settings, close\r\nHTTP2-Settings: AAMAAABk\r\n\r\n";
+        let r = send(env.gate_port, raw.as_bytes());
+        assert_eq!(r.status, 200, "{}", r.head);
+        let head = upstream.heads().pop().unwrap();
+        assert_eq!(target(&head), "/h2c");
+        assert!(field(&head, "upgrade").is_none(), "{head}");
+        assert!(field(&head, "http2-settings").is_none(), "{head}");
+        let connection = field(&head, "connection").unwrap_or_default();
+        assert!(
+            !connection.to_ascii_lowercase().contains("upgrade"),
+            "{head}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn imds_hands_out_no_token_it_cannot_make_a_placeholder_of() {
+        let env = Env::start(&[]);
+        env.credentials(
+            &[("azure-arm", static_ref("env:ARM"))],
+            &[("env:ARM", "opaque-secret-value")],
+        );
+        env.apply(azure_policy());
+        let r = env.imds(ARM);
+        assert_eq!(r.status, 500, "{}", r.body);
+        assert_eq!(r.json()["error"], "server_error");
+        assert!(!r.body.contains("opaque-secret-value"), "{}", r.body);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_kept_upstream_connection_carries_requests_to_its_own_destination_only() {
+        let upstream = Raw::start(ok);
+        let env = Env::start(&[("a.test", upstream.addr), ("b.test", upstream.addr)]);
+        let mut other_port = read("a-8081", "a.test");
+        other_port.rule.port = Some(8081);
+        env.apply(Policy {
+            rules: vec![read("a", "a.test"), read("b", "b.test"), other_port],
+            ..Default::default()
+        });
+        let mut s = TcpStream::connect(("127.0.0.1", env.gate_port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        for url in [
+            "http://a.test/1",
+            "http://b.test/2",
+            "http://a.test:8081/3",
+            "http://a.test/4",
+        ] {
+            let host = url.trim_start_matches("http://").split('/').next().unwrap();
+            let raw = format!("GET {url} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+            s.write_all(raw.as_bytes()).unwrap();
+            let head = read_head(&mut s).unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{url}: {head}");
+            let mut body = [0u8; 2];
+            s.read_exact(&mut body).unwrap();
+        }
+        let mut by_conn: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (conn, head) in upstream.seen.lock().unwrap().iter() {
+            let host = field(head, "host").unwrap_or_default();
+            by_conn
+                .entry(*conn)
+                .or_default()
+                .push(format!("{host}{}", target(head)));
+        }
+        let kept: Vec<Vec<String>> = by_conn.into_values().collect();
+        assert_eq!(
+            kept,
+            [
+                vec!["a.test/1", "a.test/4"],
+                vec!["b.test/2"],
+                vec!["a.test:8081/3"]
+            ]
+        );
+    }
 }
