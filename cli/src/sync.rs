@@ -280,25 +280,33 @@ pub fn with_grants<T>(
     if rules.is_empty() {
         return Ok(f());
     }
-    let expires = Utc::now() + ttl;
-    let grants: Vec<Rule> = rules
-        .iter()
-        .map(|r| Rule {
-            id: Some(config::new_rule_id()),
-            expires: Some(expires),
-            note: Some(note.to_string()),
-            ..r.clone()
-        })
-        .collect();
+    let grants = grants(rules, ttl, note, Utc::now());
     EnvFile::load(&ctx.paths, env)?.add_rules(&grants)?;
     let push = || -> Result<()> { apply_policy(ctx, env, &env::plan(ctx, env)?.compiled) };
     push()?;
     let out = f();
-    let ids: Vec<&String> = grants.iter().filter_map(|g| g.id.as_ref()).collect();
-    EnvFile::load(&ctx.paths, env)?
-        .retain_rules(|r| r.id.as_ref().is_none_or(|id| !ids.contains(&id)))?;
+    revoke(&mut EnvFile::load(&ctx.paths, env)?, &grants)?;
     push()?;
     Ok(out)
+}
+
+/// `rules` as grants: each with an id of its own, `note`, and an expiry `ttl` after `now`.
+fn grants(rules: &[Rule], ttl: chrono::TimeDelta, note: &str, now: DateTime<Utc>) -> Vec<Rule> {
+    rules
+        .iter()
+        .map(|r| Rule {
+            id: Some(config::new_rule_id()),
+            expires: Some(now + ttl),
+            note: Some(note.to_string()),
+            ..r.clone()
+        })
+        .collect()
+}
+
+/// Remove `grants` from `file`, by id, and nothing else.
+fn revoke(file: &mut EnvFile, grants: &[Rule]) -> Result<usize> {
+    let ids: Vec<&String> = grants.iter().filter_map(|g| g.id.as_ref()).collect();
+    file.retain_rules(|r| r.id.as_ref().is_none_or(|id| !ids.contains(&id)))
 }
 
 /// Agent/placeholder env + sandbox secrets, written to a tmpfs inside the dev container
@@ -447,6 +455,37 @@ fn runtime_tar(files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grants_expire_after_their_ttl_and_revoking_removes_only_them() {
+        let text = "[[allow]]\nid = \"keep\"\nhost = \"mine.example\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut file = EnvFile::parse(path.clone(), text).unwrap();
+        let now = Utc::now();
+        let ttl = chrono::TimeDelta::minutes(30);
+        let asked = [Rule::read("pypi.org"), Rule::read("files.pythonhosted.org")];
+        let grants = grants(&asked, ttl, "installing deps", now);
+        assert_eq!(grants.len(), 2);
+        for (g, r) in grants.iter().zip(&asked) {
+            assert_eq!(g.host, r.host);
+            assert_eq!(g.expires, Some(now + ttl));
+            assert_eq!(g.note.as_deref(), Some("installing deps"));
+        }
+        let ids: BTreeSet<&str> = grants.iter().filter_map(|g| g.id.as_deref()).collect();
+        assert_eq!(ids.len(), 2, "each grant has an id of its own");
+        assert!(!ids.contains("keep"));
+
+        file.add_rules(&grants).unwrap();
+        let mut file =
+            EnvFile::parse(path.clone(), &std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file.cfg.allow.len(), 3);
+        assert_eq!(revoke(&mut file, &grants).unwrap(), 2);
+        let file = EnvFile::parse(path.clone(), &std::fs::read_to_string(&path).unwrap()).unwrap();
+        let left: Vec<Option<&str>> = file.cfg.allow.iter().map(|r| r.id.as_deref()).collect();
+        assert_eq!(left, [Some("keep")]);
+    }
 
     #[test]
     fn fish_quoting_keeps_multi_line_values_and_quotes() {
