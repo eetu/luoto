@@ -307,7 +307,7 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     // What is the same on both sides is known from here on, written or not.
     let settle = |written: &[Vec<String>]| {
         for ((t, plan), w) in targets.iter().zip(&plans).zip(written) {
-            workspace::settle(&ctx, name, t, plan, w);
+            workspace::settle(&ctx.paths, name, t, plan, w);
         }
     };
     let none = vec![Vec::new(); plans.len()];
