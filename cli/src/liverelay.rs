@@ -114,53 +114,105 @@ pub enum Verdict {
 
 /// The host's check of what the watching side sends: plain paths, no more entries or bytes
 /// than the share's caps, a file's bytes only between its `Bytes` and `Sent`, only for a file
-/// as it was listed, never more than it listed, and a hash that matches.
+/// as it was listed and still is, never more than it listed, and a hash that matches.
+///
+/// The caps bound what the receiving side may hold, which is more than what is listed: the
+/// folders it makes above an entry, a folder said gone that still holds something, and a
+/// file's bytes as last written until another is or it is said gone.
 #[derive(Default)]
 pub struct Check {
     receiving: Option<(Entry, u64, Sha256)>,
-    /// What the watching side listed and hasn't said gone, by path: a file's size and hash.
-    listed: BTreeMap<String, (u64, String)>,
-    /// The listed files' bytes.
+    /// What the receiving side may hold, by path: what the watching side listed and hasn't
+    /// said gone, and the folders above each.
+    listed: BTreeMap<String, Listed>,
+    /// The bytes it may hold.
     total: u64,
     caps: Caps,
 }
 
+/// What the receiving side may hold at a path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Listed {
+    /// A file's size and hash as listed; none for a folder or link.
+    size: u64,
+    sha256: String,
+    /// The bytes of the file last written there.
+    held: u64,
+}
+
+impl Listed {
+    fn counted(&self) -> u64 {
+        self.size.max(self.held)
+    }
+}
+
+/// The folders above `path`, outermost first.
+fn above(path: &str) -> impl Iterator<Item = &str> {
+    path.match_indices('/').map(|(i, _)| &path[..i])
+}
+
 impl Check {
-    /// `e` as listed, unless it takes the share past its caps.
+    /// `e` as listed, with the folders above it, unless that takes the share past its caps.
     fn list(&mut self, e: &Entry) -> Verdict {
-        let held = self.listed.get(&e.path).map(|(size, _)| *size);
-        if held.is_none() && self.listed.len() >= self.caps.files {
+        let was = self.listed.get(&e.path).cloned();
+        let new = above(&e.path)
+            .filter(|f| !self.listed.contains_key(*f))
+            .count()
+            + usize::from(was.is_none());
+        if new > 0 && self.listed.len() + new > self.caps.files {
             return Verdict::Skipped(format!("{} (past the share's file count)", e.path));
         }
-        let total = self.total.saturating_sub(held.unwrap_or(0)) + e.size;
-        if e.kind == live::Kind::File && total > self.caps.bytes {
+        let now = Listed {
+            size: if e.kind == live::Kind::File {
+                e.size
+            } else {
+                0
+            },
+            sha256: e.sha256.clone(),
+            held: was.as_ref().map_or(0, |w| w.held),
+        };
+        let total = self
+            .total
+            .saturating_sub(was.as_ref().map_or(0, Listed::counted))
+            + now.counted();
+        if total > self.caps.bytes {
             return Verdict::Skipped(format!("{} (past the share's size)", e.path));
         }
-        let size = if e.kind == live::Kind::File {
-            e.size
-        } else {
-            0
-        };
-        self.total = self.total.saturating_sub(held.unwrap_or(0)) + size;
-        self.listed.insert(e.path.clone(), (size, e.sha256.clone()));
+        for f in above(&e.path) {
+            self.listed.entry(f.to_string()).or_default();
+        }
+        self.listed.insert(e.path.clone(), now);
+        self.total = total;
         Verdict::Forward
     }
 
-    /// `path` and what was under it, no longer listed.
+    /// `path` no longer listed, unless it is a folder still holding something listed: the
+    /// receiving side removes a folder only once it is empty.
     fn unlist(&mut self, path: &str) {
         let prefix = format!("{path}/");
-        let under: Vec<String> = std::iter::once(path.to_string())
-            .chain(
-                self.listed
-                    .range(prefix.clone()..)
-                    .take_while(|(k, _)| k.starts_with(&prefix))
-                    .map(|(k, _)| k.clone()),
-            )
-            .collect();
-        for k in under {
-            if let Some((size, _)) = self.listed.remove(&k) {
-                self.total = self.total.saturating_sub(size);
-            }
+        let holds = self
+            .listed
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(k, _)| k.starts_with(&prefix));
+        if !holds && let Some(l) = self.listed.remove(path) {
+            self.total = self.total.saturating_sub(l.counted());
+        }
+    }
+
+    /// Whether file `e` is listed so.
+    fn as_listed(&self, e: &Entry) -> bool {
+        self.listed
+            .get(&e.path)
+            .is_some_and(|l| l.size == e.size && l.sha256 == e.sha256)
+    }
+
+    /// The receiving side now holds `size` bytes at `path`.
+    fn hold(&mut self, path: &str, size: u64) {
+        if let Some(l) = self.listed.get_mut(path) {
+            let before = l.counted();
+            l.held = size;
+            self.total = self.total.saturating_sub(before) + l.counted();
         }
     }
 
@@ -192,8 +244,7 @@ impl Check {
                 },
                 Msg::Bytes(e) => match check_entry(e) {
                     Ok(()) => {
-                        let as_listed = e.kind == live::Kind::File
-                            && self.listed.get(&e.path) == Some(&(e.size, e.sha256.clone()));
+                        let as_listed = e.kind == live::Kind::File && self.as_listed(e);
                         if !as_listed {
                             return Verdict::Bad(format!(
                                 "{}: bytes of a file not listed so",
@@ -206,9 +257,12 @@ impl Check {
                     Err(why) => Verdict::Bad(why),
                 },
                 Msg::Sent { sha256 } => match self.receiving.take() {
+                    // Still as listed: one said gone or listed anew since its `Bytes` lands no
+                    // file.
                     Some((e, written, h)) => {
                         let whole = written == e.size && e.sha256 == *sha256;
-                        if whole && hex::encode(h.finalize()) == *sha256 {
+                        if whole && self.as_listed(&e) && hex::encode(h.finalize()) == *sha256 {
+                            self.hold(&e.path, e.size);
                             Verdict::Forward
                         } else {
                             Verdict::Abort
@@ -384,13 +438,93 @@ impl Control {
     }
 }
 
+/// Spend `spent` bytes of what the watching side may still send (`allowed`); false when it sent
+/// past what it was granted, which ends the relay.
+fn spend(allowed: &Mutex<u64>, spent: u64) -> bool {
+    allowed.lock().is_ok_and(|mut a| {
+        let ok = spent <= *a;
+        *a = a.saturating_sub(spent);
+        ok
+    })
+}
+
+/// `spent` bytes of credit back to the watching side, once what they carried was taken; false
+/// when the way back is closed.
+fn give_back(allowed: &Mutex<u64>, control: &Control, spent: u64) -> bool {
+    if let Ok(mut a) = allowed.lock() {
+        *a = a.saturating_add(spent);
+    }
+    control.credit(spent)
+}
+
+/// Where files' bytes stand, by path: on their way to the receiving side (the hash sent), and
+/// last written there, to tell a file the receiving env changed itself. Only paths still
+/// listed: one said gone leaves both, so neither outgrows the share.
+#[derive(Default)]
+struct Delivery {
+    inflight: HashMap<String, String>,
+    delivered: HashMap<String, String>,
+}
+
+impl Delivery {
+    fn gone(&mut self, path: &str) {
+        self.inflight.remove(path);
+        self.delivered.remove(path);
+    }
+
+    /// The receiving side wrote `path` over a file whose hash was `was`: whether that file was
+    /// one the receiving env had changed itself.
+    fn done(&mut self, path: String, was: Option<String>) -> bool {
+        let sent = self.inflight.remove(&path);
+        let overwritten =
+            was.is_some_and(|was| self.delivered.get(&path).is_some_and(|last| *last != was));
+        if let Some(sent) = sent {
+            self.delivered.insert(path, sent);
+        }
+        overwritten
+    }
+}
+
+/// What the receiving side answered: a request on to the watching side, a result to status.
+/// False when the relay ends: the watching side left too many requests unread.
+fn on_receiver(
+    m: Msg,
+    control: &Control,
+    status: &Mutex<LiveStatus>,
+    delivery: &Mutex<Delivery>,
+) -> bool {
+    match m {
+        Msg::Need { path, sha256 } if check_path(&path).is_ok() => {
+            return control.send(Msg::Want { path, sha256 });
+        }
+        Msg::Done { path, was } => {
+            let overwritten = delivery.lock().is_ok_and(|mut d| d.done(path, was));
+            if let Ok(mut s) = status.lock() {
+                s.written += 1;
+                s.overwritten += u64::from(overwritten);
+                s.last_change = Some(Utc::now());
+            }
+        }
+        Msg::Failed { path, error } => {
+            if let Ok(mut d) = delivery.lock() {
+                d.inflight.remove(&path);
+            }
+            if let Ok(mut s) = status.lock() {
+                s.fail(format!("{path}: {error}"));
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 /// What the watching side sent that `dec` holds, checked: the frames to pass on to the
 /// receiving side, with what goes to status as it is read; `Err` for a stream that isn't one.
 fn from_source(
     dec: &mut Decoder,
     check: &mut Check,
     status: &Mutex<LiveStatus>,
-    inflight: &Mutex<HashMap<String, String>>,
+    delivery: &Mutex<Delivery>,
 ) -> std::result::Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     loop {
@@ -403,26 +537,29 @@ fn from_source(
         let receiving = check.receiving.as_ref().map(|(e, _, _)| e.path.clone());
         let verdict = check.frame(&frame);
         let mut s = status.lock().map_err(|_| ())?;
-        let mut inf = inflight.lock().map_err(|_| ())?;
+        let mut d = delivery.lock().map_err(|_| ())?;
         // A file whose bytes are dropped is no longer on its way.
-        let dropped = |inf: &mut HashMap<String, String>| {
+        let dropped = |d: &mut Delivery| {
             if let Some(p) = &receiving {
-                inf.remove(p);
+                d.inflight.remove(p);
             }
         };
         match verdict {
             Verdict::Forward => {
                 match &frame {
                     Frame::Msg(Msg::Bytes(e)) => {
-                        inf.insert(e.path.clone(), e.sha256.clone());
+                        d.inflight.insert(e.path.clone(), e.sha256.clone());
                     }
-                    Frame::Msg(Msg::Abort) => dropped(&mut inf),
+                    Frame::Msg(Msg::Gone { path }) if !check.listed.contains_key(path) => {
+                        d.gone(path);
+                    }
+                    Frame::Msg(Msg::Abort) => dropped(&mut d),
                     _ => {}
                 }
                 let _ = luoto_shared::frame::encode(&body, &mut out);
             }
             Verdict::Abort => {
-                dropped(&mut inf);
+                dropped(&mut d);
                 out.extend(encode(&Msg::Abort));
             }
             Verdict::Drop => {}
@@ -531,9 +668,7 @@ impl Relay {
         let (data_tx, data_rx) = mpsc::channel::<(Vec<u8>, u64)>();
         // What the watching side may still send: credit granted and not yet spent.
         let allowed = Arc::new(Mutex::new(WINDOW));
-        // Path -> the hash last sent for it, to tell a file the receiving env changed itself.
-        let inflight: Arc<Mutex<HashMap<String, String>>> = Arc::default();
-        let delivered: Arc<Mutex<HashMap<String, String>>> = Arc::default();
+        let delivery: Arc<Mutex<Delivery>> = Arc::default();
 
         let end = {
             let (ended, status, errors) = (ended.clone(), status.clone(), errors.clone());
@@ -569,10 +704,10 @@ impl Relay {
         // The watching side's frames, checked, to the receiving side's writer. Every byte it
         // sends spends credit; one that sends past what it was granted is ended.
         std::thread::spawn({
-            let (status, end, inflight, allowed) = (
+            let (status, end, delivery, allowed) = (
                 status.clone(),
                 end.clone(),
-                inflight.clone(),
+                delivery.clone(),
                 allowed.clone(),
             );
             move || {
@@ -585,16 +720,11 @@ impl Relay {
                         Ok(n) => n,
                     };
                     let spent = n as u64;
-                    let within = allowed.lock().is_ok_and(|mut a| {
-                        let ok = spent <= *a;
-                        *a = a.saturating_sub(spent);
-                        ok
-                    });
-                    if !within {
+                    if !spend(&allowed, spent) {
                         break;
                     }
                     dec.push(&buf[..n]);
-                    let Ok(out) = from_source(&mut dec, &mut check, &status, &inflight) else {
+                    let Ok(out) = from_source(&mut dec, &mut check, &status, &delivery) else {
                         break;
                     };
                     if data_tx.send((out, spent)).is_err() {
@@ -615,10 +745,7 @@ impl Relay {
                     {
                         break;
                     }
-                    if let Ok(mut a) = allowed.lock() {
-                        *a = a.saturating_add(spent);
-                    }
-                    if !control.credit(spent) {
+                    if !give_back(&allowed, &control, spent) {
                         break;
                     }
                 }
@@ -641,37 +768,11 @@ impl Relay {
                     let Ok(replies) = from_receiver(&mut dec) else {
                         break;
                     };
-                    for m in replies {
-                        match m {
-                            Msg::Need { path, sha256 } if check_path(&path).is_ok() => {
-                                if !control.send(Msg::Want { path, sha256 }) {
-                                    end();
-                                    return;
-                                }
-                            }
-                            Msg::Done { path, was } => {
-                                let sent = inflight.lock().ok().and_then(|mut i| i.remove(&path));
-                                let Ok(mut s) = status.lock() else { return };
-                                s.written += 1;
-                                s.last_change = Some(Utc::now());
-                                if let (Some(was), Ok(mut d)) = (was, delivered.lock()) {
-                                    if d.get(&path).is_some_and(|last| *last != was) {
-                                        s.overwritten += 1;
-                                    }
-                                    if let Some(sent) = sent {
-                                        d.insert(path, sent);
-                                    }
-                                } else if let (Some(sent), Ok(mut d)) = (sent, delivered.lock()) {
-                                    d.insert(path, sent);
-                                }
-                            }
-                            Msg::Failed { path, error } => {
-                                if let Ok(mut s) = status.lock() {
-                                    s.fail(format!("{path}: {error}"));
-                                }
-                            }
-                            _ => {}
-                        }
+                    if !replies
+                        .into_iter()
+                        .all(|m| on_receiver(m, &control, &status, &delivery))
+                    {
+                        break;
                     }
                 }
                 end();
@@ -822,10 +923,7 @@ fn folder_source(
                         }
                     }
                     In::Lost => src.lost_track(),
-                    In::Control(Msg::Credit { bytes }) => src.grant(bytes),
-                    In::Control(Msg::Want { path, sha256 }) => src.want(path, sha256),
-                    In::Control(Msg::Rescan) => src.request_rescan(),
-                    In::Control(_) => {}
+                    In::Control(m) => src.from_host(m),
                     In::End => return,
                 }
             }
@@ -1136,6 +1234,10 @@ pub fn take_rescans(paths: &Paths) -> Vec<(String, String)> {
         .collect()
 }
 
+#[cfg(all(test, unix))]
+#[path = "relay_sim.rs"]
+mod sim;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1263,6 +1365,135 @@ mod tests {
         assert_eq!(c.frame(&Frame::Msg(Msg::Bytes(a))), Verdict::Forward);
     }
 
+    fn capped(files: usize, bytes: u64) -> Check {
+        Check {
+            caps: Caps { files, bytes },
+            ..Check::default()
+        }
+    }
+
+    fn named(path: &str, body: &[u8]) -> Entry {
+        Entry {
+            path: path.into(),
+            ..file(body)
+        }
+    }
+
+    fn folder(path: &str) -> Entry {
+        Entry {
+            kind: Kind::Dir,
+            size: 0,
+            sha256: String::new(),
+            ..named(path, b"")
+        }
+    }
+
+    /// `e`'s bytes, as the watching side sends them: the verdict on `Sent`.
+    fn deliver(c: &mut Check, e: &Entry, body: &[u8]) -> Verdict {
+        assert_eq!(
+            c.frame(&Frame::Msg(Msg::Bytes(e.clone()))),
+            Verdict::Forward
+        );
+        assert_eq!(c.frame(&Frame::Data(body)), Verdict::Forward);
+        c.frame(&Frame::Msg(Msg::Sent {
+            sha256: e.sha256.clone(),
+        }))
+    }
+
+    #[test]
+    fn folders_made_above_an_entry_count_toward_the_caps() {
+        let deep = Frame::Msg(Msg::Entry(named("a/b/c", b"x")));
+        assert!(matches!(capped(2, 100).frame(&deep), Verdict::Skipped(_)));
+        let mut c = capped(3, 100);
+        assert_eq!(c.frame(&deep), Verdict::Forward);
+        assert_eq!(c.listed.keys().collect::<Vec<_>>(), ["a", "a/b", "a/b/c"]);
+        let gone = |p: &str| Frame::Msg(Msg::Gone { path: p.into() });
+        c.frame(&gone("a/b/c"));
+        let other = Frame::Msg(Msg::Entry(named("x/y", b"")));
+        assert!(
+            matches!(c.frame(&other), Verdict::Skipped(_)),
+            "the folders stay until said gone, as the receiving side keeps them"
+        );
+        c.frame(&gone("a/b"));
+        c.frame(&gone("a"));
+        assert!(c.listed.is_empty());
+        assert_eq!(c.frame(&other), Verdict::Forward);
+    }
+
+    #[test]
+    fn a_folder_said_gone_keeps_counting_what_it_still_holds() {
+        let mut c = capped(10, 100);
+        let f = named("a/f", b"12345");
+        c.frame(&Frame::Msg(Msg::Entry(folder("a"))));
+        c.frame(&Frame::Msg(Msg::Entry(f.clone())));
+        assert_eq!(deliver(&mut c, &f, b"12345"), Verdict::Forward);
+        c.frame(&Frame::Msg(Msg::Gone { path: "a".into() }));
+        assert!(c.listed.contains_key("a") && c.listed.contains_key("a/f"));
+        assert_eq!(c.total, 5);
+    }
+
+    #[test]
+    fn bytes_written_count_until_another_file_or_gone() {
+        let mut c = capped(10, 10);
+        let a = named("a", b"12345678");
+        c.frame(&Frame::Msg(Msg::Entry(a.clone())));
+        assert_eq!(deliver(&mut c, &a, b"12345678"), Verdict::Forward);
+        let smaller = Frame::Msg(Msg::Entry(named("a", b"1")));
+        assert_eq!(c.frame(&smaller), Verdict::Forward);
+        let b = Frame::Msg(Msg::Entry(named("b", b"12345")));
+        assert!(
+            matches!(c.frame(&b), Verdict::Skipped(_)),
+            "the receiving side still holds a's 8 bytes"
+        );
+        c.frame(&Frame::Msg(Msg::Gone { path: "a".into() }));
+        assert_eq!(c.frame(&b), Verdict::Forward);
+    }
+
+    #[test]
+    fn a_file_said_gone_or_listed_anew_while_its_bytes_cross_lands_nothing() {
+        for between in [
+            Msg::Gone { path: "a".into() },
+            Msg::Entry(named("a", b"other")),
+        ] {
+            let mut c = Check::default();
+            let a = named("a", b"12345");
+            c.frame(&Frame::Msg(Msg::Entry(a.clone())));
+            c.frame(&Frame::Msg(Msg::Bytes(a.clone())));
+            c.frame(&Frame::Data(b"12345"));
+            c.frame(&Frame::Msg(between));
+            let sent = Frame::Msg(Msg::Sent { sha256: a.sha256 });
+            assert_eq!(c.frame(&sent), Verdict::Abort);
+        }
+    }
+
+    #[test]
+    fn a_path_said_gone_leaves_the_relays_records() {
+        let (control, _rx) = Control::new();
+        let (status, delivery) = (Mutex::default(), Mutex::<Delivery>::default());
+        let mut check = Check::default();
+        let mut dec = Decoder::new(MAX_FRAME);
+        let e = file(b"x");
+        let mut stream = framed(&[Msg::Entry(e.clone()), Msg::Bytes(e.clone())]);
+        let _ = live::encode_data(b"x", &mut stream);
+        stream.extend(encode(&Msg::Sent {
+            sha256: e.sha256.clone(),
+        }));
+        dec.push(&stream);
+        from_source(&mut dec, &mut check, &status, &delivery).unwrap();
+        let done = Msg::Done {
+            path: e.path.clone(),
+            was: None,
+        };
+        assert!(on_receiver(done, &control, &status, &delivery));
+        assert_eq!(delivery.lock().unwrap().delivered.len(), 1);
+        dec.push(&encode(&Msg::Gone {
+            path: e.path.clone(),
+        }));
+        from_source(&mut dec, &mut check, &status, &delivery).unwrap();
+        let d = delivery.lock().unwrap();
+        assert!(d.delivered.is_empty() && d.inflight.is_empty());
+    }
+
     fn framed(msgs: &[Msg]) -> Vec<u8> {
         msgs.iter().flat_map(encode).collect()
     }
@@ -1270,7 +1501,7 @@ mod tests {
     #[test]
     fn only_what_goes_on_is_passed_and_status_hears_the_rest() {
         let mut dec = Decoder::new(MAX_FRAME);
-        let (status, inflight) = (Mutex::default(), Mutex::default());
+        let (status, delivery) = (Mutex::default(), Mutex::default());
         let e = file(b"x");
         dec.push(&framed(&[
             Msg::Hello { v: live::VERSION },
@@ -1283,7 +1514,7 @@ mod tests {
             Msg::End { scan: 1 },
             Msg::Idle { seq: 1 },
         ]));
-        let out = from_source(&mut dec, &mut Check::default(), &status, &inflight).unwrap();
+        let out = from_source(&mut dec, &mut Check::default(), &status, &delivery).unwrap();
         assert_eq!(out, framed(&[Msg::Entry(e)]));
         let s = status.lock().unwrap();
         assert_eq!((s.state, s.skipped_total), (State::Live, 1));
