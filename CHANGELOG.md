@@ -62,11 +62,16 @@ release may break.
   say the env isn't running and name `luoto up -e <env>`, as the UI now does.
 - Lines of `luoto status` (a long rule host), `luoto rm`, `repo list` and empty listings ran
   past 80 columns.
+- An open bash or zsh shell in an env never took variables changed by `luoto var` or an
+  approved request; it takes them at its next prompt.
+- A port forward stalled when the relay in the env wrote a lot of error output.
 
 ### Security
 
 - A credential a JSON response echoed with escapes (`\/`, `\u` codes) reached the client; the
   gate takes it out as it does an unescaped echo.
+- On Apple's `container`, a container network whose subnet luoto couldn't read dropped out of
+  the addresses a private dial refuses; no dial starts until the networks are known.
 
 ## [0.7.6] - 2026-11-28
 
