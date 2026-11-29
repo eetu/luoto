@@ -1635,6 +1635,74 @@ pub struct Approval {
     pub force: bool,
 }
 
+/// A question `luoto approve` asks before it grants.
+#[derive(Debug, PartialEq)]
+enum Ask<'a> {
+    /// The request asks for the host on the user's network or VPN, which the flags don't give.
+    Private,
+    /// The approval itself, accepting these risks.
+    Approve(&'a [String]),
+    /// The host resolves to these private addresses here.
+    Resolved(&'a str),
+}
+
+/// What `luoto approve` grants once its questions are answered.
+#[derive(Debug, PartialEq)]
+struct Grant {
+    /// On the user's network or VPN.
+    private: bool,
+    /// Its risks accepted.
+    force: bool,
+    /// The private addresses the host resolves to here, if it was looked up.
+    at: String,
+}
+
+/// How `luoto approve` grants `req` of env `name` with `how`, from `ask`'s answers: `risks`
+/// what approving with private access or without asks to confirm, `resolved` the private
+/// addresses the host resolves to here. A no to the approval declines it.
+fn decide(
+    name: &str,
+    req: &AccessRequest,
+    how: Approval,
+    risks: impl FnOnce(bool) -> Result<Vec<String>>,
+    resolved: impl FnOnce() -> Vec<String>,
+    mut ask: impl FnMut(Ask) -> bool,
+) -> Result<Grant> {
+    let Approval {
+        mut private,
+        yes,
+        force,
+    } = how;
+    if req.private && !private {
+        // `--yes` approves as asked.
+        private = yes || ask(Ask::Private);
+    }
+    // What the yes accepts, shown before it is asked (`--yes` leaves them to `--force`).
+    let shown = risks(private)?;
+    if !yes && !ask(Ask::Approve(&shown)) {
+        let private = if private { " --private" } else { "" };
+        return Err(crate::prompt::declined(
+            "approved",
+            &format!("luoto approve -e {name} {}{private} --yes", req.id),
+        ));
+    }
+    let asked = private;
+    // Looked up only once approved, as the gate does: the name is the sandbox's, and a lookup
+    // carries whatever it put in it. On a private address here, it is reached only if the
+    // user says so.
+    let at = if private || req.private || req.install.is_some() {
+        String::new()
+    } else {
+        resolved().join(", ")
+    };
+    if !at.is_empty() && !yes {
+        private = ask(Ask::Resolved(&at));
+    }
+    // A yes on the terminal accepted the risks it showed; private access since adds its own.
+    let force = force || (!yes && private == asked);
+    Ok(Grant { private, force, at })
+}
+
 pub fn approve(
     name: &str,
     id: u64,
@@ -1642,11 +1710,6 @@ pub fn approve(
     narrow: &Narrowing,
     how: Approval,
 ) -> Result<ExitCode> {
-    let Approval {
-        mut private,
-        yes,
-        force,
-    } = how;
     let ctx = Ctx::load()?;
     let req = rules::request(&ctx, name, id)?;
     println!("request #{id}: {}", fmt_request(&req));
@@ -1670,53 +1733,35 @@ pub fn approve(
         let rule = rules::grant(&req, narrow)?;
         println!("grants less: {}", rules::describe(&rule));
     }
-    if req.private && !private {
-        // `--yes` approves as asked.
-        private = yes
-            || confirm(&format!(
+    let host = narrow.host.as_deref().unwrap_or(&req.host);
+    let Grant { private, force, at } = decide(
+        name,
+        &req,
+        how,
+        |private| rules::approval_risks(&ctx, name, &req, narrow, private),
+        || rules::resolve(host).private,
+        |asked| match asked {
+            Ask::Private => confirm(&format!(
                 "It asks to reach {} on your network or VPN. Let the rule reach it there?",
                 crate::text::display(&req.host)
-            ));
-    }
-    // What the yes accepts, shown before it is asked (`--yes` leaves them to `--force`).
-    let shown = rules::approval_risks(&ctx, name, &req, narrow, private)?;
-    if !yes {
-        for r in &shown {
-            crate::progress::warn(r);
-        }
-    }
-    let question = if shown.is_empty() {
-        "Approve?"
-    } else {
-        "Approve, accepting these risks?"
-    };
-    if !yes && !confirm(question) {
-        let private = if private { " --private" } else { "" };
-        return Err(crate::prompt::declined(
-            "approved",
-            &format!("luoto approve -e {name} {id}{private} --yes"),
-        ));
-    }
-    let asked = private;
-    // Looked up only once approved, as the gate does: the name is the sandbox's, and a lookup
-    // carries whatever it put in it. On a private address here, it is reached only if the
-    // user says so.
-    let host = narrow.host.as_deref().unwrap_or(&req.host);
-    let resolved = if private || req.private || req.install.is_some() {
-        rules::Resolved::default()
-    } else {
-        rules::resolve(host)
-    };
-    let at = resolved.private.join(", ");
-    if !at.is_empty() && !yes {
-        private = confirm(&format!(
-            "{} resolves to {at}, a private address (your network or a VPN). Let the rule reach \
-             it?",
-            crate::text::display(host)
-        ));
-    }
-    // A yes on the terminal accepted the risks it showed; private access since adds its own.
-    let force = force || (!yes && private == asked);
+            )),
+            Ask::Approve(risks) => {
+                for r in risks {
+                    crate::progress::warn(r);
+                }
+                confirm(if risks.is_empty() {
+                    "Approve?"
+                } else {
+                    "Approve, accepting these risks?"
+                })
+            }
+            Ask::Resolved(at) => confirm(&format!(
+                "{} resolves to {at}, a private address (your network or a VPN). Let the rule \
+                 reach it?",
+                crate::text::display(host)
+            )),
+        },
+    )?;
     match rules::accepting_risks(force, |force| {
         rules::approve(&ctx, name, &req, ttl, narrow, private, force)
     })? {
@@ -2372,6 +2417,132 @@ pub fn lock() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(private: bool) -> AccessRequest {
+        serde_json::from_value(serde_json::json!({
+            "id": 3,
+            "host": "k8s.example.com",
+            "access": "write",
+            "private": private,
+            "reason": "r",
+            "status": "pending",
+            "created": "2026-11-29T10:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    /// [`decide`] for `req` with `how`, answering `answers` in turn and resolving the host to
+    /// `at`: what it grants, the questions asked, and the private access its risks were
+    /// asked for.
+    fn decided(
+        req: &AccessRequest,
+        how: Approval,
+        at: &[&str],
+        answers: &[bool],
+    ) -> (Result<Grant>, Vec<String>, Option<bool>) {
+        let mut asked = Vec::new();
+        let mut answers = answers.iter();
+        let mut risks_for = None;
+        let grant = decide(
+            "web",
+            req,
+            how,
+            |private| {
+                risks_for = Some(private);
+                Ok(vec!["a risk".into()])
+            },
+            || at.iter().map(|a| a.to_string()).collect(),
+            |q| {
+                asked.push(format!("{q:?}"));
+                *answers.next().expect("a question nobody answers")
+            },
+        );
+        (grant, asked, risks_for)
+    }
+
+    const ASKED: Approval = Approval {
+        private: false,
+        yes: false,
+        force: false,
+    };
+
+    #[test]
+    fn approving_with_yes_asks_nothing_and_leaves_risks_to_force() {
+        for req in [request(false), request(true)] {
+            let yes = Approval { yes: true, ..ASKED };
+            let (grant, asked, _) = decided(&req, yes, &["10.0.0.5"], &[]);
+            let grant = grant.unwrap();
+            assert!(asked.is_empty(), "{asked:?}");
+            assert!(!grant.force);
+            // As asked: private only when the request asks for it.
+            assert_eq!(grant.private, req.private);
+        }
+        let forced = Approval {
+            yes: true,
+            force: true,
+            ..ASKED
+        };
+        assert!(decided(&request(false), forced, &[], &[]).0.unwrap().force);
+    }
+
+    #[test]
+    fn a_yes_on_the_terminal_accepts_the_risks_it_showed() {
+        let (grant, asked, risks_for) = decided(&request(true), ASKED, &[], &[true, true]);
+        assert_eq!(asked, ["Private", "Approve([\"a risk\"])"]);
+        assert_eq!(risks_for, Some(true), "the risks of what the answer grants");
+        assert_eq!(
+            grant.unwrap(),
+            Grant {
+                private: true,
+                force: true,
+                at: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn a_no_declines_with_the_command_as_answered() {
+        let (grant, _, _) = decided(&request(true), ASKED, &[], &[true, false]);
+        let e = grant.unwrap_err().to_string();
+        assert!(
+            e.contains("`luoto approve -e web 3 --private --yes`"),
+            "{e}"
+        );
+        let (grant, _, risks_for) = decided(&request(true), ASKED, &[], &[false, false]);
+        let e = grant.unwrap_err().to_string();
+        assert!(e.contains("`luoto approve -e web 3 --yes`"), "{e}");
+        assert_eq!(risks_for, Some(false));
+    }
+
+    #[test]
+    fn private_access_given_after_the_yes_is_not_forced() {
+        // The host resolves to a private address here: asked after the yes, whose risks were
+        // those of a rule without it.
+        let (grant, asked, risks_for) =
+            decided(&request(false), ASKED, &["10.0.0.5"], &[true, true]);
+        assert_eq!(asked[1], "Resolved(\"10.0.0.5\")");
+        assert_eq!(risks_for, Some(false));
+        let grant = grant.unwrap();
+        assert!(grant.private && !grant.force, "{grant:?}");
+        assert_eq!(grant.at, "10.0.0.5");
+        // Kept off, the rule is the one whose risks the yes accepted.
+        let (grant, _, _) = decided(&request(false), ASKED, &["10.0.0.5"], &[true, false]);
+        let grant = grant.unwrap();
+        assert!(!grant.private && grant.force, "{grant:?}");
+    }
+
+    #[test]
+    fn a_name_the_request_or_flags_make_private_is_never_looked_up() {
+        let private = Approval {
+            private: true,
+            ..ASKED
+        };
+        // Asking for it is enough, even when the user turns it off.
+        let (grant, asked, _) = decided(&request(true), ASKED, &["10.0.0.5"], &[false, true]);
+        assert_eq!(grant.unwrap().at, "", "{asked:?}");
+        let (grant, asked, _) = decided(&request(false), private, &["10.0.0.5"], &[true]);
+        assert_eq!(grant.unwrap().at, "", "{asked:?}");
+    }
 
     #[test]
     fn an_envs_older_formats_are_its_own_and_no_other_envs() {
