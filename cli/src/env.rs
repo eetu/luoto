@@ -703,6 +703,8 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             ));
         }
     }
+    // Shares removed while the env was stopped: their folders go.
+    crate::liverelay::prune(ctx, env, &p.cfg);
     let seeded = if copy_folders {
         repos::seed(ctx, env, &p.cfg, &seeded_repos)
     } else {

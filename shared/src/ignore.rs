@@ -73,12 +73,28 @@ impl Ignore {
         }
     }
 
-    /// Whether `path` (relative to the share's root, `/`-separated) is left out. A folder
-    /// left out is never walked, so what is under it stays out whatever comes after.
+    /// Whether `path` (relative to the share's root, `/`-separated) is left out: by the rules,
+    /// or because a folder above it is (as git never looks inside a folder it ignores, and a
+    /// `!` rule can't take back what is in one). An `include` takes a path back either way.
     pub fn is_ignored(&self, path: &str, is_dir: bool) -> bool {
         if self.include.iter().any(|r| r.matches(path, is_dir)) {
             return false;
         }
+        if self.by_rules(path, is_dir) {
+            return true;
+        }
+        let mut at = 0;
+        while let Some(i) = path[at..].find('/') {
+            if self.by_rules(&path[..at + i], true) {
+                return true;
+            }
+            at += i + 1;
+        }
+        false
+    }
+
+    /// Whether the rules alone leave `path` out, the last rule that matches deciding.
+    fn by_rules(&self, path: &str, is_dir: bool) -> bool {
         let mut ignored = false;
         for r in &self.rules {
             if r.matches(path, is_dir) {
@@ -386,5 +402,27 @@ mod tests {
             "dist is walked for what is included"
         );
         assert!(!i.includes_under("src"));
+    }
+
+    #[test]
+    fn under_a_left_out_folder_only_what_an_include_names_crosses() {
+        let mut i = with("dist/\n");
+        i.add_includes(&["dist/client/**".into()]);
+        assert!(!i.is_ignored("dist/client/api.ts", false));
+        assert!(
+            i.is_ignored("dist/server", true),
+            "not what the include names"
+        );
+        assert!(i.is_ignored("dist/server/main.js", false));
+        assert!(i.is_ignored("dist/index.html", false));
+        assert!(!i.includes_under("dist/server"));
+        // A `!` can't take back a file inside a left-out folder, as in git.
+        let j = with("build/\n!build/keep.txt\n");
+        assert!(j.is_ignored("build/keep.txt", false));
+        // An include of any name crosses wherever it is, and only that.
+        let mut k = with("node_modules/\n");
+        k.add_includes(&["*.gen.ts".into()]);
+        assert!(!k.is_ignored("node_modules/x/api.gen.ts", false));
+        assert!(k.is_ignored("node_modules/x/index.js", false));
     }
 }

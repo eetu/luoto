@@ -4,13 +4,15 @@
 //! (`Check`) before it crosses; a file's bytes stay in memory, never on disk or in a log.
 //!
 //! Never one env waits on the other: the watching side sends no more than the credit granted
-//! here, which comes back only as the receiving side takes the bytes, so what is read from it
-//! is always taken at once; what goes back to it (credit, requests) has a thread of its own.
+//! here, which comes back for every byte it sent once the receiving side has taken what of it
+//! goes on, so what is read from it is always taken at once; what goes back to it (credit,
+//! requests) has a thread of its own. Nothing here trusts the watching side to keep to that: a
+//! side that sends past its credit, or past the share's caps, is ended or refused here.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result};
@@ -32,6 +34,11 @@ const WINDOW: u64 = 4 << 20;
 const ERR_CAP: u64 = 4 << 10;
 /// The most paths a status lists of what was skipped or failed.
 const LIST_CAP: usize = 20;
+/// The longest one of those, in characters.
+const ITEM_MAX: usize = 200;
+/// The most requests waiting for the watching side: one per file a listing holds, and some.
+/// A side that lets more pile up isn't reading them, and is ended.
+const BACKLOG_MAX: usize = 200_000 + 1024;
 
 /// One live share as the watcher runs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,14 +112,58 @@ pub enum Verdict {
     Bad(String),
 }
 
-/// The host's check of what the watching side sends: plain paths, a file's bytes only between
-/// its `Bytes` and `Sent`, never more than it listed, and a hash that matches.
+/// The host's check of what the watching side sends: plain paths, no more entries or bytes
+/// than the share's caps, a file's bytes only between its `Bytes` and `Sent`, only for a file
+/// as it was listed, never more than it listed, and a hash that matches.
 #[derive(Default)]
 pub struct Check {
     receiving: Option<(Entry, u64, Sha256)>,
+    /// What the watching side listed and hasn't said gone, by path: a file's size and hash.
+    listed: BTreeMap<String, (u64, String)>,
+    /// The listed files' bytes.
+    total: u64,
+    caps: Caps,
 }
 
 impl Check {
+    /// `e` as listed, unless it takes the share past its caps.
+    fn list(&mut self, e: &Entry) -> Verdict {
+        let held = self.listed.get(&e.path).map(|(size, _)| *size);
+        if held.is_none() && self.listed.len() >= self.caps.files {
+            return Verdict::Skipped(format!("{} (past the share's file count)", e.path));
+        }
+        let total = self.total.saturating_sub(held.unwrap_or(0)) + e.size;
+        if e.kind == live::Kind::File && total > self.caps.bytes {
+            return Verdict::Skipped(format!("{} (past the share's size)", e.path));
+        }
+        let size = if e.kind == live::Kind::File {
+            e.size
+        } else {
+            0
+        };
+        self.total = self.total.saturating_sub(held.unwrap_or(0)) + size;
+        self.listed.insert(e.path.clone(), (size, e.sha256.clone()));
+        Verdict::Forward
+    }
+
+    /// `path` and what was under it, no longer listed.
+    fn unlist(&mut self, path: &str) {
+        let prefix = format!("{path}/");
+        let under: Vec<String> = std::iter::once(path.to_string())
+            .chain(
+                self.listed
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, _)| k.clone()),
+            )
+            .collect();
+        for k in under {
+            if let Some((size, _)) = self.listed.remove(&k) {
+                self.total = self.total.saturating_sub(size);
+            }
+        }
+    }
+
     pub fn frame(&mut self, f: &Frame) -> Verdict {
         match f {
             Frame::Data(bytes) => match self.receiving.as_mut() {
@@ -129,15 +180,26 @@ impl Check {
             },
             Frame::Msg(m) => match m {
                 Msg::Entry(e) => match check_entry(e) {
-                    Ok(()) => Verdict::Forward,
+                    Ok(()) => self.list(e),
                     Err(why) => Verdict::Bad(why),
                 },
                 Msg::Gone { path } => match check_path(path) {
-                    Ok(()) => Verdict::Forward,
+                    Ok(()) => {
+                        self.unlist(path);
+                        Verdict::Forward
+                    }
                     Err(why) => Verdict::Bad(why),
                 },
                 Msg::Bytes(e) => match check_entry(e) {
                     Ok(()) => {
+                        let as_listed = e.kind == live::Kind::File
+                            && self.listed.get(&e.path) == Some(&(e.size, e.sha256.clone()));
+                        if !as_listed {
+                            return Verdict::Bad(format!(
+                                "{}: bytes of a file not listed so",
+                                e.path
+                            ));
+                        }
                         self.receiving = Some((e.clone(), 0, Sha256::new()));
                         Verdict::Forward
                     }
@@ -197,7 +259,7 @@ pub struct Relay {
     ended: Arc<AtomicBool>,
     children: Arc<Mutex<Vec<Child>>>,
     status: Arc<Mutex<LiveStatus>>,
-    control: mpsc::Sender<Msg>,
+    control: Control,
 }
 
 /// Ending a relay kills its helpers; its threads end as their pipes close, never waited on
@@ -236,18 +298,154 @@ fn encode(msg: &Msg) -> Vec<u8> {
     out
 }
 
+/// `item` as a status lists it: shown safely, and no longer than [`ITEM_MAX`] characters.
+fn item(item: &str) -> String {
+    let shown = crate::text::display(item);
+    if shown.chars().count() <= ITEM_MAX {
+        return shown;
+    }
+    let mut short: String = shown.chars().take(ITEM_MAX).collect();
+    short.push('…');
+    short
+}
+
 impl LiveStatus {
-    fn skip(&mut self, item: String) {
+    fn skip(&mut self, what: String) {
         self.skipped_total += 1;
         if self.skipped.len() < LIST_CAP {
-            self.skipped.push(crate::text::display(&item));
+            self.skipped.push(item(&what));
         }
     }
 
-    fn fail(&mut self, item: String) {
+    fn fail(&mut self, what: String) {
         self.failed_total += 1;
         if self.failed.len() < LIST_CAP {
-            self.failed.push(crate::text::display(&item));
+            self.failed.push(item(&what));
+        }
+    }
+}
+
+/// What goes back to the watching side: the credit owed so far, or a message.
+enum Back {
+    Credit,
+    Msg(Msg),
+}
+
+/// The way back to the watching side. Credit gathers into one message however often it is
+/// returned; requests queue, and past [`BACKLOG_MAX`] of them the side isn't reading and the
+/// relay ends.
+#[derive(Clone)]
+struct Control {
+    tx: mpsc::Sender<Back>,
+    queued: Arc<AtomicUsize>,
+    owed: Arc<AtomicU64>,
+    credit_sent: Arc<AtomicBool>,
+}
+
+impl Control {
+    fn new() -> (Control, mpsc::Receiver<Back>) {
+        let (tx, rx) = mpsc::channel();
+        let c = Control {
+            tx,
+            queued: Arc::default(),
+            owed: Arc::default(),
+            credit_sent: Arc::default(),
+        };
+        (c, rx)
+    }
+
+    /// Return `bytes` of credit; whether the way back is still open.
+    fn credit(&self, bytes: u64) -> bool {
+        self.owed.fetch_add(bytes, Ordering::SeqCst);
+        self.credit_sent.swap(true, Ordering::SeqCst) || self.tx.send(Back::Credit).is_ok()
+    }
+
+    /// Send `msg`; false when the way back is closed or the side has left too much unread.
+    fn send(&self, msg: Msg) -> bool {
+        if self.queued.fetch_add(1, Ordering::SeqCst) >= BACKLOG_MAX {
+            return false;
+        }
+        self.tx.send(Back::Msg(msg)).is_ok()
+    }
+
+    /// The message `back` stands for, as it is written: none for credit already sent.
+    fn take(&self, back: Back) -> Option<Msg> {
+        match back {
+            Back::Credit => {
+                self.credit_sent.store(false, Ordering::SeqCst);
+                let bytes = self.owed.swap(0, Ordering::SeqCst);
+                (bytes > 0).then_some(Msg::Credit { bytes })
+            }
+            Back::Msg(m) => {
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+                Some(m)
+            }
+        }
+    }
+}
+
+/// What the watching side sent that `dec` holds, checked: the frames to pass on to the
+/// receiving side, with what goes to status as it is read; `Err` for a stream that isn't one.
+fn from_source(
+    dec: &mut Decoder,
+    check: &mut Check,
+    status: &Mutex<LiveStatus>,
+    inflight: &Mutex<HashMap<String, String>>,
+) -> std::result::Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    loop {
+        let body = match dec.next_frame() {
+            Ok(Some(b)) => b.to_vec(),
+            Ok(None) => return Ok(out),
+            Err(_) => return Err(()),
+        };
+        let frame = live::decode(&body).map_err(|_| ())?;
+        let receiving = check.receiving.as_ref().map(|(e, _, _)| e.path.clone());
+        let verdict = check.frame(&frame);
+        let mut s = status.lock().map_err(|_| ())?;
+        let mut inf = inflight.lock().map_err(|_| ())?;
+        // A file whose bytes are dropped is no longer on its way.
+        let dropped = |inf: &mut HashMap<String, String>| {
+            if let Some(p) = &receiving {
+                inf.remove(p);
+            }
+        };
+        match verdict {
+            Verdict::Forward => {
+                match &frame {
+                    Frame::Msg(Msg::Bytes(e)) => {
+                        inf.insert(e.path.clone(), e.sha256.clone());
+                    }
+                    Frame::Msg(Msg::Abort) => dropped(&mut inf),
+                    _ => {}
+                }
+                let _ = luoto_shared::frame::encode(&body, &mut out);
+            }
+            Verdict::Abort => {
+                dropped(&mut inf);
+                out.extend(encode(&Msg::Abort));
+            }
+            Verdict::Drop => {}
+            Verdict::Skipped(what) => s.skip(what),
+            Verdict::Listing => s.state = State::Listing,
+            Verdict::Listed | Verdict::Idle => s.state = State::Live,
+            Verdict::Bad(why) => s.fail(why),
+        }
+    }
+}
+
+/// What the receiving side answered that `dec` holds; `Err` for a stream that isn't one.
+fn from_receiver(dec: &mut Decoder) -> std::result::Result<Vec<Msg>, ()> {
+    let mut out = Vec::new();
+    loop {
+        match dec.next_frame() {
+            Ok(Some(body)) => {
+                if let Ok(Frame::Msg(m)) = live::decode(body) {
+                    out.push(m);
+                }
+            }
+            Ok(None) => return Ok(out),
+            Err(_) => return Err(()),
         }
     }
 }
@@ -277,6 +475,7 @@ impl Relay {
             .into());
         }
         // The watching side: a helper in the source env, or this machine's folder read here.
+        let ended = Arc::new(AtomicBool::new(false));
         let mut children = Vec::new();
         let (mut a_out, a_in, a_err): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) =
             match &spec.source {
@@ -302,7 +501,7 @@ impl Relay {
                         include: spec.include.clone(),
                         never: crate::shares::KEYS.iter().map(|k| k.to_string()).collect(),
                     };
-                    let (out, inp) = folder_source(root.clone(), filter)?;
+                    let (out, inp) = folder_source(root.clone(), filter, ended.clone())?;
                     (Box::new(out), Box::new(inp), None)
                 }
             };
@@ -313,6 +512,7 @@ impl Relay {
         ) {
             Ok(b) => b,
             Err(e) => {
+                ended.store(true, Ordering::Relaxed);
                 for mut c in children {
                     let _ = c.kill();
                     let _ = c.wait();
@@ -325,10 +525,12 @@ impl Relay {
             b.stdin.take().context("stdin")?,
             b.stderr.take().context("stderr")?,
         );
-        let ended = Arc::new(AtomicBool::new(false));
         let errors = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (control, control_rx) = mpsc::channel::<Msg>();
-        let (data_tx, data_rx) = mpsc::channel::<Vec<u8>>();
+        let (control, control_rx) = Control::new();
+        // Each read's frames to pass on, and how many bytes of credit the read spent.
+        let (data_tx, data_rx) = mpsc::channel::<(Vec<u8>, u64)>();
+        // What the watching side may still send: credit granted and not yet spent.
+        let allowed = Arc::new(Mutex::new(WINDOW));
         // Path -> the hash last sent for it, to tell a file the receiving env changed itself.
         let inflight: Arc<Mutex<HashMap<String, String>>> = Arc::default();
         let delivered: Arc<Mutex<HashMap<String, String>>> = Arc::default();
@@ -347,12 +549,15 @@ impl Relay {
         };
 
         // Credit and requests to the watching side.
-        let _ = control.send(Msg::Credit { bytes: WINDOW });
+        let _ = control.credit(WINDOW);
         std::thread::spawn({
             let mut a_in = a_in;
-            let end = end.clone();
+            let (end, control) = (end.clone(), control.clone());
             move || {
-                for msg in control_rx {
+                for back in control_rx {
+                    let Some(msg) = control.take(back) else {
+                        continue;
+                    };
                     if a_in.write_all(&encode(&msg)).is_err() || a_in.flush().is_err() {
                         break;
                     }
@@ -361,9 +566,15 @@ impl Relay {
             }
         });
 
-        // The watching side's frames, checked, to the receiving side's writer.
+        // The watching side's frames, checked, to the receiving side's writer. Every byte it
+        // sends spends credit; one that sends past what it was granted is ended.
         std::thread::spawn({
-            let (status, end, inflight) = (status.clone(), end.clone(), inflight.clone());
+            let (status, end, inflight, allowed) = (
+                status.clone(),
+                end.clone(),
+                inflight.clone(),
+                allowed.clone(),
+            );
             move || {
                 let mut dec = Decoder::new(MAX_FRAME);
                 let mut check = Check::default();
@@ -373,41 +584,20 @@ impl Relay {
                         Ok(0) | Err(_) => break,
                         Ok(n) => n,
                     };
-                    dec.push(&buf[..n]);
-                    let mut out = Vec::new();
-                    loop {
-                        let body = match dec.next_frame() {
-                            Ok(Some(b)) => b.to_vec(),
-                            Ok(None) => break,
-                            Err(_) => {
-                                end();
-                                return;
-                            }
-                        };
-                        let Ok(frame) = live::decode(&body) else {
-                            end();
-                            return;
-                        };
-                        let verdict = check.frame(&frame);
-                        let Ok(mut s) = status.lock() else { return };
-                        match verdict {
-                            Verdict::Forward => {
-                                if let Frame::Msg(Msg::Bytes(e)) = &frame
-                                    && let Ok(mut inf) = inflight.lock()
-                                {
-                                    inf.insert(e.path.clone(), e.sha256.clone());
-                                }
-                                let _ = luoto_shared::frame::encode(&body, &mut out);
-                            }
-                            Verdict::Abort => out.extend(encode(&Msg::Abort)),
-                            Verdict::Drop => {}
-                            Verdict::Skipped(what) => s.skip(what),
-                            Verdict::Listing => s.state = State::Listing,
-                            Verdict::Listed | Verdict::Idle => s.state = State::Live,
-                            Verdict::Bad(why) => s.fail(why),
-                        }
+                    let spent = n as u64;
+                    let within = allowed.lock().is_ok_and(|mut a| {
+                        let ok = spent <= *a;
+                        *a = a.saturating_sub(spent);
+                        ok
+                    });
+                    if !within {
+                        break;
                     }
-                    if !out.is_empty() && data_tx.send(out).is_err() {
+                    dec.push(&buf[..n]);
+                    let Ok(out) = from_source(&mut dec, &mut check, &status, &inflight) else {
+                        break;
+                    };
+                    if data_tx.send((out, spent)).is_err() {
                         break;
                     }
                 }
@@ -415,17 +605,22 @@ impl Relay {
             }
         });
 
-        // Into the receiving side; credit back as it takes the bytes.
+        // Into the receiving side; each read's credit back once what of it goes on is taken.
         std::thread::spawn({
-            let (control, end) = (control.clone(), end.clone());
+            let (control, end, allowed) = (control.clone(), end.clone(), allowed.clone());
             move || {
-                for chunk in data_rx {
-                    if b_in.write_all(&chunk).is_err() || b_in.flush().is_err() {
+                for (chunk, spent) in data_rx {
+                    if !chunk.is_empty()
+                        && (b_in.write_all(&chunk).is_err() || b_in.flush().is_err())
+                    {
                         break;
                     }
-                    let _ = control.send(Msg::Credit {
-                        bytes: chunk.len() as u64,
-                    });
+                    if let Ok(mut a) = allowed.lock() {
+                        *a = a.saturating_add(spent);
+                    }
+                    if !control.credit(spent) {
+                        break;
+                    }
                 }
                 end();
             }
@@ -443,13 +638,16 @@ impl Relay {
                         Ok(n) => n,
                     };
                     dec.push(&buf[..n]);
-                    while let Ok(Some(body)) = dec.next_frame() {
-                        let Ok(Frame::Msg(m)) = live::decode(body) else {
-                            continue;
-                        };
+                    let Ok(replies) = from_receiver(&mut dec) else {
+                        break;
+                    };
+                    for m in replies {
                         match m {
                             Msg::Need { path, sha256 } if check_path(&path).is_ok() => {
-                                let _ = control.send(Msg::Want { path, sha256 });
+                                if !control.send(Msg::Want { path, sha256 }) {
+                                    end();
+                                    return;
+                                }
                             }
                             Msg::Done { path, was } => {
                                 let sent = inflight.lock().ok().and_then(|mut i| i.remove(&path));
@@ -534,10 +732,12 @@ enum In {
 
 /// A folder of this machine as a share's watching side: the `Source` the helper runs in an
 /// env, fed by this machine's file events, its frames read from a pipe as a helper's stdout
-/// is, and what the relay sends it written to another. Both pipes closing ends it.
+/// is, and what the relay sends it written to another. Both pipes closing ends it, and so does
+/// the relay ending (`ended`), which a quiet folder would otherwise never notice.
 fn folder_source(
     root: std::path::PathBuf,
     filter: Filter,
+    ended: Arc<AtomicBool>,
 ) -> Result<(std::io::PipeReader, std::io::PipeWriter)> {
     use notify::Watcher;
     let (frames_r, mut frames_w) = std::io::pipe()?;
@@ -571,10 +771,11 @@ fn folder_source(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     dec.push(&buf[..n]);
-                    while let Ok(Some(body)) = dec.next_frame() {
-                        if let Ok(Frame::Msg(m)) = live::decode(body) {
-                            let _ = tx.send(In::Control(m));
-                        }
+                    let Ok(msgs) = from_receiver(&mut dec) else {
+                        break;
+                    };
+                    for m in msgs {
+                        let _ = tx.send(In::Control(m));
                     }
                 }
             }
@@ -591,6 +792,9 @@ fn folder_source(
             Some(parts?.join("/"))
         };
         loop {
+            if ended.load(Ordering::Relaxed) {
+                return;
+            }
             let mut out = Vec::new();
             src.pump(std::time::Instant::now(), &mut out);
             if !out.is_empty() && frames_w.write_all(&out).is_err() {
@@ -658,6 +862,27 @@ impl Relays {
             if let Some((_, r)) = self.running.get(&(env, name)) {
                 r.rescan();
             }
+        }
+        // A share removed from its env's config: its relay stops first (its helpers killed),
+        // so nothing writes its folder after the folder goes.
+        let had: Vec<(String, String, Source)> = self
+            .running
+            .values()
+            .map(|(s, _)| s)
+            .chain(self.waiting.values().map(|(s, _, _)| s))
+            .map(|s| (s.env.clone(), s.name.clone(), s.source.clone()))
+            .collect();
+        for (env, name) in removed(&had, &specs, running) {
+            let key = (env.clone(), name.clone());
+            self.running.remove(&key);
+            self.waiting.remove(&key);
+            let target = crate::shares::in_env(&name);
+            let _ = ctx.rt.run(
+                exec(&crate::names::dev(&env))
+                    .user(UID)
+                    .argv(["rm", "-rf", "--", &target]),
+            );
+            out!("{} share `{name}` of `{env}` removed", Utc::now());
         }
         // A share that ended, changed or is no longer wanted stops; one that ended says why.
         let ended: Vec<(String, String)> = self
@@ -760,10 +985,7 @@ pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Blocked)> {
             };
             let blocked = match &source {
                 Source::Env { env: src, .. } if src == env => continue,
-                Source::Env { env: src, .. } if !running.contains(src) => {
-                    Some((State::Waiting, None))
-                }
-                Source::Env { .. } => None,
+                Source::Env { env: src, .. } => env_source_blocked(&ctx.paths, running, src),
                 // Checked at every start as a share is: inside home, never a key folder.
                 Source::Folder(p) => {
                     match crate::shares::checked(&ctx.paths, name, &p.to_string_lossy()) {
@@ -790,6 +1012,78 @@ pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Blocked)> {
         }
     }
     out
+}
+
+/// Why a share from env `src` can't run yet, if it can't: there is no such env (its `error`
+/// says so, for status to name), or it isn't running.
+fn env_source_blocked(paths: &Paths, running: &[String], src: &str) -> Blocked {
+    if !paths.env_config(src).exists() {
+        Some((State::Waiting, Some(format!("no env `{src}`"))))
+    } else if !running.iter().any(|r| r == src) {
+        Some((State::Waiting, None))
+    } else {
+        None
+    }
+}
+
+/// The shares of running envs (`running`) the watcher had (`had`) that their env's config no
+/// longer names, or names from elsewhere now: their folder goes from the receiving env.
+fn removed(
+    had: &[(String, String, Source)],
+    specs: &[(Spec, Blocked)],
+    running: &[String],
+) -> Vec<(String, String)> {
+    // A folder of this machine is the same share however its path is written (checked, it is
+    // the real one); another env's folder is the same only as written.
+    let same = |a: &Source, b: &Source| match (a, b) {
+        (Source::Folder(_), Source::Folder(_)) => true,
+        _ => a == b,
+    };
+    had.iter()
+        .filter(|(env, _, _)| running.contains(env))
+        .filter(|(env, name, source)| {
+            !specs
+                .iter()
+                .any(|(s, _)| s.env == *env && s.name == *name && same(&s.source, source))
+        })
+        .map(|(env, name, _)| (env.clone(), name.clone()))
+        .collect()
+}
+
+/// The script that removes from a folder (its first argument) every entry but `keep`'s: a
+/// share's name is lowercase letters, digits, `-` and `_`, so each is safe as a pattern. Links
+/// go as links; nothing is followed.
+fn prune_script(keep: &[&str]) -> String {
+    let case = if keep.is_empty() {
+        r#"rm -rf -- "$d""#.to_string()
+    } else {
+        format!(
+            r#"case "$d" in {}) ;; *) rm -rf -- "$d" ;; esac"#,
+            keep.join("|")
+        )
+    };
+    format!(
+        r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {case}; done"#
+    )
+}
+
+/// Remove the folders in env `env`'s `/shares` its config doesn't name (shares removed while
+/// it was stopped, or while no watcher ran): best effort, as the env's user.
+pub fn prune(ctx: &Ctx, env: &str, cfg: &crate::config::EnvConfig) {
+    let keep: Vec<&str> = cfg
+        .shares
+        .keys()
+        .map(String::as_str)
+        .filter(|n| crate::shares::valid_name(n))
+        .collect();
+    let script = prune_script(&keep);
+    let _ = ctx.rt.run(exec(&crate::names::dev(env)).user(UID).argv([
+        "sh",
+        "-c",
+        &script,
+        "sh",
+        crate::shares::IN_ENV,
+    ]));
 }
 
 fn status_path(paths: &Paths) -> std::path::PathBuf {
@@ -865,6 +1159,10 @@ mod tests {
         let e = file(b"print(1)");
         assert_eq!(c.frame(&Frame::Data(b"stray")), Verdict::Drop);
         assert_eq!(
+            c.frame(&Frame::Msg(Msg::Entry(e.clone()))),
+            Verdict::Forward
+        );
+        assert_eq!(
             c.frame(&Frame::Msg(Msg::Bytes(e.clone()))),
             Verdict::Forward
         );
@@ -920,6 +1218,214 @@ mod tests {
             })),
             Verdict::Drop,
             "a watching side never sends a request on"
+        );
+    }
+
+    #[test]
+    fn the_share_caps_hold_whatever_the_watching_side_sends() {
+        let mut c = Check {
+            caps: Caps {
+                files: 2,
+                bytes: 10,
+            },
+            ..Check::default()
+        };
+        let named = |path: &str, body: &[u8]| Entry {
+            path: path.into(),
+            ..file(body)
+        };
+        let entry = |e: &Entry| Frame::Msg(Msg::Entry(e.clone()));
+        let (a, b, big) = (
+            named("a", b"12345"),
+            named("b", b"1234"),
+            named("c", b"123456"),
+        );
+        assert_eq!(c.frame(&entry(&a)), Verdict::Forward);
+        assert_eq!(c.frame(&entry(&b)), Verdict::Forward);
+        assert!(
+            matches!(c.frame(&entry(&named("d", b""))), Verdict::Skipped(_)),
+            "count"
+        );
+        let gone = Frame::Msg(Msg::Gone { path: "b".into() });
+        assert_eq!(c.frame(&gone), Verdict::Forward);
+        assert!(matches!(c.frame(&entry(&big)), Verdict::Skipped(_)), "size");
+        // Bytes only of a file as it was listed.
+        assert!(matches!(
+            c.frame(&Frame::Msg(Msg::Bytes(named("never", b"x")))),
+            Verdict::Bad(_)
+        ));
+        let mut bigger = a.clone();
+        bigger.size = 1 << 40;
+        assert!(matches!(
+            c.frame(&Frame::Msg(Msg::Bytes(bigger))),
+            Verdict::Bad(_)
+        ));
+        assert_eq!(c.frame(&Frame::Msg(Msg::Bytes(a))), Verdict::Forward);
+    }
+
+    fn framed(msgs: &[Msg]) -> Vec<u8> {
+        msgs.iter().flat_map(encode).collect()
+    }
+
+    #[test]
+    fn only_what_goes_on_is_passed_and_status_hears_the_rest() {
+        let mut dec = Decoder::new(MAX_FRAME);
+        let (status, inflight) = (Mutex::default(), Mutex::default());
+        let e = file(b"x");
+        dec.push(&framed(&[
+            Msg::Hello { v: live::VERSION },
+            Msg::Begin { scan: 1 },
+            Msg::Skipped {
+                path: "big".into(),
+                why: "past".into(),
+            },
+            Msg::Entry(e.clone()),
+            Msg::End { scan: 1 },
+            Msg::Idle { seq: 1 },
+        ]));
+        let out = from_source(&mut dec, &mut Check::default(), &status, &inflight).unwrap();
+        assert_eq!(out, framed(&[Msg::Entry(e)]));
+        let s = status.lock().unwrap();
+        assert_eq!((s.state, s.skipped_total), (State::Live, 1));
+    }
+
+    #[test]
+    fn credit_gathers_into_one_message_and_requests_left_unread_end_it() {
+        let (c, rx) = Control::new();
+        assert!(c.credit(10) && c.credit(20));
+        let backs: Vec<Back> = rx.try_iter().collect();
+        assert_eq!(
+            backs.len(),
+            1,
+            "one message however often credit comes back"
+        );
+        let msgs: Vec<Msg> = backs.into_iter().filter_map(|b| c.take(b)).collect();
+        assert_eq!(msgs, [Msg::Credit { bytes: 30 }]);
+        let want = || Msg::Want {
+            path: "a".into(),
+            sha256: String::new(),
+        };
+        assert!((0..BACKLOG_MAX).all(|_| c.send(want())));
+        assert!(!c.send(want()), "a side that reads none of them");
+    }
+
+    #[test]
+    fn a_frame_from_the_receiving_side_that_isnt_one_ends_it() {
+        let mut dec = Decoder::new(MAX_FRAME);
+        dec.push(&framed(&[Msg::Need {
+            path: "a".into(),
+            sha256: String::new(),
+        }]));
+        assert_eq!(from_receiver(&mut dec).unwrap().len(), 1);
+        dec.push(&[0, 0, 1, 2, 3]);
+        assert!(from_receiver(&mut dec).is_err());
+    }
+
+    #[test]
+    fn a_folder_relay_stops_when_ended_even_when_the_folder_is_quiet() {
+        let dir = tempfile::tempdir().unwrap();
+        let ended = Arc::new(AtomicBool::new(false));
+        let (mut frames, _control) =
+            folder_source(dir.path().to_path_buf(), Filter::default(), ended.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = frames.read_to_end(&mut buf);
+            let _ = tx.send(());
+        });
+        ended.store(true, Ordering::Relaxed);
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_status_item_is_kept_short() {
+        let mut s = LiveStatus::default();
+        s.skip("x".repeat(64 * 1024));
+        assert!(s.skipped[0].chars().count() <= ITEM_MAX + 1);
+    }
+
+    #[test]
+    fn a_share_from_an_env_that_is_gone_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        std::fs::write(paths.env_config("api"), "").unwrap();
+        let running = vec!["prod".to_string()];
+        assert_eq!(
+            env_source_blocked(&paths, &running, "gone"),
+            Some((State::Waiting, Some("no env `gone`".into())))
+        );
+        assert_eq!(
+            env_source_blocked(&paths, &running, "api"),
+            Some((State::Waiting, None))
+        );
+        assert_eq!(env_source_blocked(&paths, &["api".into()], "api"), None);
+    }
+
+    #[test]
+    fn a_share_removed_from_a_running_env_has_its_folder_go() {
+        let env_src = |e: &str| Source::Env {
+            env: e.into(),
+            path: "/workspace".into(),
+        };
+        let had = vec![
+            ("prod".to_string(), "code".to_string(), env_src("pipeline")),
+            ("prod".into(), "docs".into(), Source::Folder("/a".into())),
+            ("prod".into(), "moved".into(), env_src("old")),
+            ("stopped".into(), "x".into(), env_src("pipeline")),
+        ];
+        let spec = |name: &str, source: Source| Spec {
+            env: "prod".into(),
+            name: name.into(),
+            source,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        };
+        let specs = vec![
+            (spec("docs", Source::Folder("/real/a".into())), None),
+            (spec("moved", env_src("new")), Some((State::Waiting, None))),
+        ];
+        assert_eq!(
+            removed(&had, &specs, &["prod".into()]),
+            [
+                ("prod".to_string(), "code".to_string()),
+                ("prod".into(), "moved".into())
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn up_prunes_only_the_folders_the_config_doesnt_name() {
+        let shares = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep.txt"), "x").unwrap();
+        let s = shares.path();
+        std::fs::create_dir_all(s.join("code/src")).unwrap();
+        std::fs::create_dir_all(s.join("gone/deep")).unwrap();
+        std::fs::create_dir_all(s.join(".hidden")).unwrap();
+        std::fs::write(s.join("stray"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), s.join("link")).unwrap();
+        let ok = std::process::Command::new("sh")
+            .args(["-c", &prune_script(&["code"]), "sh"])
+            .arg(s)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        let mut left: Vec<String> = std::fs::read_dir(s)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["code"]);
+        assert!(s.join("code/src").exists());
+        assert!(
+            outside.path().join("keep.txt").exists(),
+            "a link goes, not what it points to"
         );
     }
 

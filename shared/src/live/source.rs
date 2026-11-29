@@ -3,7 +3,7 @@
 //! grants. The event source is the caller's (inotify in an env, the OS's watcher on this
 //! machine): it only says which paths changed.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ use crate::ignore::Ignore;
 pub const SETTLE: Duration = Duration::from_millis(20);
 /// A path that keeps changing is looked at after this long anyway.
 pub const SETTLE_MAX: Duration = Duration::from_millis(200);
+/// The longest a file that changes as it is read waits before the next look.
+const BUSY_MAX: Duration = Duration::from_secs(5);
 
 /// How much one share may carry; past either, files are skipped and listed.
 #[derive(Debug, Clone, Copy)]
@@ -68,12 +70,21 @@ pub struct Source {
     ignore: Ignore,
     /// What the other side was told is there.
     known: BTreeMap<String, Entry>,
+    /// During a listing, what the other side was told before it: an unchanged file keeps its
+    /// hash, and what the listing no longer holds is said gone.
+    prior: BTreeMap<String, Entry>,
+    /// Folders the ignore rules leave out but that are walked for what an include takes back.
+    walked: BTreeSet<String>,
     skipped: BTreeSet<String>,
     total: u64,
     /// Paths to look at, with when they first and last changed.
     dirty: BTreeMap<String, (Instant, Instant)>,
+    /// How many looks in a row found each of these files changing as it was read.
+    busy: HashMap<String, u32>,
     queue: VecDeque<Msg>,
     wants: VecDeque<(String, String)>,
+    /// What `wants` holds, so each file is asked for once.
+    wanted: HashSet<(String, String)>,
     sending: Option<Sending>,
     credit: u64,
     scan: u64,
@@ -92,11 +103,15 @@ impl Source {
             caps,
             ignore: Ignore::new(),
             known: BTreeMap::new(),
+            prior: BTreeMap::new(),
+            walked: BTreeSet::new(),
             skipped: BTreeSet::new(),
             total: 0,
             dirty: BTreeMap::new(),
+            busy: HashMap::new(),
             queue: VecDeque::from([Msg::Hello { v: VERSION }]),
             wants: VecDeque::new(),
+            wanted: HashSet::new(),
             sending: None,
             credit: 0,
             scan: 0,
@@ -111,14 +126,27 @@ impl Source {
         &self.root
     }
 
-    /// The folders being listed, for the event source to watch (relative, "" for the root).
+    /// The folders being listed, for the event source to watch (relative, "" for the root):
+    /// the share's own and the left-out ones walked for an include.
     pub fn folders(&self) -> impl Iterator<Item = &str> {
-        std::iter::once("").chain(
-            self.known
-                .values()
-                .filter(|e| e.kind == Kind::Dir)
-                .map(|e| e.path.as_str()),
-        )
+        std::iter::once("")
+            .chain(
+                self.known
+                    .values()
+                    .filter(|e| e.kind == Kind::Dir)
+                    .map(|e| e.path.as_str()),
+            )
+            .chain(self.walked.iter().map(String::as_str))
+    }
+
+    /// Folder `rel` can't be watched (the event source ran out of watches): said once, and its
+    /// changes arrive with the next listing.
+    pub fn unwatched(&mut self, rel: &str) {
+        let path = if rel.is_empty() { "." } else { rel };
+        self.skip(
+            path.to_string(),
+            "no watch left for this folder: its changes arrive with the next listing",
+        );
     }
 
     /// Whether the folders to watch changed since the last call.
@@ -136,10 +164,16 @@ impl Source {
         self.credit = self.credit.saturating_add(bytes);
     }
 
-    /// The other side asks for `path`'s bytes, as listed with `sha256`.
+    /// The other side asks for `path`'s bytes, as listed with `sha256`. Only what is listed so,
+    /// and once: however much the other side asks, this side holds no more than its listing.
     pub fn want(&mut self, path: String, sha256: String) {
-        self.wants.push_back((path, sha256));
-        self.idle_sent = false;
+        if self.known.get(&path).is_none_or(|e| e.sha256 != sha256) {
+            return;
+        }
+        if self.wanted.insert((path.clone(), sha256.clone())) {
+            self.wants.push_back((path, sha256));
+            self.idle_sent = false;
+        }
     }
 
     /// The event source saw `rel` change (created, written, moved, deleted).
@@ -224,12 +258,22 @@ impl Source {
         if let Ok(text) = fs::read_to_string(self.root.join(".git/info/exclude")) {
             self.ignore.add_file("", &text);
         }
-        let told = std::mem::take(&mut self.known);
+        self.prior = std::mem::take(&mut self.known);
+        // Deletes still queued were never said: said again below, from what the listing lacks.
+        let mut told: BTreeSet<String> = self.prior.keys().cloned().collect();
+        for m in &self.queue {
+            if let Msg::Gone { path } = m {
+                told.insert(path.clone());
+            }
+        }
+        self.walked.clear();
         self.skipped.clear();
         self.total = 0;
         self.folders_changed = true;
         self.dirty.clear();
-        self.queue.retain(|m| matches!(m, Msg::Hello { .. }));
+        // What ends a file whose bytes went out stays, in its place before everything else.
+        self.queue
+            .retain(|m| matches!(m, Msg::Hello { .. } | Msg::Sent { .. } | Msg::Abort));
         self.queue.push_back(Msg::Begin { scan: self.scan });
         let mut found = Vec::new();
         self.walk("", &mut found);
@@ -237,19 +281,43 @@ impl Source {
             self.queue.push_back(Msg::Entry(e));
         }
         self.queue.push_back(Msg::End { scan: self.scan });
-        // What the other side was told of and the listing no longer holds (left out by a rule
-        // that changed, or gone unseen) is said gone, deepest first: a child path sorts after
-        // its folder's.
-        for path in told.into_keys().rev() {
-            if !self.known.contains_key(&path) {
-                self.queue.push_back(Msg::Gone { path });
-            }
-        }
+        self.say_gone_after_listing(told);
         self.idle_sent = false;
     }
 
-    /// Entries under folder `rel`, depth first, its `.gitignore` read before its names.
+    /// What the other side was told of (`told`) and the listing no longer holds, left out by a
+    /// rule that changed or gone unseen, is said gone, deepest first (a child path sorts after
+    /// its folder's). A file that was changing as it was read isn't gone: it keeps what was
+    /// said of it until it settles and is looked at again.
+    fn say_gone_after_listing(&mut self, told: BTreeSet<String>) {
+        let prior = std::mem::take(&mut self.prior);
+        for path in told.into_iter().rev() {
+            if self.known.contains_key(&path) {
+                continue;
+            }
+            if self.dirty.contains_key(&path) {
+                if let Some(e) = prior.get(&path) {
+                    self.record(e.clone());
+                }
+                continue;
+            }
+            self.queue.push_back(Msg::Gone { path });
+        }
+    }
+
+    /// `e` as what the other side is told is there, its size counted in the share's.
+    fn record(&mut self, e: Entry) {
+        let size = e.size;
+        let was = self.known.insert(e.path.clone(), e).map_or(0, |w| w.size);
+        self.total = self.total.saturating_sub(was).saturating_add(size);
+    }
+
+    /// Entries under folder `rel`, depth first, its `.gitignore` read before its names. Never
+    /// through a link: a folder swapped for one since it was looked at isn't read.
     fn walk(&mut self, rel: &str, found: &mut Vec<Entry>) {
+        if !self.real_folder(rel) {
+            return;
+        }
         let dir = self.abs(rel);
         if let Ok(text) = fs::read_to_string(dir.join(".gitignore")) {
             self.ignore.add_file(rel, &text);
@@ -263,17 +331,21 @@ impl Source {
                 continue;
             };
             let path = join(rel, &name);
-            match self.look(&path) {
+            // The folder it is in was found a folder just above.
+            match self.look(&path, true) {
                 Look::Entry(e) if e.kind == Kind::Dir => {
-                    self.known.insert(path.clone(), e.clone());
+                    self.record(e.clone());
                     found.push(e);
                     self.walk(&path, found);
                 }
                 Look::Entry(e) => {
-                    self.known.insert(path, e.clone());
+                    self.record(e.clone());
                     found.push(e);
                 }
-                Look::Walk => self.walk(&path, found),
+                Look::Walk => {
+                    self.walked.insert(path.clone());
+                    self.walk(&path, found);
+                }
                 Look::Busy => {
                     let now = Instant::now();
                     self.dirty.insert(path, (now, now));
@@ -282,6 +354,28 @@ impl Source {
                 Look::Skip(why) => self.skip(path, why),
             }
         }
+    }
+
+    /// Whether every folder above `path` is a folder, not a link to one: nothing is read
+    /// through a link, whatever it points to.
+    fn real_above(&self, path: &str) -> bool {
+        let mut at = 0;
+        while let Some(i) = path[at..].find('/') {
+            let folder = &path[..at + i];
+            match fs::symlink_metadata(self.abs(folder)) {
+                Ok(m) if m.file_type().is_dir() => {}
+                _ => return false,
+            }
+            at += i + 1;
+        }
+        true
+    }
+
+    /// Whether `rel` is a folder, and every folder above it too ("" is the root).
+    fn real_folder(&self, rel: &str) -> bool {
+        rel.is_empty()
+            || (self.real_above(rel)
+                && fs::symlink_metadata(self.abs(rel)).is_ok_and(|m| m.file_type().is_dir()))
     }
 
     fn skip(&mut self, path: String, why: &str) {
@@ -293,14 +387,23 @@ impl Source {
         }
     }
 
-    /// What `path` is now, as the share sees it.
-    fn look(&mut self, path: &str) -> Look {
+    /// What `path` is now, as the share sees it; `above_checked` when the folders above it were
+    /// just found folders (a walk of them).
+    fn look(&mut self, path: &str, above_checked: bool) -> Look {
         let name = path.rsplit('/').next().unwrap_or(path);
-        if name.starts_with(TEMP_PREFIX) || self.filter.never.iter().any(|n| n == name) {
+        // A name never sent is never sent from anywhere under it either.
+        let never = path
+            .split('/')
+            .any(|n| self.filter.never.iter().any(|k| k == n));
+        if name.starts_with(TEMP_PREFIX) || never {
             return Look::Out;
         }
         if super::check_path(path).is_err() {
             return Look::Skip("a path too long or not plain");
+        }
+        // Under a folder that is now a link: no longer in the share.
+        if !above_checked && !self.real_above(path) {
+            return Look::Gone;
         }
         let abs = self.abs(path);
         let Ok(meta) = fs::symlink_metadata(&abs) else {
@@ -347,9 +450,9 @@ impl Source {
         if !ft.is_file() {
             return Look::Skip("not a file, folder or link");
         }
-        let was = self.known.get(path);
         let stamp = stamp_of(&meta);
-        // Unchanged since it was hashed: keep its hash.
+        // Unchanged since it was hashed (as told, or before this listing): keep its hash.
+        let was = self.known.get(path).or_else(|| self.prior.get(path));
         if let Some(w) = was
             && w.kind == Kind::File
             && w.size == stamp.size
@@ -358,25 +461,24 @@ impl Source {
         {
             return Look::Entry(w.clone());
         }
-        let grown = (self.total - was.map_or(0, |w| w.size).min(self.total)) + stamp.size;
-        if grown > self.caps.bytes || (was.is_none() && self.known.len() >= self.caps.files) {
+        let held = self.known.get(path).map(|w| w.size);
+        let grown = self.total.saturating_sub(held.unwrap_or(0)) + stamp.size;
+        if grown > self.caps.bytes || (held.is_none() && self.known.len() >= self.caps.files) {
             return Look::Skip("past the share's size or file count");
         }
         match hash_file(&abs, stamp) {
-            Some(sha256) => {
-                self.total = grown;
-                Look::Entry(Entry {
-                    path: path.into(),
-                    kind: Kind::File,
-                    mode,
-                    size: stamp.size,
-                    mtime_ns: stamp.mtime_ns,
-                    sha256,
-                    target: String::new(),
-                })
-            }
+            Hashed::Done(sha256) => Look::Entry(Entry {
+                path: path.into(),
+                kind: Kind::File,
+                mode,
+                size: stamp.size,
+                mtime_ns: stamp.mtime_ns,
+                sha256,
+                target: String::new(),
+            }),
             // It changed while read: looked at again once it settles.
-            None => Look::Busy,
+            Hashed::Changed => Look::Busy,
+            Hashed::Unreadable => Look::Skip("can't be read"),
         }
     }
 
@@ -400,19 +502,29 @@ impl Source {
             if path.is_empty() {
                 continue;
             }
-            // Under a folder the share leaves out or doesn't hold: nothing to say.
-            if let Some((parent, _)) = path.rsplit_once('/')
-                && !self.known.contains_key(parent)
-                && !self.ignore.includes_under(parent)
-            {
-                continue;
+            // Under a folder the share leaves out or doesn't hold (or holds as a link or a
+            // file): nothing to say.
+            if let Some((parent, _)) = path.rsplit_once('/') {
+                let held = match self.known.get(parent) {
+                    Some(e) => e.kind == Kind::Dir,
+                    None => self.walked.contains(parent) || self.ignore.includes_under(parent),
+                };
+                if !held {
+                    continue;
+                }
             }
-            match self.look(&path) {
+            match self.look(&path, false) {
                 Look::Entry(e) => {
-                    let new_dir = e.kind == Kind::Dir && !self.known.contains_key(&path);
+                    self.busy.remove(&path);
+                    let was_dir = self.known.get(&path).is_some_and(|k| k.kind == Kind::Dir);
+                    if was_dir && e.kind != Kind::Dir {
+                        // A folder replaced by a file or link: what it held goes first.
+                        self.forget(&path);
+                    }
+                    let new_dir = e.kind == Kind::Dir && !was_dir;
                     self.folders_changed |= new_dir;
                     if self.known.get(&path) != Some(&e) {
-                        self.known.insert(path.clone(), e.clone());
+                        self.record(e.clone());
                         self.queue.push_back(Msg::Entry(e));
                     }
                     if new_dir {
@@ -422,12 +534,29 @@ impl Source {
                         self.queue.extend(found.into_iter().map(Msg::Entry));
                     }
                 }
-                Look::Gone | Look::Out => self.forget(&path),
-                Look::Walk => {}
+                Look::Gone | Look::Out => {
+                    self.busy.remove(&path);
+                    self.forget(&path);
+                }
+                Look::Walk => {
+                    if self.walked.insert(path.clone()) {
+                        // Moved in with contents: what an include takes back from it comes now.
+                        self.folders_changed = true;
+                        let mut found = Vec::new();
+                        self.walk(&path, &mut found);
+                        self.queue.extend(found.into_iter().map(Msg::Entry));
+                    }
+                }
                 Look::Busy => {
-                    self.dirty.insert(path, (now, now));
+                    // Each look in a row that finds it changing waits twice as long.
+                    let n = self.busy.entry(path.clone()).or_insert(0);
+                    *n = n.saturating_add(1);
+                    let wait = SETTLE.saturating_mul(1 << (*n).min(8)).min(BUSY_MAX);
+                    let at = now + wait;
+                    self.dirty.insert(path, (at, at));
                 }
                 Look::Skip(why) => {
+                    self.busy.remove(&path);
                     self.forget(&path);
                     self.skip(path, why);
                 }
@@ -475,6 +604,9 @@ impl Source {
             let Some((path, sha256)) = self.wants.pop_front() else {
                 return true;
             };
+            let key = (path, sha256);
+            self.wanted.remove(&key);
+            let (path, sha256) = key;
             // Only what is still as listed: a newer entry was sent, and is asked for anew.
             let Some(entry) = self
                 .known
@@ -484,6 +616,10 @@ impl Source {
             else {
                 return true;
             };
+            // Never through a link that took a folder's place since it was listed.
+            if !self.real_above(&path) {
+                return true;
+            }
             let abs = self.abs(&path);
             let Ok(meta) = fs::symlink_metadata(&abs) else {
                 return true;
@@ -494,6 +630,7 @@ impl Source {
             };
             if !self.spend_on(&Msg::Bytes(entry), out) {
                 // No credit yet: ask again next time.
+                self.wanted.insert((path.clone(), sha256.clone()));
                 self.wants.push_front((path, sha256));
                 return false;
             }
@@ -617,20 +754,41 @@ fn open_same(abs: &Path, stamp: Stamp) -> Option<File> {
     (meta.is_file() && stamp_of(&meta) == stamp).then_some(file)
 }
 
-/// The SHA-256 of the file `stamp` describes, or none if it changed while read.
-fn hash_file(abs: &Path, stamp: Stamp) -> Option<String> {
-    let mut file = open_same(abs, stamp)?;
+/// What hashing a file came to.
+enum Hashed {
+    Done(String),
+    /// It changed while it was read, or went: looked at again once it settles.
+    Changed,
+    /// It can't be opened (its permissions, or the OS's privacy rules): skipped, not retried.
+    Unreadable,
+}
+
+/// The SHA-256 of the file `stamp` describes.
+fn hash_file(abs: &Path, stamp: Stamp) -> Hashed {
+    let mut file = match File::open(abs) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Hashed::Changed,
+        Err(_) => return Hashed::Unreadable,
+    };
+    let same = file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && stamp_of(&m) == stamp);
+    if !same {
+        return Hashed::Changed;
+    }
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => h.update(&buf[..n]),
+            Err(_) => return Hashed::Changed,
         }
-        h.update(&buf[..n]);
     }
-    let after = fs::symlink_metadata(abs).map(|m| stamp_of(&m)).ok()?;
-    (after == stamp).then(|| hex::encode(h.finalize()))
+    match fs::symlink_metadata(abs).map(|m| stamp_of(&m)) {
+        Ok(after) if after == stamp => Hashed::Done(hex::encode(h.finalize())),
+        _ => Hashed::Changed,
+    }
 }
 
 /// The SHA-256 of `bytes`, as entries carry it.
@@ -856,5 +1014,220 @@ mod tests {
             msgs.iter()
                 .any(|m| matches!(m, Msg::Skipped { path, .. } if path == "b"))
         );
+    }
+
+    fn entry<'a>(msgs: &'a [Msg], path: &str) -> &'a Entry {
+        msgs.iter()
+            .find_map(|m| match m {
+                Msg::Entry(e) if e.path == path => Some(e),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no entry {path}"))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_turned_into_a_link_never_leads_out_of_the_share() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("id_ed25519"), "secret key").unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::write(d.join("a/id_ed25519"), "public").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        fs::remove_dir_all(d.join("a")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.join("a")).unwrap();
+        s.changed("a", now);
+        s.changed("a/id_ed25519", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["a/id_ed25519", "a"]);
+        assert_eq!(
+            paths(&msgs),
+            ["a"],
+            "only the link, nothing read through it"
+        );
+        assert_eq!(entry(&msgs, "a").kind, Kind::Link);
+        s.want("a/id_ed25519".into(), sha256_hex(b"secret key"));
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert!(!msgs.iter().any(|m| matches!(m, Msg::Bytes(_))));
+        s.request_rescan();
+        assert_eq!(paths(&drain(&mut s, now + SETTLE_MAX)), ["a"]);
+    }
+
+    #[test]
+    fn deletes_not_yet_sent_survive_a_listing_again() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg/a.py"), "a").unwrap();
+        fs::write(d.join("pkg/.gitignore"), "*.log\n").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        // No credit: what settles waits in the queue, then a .gitignore change lists again.
+        s.credit = 0;
+        fs::remove_dir_all(d.join("pkg")).unwrap();
+        s.changed("pkg", now);
+        s.changed("pkg/.gitignore", now);
+        let mut out = Vec::new();
+        s.pump(now + SETTLE_MAX, &mut out);
+        assert!(out.is_empty());
+        s.grant(1 << 20);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["pkg/a.py", "pkg/.gitignore", "pkg"]);
+    }
+
+    #[test]
+    fn an_include_takes_back_only_what_it_names_and_never_a_key_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::write(d.join(".gitignore"), "dist/\n").unwrap();
+        fs::create_dir_all(d.join("dist/client")).unwrap();
+        fs::create_dir_all(d.join("dist/server")).unwrap();
+        fs::write(d.join("dist/client/api.ts"), "x").unwrap();
+        fs::write(d.join("dist/server/main.js"), "x").unwrap();
+        fs::create_dir_all(d.join("proj/.ssh")).unwrap();
+        fs::write(d.join("proj/.ssh/keys.txt"), "key").unwrap();
+        fs::write(d.join("proj/notes.txt"), "n").unwrap();
+        let filter = Filter {
+            include: vec!["dist/client/**".into(), "*.txt".into()],
+            never: vec![".ssh".into()],
+            ..Filter::default()
+        };
+        let mut s = Source::new(d.to_path_buf(), filter, Caps::default());
+        s.grant(1 << 30);
+        let now = Instant::now();
+        let msgs = drain(&mut s, now);
+        assert_eq!(
+            paths(&msgs),
+            [".gitignore", "dist/client/api.ts", "proj", "proj/notes.txt"]
+        );
+        // A change in a key folder, under an include of any name, isn't sent either.
+        fs::write(d.join("proj/.ssh/keys.txt"), "new key").unwrap();
+        s.changed("proj/.ssh/keys.txt", now);
+        assert!(paths(&drain(&mut s, now + SETTLE_MAX)).is_empty());
+    }
+
+    #[test]
+    fn a_file_changing_during_a_listing_is_never_said_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::write(d.join("log.txt"), "1").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        // A listing that found it changing as it was read: it waits to settle, still told.
+        s.prior = std::mem::take(&mut s.known);
+        let told: BTreeSet<String> = s.prior.keys().cloned().collect();
+        s.dirty.insert("log.txt".into(), (now, now));
+        s.say_gone_after_listing(told);
+        assert!(!s.queue.iter().any(|m| matches!(m, Msg::Gone { .. })));
+        assert!(s.known.contains_key("log.txt"));
+        assert!(gone(&drain(&mut s, now + SETTLE_MAX)).is_empty());
+    }
+
+    #[test]
+    fn a_folder_replaced_by_a_file_says_what_it_held_gone_and_back_again() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg/m.py"), "m").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        fs::remove_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg"), "now a file").unwrap();
+        s.changed("pkg", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["pkg/m.py", "pkg"]);
+        assert_eq!(entry(&msgs, "pkg").kind, Kind::File);
+        fs::remove_file(d.join("pkg")).unwrap();
+        fs::create_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg/n.py"), "n").unwrap();
+        s.changed("pkg", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX * 2);
+        assert_eq!(
+            paths(&msgs),
+            ["pkg", "pkg/n.py"],
+            "a file turned folder is walked"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cant_be_read_is_skipped_not_retried() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let p = d.join("secret");
+        fs::write(&p, "x").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = File::open(&p).is_ok(); // root reads anything
+        let mut s = source(d);
+        let msgs = drain(&mut s, Instant::now());
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o644)).unwrap();
+        if readable {
+            return;
+        }
+        assert!(msgs.iter().any(
+            |m| matches!(m, Msg::Skipped { path, why } if path == "secret" && why.contains("read"))
+        ));
+        assert!(s.dirty.is_empty(), "not looked at again and again");
+    }
+
+    #[test]
+    fn a_file_is_asked_for_once_and_only_as_listed() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::write(d.join("a.txt"), "1").unwrap();
+        let mut s = source(d);
+        drain(&mut s, Instant::now());
+        let sha = sha256_hex(b"1");
+        for _ in 0..3 {
+            s.want("a.txt".into(), sha.clone());
+        }
+        s.want("a.txt".into(), "f".repeat(64));
+        s.want("unlisted.txt".into(), sha.clone());
+        assert_eq!(s.wants.len(), 1);
+    }
+
+    #[test]
+    fn a_listing_again_keeps_an_unchanged_files_hash() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let p = d.join("a.txt");
+        fs::write(&p, "aaaa").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        let mtime = fs::metadata(&p).unwrap().modified().unwrap();
+        // The same size and time: taken as unchanged, so not read again.
+        fs::write(&p, "bbbb").unwrap();
+        File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        s.request_rescan();
+        let msgs = drain(&mut s, now);
+        assert_eq!(entry(&msgs, "a.txt").sha256, sha256_hex(b"aaaa"));
+    }
+
+    #[test]
+    fn a_folder_without_a_watch_is_said_once() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = source(t.path());
+        let now = Instant::now();
+        drain(&mut s, now);
+        s.unwatched("pkg");
+        s.unwatched("pkg");
+        let skipped = drain(&mut s, now)
+            .into_iter()
+            .filter(|m| matches!(m, Msg::Skipped { path, .. } if path == "pkg"))
+            .count();
+        assert_eq!(skipped, 1);
     }
 }

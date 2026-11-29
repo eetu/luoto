@@ -184,9 +184,14 @@ mod linux {
         }
     }
 
+    /// How often a share with folders it couldn't watch is listed again, for their changes.
+    const RELIST: Duration = Duration::from_secs(60);
+
     /// Keep a watch on every folder the share holds, and catch up on what changed in a folder
-    /// before its watch was in place.
-    fn sync_watches(ino: &mut Inotify, src: &mut Source, now: Instant) {
+    /// before its watch was in place. Whether a folder still there couldn't be watched (no
+    /// watches left): it is said, and its changes come with the next listing.
+    fn sync_watches(ino: &mut Inotify, src: &mut Source, now: Instant) -> bool {
+        let mut unwatched = false;
         let root = src.root().to_path_buf();
         let want: Vec<String> = src.folders().map(str::to_string).collect();
         let wanted: std::collections::HashSet<&str> = want.iter().map(String::as_str).collect();
@@ -203,14 +208,19 @@ mod linux {
             if ino.by_dir.contains_key(d) {
                 continue;
             }
-            if !ino.add(&root, d) {
-                continue; // gone already, or no watches left: its changes come with a rescan
-            }
             let dir = if d.is_empty() {
                 root.clone()
             } else {
                 root.join(d)
             };
+            if !ino.add(&root, d) {
+                // Gone already (its event says so), or no watches left.
+                if std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+                    src.unwatched(d);
+                    unwatched = true;
+                }
+                continue;
+            }
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 for entry in rd.flatten() {
                     if let Some(name) = entry.file_name().to_str() {
@@ -224,6 +234,7 @@ mod linux {
                 }
             }
         }
+        unwatched
     }
 
     pub fn watch(root: &Path, exclude: &[String], include: &[String]) -> Result<()> {
@@ -243,12 +254,17 @@ mod linux {
         let mut dec = Decoder::new(MAX_FRAME);
         let mut stdin_buf = [0u8; 64 * 1024];
         set_nonblocking(0)?;
+        let (mut unwatched, mut listed_at) = (false, Instant::now());
         loop {
             let now = Instant::now();
+            if unwatched && now.duration_since(listed_at) >= RELIST {
+                src.request_rescan();
+                listed_at = now;
+            }
             let mut frames = Vec::new();
             src.pump(now, &mut frames);
             if src.take_folders_changed() {
-                sync_watches(&mut ino, &mut src, now);
+                unwatched = sync_watches(&mut ino, &mut src, now);
                 src.pump(now, &mut frames);
             }
             if !frames.is_empty() {
@@ -745,8 +761,33 @@ mod linux {
         set_times_fd(file.as_raw_fd(), e.mtime_ns);
     }
 
+    /// Remove the temporary files writes cut short left under the share (a helper killed
+    /// mid-file, as when the env stopped). A link is never followed: one named as a temporary
+    /// file goes itself, and one to a folder isn't entered.
+    fn sweep_temps(dir: &Path) {
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let temp = entry
+                .file_name()
+                .as_bytes()
+                .starts_with(TEMP_PREFIX.as_bytes());
+            if meta.is_dir() {
+                sweep_temps(&path);
+            } else if temp {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
     pub fn apply(root: &Path) -> Result<()> {
         std::fs::create_dir_all(root).ok();
+        sweep_temps(root);
         let mut a = Applier {
             root: Root::open(root)?,
             incoming: None,
@@ -923,6 +964,24 @@ mod linux {
             assert!(replies(&mut a).is_empty());
             assert!(!t.path().join("pkg/m.py").exists());
             assert!(t.path().join("pkg/__pycache__/m.pyc").exists());
+        }
+
+        #[test]
+        fn a_write_cut_short_leaves_nothing_once_the_next_starts() {
+            let t = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let left = format!("{TEMP_PREFIX}0000000000000001");
+            std::fs::create_dir_all(t.path().join("src")).unwrap();
+            std::fs::write(t.path().join("src").join(&left), "partial").unwrap();
+            std::fs::write(t.path().join(&left), "partial").unwrap();
+            std::fs::write(t.path().join("src/kept.py"), "x").unwrap();
+            std::fs::write(outside.path().join(&left), "not the share's").unwrap();
+            std::os::unix::fs::symlink(outside.path(), t.path().join("link")).unwrap();
+            sweep_temps(t.path());
+            assert!(!t.path().join(&left).exists());
+            assert!(!t.path().join("src").join(&left).exists());
+            assert!(t.path().join("src/kept.py").exists());
+            assert!(outside.path().join(&left).exists(), "never through a link");
         }
 
         #[test]
