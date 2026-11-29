@@ -4,8 +4,10 @@
 //!
 //! What only real envs show: the watcher relaying `sandbox live-watch` in one env to
 //! `sandbox live-apply` in the other, a change arriving as written inside the receiver (so a
-//! watcher there sees it), what `.gitignore` keeps out, a link carried as a link, a delete, a
-//! local edit written over, `luoto status` on both ends, and waiting while the source stops.
+//! watcher there sees it), what `.gitignore` keeps out, a link carried as a link, nothing
+//! written through a link the receiver made (under gVisor), a delete, a local edit written
+//! over, `luoto status` on both ends, a side that ends started again, waiting while the
+//! source stops, and the helpers ending with their share.
 
 #![cfg(unix)]
 
@@ -101,6 +103,25 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
         listed.contains("dist").then_some(listed)
     });
 
+    // A folder the receiver swapped for a link to its home: nothing lands through it (gVisor
+    // opens a link to a folder despite O_NOFOLLOW), and status counts the write that failed.
+    sh(a, "mkdir -p /workspace/trap");
+    eventually("the folder arrives", || {
+        let seen = peek(b, "test -d /shares/code/trap && echo there");
+        (!seen.contains("there")).then_some(seen)
+    });
+    sh(
+        b,
+        "rmdir /shares/code/trap && ln -s /home/dev /shares/code/trap",
+    );
+    sh(a, "echo x > /workspace/trap/planted");
+    eventually("the write through the link fails", || {
+        let st = said(&["status", "-e", b], 0);
+        (!st.contains("failed")).then_some(st)
+    });
+    let home = sh(b, "ls -A /home/dev");
+    assert!(!home.contains("planted"), "{home}");
+
     // A change lands as a new file of the receiver's own (by rename), which its watchers see.
     let before = sh(b, "stat -c %i /shares/code/pkg/job.py");
     sh(a, "printf 'print(2)\\n' > /workspace/pkg/job.py");
@@ -134,6 +155,15 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
     let st = said(&["status", "-e", a], 0);
     assert!(st.contains(&format!("code to {b}")), "{st}");
 
+    // A side that ends is started again, and catches up. The bracket keeps the pattern from
+    // matching the shell that runs it.
+    sh(b, "pkill -f 'sandbox live-[a]pply'");
+    sh(a, "echo again > /workspace/pkg/again.txt");
+    eventually("the receiving side starts again and catches up", || {
+        let seen = peek(b, "cat /shares/code/pkg/again.txt");
+        (!seen.contains("again")).then_some(seen)
+    });
+
     // While the source stops, the share waits; it resumes as the source starts.
     said(&["down", "-e", a], 0);
     eventually("it waits", || {
@@ -154,4 +184,16 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
         let gone = sh(b, "ls -A /shares");
         gone.contains("code").then_some(gone)
     });
+    // Its helpers end with it (their stdin closes), so nothing makes the folder again.
+    for env in [a, b] {
+        eventually("the helpers end", || {
+            let left = peek(env, "pgrep -af 'sandbox live-[aw]' || true");
+            (!left.trim().is_empty()).then_some(left)
+        });
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let after = sh(b, "ls -A /shares");
+    assert!(!after.contains("code"), "{after}");
+    let home = sh(b, "ls -A /home/dev");
+    assert!(!home.contains("planted"), "{home}");
 }
