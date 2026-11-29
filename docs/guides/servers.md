@@ -7,7 +7,7 @@ out; the env never holds the token.
 
 ```console
 $ luoto server add -e stt http://localhost:9000 --name ocr --path '/v1/**' --token keyring:luoto/ocr
-$ luoto server add -e stt http://localhost:8080 --name whisper --api audio
+$ luoto server add -e stt http://localhost:8080 --name whisper --api openai
 $ luoto server -e stt
 ```
 
@@ -26,7 +26,7 @@ token = "keyring:luoto/ocr"     # any secret reference; none for a keyless serve
 
 [servers.whisper]
 url = "http://localhost:8080"
-api = ["audio"]                 # a model API's endpoints instead of paths
+api = ["openai"]                # a known API's endpoints instead of paths
 ```
 
 `luoto server rm -e stt ocr` removes one. A running env takes a change at once. The flags
@@ -50,23 +50,23 @@ together).
 - **The internet:** HTTPS with a token. A token on every port and path of an internet host,
   with the placeholder its client reads, is a [`[credentials.custom]`](env-vars.md) one.
 
-## Model APIs
+## Known APIs
 
-`api` names APIs luoto knows, whose endpoints the gate opens instead of paths; with `paths`
+`api` names APIs luoto knows, each its whole inference interface: every endpoint that runs a
+model on what it is sent, and nothing that stores data or acts on the account. With `paths`
 too, both open (and every method, unless `methods` says). Any other API works with `paths`
 alone, so a server of a kind luoto doesn't know needs nothing new; one it knows is a file in
 `shared/apis/`.
 
-| `api`       | opens, besides `/v1/models`                                                    | used by                       |
-| ----------- | ------------------------------------------------------------------------------ | ----------------------------- |
-| `anthropic` | `/v1/messages`, `/v1/messages/count_tokens`                                    | Claude Code, your code        |
-| `openai`    | `/v1/chat/completions`, `/v1/completions`, `/v1/responses`, `/v1/embeddings`   | Codex, OpenCode, your code    |
-| `audio`     | `/v1/audio/transcriptions`, `/v1/audio/translations`, `/v1/audio/speech`       | your code; never an agent     |
+| `api`       | opens (GET and POST)                                                                      | stays closed                                       |
+| ----------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| `anthropic` | models, messages, token counting                                                          | batches, files, skills, the admin API              |
+| `openai`    | models, chat, completions, responses, embeddings, audio, images, moderations              | files, uploads, batches, fine-tuning, assistants, vector stores, realtime |
 
-A server with `anthropic` or `openai` is a [model server](model-servers.md) agents can start
-on; `luoto agent auth` finds the ones on this machine. With `audio` it is a speech server
-(whisper.cpp's server, faster-whisper behind an OpenAI-compatible API): run it on this machine
-to use its GPU, which an env doesn't reach.
+Agents start on a server with either ([model servers](model-servers.md)); `luoto agent auth`
+finds the ones on this machine. A speech server (whisper.cpp's, faster-whisper behind an
+OpenAI-compatible API) is `api = ["openai"]` too: run it on this machine to use its GPU, which
+an env doesn't reach.
 
 ## What it costs
 

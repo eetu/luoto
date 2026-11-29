@@ -1,5 +1,8 @@
+# Anthropic's inference interface: messages, token counting and the model list. What stores
+# data or acts on the account stays out (message batches, files, skills, the admin API), and
+# so does the legacy text completions endpoint.
 title = "Anthropic"
-description = "Anthropic's Messages API, as Claude Code calls it"
+description = "Anthropic's inference endpoints: messages, token counting and the model list"
 paths = ["/v1/models", "/v1/models/*", "/v1/messages", "/v1/messages/count_tokens"]
 methods = ["GET", "POST"]
 # What `luoto agent auth` asks a server for to tell whether it serves this API.

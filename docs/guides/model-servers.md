@@ -38,8 +38,7 @@ model = "qwen3-coder"
 
 A team's `luoto.toml` can't hold either: which server an agent uses is each developer's own.
 
-A speech server (`api = ["audio"]`) or any other API is for the env's code, not agents:
-[servers](servers.md).
+A speech server, or any other API the env's code calls: [servers](servers.md).
 
 ## Cloud and server side by side
 

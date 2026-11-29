@@ -1540,13 +1540,13 @@ mod tests {
 
     #[test]
     fn apis_together_open_each_endpoint_once_under_the_servers_root() {
-        let both = endpoints(&["openai".into(), "audio".into()], "/proxy");
+        let both = endpoints(&["openai".into(), "anthropic".into()], "/proxy");
         let models = both.iter().filter(|p| *p == "/proxy/v1/models").count();
         assert_eq!(models, 1, "{both:?}");
-        assert!(both.contains(&"/proxy/v1/audio/transcriptions".to_string()));
+        assert!(both.contains(&"/proxy/v1/messages".to_string()));
         assert!(both.contains(&"/proxy/v1/responses".to_string()));
         assert!(both.iter().all(|p| p.starts_with("/proxy/v1/")));
-        let s = server("http://localhost:8000", &["openai", "audio"], None);
+        let s = server("http://localhost:8000", &["openai", "anthropic"], None);
         assert_eq!(methods(&s), ["GET", "POST"]);
         let mut extra = s.clone();
         extra.paths = vec!["/tokenize".into()];
@@ -1560,32 +1560,44 @@ mod tests {
     #[test]
     fn the_apis_are_data_with_their_own_endpoints_and_methods() {
         let names: Vec<&str> = luoto_shared::apis::names().collect();
-        assert_eq!(names, ["anthropic", "openai", "audio"]);
-        let speech = server("http://localhost:8080", &["audio"], None);
-        assert!(check("whisper", &speech).is_ok());
-        assert!(paths(&speech, "").contains(&"/v1/audio/speech".to_string()));
-        let err = check("x", &server("http://localhost", &["grpc"], None)).unwrap_err();
-        assert!(
-            err.to_string().contains("anthropic, openai, audio"),
-            "{err}"
-        );
+        assert_eq!(names, ["anthropic", "openai"]);
+        let err = check("x", &server("http://localhost", &["audio"], None)).unwrap_err();
+        assert!(err.to_string().contains("anthropic, openai"), "{err}");
     }
 
     #[test]
-    fn only_the_model_endpoints_of_its_apis() {
-        let audio = endpoints(&["audio".into()], "");
-        assert!(audio.contains(&"/v1/audio/transcriptions".to_string()));
-        assert!(!audio.contains(&"/v1/chat/completions".to_string()));
+    fn an_api_is_its_whole_inference_interface_and_nothing_that_stores_data() {
+        let openai = endpoints(&["openai".into()], "");
+        for inference in [
+            "/v1/chat/completions",
+            "/v1/responses",
+            "/v1/embeddings",
+            "/v1/audio/transcriptions",
+            "/v1/audio/speech",
+            "/v1/images/generations",
+            "/v1/moderations",
+        ] {
+            assert!(openai.contains(&inference.to_string()), "{inference}");
+        }
         let anthropic = endpoints(&["anthropic".into()], "");
-        assert!(anthropic.contains(&"/v1/messages".to_string()));
+        assert!(anthropic.contains(&"/v1/messages/count_tokens".to_string()));
+        let all: Vec<&String> = openai.iter().chain(&anthropic).collect();
+        for stored in [
+            "files",
+            "uploads",
+            "batches",
+            "fine_tuning",
+            "assistants",
+            "threads",
+            "vector_stores",
+            "conversations",
+            "realtime",
+            "/api/",
+            "pull",
+        ] {
+            assert!(!all.iter().any(|p| p.contains(stored)), "{stored}");
+        }
         assert!(!anthropic.iter().any(|p| p.contains("chat")));
-        let both = endpoints(&["openai".into(), "anthropic".into()], "/proxy");
-        assert!(both.contains(&"/proxy/v1/responses".to_string()));
-        assert!(
-            !both
-                .iter()
-                .any(|p| p.contains("/api/") || p.contains("pull"))
-        );
     }
 
     #[test]

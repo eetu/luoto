@@ -745,7 +745,7 @@ impl AgentOpts {
 pub struct Server {
     /// As this machine reaches it: `http://localhost:11434`, `https://models.example.com`.
     pub url: String,
-    /// The model APIs it serves: `anthropic`, `openai`, `audio`.
+    /// The APIs it serves, as `shared/apis` names them: `anthropic`, `openai`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api: Vec<String>,
     /// Paths of any other API it serves, as globs (`/v1/**`). With neither this nor `api`,

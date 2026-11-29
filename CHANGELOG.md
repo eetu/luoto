@@ -16,8 +16,6 @@ release may break.
 - `luoto server add <url>`: code in an env calls any API on this machine, your network or the
   internet, its token added by the gate on that port only, so servers can share a host.
   [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
-- A server may serve `api = ["audio"]`: OpenAI's speech endpoints (a whisper server on this
-  machine), for an env's code; agents never start on one.
 - A server can take websockets (`--ws`), its token in the query (`--param key`), and
   placeholder variables for a client that won't start without a key (`--placeholder-env`).
 - `luoto doctor --fix` rewrites config files in an older format, keeping each old one.
@@ -39,6 +37,8 @@ release may break.
   mounts none of your folders; an env started before needs `luoto up --recreate` once.
 - **Breaking:** `[model_servers]` is now `[servers]`. Older files load as before; `luoto doctor
   --fix` rewrites them, `[shares]` entries included.
+- A server with `api = ["openai"]` opens OpenAI's audio, image and moderation endpoints too
+  (a whisper server on this machine); files, batches and the rest that store data stay closed.
 - An env can change its copy of a share, which the next change at the source writes over;
   nothing goes back.
 

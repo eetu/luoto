@@ -2858,7 +2858,7 @@ api = ["openai"]
             &cfg(r#"
 [servers.whisper]
 url = "http://localhost:8080"
-api = ["audio"]
+api = ["openai"]
 [servers.ocr]
 url = "http://localhost:9000"
 paths = ["/v1/**"]
@@ -2884,7 +2884,8 @@ methods = ["GET"]
             matches!(p.decide(&req, Utc::now()), Decision::Allow { .. })
         };
         assert!(allows(8080, "POST", "/v1/audio/transcriptions"));
-        assert!(!allows(8080, "POST", "/v1/chat/completions"), "not its API");
+        assert!(!allows(8080, "POST", "/v1/messages"), "not its API");
+        assert!(!allows(8080, "POST", "/v1/files"), "what stores data");
         assert!(
             allows(9000, "PUT", "/v1/jobs/1"),
             "every method on its paths"

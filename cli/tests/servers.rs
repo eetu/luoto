@@ -304,7 +304,7 @@ fn servers_on_this_machine_get_their_own_token_paths_methods_and_websockets() {
             "--name",
             "speech",
             "--api",
-            "audio",
+            "openai",
         ],
         0,
     );
@@ -379,10 +379,13 @@ fn servers_on_this_machine_get_their_own_token_paths_methods_and_websockets() {
         "403"
     );
 
-    // An API from shared/apis: its endpoints only.
+    // An API from shared/apis: its inference endpoints, speech among them; not another API's,
+    // nor what stores data.
     let post = |path: &str| code(e, &format!("-X POST -d '{{}}' {}", speech.in_env(path)));
     assert_eq!(post("/v1/audio/transcriptions"), "200");
-    assert_eq!(post("/v1/chat/completions"), "403");
+    assert_eq!(post("/v1/chat/completions"), "200");
+    assert_eq!(post("/v1/messages"), "403");
+    assert_eq!(post("/v1/files"), "403");
 
     // Each token reached its own server only.
     for (server, foreign) in [
