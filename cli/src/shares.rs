@@ -415,19 +415,15 @@ pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
         .unwrap_or(env)
         .to_string();
     write_views(&ctx, &[env, &from]);
-    let dev = crate::names::dev(env);
-    if ctx.rt.is_running(&dev) {
-        let _ = ctx
-            .rt
-            .run(crate::runtime::exec(&dev).user(crate::env::UID).argv([
-                "rm",
-                "-rf",
-                "--",
-                &in_env(name),
-            ]));
-    }
+    // Its folder goes once its relay has stopped: the watcher removes it from a running env,
+    // and `up` from one that was stopped.
+    let when = if ctx.rt.is_running(&crate::names::dev(env)) {
+        "now"
+    } else {
+        "at its next start"
+    };
     out!(
-        "removed share `{name}` from env `{env}`; {} is gone from it",
+        "removed share `{name}` from env `{env}`; {} goes from it {when}",
         in_env(name)
     );
     Ok(ExitCode::SUCCESS)
