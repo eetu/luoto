@@ -369,6 +369,11 @@ fn vars_sum(compiled: &Compiled) -> String {
     hex::encode(h.finalize())
 }
 
+/// vars.sum's text: one line, as the hook's `read` succeeds only on a line it read whole.
+fn vars_sum_line(sum: &str) -> String {
+    format!("{sum}\n")
+}
+
 /// fish's single quotes: only `\\` and `\'` are escapes, and newlines are kept.
 fn fish_quote(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
@@ -421,7 +426,7 @@ pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()
         ("netrc", compiled.netrc.as_bytes()),
         ("env.fish", fish.as_bytes()),
         ("env.sh", script.as_bytes()),
-        (VARS_SUM, shells.as_bytes()),
+        (VARS_SUM, vars_sum_line(&shells).as_bytes()),
         (ENV_SUM, runtime_env_sum(compiled).as_bytes()),
     ])?);
     ctx.rt.run_stdin(
@@ -485,6 +490,59 @@ mod tests {
         let file = EnvFile::parse(path.clone(), &std::fs::read_to_string(&path).unwrap()).unwrap();
         let left: Vec<Option<&str>> = file.cfg.allow.iter().map(|r| r.id.as_deref()).collect();
         assert_eq!(left, [Some("keep")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_shell_takes_changed_variables_at_its_prompt() {
+        let first = BTreeMap::from([
+            ("A".to_string(), "x'y".to_string()),
+            ("B;rm".to_string(), "1".to_string()),
+        ]);
+        let (script, _) = env_scripts(&first, "s1");
+        assert!(!script.contains("B;rm"), "{script}");
+        let lines: Vec<&str> = script.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["export LUOTO_ENV_NAMES='A'", "export LUOTO_ENV_SUM=s1"]
+        );
+        let (next, _) = env_scripts(&BTreeMap::from([("C".into(), "2".into())]), "s2");
+
+        let init = include_str!("../../tools/assets/init.sh");
+        let (_, rest) = init
+            .split_once("cat >/etc/luoto-shell.sh <<'EOF'\n")
+            .unwrap();
+        let (shell, _) = rest.split_once("\nEOF\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().to_str().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("shell.sh", &shell.replace(RUN_DIR, run));
+        write("env.sh", &script);
+        write(VARS_SUM, &vars_sum_line("s1"));
+        write("next.sh", &next);
+        write("next.sum", &vars_sum_line("s2"));
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#". "$1/shell.sh"
+printf 'A=%s\n' "$A"
+mv "$1/next.sh" "$1/env.sh"
+mv "$1/next.sum" "$1/vars.sum"
+false
+__luoto_env
+printf 'rc=%s\n' "$?"
+printf 'A=%s C=%s\n' "${A-unset}" "${C-unset}""#,
+                "sh",
+            ])
+            .arg(run)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "A=x'y\nrc=1\nA=unset C=2\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 
     #[test]
