@@ -1685,8 +1685,15 @@ fn write_access(
     }
     match f.relist_repo(table, host, &same, to, token)? {
         Relisted::Emptied => println!(
-            "  the {} credential had no other repo, so it is removed (not its token)",
-            forge.name()
+            "{}",
+            text::wrap(
+                &format!(
+                    "the {} credential had no other repo, so it is removed (not its token)",
+                    forge.name()
+                ),
+                "  ",
+                text::columns()
+            )
         ),
         Relisted::Moved => {}
         Relisted::No if access == Access::Public => {}
@@ -2008,7 +2015,7 @@ pub fn ask_missing(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<bool> {
     }
     if !crate::prompt::interactive() {
         if let Some(h) = hint(env, &needs, &cfg.credentials, all.iter().any(|u| is_ssh(u))) {
-            out_text!("\n{h}");
+            out_text!("\n{}", text::wrap_lines(&h, text::columns()));
         }
         return Ok(false);
     }
@@ -2378,10 +2385,11 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let repos = listed(&ctx, env_name)?;
     if repos.is_empty() {
-        out!(
+        let none = format!(
             "env `{env_name}` has no repos besides its folder (`luoto repo add -e {env_name} \
              <folder|owner/repo|url>`)"
         );
+        out_text!("{}", text::wrap(&none, "", text::columns()));
         return Ok(ExitCode::SUCCESS);
     }
     let width = repos.iter().map(|r| r.name.len()).max().unwrap_or(0);
@@ -2402,11 +2410,18 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
             ),
         };
         let state = if r.present {
-            ""
+            String::new()
         } else {
-            " (not yet: `luoto up`)"
+            format!(" (not yet: `luoto up -e {env_name}`)")
         };
-        println!("{:<width$}  {what}{from}{state}", r.name);
+        println!(
+            "{}",
+            text::hang(
+                &format!("{:<width$}  ", r.name),
+                &format!("{what}{from}{state}"),
+                text::columns()
+            )
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

@@ -298,10 +298,11 @@ pub fn list(env: &str) -> Result<ExitCode> {
     let cfg = EnvFile::load(&Paths::get()?, env)?.cfg;
     let vars = of(&cfg);
     if vars.is_empty() {
-        out!(
+        let none = format!(
             "env `{env}` has no variables (`luoto var set -e {env} NAME=value`, or `luoto var set \
              -e {env} NAME` for a secret)"
         );
+        out_text!("{}", crate::text::wrap(&none, "", crate::text::columns()));
         return Ok(ExitCode::SUCCESS);
     }
     let width = vars.keys().map(String::len).max().unwrap_or(0);

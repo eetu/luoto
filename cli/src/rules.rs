@@ -412,7 +412,20 @@ pub fn requests(ctx: &Ctx, name: &str, states: &States) -> Result<Vec<AccessRequ
     ctl::gate(&ctx.rt, name, &GateCtl::Requests)
 }
 
+/// The env's gate runs, holding its requests.
+fn gate_running(ctx: &Ctx, name: &str) -> Result<()> {
+    crate::config::validate_name(name)?;
+    if !ctx.paths.env_config(name).exists() {
+        return Err(crate::config::no_env(name));
+    }
+    if !ctx.rt.is_running(&names::gate(name)) {
+        bail!("env `{name}` is not running: `luoto up -e {name}` starts it");
+    }
+    Ok(())
+}
+
 pub fn request(ctx: &Ctx, name: &str, id: u64) -> Result<AccessRequest> {
+    gate_running(ctx, name)?;
     ctl::gate::<Vec<AccessRequest>>(&ctx.rt, name, &GateCtl::Requests)?
         .into_iter()
         .find(|r| r.id == id)
@@ -633,6 +646,7 @@ fn approve_install(ctx: &Ctx, name: &str, req: &AccessRequest) -> Result<String>
 }
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
+    gate_running(ctx, name)?;
     ctl::gate(
         &ctx.rt,
         name,

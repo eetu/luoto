@@ -643,11 +643,12 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             .url
             .filter(|_| f.cfg.workspace.dir.is_none())
     });
+    let say = |line: String| out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
     if let Some(url) = &url {
-        out!(
+        say(format!(
             "`{name}` is cloned from {}: its work exists only in the env, unless pushed",
             crate::text::display(url)
-        );
+        ));
     }
     let ws = EnvFile::load(&ctx.paths, name)
         .ok()
@@ -656,10 +657,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
         .as_ref()
         .is_some_and(|w| w.dir.is_none() && w.url.is_none())
     {
-        out!(
+        say(format!(
             "`{name}` is a virtual workspace: what is only in its /workspace, and its clones' \
              work unless pushed, goes with it"
-        );
+        ));
     }
     let repos = seeded_repos(&ctx, name);
     if ctx.rt.is_running(&names::dev(name)) {
@@ -677,10 +678,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             ),
         }
     } else if url.is_some() || !repos.is_empty() {
-        out!(
+        say(format!(
             "env `{name}` is not running: after `luoto up -e {name}`, `luoto rm` names the repos \
              with work no remote has"
-        );
+        ));
     }
     if !yes
         && !confirm(&format!(
@@ -709,10 +710,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
     let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
     crate::shares::write_views(&ctx, &sources);
     for (env, share) in sent {
-        out!(
+        say(format!(
             "env `{env}` had share `{share}` from it, which has no source now \
              (`luoto share rm -e {env} {share}` removes it)"
-        );
+        ));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1348,8 +1349,10 @@ fn print_rules(p: &env::Plan) {
     let style = crate::style::out();
     println!();
     for (i, line) in rule_lines(&rows, crate::text::columns()).iter().enumerate() {
-        // The heading, the origins and what narrows a rule step back for the rules.
-        let rule = line.starts_with("  ") && !line.starts_with("    ");
+        // The heading, the origins and what narrows a rule (indented by four) step back for
+        // the rules.
+        let narrows = line.starts_with("    ") && !line[4..].starts_with(' ');
+        let rule = line.starts_with("  ") && !narrows;
         if i > 0 && rule {
             println!("{line}");
         } else {
@@ -1460,15 +1463,22 @@ const READ_ONLY: &str = "read-only";
 
 /// The rules of `luoto status`, in the policy's order: a heading, each origin on a line
 /// before the run of rules it made, each rule under it (id, host, access, in columns as wide
-/// as what they hold), and what narrows a rule on the lines under it, wrapped to `width`.
+/// as what they hold, but a host too long for `width` with its access on the line under it), and
+/// what narrows a rule on the lines under it, wrapped to `width`.
 fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
     let id_w = rows
         .iter()
         .map(|r| r.id.chars().count())
         .fold("RULE".len(), usize::max);
+    let access_w = rows
+        .iter()
+        .map(|r| r.access.chars().count())
+        .fold("ACCESS".len(), usize::max);
+    let room = width.saturating_sub(id_w + access_w + 6);
     let host_w = rows
         .iter()
         .map(|r| r.host.chars().count())
+        .filter(|w| *w <= room)
         .fold("HOST".len(), usize::max);
     let mut out = vec![format!("  {:<id_w$}  {:<host_w$}  ACCESS", "RULE", "HOST")];
     let mut origin = None;
@@ -1477,10 +1487,15 @@ fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
             out.push(r.origin.clone());
             origin = Some(&r.origin);
         }
-        out.push(format!(
-            "  {:<id_w$}  {:<host_w$}  {}",
-            r.id, r.host, r.access
-        ));
+        if r.host.chars().count() > host_w {
+            out.push(format!("  {:<id_w$}  {}", r.id, r.host));
+            out.push(format!("  {:<id_w$}  {:<host_w$}  {}", "", "", r.access));
+        } else {
+            out.push(format!(
+                "  {:<id_w$}  {:<host_w$}  {}",
+                r.id, r.host, r.access
+            ));
+        }
         for m in &r.more {
             out.extend(
                 crate::text::hang("    ", m, width)
@@ -2715,6 +2730,40 @@ mod tests {
                 "  r1                 a.example:8443                        POST",
                 "    until 14:05",
                 "read-only: GET, HEAD, OPTIONS",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_host_too_long_for_its_column_gives_its_access_the_line_under_it() {
+        let long = "a-rather-long-host-name.internal-services.corp.example.com";
+        let row = |id: &str, host: &str, access: &str| RuleRow {
+            id: id.into(),
+            host: host.into(),
+            access: access.into(),
+            origin: "user".into(),
+            more: vec!["until 14:05".into()],
+        };
+        let lines = rule_lines(
+            &[
+                row("provider-openai", "api.openai.com", "any method"),
+                row("r1a2b3c", long, READ_ONLY),
+            ],
+            79,
+        );
+        fits(&lines);
+        let cols = |id: &str, host: &str, access: &str| format!("  {id:<15}  {host:<14}  {access}");
+        assert_eq!(
+            lines,
+            [
+                cols("RULE", "HOST", "ACCESS"),
+                "user".into(),
+                cols("provider-openai", "api.openai.com", "any method"),
+                "    until 14:05".into(),
+                format!("  {:<15}  {long}", "r1a2b3c"),
+                cols("", "", READ_ONLY),
+                "    until 14:05".into(),
+                "read-only: GET, HEAD, OPTIONS".into(),
             ]
         );
     }

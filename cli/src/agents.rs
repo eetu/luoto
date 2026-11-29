@@ -29,10 +29,11 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let cfg = env::layered(&ctx, env_name)?;
     if cfg.agents.is_empty() {
-        out!(
+        let none = format!(
             "env `{env_name}` has no agents (`luoto agent add -e {env_name} <agent>`; \
              `luoto agent list --available` lists them)"
         );
+        out_text!("{}", crate::text::wrap(&none, "", crate::text::columns()));
         return Ok(ExitCode::SUCCESS);
     }
     let width = crate::text::columns();
