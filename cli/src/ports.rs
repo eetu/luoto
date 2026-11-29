@@ -265,12 +265,8 @@ impl Forward {
         if host_listens(local) {
             bail!("port {local} is taken on this machine");
         }
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, local))
-            .with_context(|| format!("port {local} is taken on this machine"))?;
-        // `localhost` resolves to ::1 first in most browsers.
-        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, local)).ok();
         let stop = Arc::new(AtomicBool::new(false));
-        for l in std::iter::once(v4).chain(v6) {
+        for l in listeners(local)? {
             l.set_nonblocking(true)?;
             let (ending, rt, dev) = (stop.clone(), rt.clone(), dev.to_string());
             // Out of threads: refused, never a panic in the watcher every env shares.
@@ -283,6 +279,16 @@ impl Forward {
         }
         Ok(Forward { stop })
     }
+}
+
+/// A forward's listeners on `local`: 127.0.0.1, and ::1 when free. Never another address, so
+/// only this machine reaches the env.
+fn listeners(local: u16) -> Result<Vec<TcpListener>> {
+    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, local))
+        .with_context(|| format!("port {local} is taken on this machine"))?;
+    // `localhost` resolves to ::1 first in most browsers.
+    let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, local)).ok();
+    Ok(std::iter::once(v4).chain(v6).collect())
 }
 
 /// Something on this machine answers on `port` at localhost. A host service on the port keeps
@@ -338,42 +344,74 @@ fn relay(rt: &Runtime, dev: &str, port: u16, stream: TcpStream) -> Result<()> {
         .stderr(Stdio::piped())
         .spawn()
         .context("start the relay in the env")?;
-    let mut to_env = child.stdin.take().context("relay stdin")?;
-    let mut from_env = child.stdout.take().context("relay stdout")?;
+    let to_env = child.stdin.take().context("relay stdin")?;
+    let from_env = child.stdout.take().context("relay stdout")?;
+    let errs = child.stderr.take().context("relay stderr")?;
+    let held = rt.flavor == Flavor::Apple;
+    let said = carry(stream, to_env, from_env, errs, held, || {
+        let _ = child.kill();
+    });
+    let _ = child.kill();
+    let status = child.wait()?;
+    match said? {
+        Some(err) if !status.success() && !err.is_empty() => {
+            let err = String::from_utf8_lossy(&err);
+            bail!("{}", err.trim().trim_start_matches("sandbox: "));
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Carry `stream` into the env (`to_env`) and the env's side back (`from_env`), through a
+/// [`held_copy`] when `held`, reading `errs` all along: a relay whose errors fill their pipe
+/// would wait for this side to read them. Once `from_env` ends, what the relay said on `errs`
+/// (which the sandbox writes: at most [`RELAY_ERR_CAP`]); none when the client went first, after
+/// `kill` ended the relay.
+fn carry(
+    stream: TcpStream,
+    mut to_env: impl Write + Send + 'static,
+    mut from_env: impl Read,
+    errs: impl Read + Send + 'static,
+    held: bool,
+    kill: impl FnOnce(),
+) -> std::io::Result<Option<Vec<u8>>> {
+    let said = drain(errs);
     let mut inbound = stream.try_clone()?;
     let mut outbound = stream;
     let up = std::thread::spawn(move || {
         let _ = std::io::copy(&mut inbound, &mut to_env);
     });
-    if rt.flavor == Flavor::Apple {
+    if held {
         if !held_copy(&mut from_env, &outbound) {
             // The client went or stopped reading: the relay ends with the connection.
             let _ = outbound.shutdown(std::net::Shutdown::Both);
-            let _ = child.kill();
+            kill();
             let _ = up.join();
-            let _ = child.wait();
-            return Ok(());
+            return Ok(None);
         }
     } else {
         let _ = std::io::copy(&mut from_env, &mut outbound);
     }
     let _ = outbound.shutdown(std::net::Shutdown::Write);
     let _ = up.join();
-    // What `sandbox relay` says on failure, which the sandbox writes: at most a little of it.
-    let mut err = Vec::new();
-    if let Some(pipe) = child.stderr.take() {
-        let _ = pipe.take(RELAY_ERR_CAP).read_to_end(&mut err);
-    }
-    let _ = child.kill();
-    let status = child.wait()?;
-    if !status.success() && !err.is_empty() {
-        let err = String::from_utf8_lossy(&err);
-        bail!("{}", err.trim().trim_start_matches("sandbox: "));
-    }
-    Ok(())
+    Ok(Some(said.recv().unwrap_or_default()))
 }
 
-/// The most of a relay's error read.
+/// Read `pipe` to its end on a thread of its own, sending its first [`RELAY_ERR_CAP`] bytes once
+/// it has them or the pipe ends.
+fn drain(pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut pipe = pipe;
+        let mut kept = Vec::new();
+        let _ = pipe.by_ref().take(RELAY_ERR_CAP).read_to_end(&mut kept);
+        let _ = tx.send(kept);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    });
+    rx
+}
+
+/// The most of a relay's error kept.
 const RELAY_ERR_CAP: u64 = 4 << 10;
 
 /// What a relay holds for a client that isn't reading.
@@ -570,6 +608,66 @@ mod tests {
         assert_eq!(published.open(), BTreeSet::from([3000, 5173]));
         assert!(published.taken.is_empty());
         assert_eq!(of_env(&paths, "api", &[], true), EnvPorts::default());
+    }
+
+    #[test]
+    fn a_forward_listens_on_loopback_only() {
+        let ls = listeners(0).unwrap();
+        assert!(!ls.is_empty());
+        for l in ls {
+            let addr = l.local_addr().unwrap();
+            assert!(addr.ip().is_loopback(), "{addr}");
+        }
+    }
+
+    /// The env's side of a relay that stays open until `end` sends.
+    struct Open(std::sync::mpsc::Receiver<()>);
+
+    impl Read for Open {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    /// A relay's errors: `left` bytes, then its end, told on `ended`.
+    struct Loud {
+        left: usize,
+        ended: std::sync::mpsc::Sender<()>,
+    }
+
+    impl Read for Loud {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(self.left);
+            if n == 0 {
+                let _ = self.ended.send(());
+            }
+            buf[..n].fill(b'e');
+            self.left -= n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_relays_errors_are_read_as_they_come_and_capped() {
+        let (end, open) = std::sync::mpsc::channel();
+        let (ended, errors_read) = std::sync::mpsc::channel();
+        let l = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        drop(TcpStream::connect(l.local_addr().unwrap()).unwrap());
+        let (stream, _) = l.accept().unwrap();
+        let errs = Loud {
+            left: 1 << 20,
+            ended,
+        };
+        let relay = std::thread::spawn(move || {
+            carry(stream, std::io::sink(), Open(open), errs, false, || {})
+        });
+        errors_read
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the errors were read while the relay's output was open");
+        end.send(()).unwrap();
+        let said = relay.join().unwrap().unwrap().unwrap();
+        assert_eq!(said.len() as u64, RELAY_ERR_CAP);
     }
 
     #[test]
