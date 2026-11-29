@@ -6,3 +6,7 @@
 frontend/test-results/
 frontend/playwright-report/
 __pycache__/
+
+# Claude Code: worktrees and personal settings stay local; .claude/workflows is shared
+.claude/worktrees/
+.claude/settings.local.json
