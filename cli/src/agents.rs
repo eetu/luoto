@@ -1,7 +1,7 @@
 //! Coding agents inside envs: install (through short-lived egress grants), link the luoto
 //! briefing into the agent's global instructions, register the sandbox MCP server, run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -739,46 +739,70 @@ pub fn configure(
     write: Write,
 ) -> Result<()> {
     let state = EnvState::load(&ctx.paths, env_name)?;
-    let mut written = state
-        .as_ref()
-        .map(|s| s.agent_servers.clone())
-        .unwrap_or_default();
-    let mut sums = state.map(|s| s.agent_sets).unwrap_or_default();
-    for (name, opts) in &cfg.agents.0 {
-        if only.is_some_and(|o| o != name) {
-            continue;
-        }
-        let Some(a) = profiles::agent(name) else {
-            continue;
-        };
-        let before = written.get(name).cloned().unwrap_or_default();
-        let (sets, now) = settings(&a, opts, cfg, &before);
-        let sum = hex::encode(Sha256::digest(
-            serde_json::to_vec(&sets).unwrap_or_default(),
-        ));
-        let skip = match write {
-            Write::All => false,
-            Write::Set => sets.is_empty(),
-            Write::Changed => sets.is_empty() || sums.get(name) == Some(&sum),
-        };
-        if skip {
-            continue;
-        }
-        if let Err(e) = register(ctx, env_name, &a, &sets) {
+    let mut done = Configured {
+        written: state
+            .as_ref()
+            .map(|s| s.agent_servers.clone())
+            .unwrap_or_default(),
+        sums: state.map(|s| s.agent_sets).unwrap_or_default(),
+    };
+    done.configure(cfg, only, write, |a, sets| {
+        register(ctx, env_name, a, sets).inspect_err(|e| {
             crate::progress::warn(&format!("{} not set up for luoto ({e:#})", a.description));
-            continue;
-        }
-        if now.is_empty() {
-            written.remove(name);
-        } else {
-            written.insert(name.clone(), now);
-        }
-        sums.insert(name.clone(), sum);
-    }
+        })
+    });
     EnvState::update(&ctx.paths, env_name, |s| {
-        s.agent_servers = written;
-        s.agent_sets = sums;
+        s.agent_servers = done.written;
+        s.agent_sets = done.sums;
     })
+}
+
+/// What [`configure`] keeps in the env's state, by agent: what it has written for model
+/// servers, and the sum of the sets it last wrote.
+#[derive(Debug, Default, PartialEq)]
+struct Configured {
+    written: BTreeMap<String, servers::Written>,
+    sums: BTreeMap<String, String>,
+}
+
+impl Configured {
+    /// [`configure`] with `register` setting an agent up: an agent it fails for keeps what was
+    /// recorded for it, as its config does.
+    fn configure(
+        &mut self,
+        cfg: &EnvConfig,
+        only: Option<&str>,
+        write: Write,
+        mut register: impl FnMut(&profiles::Agent, &[profiles::JsonSet]) -> Result<()>,
+    ) {
+        for (name, opts) in &cfg.agents.0 {
+            if only.is_some_and(|o| o != name) {
+                continue;
+            }
+            let Some(a) = profiles::agent(name) else {
+                continue;
+            };
+            let before = self.written.get(name).cloned().unwrap_or_default();
+            let (sets, now) = settings(&a, opts, cfg, &before);
+            let sum = hex::encode(Sha256::digest(
+                serde_json::to_vec(&sets).unwrap_or_default(),
+            ));
+            let skip = match write {
+                Write::All => false,
+                Write::Set => sets.is_empty(),
+                Write::Changed => sets.is_empty() || self.sums.get(name) == Some(&sum),
+            };
+            if skip || register(&a, &sets).is_err() {
+                continue;
+            }
+            if now.is_empty() {
+                self.written.remove(name);
+            } else {
+                self.written.insert(name.clone(), now);
+            }
+            self.sums.insert(name.clone(), sum);
+        }
+    }
 }
 
 /// Which agents [`configure`] writes.
@@ -1823,6 +1847,92 @@ fn headless_argv(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An env whose only agent, Claude Code, has `opts`, with a model server `local` serving
+    /// the Anthropic API when `server`.
+    fn claude_env(opts: &crate::config::AgentOpts, server: bool) -> EnvConfig {
+        let local: Server =
+            toml::from_str("url = \"http://localhost:11434\"\napi = [\"anthropic\"]\n").unwrap();
+        EnvConfig {
+            servers: server
+                .then(|| ("local".to_string(), local))
+                .into_iter()
+                .collect(),
+            agents: crate::config::Agents(vec![("claude".into(), opts.clone())]),
+            ..Default::default()
+        }
+    }
+
+    fn on_server() -> crate::config::AgentOpts {
+        crate::config::AgentOpts {
+            model: Some("qwen3".into()),
+            model_server: Some("local".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn claude_on_a_model_server_gets_its_url_and_one_model_and_loses_them_with_it() {
+        let a = profiles::agent("claude").unwrap();
+        let at = |sets: &[profiles::JsonSet], path: &[&str]| -> Vec<serde_json::Value> {
+            sets.iter()
+                .filter(|s| s.file == "~/.claude/settings.json" && s.path == path)
+                .map(|s| s.value.clone())
+                .collect()
+        };
+        let opts = on_server();
+        let (sets, now) = settings(&a, &opts, &claude_env(&opts, true), &Default::default());
+        let url = at(&sets, &["env", "ANTHROPIC_BASE_URL"]);
+        assert!(
+            matches!(url.as_slice(), [u] if u.as_str().is_some_and(|u| u.starts_with("http") && !u.contains('{'))),
+            "{url:?}"
+        );
+        assert_eq!(at(&sets, &["model"]), [serde_json::json!("qwen3")]);
+        assert_eq!(now.default.as_deref(), Some("local"));
+
+        // The server gone, a cloud model chosen: what the server's entries wrote comes back
+        // null, ahead of what is written now.
+        let cloud = crate::config::AgentOpts {
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        let (sets, after) = settings(&a, &cloud, &claude_env(&cloud, false), &now);
+        assert!(after.is_empty());
+        for d in &a.model_server.as_ref().unwrap().default {
+            assert!(
+                sets.iter()
+                    .any(|s| s.file == d.file && s.path == d.path && s.value.is_null()),
+                "{:?} stays",
+                d.path
+            );
+        }
+        let adds = sets.iter().position(|s| !s.value.is_null()).unwrap();
+        assert!(sets[adds..].iter().all(|s| !s.value.is_null()), "{sets:?}");
+        assert_eq!(at(&sets[adds..], &["model"]), [serde_json::json!("opus")]);
+    }
+
+    #[test]
+    fn an_agent_that_fails_to_set_up_keeps_what_was_recorded_for_it() {
+        let opts = on_server();
+        let cfg = claude_env(&opts, true);
+        let old = servers::Written {
+            each: BTreeSet::from(["old".to_string()]),
+            default: Some("old".into()),
+        };
+        let recorded = Configured {
+            written: BTreeMap::from([("claude".to_string(), old)]),
+            sums: BTreeMap::from([("claude".to_string(), "old sum".to_string())]),
+        };
+        let mut done = Configured {
+            written: recorded.written.clone(),
+            sums: recorded.sums.clone(),
+        };
+        done.configure(&cfg, None, Write::All, |_, _| bail!("the env stopped"));
+        assert_eq!(done, recorded);
+        done.configure(&cfg, None, Write::All, |_, _| Ok(()));
+        assert_eq!(done.written["claude"].default.as_deref(), Some("local"));
+        assert_ne!(done.sums["claude"], "old sum");
+    }
 
     #[test]
     fn rm_after_a_run_loses_no_unpushed_work_unasked() {
