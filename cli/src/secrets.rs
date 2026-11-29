@@ -1418,6 +1418,60 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_loses_only_its_trailing_line_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("k");
+        std::fs::write(&file, " k v \r\n").unwrap();
+        let global = GlobalConfig::default();
+        let r = format!("file:{}", file.display());
+        assert_eq!(resolve(&global, &r).unwrap(), " k v ");
+        assert_eq!(
+            resolve(&global, "env:PATH").unwrap(),
+            std::env::var("PATH").unwrap()
+        );
+    }
+
+    #[test]
+    fn an_unset_variable_is_named_by_the_caller_not_the_error() {
+        let name = "LUOTO_TEST_NEVER_SET_7Q2";
+        let e = resolve(&GlobalConfig::default(), &format!("env:{name}")).unwrap_err();
+        assert_eq!(e.to_string(), "environment variable not set");
+    }
+
+    #[test]
+    fn one_unreadable_ref_leaves_the_others_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("present");
+        std::fs::write(&present, "v\n").unwrap();
+        let present = format!("file:{}", present.display());
+        let missing = format!("file:{}", dir.path().join("missing").display());
+        let refs = BTreeSet::from([present.clone(), missing.clone()]);
+        let batch = resolve_batch(&GlobalConfig::default(), &refs);
+        assert_eq!(batch.values, BTreeMap::from([(present, "v".to_string())]));
+        assert_eq!(batch.failed.len(), 1);
+        assert_eq!(batch.failed[0].0, shown_ref(&missing));
+        assert!(!batch.failed[0].1.is_empty());
+    }
+
+    #[test]
+    fn only_refs_that_need_no_one_present_are_read_unattended() {
+        let mut global = GlobalConfig::default();
+        for (r, unattended_by_default) in [
+            ("op://v/i/f", false),
+            ("env:X", false),
+            ("keyring:luoto/x", true),
+            ("file:/k", true),
+            ("vault://secret/x#f", true),
+            ("azcli:https://management.azure.com/", true),
+        ] {
+            assert_eq!(unattended(&global, r), unattended_by_default, "{r}");
+        }
+        global.sources.op.mode = Some("service-account".into());
+        assert!(unattended(&global, "op://v/i/f"));
+        assert!(!unattended(&global, "env:X"));
+    }
+
+    #[test]
     fn vault_mounts_lists_and_fields_parse_from_json() {
         let mounts_json = br#"{
             "secret/": {"type": "kv", "description": "key/value secret storage"},
