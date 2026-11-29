@@ -308,6 +308,7 @@ pub fn compile(
     }
 
     check_server_tokens(&b.injections)?;
+    check_custom_credentials(&b.injections)?;
     let trusted_cas = compile_cas(cfg, &b.injections, &mut upstream_cas)?;
     let policy = Policy {
         env: env.to_string(),
@@ -1260,6 +1261,55 @@ fn check_server_tokens(injections: &[Injection]) -> Result<()> {
                  the other credential",
                 o.binding,
                 s.host
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where an injection puts its credential: a header (lowercase) or a query parameter.
+fn written_in(i: &Injection) -> (bool, String) {
+    match &i.place {
+        Placement::Header { name, .. } => (true, name.to_ascii_lowercase()),
+        Placement::Basic { .. } => (true, "authorization".into()),
+        Placement::Query { param } => (false, param.clone()),
+    }
+}
+
+/// Whether one path may match both lists (empty, every path).
+fn paths_meet(a: &[String], b: &[String]) -> bool {
+    a.is_empty()
+        || b.is_empty()
+        || a.iter()
+            .any(|p| b.iter().any(|q| luoto_shared::glob::may_overlap(p, q)))
+}
+
+/// A `[credentials.custom]` and another credential would set the same header or parameter on
+/// one request: refused, as which reached the host would depend on their order.
+fn check_custom_credentials(injections: &[Injection]) -> Result<()> {
+    for c in injections
+        .iter()
+        .filter(|i| i.binding.starts_with("custom."))
+    {
+        let clash = injections.iter().find(|o| {
+            o.binding != c.binding
+                && luoto_shared::host::host_matches(&o.host, &c.host)
+                && (o.port.is_none() || c.port.is_none() || o.port == c.port)
+                && written_in(o) == written_in(c)
+                && (o.methods.is_empty()
+                    || c.methods.is_empty()
+                    || o.methods.iter().any(|m| c.methods.contains(m)))
+                && paths_meet(&o.paths, &c.paths)
+        });
+        if let Some(o) = clash {
+            let (header, name) = written_in(c);
+            let what = if header { "header" } else { "parameter" };
+            bail!(
+                "credentials.{}: it and credential `{}` would both set {what} `{name}` on \
+                 requests to {}; keep one",
+                c.binding,
+                o.binding,
+                c.host
             );
         }
     }
@@ -3087,6 +3137,44 @@ placeholder_env = { STT_API_KEY = "placeholder" }
         // Without a token the server adds nothing, so nothing clashes.
         let keyless = format!("{server}[credentials.openai]\napi_key = \"env:K\"");
         assert!(compile("t", &cfg(&keyless), GATE, &[]).is_ok());
+    }
+
+    #[test]
+    fn a_custom_credential_never_sets_what_another_credential_sets() {
+        let custom = |host: &str, header: &str| {
+            format!(
+                "[credentials.custom.c]\nhost = \"{host}\"\nsecret = \"env:C\"\nheader = \"{header}\"\n"
+            )
+        };
+        let openai = "[credentials.openai]\napi_key = \"env:K\"\n";
+        let clash = format!("{}{openai}", custom("api.openai.com", "Authorization"));
+        let Err(e) = compile("t", &cfg(&clash), GATE, &[]) else {
+            panic!("compiled: {clash}");
+        };
+        assert!(
+            format!("{e:#}").contains(
+                "credentials.custom.c: it and credential `openai.api_key` would both set header \
+                 `authorization` on requests to api.openai.com; keep one"
+            ),
+            "{e:#}"
+        );
+        let two = format!(
+            "{}[credentials.custom.d]\nhost = \"api.corp.example\"\nsecret = \"env:D\"",
+            custom("api.corp.example", "authorization")
+        );
+        assert!(compile("t", &cfg(&two), GATE, &[]).is_err());
+        // Another header, or other paths, go beside it.
+        let beside = format!("{}{openai}", custom("api.openai.com", "x-team-key"));
+        assert!(compile("t", &cfg(&beside), GATE, &[]).is_ok());
+        let paths = |p: &str, q: &str| {
+            format!(
+                "{}paths = [\"{p}\"]\n[credentials.custom.d]\nhost = \"api.corp.example\"\n\
+                 secret = \"env:D\"\npaths = [\"{q}\"]",
+                custom("api.corp.example", "authorization")
+            )
+        };
+        assert!(compile("t", &cfg(&paths("/a/**", "/b/**")), GATE, &[]).is_ok());
+        assert!(compile("t", &cfg(&paths("/a/**", "/a/x")), GATE, &[]).is_err());
     }
 
     #[test]
