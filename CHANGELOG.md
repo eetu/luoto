@@ -56,6 +56,13 @@ release may break.
   lines) reached the client only once its first 64 KiB had arrived.
 - A POST refused for a private address was told to allow the host without `--write`.
 - A credential on one port of a host stripped the auth a client sent to another port of it.
+- A `[credentials.custom]` setting the header or parameter another credential sets on the
+  same requests was accepted, and either token could go; it is refused, naming both.
+
+### Security
+
+- A credential a JSON response echoed with escapes (`\/`, `\u` codes) reached the client; the
+  gate takes it out as it does an unescaped echo.
 
 ## [0.7.6] - 2026-11-28
 
