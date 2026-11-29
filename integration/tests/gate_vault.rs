@@ -2,6 +2,7 @@
 //! TCP upstreams. `#[ignore]`d because they build and spawn binaries: `just it`.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
@@ -58,6 +59,23 @@ fn build() {
             .success();
         assert!(ok, "building gate/vault failed");
     });
+}
+
+/// Where `build` puts the binaries: the build inherits `CARGO_TARGET_DIR`.
+fn bin_dir() -> PathBuf {
+    let target =
+        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| "target".into(), PathBuf::from);
+    root().join(target).join("debug")
+}
+
+fn spawn_gate(vars: &[(String, OsString)]) -> Proc {
+    Proc(
+        Command::new(bin_dir().join("luoto-gate"))
+            .envs(vars.iter().map(|(k, v)| (k, v)))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 fn free_port() -> u16 {
@@ -188,7 +206,9 @@ struct Env {
     dialing: Arc<AtomicBool>,
     /// CAs every applied policy carries unless it names its own (`with_cas`).
     cas: BTreeMap<String, String>,
-    _gate: Proc,
+    /// The gate's environment, to start it again (`restart_gate`).
+    gate_vars: Vec<(String, OsString)>,
+    gate_proc: Proc,
     _vault: Proc,
     _dir: tempfile::TempDir,
 }
@@ -272,8 +292,7 @@ impl Env {
         let uplink = dir.path().join("up.sock");
         let dial_sock = dir.path().join("dial.sock");
         let gate_port = free_port();
-        let bin = root().join("target/debug");
-        let mut vault = Command::new(bin.join("luoto-vault"));
+        let mut vault = Command::new(bin_dir().join("luoto-vault"));
         if linked {
             vault.env("LUOTO_VAULT_SOCKET", &shared);
         } else {
@@ -289,31 +308,32 @@ impl Env {
                 .unwrap(),
         );
         let resolve: Vec<String> = resolve.iter().map(|(h, a)| format!("{h}={a}")).collect();
-        let mut gate = Command::new(bin.join("luoto-gate"));
+        let mut gate: Vec<(&str, OsString)> = Vec::new();
         if linked {
-            gate.env("LUOTO_VAULT_SOCKET", dir.path().join("gv/vault.sock"))
-                .env("LUOTO_VAULT_UPLINK", &uplink);
-        } else {
-            gate.env(
+            gate.push((
                 "LUOTO_VAULT_SOCKET",
-                vault_sockets.join(ENV).join("vault.sock"),
-            );
+                dir.path().join("gv/vault.sock").into(),
+            ));
+            gate.push(("LUOTO_VAULT_UPLINK", uplink.clone().into()));
+        } else {
+            let sock = vault_sockets.join(ENV).join("vault.sock");
+            gate.push(("LUOTO_VAULT_SOCKET", sock.into()));
         }
         if host_dial {
-            gate.env("LUOTO_HOST_DIAL", &dial_sock);
+            gate.push(("LUOTO_HOST_DIAL", dial_sock.clone().into()));
         }
-        let gate = Proc(
-            gate.env("LUOTO_ENV", ENV)
-                .env("LUOTO_GATE_IP", "10.255.255.1")
-                .env("LUOTO_PROXY_ADDR", format!("127.0.0.1:{gate_port}"))
-                .env("LUOTO_STATE_DIR", dir.path().join("gate"))
-                .env("LUOTO_CTL_SOCKET", &gate_sock)
-                .env("LUOTO_TEST_RESOLVE", resolve.join(","))
-                .envs(gate_env.iter().copied())
-                .stdout(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        gate.extend([
+            ("LUOTO_ENV", ENV.into()),
+            ("LUOTO_GATE_IP", "10.255.255.1".into()),
+            ("LUOTO_PROXY_ADDR", format!("127.0.0.1:{gate_port}").into()),
+            ("LUOTO_STATE_DIR", dir.path().join("gate").into()),
+            ("LUOTO_CTL_SOCKET", gate_sock.clone().into()),
+            ("LUOTO_TEST_RESOLVE", resolve.join(",").into()),
+        ]);
+        gate.extend(gate_env.iter().map(|(k, v)| (*k, (*v).into())));
+        let gate_vars: Vec<(String, OsString)> =
+            gate.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let gate_proc = spawn_gate(&gate_vars);
         wait_for(&vault_sock);
         wait_for(&gate_sock);
         let linked = linked.then(|| {
@@ -333,7 +353,8 @@ impl Env {
             dial_sock,
             dialing: Arc::new(AtomicBool::new(false)),
             cas: BTreeMap::new(),
-            _gate: gate,
+            gate_vars,
+            gate_proc,
             _vault: vault,
             _dir: dir,
         };
@@ -341,6 +362,32 @@ impl Env {
             token: TOKEN.into(),
         });
         env
+    }
+
+    /// Kill the gate and start it again on its state folder, as a restarted container is.
+    fn restart_gate(&mut self) {
+        let _ = self.gate_proc.0.kill();
+        let _ = self.gate_proc.0.wait();
+        std::fs::remove_file(&self.gate_sock).unwrap();
+        self.gate_proc = spawn_gate(&self.gate_vars);
+        wait_for(&self.gate_sock);
+    }
+
+    /// Every file under the gate's state folder, read whole.
+    fn gate_state(&self) -> Vec<(PathBuf, Vec<u8>)> {
+        fn walk(dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+            for e in std::fs::read_dir(dir).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self._dir.path().join("gate"), &mut out);
+        out
     }
 
     fn gate(&self, op: &GateCtl) -> serde_json::Value {
@@ -1101,6 +1148,45 @@ async fn locking_the_vault_fails_credentialed_requests_closed() {
     assert_eq!(renewed["data"], 0, "{renewed}");
     let r = env.get("http://api.test/secret");
     assert!(r.status == 403 && r.denied("locked"), "{}", r.head);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spawns binaries; run with `just it`"]
+async fn a_restarted_gate_keeps_its_vault_token_and_no_credential() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let mut env = Env::start(&[("api.test", *upstream.address())]);
+    env.credentials(
+        &[(
+            "t.key",
+            BindingSpec::Static {
+                secret_ref: "env:X".into(),
+            },
+        )],
+        &[("env:X", "real-secret")],
+    );
+    env.apply(credentialed_policy());
+    assert_eq!(env.get("http://api.test/secret").status, 200);
+
+    // Without a restart the gate would serve its copy for a while yet.
+    env.vault(&VaultCtl::Lock);
+    env.restart_gate();
+    let r = env.get("http://api.test/secret");
+    assert!(r.status == 403 && r.denied("locked"), "{}", r.head);
+    for (path, bytes) in env.gate_state() {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("real-secret"), "{}", path.display());
+    }
+
+    // Unlocked again, it asks with the token it kept: nobody sent it again.
+    env.vault(&VaultCtl::Load {
+        secrets: BTreeMap::from([("env:X".to_string(), "real-secret".to_string())]),
+        held_only: false,
+    });
+    assert_eq!(env.get("http://api.test/secret").status, 200);
 }
 
 #[tokio::test(flavor = "multi_thread")]
