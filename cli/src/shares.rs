@@ -343,7 +343,11 @@ pub fn add(
                 format!("{src}:{path}")
             }
         }
-        Source::Folder(p) => written_path(&checked(&ctx.paths, &name, &p.to_string_lossy())?),
+        Source::Folder(p) => written_path(
+            &checked(&ctx.paths, &name, &p.to_string_lossy()).map_err(|e| {
+                anyhow::anyhow!("{e:#} (`luoto share add -e {env} <another folder>`)")
+            })?,
+        ),
     };
     let shown = parse_from(&stored)?.shown();
     let mut f = EnvFile::load(&ctx.paths, env)?;
@@ -487,7 +491,8 @@ pub fn list(env: &str) -> Result<ExitCode> {
         .map(|ctx| ctx.rt.is_running(&crate::names::dev(env)))
         .unwrap_or(false);
     for line in lines(&paths, env, &cfg, running) {
-        out_text!("{IN_ENV}/{line}");
+        let line = format!("{IN_ENV}/{line}");
+        out_text!("{}", crate::text::wrap(&line, "  ", crate::text::columns()));
     }
     Ok(ExitCode::SUCCESS)
 }

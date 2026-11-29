@@ -1256,7 +1256,8 @@ fn check_server_tokens(injections: &[Injection]) -> Result<()> {
             let name = &s.binding[SERVER_BINDING.len()..];
             bail!(
                 "servers.{name}: its token and credential `{}` would both go to {}:{port}; keep \
-                 one: the server without `token`, or the other credential",
+                 one: the server without its token (`luoto server add` without `--token`), or \
+                 the other credential",
                 o.binding,
                 s.host
             );

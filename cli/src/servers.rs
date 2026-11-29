@@ -1438,7 +1438,7 @@ pub fn list(env: &str) -> Result<std::process::ExitCode> {
         out!("env `{env}` calls no server (`luoto server add -e {env} <url>`)");
     }
     for line in lines(&f.cfg) {
-        out_text!("{line}");
+        out_text!("{}", text::wrap(&line, "  ", text::columns()));
     }
     Ok(std::process::ExitCode::SUCCESS)
 }
