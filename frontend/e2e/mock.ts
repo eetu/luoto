@@ -41,6 +41,8 @@ export type Route = {
   status?: (req: Request) => number;
   /** Never answered: what waits for it stays in its loading state. */
   hang?: boolean;
+  /** Fails as an unreachable backend does, when this says so. */
+  abort?: (req: Request) => boolean;
 };
 
 type NewRuleBody = { rule: { allow_private?: boolean }; force?: boolean };
@@ -102,6 +104,10 @@ export async function mockApi(
       (r) => r.method === req.method() && r.path.test(path),
     );
     if (hit?.hang) return;
+    if (hit?.abort?.(req)) {
+      await route.abort("connectionrefused");
+      return;
+    }
     await route.fulfill(
       hit
         ? {

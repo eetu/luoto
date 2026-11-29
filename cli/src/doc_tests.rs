@@ -269,6 +269,31 @@ fn every_luoto_command_in_the_docs_parses() {
     );
 }
 
+/// The commands the UI shows that its specs expect, one a line (`frontend/e2e/commands.ts`).
+const UI_COMMANDS: &str = include_str!("../../frontend/e2e/fixtures/commands.txt");
+
+#[test]
+fn every_command_the_ui_shows_parses_whole() {
+    let mut failed = Vec::new();
+    let lines: Vec<&str> = UI_COMMANDS.lines().filter(|l| !l.is_empty()).collect();
+    for cmd in &lines {
+        let args = argv(cmd).unwrap_or_else(|| panic!("`{cmd}` is no whole command"));
+        if let Err(e) = crate::Cli::try_parse_from(&args) {
+            let why = e.to_string();
+            failed.push(format!(
+                "`{cmd}`: {}",
+                why.lines().next().unwrap_or_default()
+            ));
+        }
+    }
+    assert!(lines.len() > 20, "only {} commands", lines.len());
+    assert!(
+        failed.is_empty(),
+        "commands the UI shows that luoto doesn't take:\n{}",
+        failed.join("\n")
+    );
+}
+
 #[test]
 fn a_command_as_written_becomes_its_argv() {
     let v = |s: &str| argv(s).unwrap();
