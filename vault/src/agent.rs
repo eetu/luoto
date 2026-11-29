@@ -169,6 +169,12 @@ impl Sessions {
         );
         out
     }
+
+    /// Drop every session bound for `env`, or for every env.
+    pub fn forget(&mut self, env: Option<&str>) {
+        self.conns
+            .retain(|(e, _), _| env.is_some_and(|env| e != env));
+    }
 }
 
 /// What a message did, for the vault's event.
@@ -327,16 +333,16 @@ fn put_string(out: &mut Vec<u8>, s: &[u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     // Test keys, made for these tests with ssh-keygen; they guard nothing.
-    const USER_ED25519: &str = include_str!("../tests/keys/user_ed25519");
+    pub(crate) const USER_ED25519: &str = include_str!("../tests/keys/user_ed25519");
     const USER_RSA: &str = include_str!("../tests/keys/user_rsa");
-    const HOST_ED25519: &str = include_str!("../tests/keys/host_ed25519");
-    const OTHER_HOST: &str = include_str!("../tests/keys/other_host_ed25519");
+    pub(crate) const HOST_ED25519: &str = include_str!("../tests/keys/host_ed25519");
+    pub(crate) const OTHER_HOST: &str = include_str!("../tests/keys/other_host_ed25519");
 
-    fn bind_msg(host: &PrivateKey, session: &[u8], forwarding: bool) -> Vec<u8> {
+    pub(crate) fn bind_msg(host: &PrivateKey, session: &[u8], forwarding: bool) -> Vec<u8> {
         let sig = Vec::<u8>::try_from(host.try_sign(session).unwrap()).unwrap();
         let mut m = vec![EXTENSION];
         put_string(&mut m, SESSION_BIND);
@@ -347,7 +353,7 @@ mod tests {
         m
     }
 
-    fn login(session: &[u8], key: &Key, alg: &str) -> Vec<u8> {
+    pub(crate) fn login(session: &[u8], key: &Key, alg: &str) -> Vec<u8> {
         let mut d = Vec::new();
         put_string(&mut d, session);
         d.push(USERAUTH_REQUEST);
@@ -360,7 +366,7 @@ mod tests {
         d
     }
 
-    fn sign_msg(key: &Key, data: &[u8], flags: u32) -> Vec<u8> {
+    pub(crate) fn sign_msg(key: &Key, data: &[u8], flags: u32) -> Vec<u8> {
         let mut m = vec![SIGN_REQUEST];
         put_string(&mut m, &key.blob);
         put_string(&mut m, data);

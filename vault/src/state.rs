@@ -112,6 +112,11 @@ impl Vault {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Never taken while holding [`Self::lock`]: [`Self::agent`] takes it first.
+    fn sessions(&self) -> MutexGuard<'_, agent::Sessions> {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Whether `token` is the one `env` was bound with.
     pub fn token_is(&self, env: &str, token: &str) -> bool {
         let hash: [u8; 32] = Sha256::digest(token.as_bytes()).into();
@@ -249,6 +254,9 @@ impl Vault {
         env: &str,
         req: &AgentRequest,
     ) -> Result<(Vec<u8>, agent::Note), CredentialError> {
+        // Taken first: a bind that changes the env's key or host keys forgets its sessions
+        // after this message, never before it, so none is bound under the keys it replaced.
+        let mut sessions = self.sessions();
         let (pem, host_lines) = {
             let inner = self.lock();
             let Some(BindingSpec::SshAgent { key_ref, host_keys }) = inner
@@ -270,7 +278,6 @@ impl Vault {
             .decode(&req.message.message)
             .map_err(|_| CredentialError::Failed("agent message is not base64".into()))?;
         let hosts = agent::host_keys(&host_lines);
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         Ok(sessions.with_conn(env, &req.message.conn, |bound| {
             agent::handle(&key, &hosts, bound, &msg)
         }))
@@ -361,12 +368,14 @@ impl Vault {
         n
     }
 
-    /// Register or replace `env`: its gate's token hash and its bindings.
+    /// Register or replace `env`: its gate's token hash and its bindings. A change to its SSH
+    /// key or the host keys it pins ends the sessions bound under the old ones.
     pub fn bind(&self, env: &str, token_sha256: [u8; 32], bindings: BTreeMap<String, BindingSpec>) {
         let mut inner = self.lock();
         inner.minted.retain(|(e, _), _| e != env);
         let generation = inner.next_generation();
-        inner.envs.insert(
+        let new_ssh = ssh_agents(&bindings);
+        let old = inner.envs.insert(
             env.to_string(),
             EnvEntry {
                 token_sha256,
@@ -374,6 +383,11 @@ impl Vault {
                 generation,
             },
         );
+        let ssh_changed = old.is_some_and(|o| ssh_agents(&o.bindings) != new_ssh);
+        drop(inner);
+        if ssh_changed {
+            self.sessions().forget(Some(env));
+        }
     }
 
     pub fn unbind(&self, env: &str) {
@@ -386,9 +400,10 @@ impl Vault {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(e, _), _| e != env);
+        self.sessions().forget(Some(env));
     }
 
-    /// Wipe every secret and minted token from memory.
+    /// Wipe every secret, minted token and bound SSH session from memory.
     pub fn wipe(&self) {
         let mut inner = self.lock();
         inner.secrets.clear();
@@ -397,7 +412,18 @@ impl Vault {
         for e in inner.envs.values_mut() {
             e.generation = generation;
         }
+        drop(inner);
+        self.sessions().forget(None);
     }
+}
+
+/// An env's SSH key bindings, which its bound sessions were checked against.
+fn ssh_agents(bindings: &BTreeMap<String, BindingSpec>) -> BTreeMap<String, BindingSpec> {
+    bindings
+        .iter()
+        .filter(|(_, spec)| matches!(spec, BindingSpec::SshAgent { .. }))
+        .map(|(name, spec)| (name.clone(), spec.clone()))
+        .collect()
 }
 
 /// `SwapTotal` of `/proc/meminfo`, in KiB.
@@ -592,5 +618,136 @@ mod tests {
         let cred = v.issue("env1", "github").await.unwrap();
         assert_eq!(cred.value, "cached_token_123");
         assert_eq!(cred.expires_at, Some(future));
+    }
+
+    mod ssh {
+        use luoto_shared::api::AgentMessage;
+        use ssh_key::PrivateKey;
+
+        use super::*;
+        use crate::agent::Note;
+        use crate::agent::tests::{
+            HOST_ED25519, OTHER_HOST, USER_ED25519, bind_msg, login, sign_msg,
+        };
+
+        fn ssh_binding(host: &PrivateKey) -> BindingSpec {
+            BindingSpec::SshAgent {
+                key_ref: "ssh".into(),
+                host_keys: vec![format!(
+                    "github.com {}",
+                    host.public_key().to_openssh().unwrap()
+                )],
+            }
+        }
+
+        fn bindings(host: &PrivateKey) -> BTreeMap<String, BindingSpec> {
+            BTreeMap::from([
+                ("ssh".into(), ssh_binding(host)),
+                (
+                    "token".into(),
+                    BindingSpec::Static {
+                        secret_ref: "tok".into(),
+                    },
+                ),
+            ])
+        }
+
+        fn unlock(v: &Vault) {
+            let secrets = [("ssh", USER_ED25519), ("tok", "t")];
+            v.load(
+                secrets
+                    .iter()
+                    .map(|(k, s)| (k.to_string(), s.to_string()))
+                    .collect(),
+                false,
+            );
+        }
+
+        fn ask(v: &Vault, binding: &str, msg: &[u8]) -> Result<Note, CredentialError> {
+            let req = AgentRequest {
+                binding: binding.into(),
+                message: AgentMessage {
+                    conn: "c1".into(),
+                    message: B64.encode(msg),
+                },
+            };
+            v.agent("e", &req).map(|(_, note)| note)
+        }
+
+        /// A login for session `s` with the test user's key.
+        fn sign() -> Vec<u8> {
+            let key = agent::Key::from_openssh(USER_ED25519).unwrap();
+            sign_msg(&key, &login(b"s", &key, "ssh-ed25519"), 0)
+        }
+
+        #[test]
+        fn only_an_ssh_agent_binding_signs_and_a_lock_stops_it() {
+            let host = PrivateKey::from_openssh(HOST_ED25519).unwrap();
+            let v = Vault::new(client_tls());
+            v.bind("e", [0; 32], bindings(&host));
+            unlock(&v);
+            assert_eq!(
+                ask(&v, "ssh", &bind_msg(&host, b"s", false)),
+                Ok(Note::Bound("github.com".into()))
+            );
+            assert_eq!(
+                ask(&v, "ssh", &sign()),
+                Ok(Note::Signed("github.com".into()))
+            );
+            assert_eq!(ask(&v, "token", &sign()), Err(CredentialError::NotBound));
+
+            v.wipe();
+            assert_eq!(ask(&v, "ssh", &sign()), Err(CredentialError::Locked));
+            assert_eq!(ask(&v, "token", &sign()), Err(CredentialError::NotBound));
+        }
+
+        fn refused(note: Result<Note, CredentialError>) -> bool {
+            matches!(note, Ok(Note::Refused(_)))
+        }
+
+        #[test]
+        fn a_session_signs_only_while_its_host_key_stays_pinned_and_the_vault_unlocked() {
+            let host = PrivateKey::from_openssh(HOST_ED25519).unwrap();
+            let other = PrivateKey::from_openssh(OTHER_HOST).unwrap();
+            let v = Vault::new(client_tls());
+            let bound = |v: &Vault| {
+                assert_eq!(
+                    ask(v, "ssh", &bind_msg(&host, b"s", false)),
+                    Ok(Note::Bound("github.com".into()))
+                );
+            };
+            v.bind("e", [0; 32], bindings(&host));
+            unlock(&v);
+            bound(&v);
+            // Bound again unchanged (every `up`): the session holds.
+            v.bind("e", [0; 32], bindings(&host));
+            assert_eq!(
+                ask(&v, "ssh", &sign()),
+                Ok(Note::Signed("github.com".into()))
+            );
+
+            v.bind("e", [0; 32], bindings(&other));
+            assert!(
+                refused(ask(&v, "ssh", &sign())),
+                "a host key no longer pinned"
+            );
+
+            v.bind("e", [0; 32], bindings(&host));
+            bound(&v);
+            v.wipe();
+            unlock(&v);
+            assert!(
+                refused(ask(&v, "ssh", &sign())),
+                "a session bound before a lock"
+            );
+
+            bound(&v);
+            v.unbind("e");
+            v.bind("e", [0; 32], bindings(&host));
+            assert!(
+                refused(ask(&v, "ssh", &sign())),
+                "a session bound before an unbind"
+            );
+        }
     }
 }
