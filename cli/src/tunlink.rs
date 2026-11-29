@@ -481,6 +481,9 @@ mod tests {
                 end.write_all(&framed(&[b"end"])).unwrap();
                 end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                 take(&mut end, true);
+                // Open until both have the last packet: once one end closes, the join drops
+                // what it still holds for the other.
+                barrier.wait();
                 done.send(whole).unwrap();
             });
         }
