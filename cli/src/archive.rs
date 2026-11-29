@@ -1290,6 +1290,55 @@ mod tests {
         assert!(with(m).contains("names no env"));
     }
 
+    /// What `luoto export` wrote before the volumes in each release
+    /// (`cli/tests/fixtures/upgrade/<version>/archive/`).
+    #[test]
+    fn an_archive_a_released_version_exported_still_imports() {
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let dir = version.path().join("archive");
+            let Ok(manifest) = std::fs::read(dir.join(MANIFEST)) else {
+                continue;
+            };
+            seen += 1;
+            let at = dir.display();
+            let mut b = tar::Builder::new(Vec::new());
+            put_file(&mut b, MANIFEST, &manifest).unwrap();
+            for (part, file) in [
+                (Part::Config, "config.toml"),
+                (Part::Project, "project.toml"),
+                (Part::State, "state.json"),
+            ] {
+                let data = std::fs::read(dir.join(file)).unwrap();
+                put_file(&mut b, part.entry(), &data).unwrap();
+            }
+            let bytes = b.into_inner().unwrap();
+            let mut archive = tar::Archive::new(bytes.as_slice());
+            let mut dec = Decoder::new(&mut archive).unwrap();
+            let head = read_head(&mut dec).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            assert_eq!(
+                head.manifest.luoto,
+                version.file_name().to_string_lossy(),
+                "{at}"
+            );
+            assert_eq!(head.manifest.parts.last(), Some(&Part::Home), "{at}");
+            assert!(
+                head.state.seeded && head.state.repos.contains("api"),
+                "{at}"
+            );
+            let cfg = crate::config::EnvFile::parse(dir.join("config.toml"), &head.config)
+                .unwrap_or_else(|e| panic!("{at}: {e:#}"))
+                .cfg;
+            assert!(cfg.workspace.repos.contains_key("api"), "{at}");
+            assert!(cfg.servers.contains_key("local"), "{at}");
+            crate::project::parse(head.project.as_deref().unwrap_or_default())
+                .unwrap_or_else(|e| panic!("{at}: {e:#}"));
+        }
+        assert!(seen >= 2, "only {seen} fixtures");
+    }
+
     #[test]
     fn the_state_that_moves_is_checked() {
         assert!(state().check().is_ok());

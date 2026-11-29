@@ -117,7 +117,7 @@ impl Plan {
                 "env state and CAs, luoto's SSH key, events and logs",
             ),
             (
-                crate::shares::root()
+                crate::shares::old_root()
                     .map(|r| r.join(inst))
                     .unwrap_or_default(),
                 "the clones of shared folders",
@@ -472,7 +472,7 @@ fn own_names(env: &str) -> Vec<String> {
         names::internal_net(env),
         names::egress_net(env),
     ];
-    v.extend(["tools", "gate", "work", "home"].map(|w| names::volume(env, w)));
+    v.extend(["tools", "gate", "work", "home", "shares"].map(|w| names::volume(env, w)));
     v
 }
 

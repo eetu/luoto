@@ -246,7 +246,7 @@ mod tests {
         }
     }
 
-    async fn send(method: Method, path: &str, headers: &[(HeaderName, &str)]) -> Reply {
+    async fn respond(method: Method, path: &str, headers: &[(HeaderName, &str)]) -> Response {
         let dir = tempfile::tempdir().unwrap();
         let ui = Ui {
             token: Arc::new(BEARER.trim_start_matches("Bearer ").into()),
@@ -257,10 +257,14 @@ mod tests {
         for (name, value) in headers {
             req = req.header(name, *value);
         }
-        let resp = app(ui)
+        app(ui)
             .oneshot(req.body(Body::empty()).unwrap())
             .await
-            .unwrap();
+            .unwrap()
+    }
+
+    async fn send(method: Method, path: &str, headers: &[(HeaderName, &str)]) -> Reply {
+        let resp = respond(method, path, headers).await;
         let status = resp.status();
         let headers = resp.headers().clone();
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
@@ -366,6 +370,59 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "{origin:?} reaches the route"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn every_write_route_and_the_event_stream_need_the_token() {
+        let token = BEARER.trim_start_matches("Bearer ");
+        // The stream too: a token in its URL would land in logs and history.
+        let in_query = format!("/api/stream?token={token}");
+        for (method, path) in [
+            (Method::POST, WRITE),
+            (Method::DELETE, "/api/envs/e/rules/x"),
+            (Method::PUT, "/api/envs/e/rules/x"),
+            (Method::GET, "/api/stream"),
+            (Method::GET, in_query.as_str()),
+        ] {
+            for auth in [None, Some("Bearer 0123456789abcdee")] {
+                let mut headers = vec![
+                    (header::HOST, HOST),
+                    (header::ORIGIN, ORIGIN),
+                    (header::CONTENT_TYPE, "application/json"),
+                ];
+                headers.extend(auth.map(|a| (header::AUTHORIZATION, a)));
+                // The status alone: a stream let through never ends.
+                let status = respond(method.clone(), path, &headers).await.status();
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path} {auth:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn deletes_and_replaces_are_refused_from_another_origin() {
+        // A DELETE the router refuses itself and a PUT without a body: passing the guard,
+        // neither reaches a handler.
+        for (method, path, passed) in [
+            (
+                Method::DELETE,
+                "/api/envs/e/rules",
+                StatusCode::METHOD_NOT_ALLOWED,
+            ),
+            (Method::PUT, "/api/envs/e/rules/x", StatusCode::BAD_REQUEST),
+        ] {
+            let from = |origin| {
+                vec![
+                    (header::HOST, HOST),
+                    (header::AUTHORIZATION, BEARER),
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::ORIGIN, origin),
+                ]
+            };
+            let r = send(method.clone(), path, &from("http://evil.example")).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {path}");
+            let r = send(method.clone(), path, &from(ORIGIN)).await;
+            assert_eq!(r.status, passed, "{method} {path} reaches the route");
         }
     }
 

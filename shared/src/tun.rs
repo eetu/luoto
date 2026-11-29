@@ -227,3 +227,108 @@ fn socket_to_tun(mut conn: &UnixStream, tun: &mut File, only_from: Option<Ipv4Ad
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixDatagram;
+    use std::time::Duration;
+
+    /// A tun device as `serve` holds it, and the kernel's end of it: a packet a read.
+    fn tun_pair() -> (File, UnixDatagram) {
+        let (dev, kernel) = UnixDatagram::pair().unwrap();
+        (File::from(std::os::fd::OwnedFd::from(dev)), kernel)
+    }
+
+    /// An IPv4 packet from `src`, told apart by `tag`.
+    fn ipv4(src: Ipv4Addr, tag: u8) -> Vec<u8> {
+        let mut p = vec![0u8; 28];
+        p[0] = 0x45;
+        p[12..16].copy_from_slice(&src.octets());
+        p[16..20].copy_from_slice(&GATE_ADDR.octets());
+        p[27] = tag;
+        p
+    }
+
+    fn framed(packets: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for p in packets {
+            frame::encode(p, &mut out).unwrap();
+        }
+        out
+    }
+
+    #[test]
+    fn the_gates_end_takes_only_ipv4_from_the_devs_address() {
+        let (mut tun, kernel) = tun_pair();
+        let (mut host, conn) = UnixStream::pair().unwrap();
+        let own = ipv4(DEV_ADDR, 1);
+        let spoofed = ipv4(Ipv4Addr::new(10, 0, 0, 9), 2);
+        let mut v6 = [0u8; 40];
+        v6[0] = 0x60;
+        host.write_all(&framed(&[&own, &spoofed, &v6])).unwrap();
+        drop(host);
+        socket_to_tun(&conn, &mut tun, Some(DEV_ADDR));
+        kernel.set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 2048];
+        let n = kernel.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], own.as_slice());
+        assert!(kernel.recv(&mut buf).is_err(), "a second packet passed");
+    }
+
+    #[test]
+    fn a_frame_over_the_mtu_ends_the_connection() {
+        let (mut tun, kernel) = tun_pair();
+        let (mut host, conn) = UnixStream::pair().unwrap();
+        host.write_all(&framed(&[&[0x45; MTU + 1]])).unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            socket_to_tun(&conn, &mut tun, None);
+            let _ = done.send(());
+        });
+        // The host's end stays open: the frame alone ends the connection.
+        ended
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the connection ended");
+        kernel.set_nonblocking(true).unwrap();
+        assert!(kernel.recv(&mut [0u8; 2048]).is_err(), "a packet passed");
+        drop(host);
+    }
+
+    #[test]
+    fn a_connection_that_ends_while_the_tun_waits_on_it_gives_way_to_the_next() {
+        let (tun, kernel) = tun_pair();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("net.sock");
+        let listener = listen(&path).unwrap();
+        std::thread::spawn(move || serve(tun, listener, None));
+        // A host that never reads: the tun's packets fill its socket, and the tun's writer
+        // waits in its write, then the tun's own queue fills.
+        let stuck = UnixStream::connect(&path).unwrap();
+        kernel.set_nonblocking(true).unwrap();
+        let packet = ipv4(GATE_ADDR, 0);
+        let mut refused = 0;
+        while refused < 50 {
+            if kernel.send(&packet).is_ok() {
+                refused = 0;
+            } else {
+                refused += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        stuck.shutdown(Shutdown::Write).unwrap();
+        let mut next = UnixStream::connect(&path).unwrap();
+        let p = ipv4(DEV_ADDR, 7);
+        next.write_all(&framed(&[&p])).unwrap();
+        kernel.set_nonblocking(false).unwrap();
+        kernel
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = [0u8; 2048];
+        let n = kernel
+            .recv(&mut buf)
+            .expect("the next connection's packet reached the tun");
+        assert_eq!(&buf[..n], p.as_slice());
+        drop(stuck);
+    }
+}

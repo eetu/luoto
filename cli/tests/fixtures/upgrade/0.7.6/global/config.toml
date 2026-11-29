@@ -1,0 +1,7 @@
+version = 1
+runtime = "podman"
+connection = "luoto"
+gvisor = "/usr/local/lib/gvisor/luoto-runsc"
+cas = ["/Users/me/.config/luoto/cas/mac.pem"]
+
+[sources.op]

@@ -61,6 +61,7 @@ const PRESETS: &[(&str, &str)] = crate::embed!(
     "composer",
     "terraform",
     "opentofu",
+    "huggingface",
 );
 
 pub fn names() -> impl Iterator<Item = &'static str> {
@@ -227,6 +228,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Presets apply without a question, so each rule is one code in the sandbox could write.
+    #[test]
+    fn every_preset_rule_passes_the_sandboxs_own_checks() {
+        use crate::policy::{Mode, RuleOrigin, rule_error};
+        for p in all() {
+            for r in &p.rules {
+                let what = format!("preset {} host {}", p.name, r.host);
+                assert_eq!(rule_error(r, RuleOrigin::Sandbox), None, "{what}");
+                assert!(!r.allow_private, "{what} reaches private addresses");
+                assert_eq!(r.mode, Mode::Inspect, "{what} is a tunnel");
+                assert!(r.ca.is_none(), "{what} trusts a CA");
+            }
+        }
+    }
+
+    /// An install opens these while it runs, in an env that never chose them: a new one is a
+    /// deliberate change here.
+    #[test]
+    fn the_presets_installs_open_are_these() {
+        let opened: Vec<String> = all()
+            .into_iter()
+            .filter(|p| !p.tools.is_empty())
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(
+            opened,
+            [
+                "npm",
+                "pypi",
+                "crates",
+                "go",
+                "github-releases",
+                "toolchains",
+                "rubygems",
+                "terraform",
+                "opentofu"
+            ]
+        );
     }
 
     #[test]

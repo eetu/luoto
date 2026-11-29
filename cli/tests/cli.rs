@@ -1,0 +1,819 @@
+//! luoto's command line as a person uses it, without a container runtime: each test runs the
+//! built binary in a home of its own (`HOME`, `LUOTO_HOME`) against a stub runtime that has no
+//! containers, so it runs on every CI machine. What it holds for every command it runs:
+//! output fits 80 columns, an error names the command that fixes it, and what a command
+//! writes loads again.
+
+#![cfg(unix)]
+
+use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::net::TcpStream;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::time::Duration;
+
+const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+
+/// A runtime with no containers, images or volumes: what luoto asks of it answers "none".
+const STUB: &str = r#"#!/bin/sh
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  ps) ;;
+  inspect|image|volume|network|container)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+  *) ;;
+esac
+exit 0
+"#;
+
+struct Out {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+impl Out {
+    fn all(&self) -> String {
+        format!("{}{}", self.stdout, self.stderr)
+    }
+}
+
+/// `text` with each run of whitespace one space: what a line says, wherever it wrapped.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A home of its own with luoto's config naming the stub runtime.
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let stub = bin.join("docker");
+        std::fs::write(&stub, STUB).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = dir.path().join("luoto/config");
+        std::fs::create_dir_all(config.join("envs")).unwrap();
+        std::fs::write(
+            config.join("config.toml"),
+            format!("version = 2\nruntime = \"{}\"\n", stub.display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("home")).unwrap();
+        Home { dir }
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home").canonicalize().unwrap()
+    }
+
+    fn env_file(&self, env: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join(format!("luoto/config/envs/{env}.toml"))
+    }
+
+    fn write_env(&self, env: &str, text: &str) {
+        std::fs::write(self.env_file(env), text).unwrap();
+    }
+
+    fn read_env(&self, env: &str) -> String {
+        std::fs::read_to_string(self.env_file(env)).unwrap()
+    }
+
+    /// `luoto <args>` in this home, without a terminal.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(LUOTO);
+        c.args(args)
+            .current_dir(self.home())
+            .env("HOME", self.home())
+            .env("LUOTO_HOME", self.dir.path().join("luoto"))
+            .env("NO_COLOR", "1")
+            .env_remove("LUOTO_RUNTIME")
+            .stdin(Stdio::null());
+        c
+    }
+
+    /// `luoto <args>` here, its output checked against the rules every command keeps.
+    fn run(&self, args: &[&str]) -> Out {
+        self.run_with(args, &[])
+    }
+
+    /// [`Home::run`] with these variables set.
+    fn run_with(&self, args: &[&str], vars: &[(&str, &str)]) -> Out {
+        let out = self
+            .command(args)
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        let out = Out {
+            code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        };
+        fits(args, &out.all());
+        if out.code != 0
+            && let Some(error) = out.stderr.split("luoto: ").nth(1)
+        {
+            // A source build names itself `luoto-dev` where it repeats the command given.
+            assert!(
+                error.contains("`luoto ") || error.contains("`luoto-dev ") || error.contains("`--"),
+                "luoto {args:?}: an error without the command that fixes it:\n{error}"
+            );
+        }
+        out
+    }
+
+    /// `luoto ui` here, on a free port, until dropped.
+    fn ui(&self) -> Ui {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let errors = self.dir.path().join("ui.err");
+        let mut child = self
+            .command(&["ui", "--port", &port.to_string(), "--no-open"])
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(&errors).unwrap())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+        // It prints its link once it listens.
+        let token = loop {
+            let Some(line) = out.next().map(Result::unwrap) else {
+                panic!("luoto ui ended before its link:\n{}", show(&errors));
+            };
+            if let Some((_, t)) = line.split_once("#token=") {
+                break t.trim().to_string();
+            }
+        };
+        Ui {
+            child,
+            _out: out,
+            port,
+            token,
+        }
+    }
+
+    fn ok(&self, args: &[&str]) -> Out {
+        let out = self.run(args);
+        assert_eq!(out.code, 0, "luoto {args:?}:\n{}", out.all());
+        out
+    }
+}
+
+/// Every line within 80 columns (`NO_COLOR`, so no escapes count), but where one word (a long
+/// path) can't fit at the line's indent wherever it breaks.
+fn fits(args: &[&str], text: &str) {
+    for line in text.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let unbreakable = line
+            .split_whitespace()
+            .any(|w| indent + w.chars().count() > 70);
+        assert!(
+            line.chars().count() <= 80 || unbreakable,
+            "luoto {args:?}: a line past 80 columns:\n{line}"
+        );
+    }
+}
+
+/// A running `luoto ui`, stopped when dropped.
+struct Ui {
+    child: Child,
+    /// Its output, kept open for what it prints after the link.
+    _out: Lines<BufReader<ChildStdout>>,
+    port: u16,
+    token: String,
+}
+
+impl Ui {
+    /// `method path` from the page's own origin, `body` as JSON, with the token if `token`:
+    /// the status and the body.
+    fn send(&self, method: &str, path: &str, token: bool, body: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(120))).unwrap();
+        let port = self.port;
+        let mut req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: \
+             http://127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: \
+             application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        );
+        if token {
+            req.push_str(&format!("Authorization: Bearer {}\r\n", self.token));
+        }
+        req.push_str("\r\n");
+        req.push_str(body);
+        s.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        let status = resp
+            .split(' ')
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or_else(|| panic!("no status in {resp:?}"));
+        let body = resp.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (status, body.to_string())
+    }
+}
+
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const ENV: &str = "version = 2\npresets = [\"debian\"]\n";
+
+#[test]
+fn a_server_is_added_listed_and_removed_and_the_file_loads_each_time() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let added = h.ok(&[
+        "server",
+        "add",
+        "-e",
+        "web",
+        "http://localhost:9000",
+        "--name",
+        "ocr",
+        "--path",
+        "/v1/**",
+        "--token",
+        "env:OCR_TOKEN",
+        "--param",
+        "key",
+        "--ws",
+    ]);
+    for want in [
+        "server ocr",
+        "remove it",
+        "luoto server rm -e web ocr",
+        "?key=",
+    ] {
+        assert!(
+            flat(&added.stdout).contains(want),
+            "{want}:\n{}",
+            added.stdout
+        );
+    }
+    assert!(h.read_env("web").contains("[servers.ocr]"));
+    let listed = h.ok(&["server", "-e", "web"]);
+    assert!(
+        listed.stdout.contains("ocr http://localhost:9000"),
+        "{}",
+        listed.stdout
+    );
+    h.ok(&["server", "rm", "-e", "web", "ocr"]);
+    assert!(!h.read_env("web").contains("[servers.ocr]"));
+    assert!(
+        h.ok(&["server", "-e", "web"])
+            .stdout
+            .contains("calls no server")
+    );
+}
+
+#[test]
+fn a_server_that_cant_work_leaves_the_file_as_it_was() {
+    let h = Home::new();
+    let env = format!("{ENV}\n[credentials.openai]\napi_key = \"env:KEY\"\n");
+    h.write_env("web", &env);
+    let refused = h.run(&[
+        "server",
+        "add",
+        "-e",
+        "web",
+        "https://api.openai.com",
+        "--api",
+        "openai",
+        "--token",
+        "env:T",
+    ]);
+    assert_eq!(refused.code, 1, "{}", refused.all());
+    assert!(
+        refused.stderr.contains("api.openai.com"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(h.read_env("web"), env);
+}
+
+#[test]
+fn a_share_of_a_folder_is_added_listed_and_removed() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    std::fs::create_dir_all(h.home().join("data")).unwrap();
+    let added = h.ok(&["share", "add", "-e", "web", "./data"]);
+    for want in ["share data", "/shares/data", "luoto share rm -e web data"] {
+        assert!(
+            flat(&added.stdout).contains(want),
+            "{want}:\n{}",
+            added.stdout
+        );
+    }
+    let written = h.read_env("web");
+    let folder = h.home().join("data");
+    assert!(
+        written.contains(&format!("from = \"{}\"", folder.display())),
+        "{written}"
+    );
+    let listed = h.ok(&["share", "-e", "web"]);
+    assert!(
+        flat(&listed.stdout).contains("isn't running (`luoto up -e web`)"),
+        "{}",
+        listed.stdout
+    );
+    let sync = h.run(&["share", "sync", "-e", "web"]);
+    assert_eq!(sync.code, 1, "{}", sync.all());
+    assert!(sync.stderr.contains("`luoto up -e web`"), "{}", sync.stderr);
+    h.ok(&["share", "rm", "-e", "web", "data"]);
+    assert!(!h.read_env("web").contains("[shares.data]"));
+}
+
+#[test]
+fn a_share_refuses_a_key_folder_and_home_itself() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    std::fs::create_dir_all(h.home().join(".ssh")).unwrap();
+    for folder in ["./.ssh", "~"] {
+        let refused = h.run(&["share", "add", "-e", "web", folder, "--name", "x"]);
+        assert_eq!(refused.code, 1, "{folder}: {}", refused.all());
+    }
+    assert_eq!(h.read_env("web"), ENV);
+}
+
+#[test]
+fn status_text_and_json_name_the_same_shares_and_servers() {
+    let h = Home::new();
+    h.write_env("api", ENV);
+    std::fs::create_dir_all(h.home().join("data")).unwrap();
+    h.write_env(
+        "web",
+        &format!(
+            "{ENV}\n[servers.ocr]\nurl = \"http://localhost:9000\"\n\n[shares.code]\nfrom = \
+             \"api\"\n\n[shares.data]\nfrom = \"{}\"\n",
+            h.home().join("data").display()
+        ),
+    );
+    let text = h.ok(&["status", "-e", "web"]).stdout;
+    let json: serde_json::Value =
+        serde_json::from_str(&h.ok(&["status", "-e", "web", "--json"]).stdout).unwrap();
+    let shares = json["shares"].as_array().expect("shares in --json");
+    assert_eq!(shares.len(), 2, "{json}");
+    for s in shares {
+        let line = format!(
+            "{} from {}",
+            s["name"].as_str().unwrap(),
+            s["from"].as_str().unwrap()
+        );
+        assert!(flat(&text).contains(&line), "{line} in the text:\n{text}");
+    }
+    let servers = json["servers"].as_array().expect("servers in --json");
+    assert_eq!(servers.len(), 1);
+    assert!(text.contains("ocr http://localhost:9000"), "{text}");
+}
+
+#[test]
+fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
+    let h = Home::new();
+    let old = "[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
+               [shares]\ndata = \"/srv/data\"\n";
+    h.write_env("old", old);
+    let status = h.ok(&["status", "-e", "old"]);
+    assert_eq!(
+        status.stderr.matches("read as 2").count(),
+        1,
+        "{}",
+        status.stderr
+    );
+    assert_eq!(h.read_env("old"), old, "loading writes nothing");
+    let saved = h.ok(&[
+        "server",
+        "add",
+        "-e",
+        "old",
+        "http://localhost:9000",
+        "--name",
+        "n",
+    ]);
+    assert!(
+        saved.stderr.contains("is now config format 2"),
+        "{}",
+        saved.stderr
+    );
+    assert!(!saved.stderr.contains("read as 2"), "{}", saved.stderr);
+    let now = h.read_env("old");
+    assert!(
+        now.contains("[servers.m]") && now.contains("data = { from = "),
+        "{now}"
+    );
+    assert!(h.env_file("old").with_extension("toml.v1").exists());
+}
+
+#[test]
+fn a_name_the_env_lacks_names_the_command_that_lists_them() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    for args in [
+        ["server", "rm", "-e", "web", "nope"],
+        ["share", "rm", "-e", "web", "nope"],
+    ] {
+        let out = h.run(&args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+    }
+    let none = h.run(&["status", "-e", "missing"]);
+    assert_eq!(none.code, 1);
+    assert!(none.stderr.contains("`luoto list`"), "{}", none.stderr);
+}
+
+/// The id of the env's `[[allow]]` rule for `host`.
+fn rule_id(h: &Home, env: &str, host: &str) -> String {
+    let file: toml::Value = toml::from_str(&h.read_env(env)).unwrap();
+    file["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["host"].as_str() == Some(host))
+        .and_then(|r| r["id"].as_str())
+        .unwrap_or_else(|| panic!("no rule for {host}"))
+        .to_string()
+}
+
+#[test]
+fn a_risky_rule_without_a_terminal_writes_nothing_until_forced() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let refused = h.run(&["allow", "-e", "web", "*", "--write"]);
+    assert_eq!(refused.code, 1, "{}", refused.all());
+    assert!(
+        flat(&refused.stderr).contains("allow -e web '*' --write --force` skips the question"),
+        "{}",
+        refused.stderr
+    );
+    assert!(refused.stderr.contains("warning: `*` covers every host"));
+    assert_eq!(h.read_env("web"), ENV);
+    let allowed = h.ok(&["allow", "-e", "web", "*", "--write", "--force"]);
+    let id = rule_id(&h, "web", "*");
+    assert!(
+        flat(&allowed.stdout).contains(&format!("luoto revoke -e web {id}")),
+        "{}",
+        allowed.stdout
+    );
+    h.ok(&["status", "-e", "web"]);
+    h.ok(&["revoke", "-e", "web", &id]);
+    assert!(!h.read_env("web").contains(&id));
+    h.ok(&["status", "-e", "web"]);
+}
+
+#[test]
+fn commands_that_need_a_yes_end_declined_with_the_command_that_skips_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    for (args, scripted) in [
+        (&["rm", "-e", "web"][..], "`luoto rm -e web --yes`"),
+        (
+            &["reset-home", "-e", "web"],
+            "`luoto reset-home -e web --yes`",
+        ),
+        (
+            &["var", "set", "-e", "web", "TOKEN"],
+            "`luoto var set -e web TOKEN --ref <REF>`",
+        ),
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(
+            flat(&out.stderr).contains(scripted),
+            "{args:?}: {}",
+            out.stderr
+        );
+        assert_eq!(h.read_env("web"), ENV, "{args:?}");
+    }
+    // A luoto.toml waits for its yes, as `project apply` shows it.
+    let proj = h.home().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    let env = format!("{ENV}\n[workspace]\ndir = \"{}\"\n", proj.display());
+    h.write_env("p", &env);
+    let out = h.run(&["project", "apply", "-e", "p"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        out.stderr.contains("`luoto project apply -e p --yes`"),
+        "{}",
+        out.stderr
+    );
+    assert!(
+        h.ok(&["project", "-e", "p"])
+            .stdout
+            .contains("not accepted")
+    );
+}
+
+#[test]
+fn a_variable_is_set_listed_and_removed_and_the_file_loads_each_time() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.ok(&["var", "set", "-e", "web", "RUST_LOG=debug"]);
+    h.ok(&[
+        "var",
+        "set",
+        "-e",
+        "web",
+        "DB_PASSWORD",
+        "--ref",
+        "env:DB_PASSWORD",
+    ]);
+    let listed = h.ok(&["var", "-e", "web"]).stdout;
+    assert!(listed.contains("RUST_LOG     debug"), "{listed}");
+    assert!(listed.contains("secret, env:DB_PASSWORD"), "{listed}");
+    h.ok(&["status", "-e", "web"]);
+    h.ok(&["var", "rm", "-e", "web", "RUST_LOG"]);
+    h.ok(&["var", "rm", "-e", "web", "DB_PASSWORD"]);
+    assert!(
+        h.ok(&["var", "-e", "web"])
+            .stdout
+            .contains("has no variables")
+    );
+    assert_eq!(h.read_env("web"), ENV);
+    let gone = h.run(&["var", "rm", "-e", "web", "RUST_LOG"]);
+    assert_eq!(gone.code, 1);
+}
+
+#[test]
+fn status_text_and_json_name_the_same_rules_and_no_secret() {
+    let h = Home::new();
+    let env = "version = 2\npresets = [\"debian\"]\n\n\
+               [[allow]]\nid = \"r1a2b3c\"\n\
+               host = \"a-rather-long-host-name.internal-services.corp.example.com\"\n\
+               access = \"read\"\npaths = [\"/v1/**\", \"/v2/items/**\"]\n\
+               expires = \"2099-01-01T00:00:00Z\"\n\n\
+               [[allow]]\nid = \"r4d5e6f\"\nhost = \"api.example.com\"\naccess = \"write\"\n\n\
+               [env]\nRUST_LOG = \"debug\"\n\n\
+               [sandbox_secrets]\nDB_PASSWORD = \"env:DB_PASSWORD\"\n\n\
+               [credentials.openai]\napi_key = \"env:OPENAI_KEY\"\n";
+    h.write_env("web", env);
+    let secrets = [
+        ("OPENAI_KEY", "sk-live-0123456789"),
+        ("DB_PASSWORD", "hunter2-db"),
+    ];
+    let text = h.run_with(&["status", "-e", "web"], &secrets);
+    assert_eq!(text.code, 0, "{}", text.all());
+    let text = text.stdout;
+    let json = h.run_with(&["status", "-e", "web", "--json"], &secrets);
+    assert_eq!(json.code, 0, "{}", json.all());
+    for (_, value) in secrets {
+        assert!(!text.contains(value) && !json.stdout.contains(value));
+    }
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+    let rules = json["rules"].as_array().expect("rules in --json");
+    assert!(rules.len() >= 4, "{json}");
+    let lines: Vec<&str> = text.lines().collect();
+    for r in rules {
+        let (id, host) = (r["id"].as_str().unwrap(), r["host"].as_str().unwrap());
+        let at = lines
+            .iter()
+            .position(|l| l.split_whitespace().take(2).eq([id, host]))
+            .unwrap_or_else(|| panic!("{id} {host} in the text:\n{text}"));
+        // What narrows it, on the lines under it.
+        let under: String = lines[at + 1..]
+            .iter()
+            .take_while(|l| l.starts_with("    "))
+            .copied()
+            .collect();
+        for p in r["paths"].as_array().into_iter().flatten() {
+            assert!(under.contains(p.as_str().unwrap()), "{id}: {under}");
+        }
+        assert_eq!(r.get("expires").is_some(), under.contains("until"), "{id}");
+    }
+    assert!(text.contains("binding openai.api_key"), "{text}");
+}
+
+#[test]
+fn the_ui_answers_only_with_its_token() {
+    let h = Home::new();
+    let ui = h.ui();
+    assert_eq!(ui.send("GET", "/api/meta", false, "").0, 401);
+    assert_eq!(ui.send("POST", "/api/envs", false, "{}").0, 401);
+    let (status, body) = ui.send("GET", "/api/meta", true, "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("\"presets\""), "{body}");
+}
+
+#[test]
+fn the_ui_makes_an_env_only_with_the_luoto_toml_it_showed() {
+    let h = Home::new();
+    let proj = h.home().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    let ui = h.ui();
+    let create = |sha: Option<&str>| {
+        let body = serde_json::json!({
+            "name": "proj",
+            "dir": proj.display().to_string(),
+            "project_sha": sha,
+        });
+        ui.send("POST", "/api/envs", true, &body.to_string())
+    };
+    let (status, body) = create(None);
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("haven't reviewed"), "{body}");
+    let (status, body) = create(Some("0123"));
+    assert_eq!(status, 400, "{body}");
+    assert!(body.contains("changed since you reviewed"), "{body}");
+    assert!(!h.env_file("proj").exists());
+}
+
+#[test]
+fn the_ui_accepts_only_the_luoto_toml_it_showed() {
+    let h = Home::new();
+    let proj = h.home().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}\n[workspace]\ndir = \"{}\"\n", proj.display()),
+    );
+    let ui = h.ui();
+    let status = || {
+        let (code, body) = ui.send("GET", "/api/envs/web/project", true, "");
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()
+    };
+    let shown = status();
+    assert_eq!(shown["state"], "new", "{shown}");
+    assert!(shown["sha"].is_string(), "{shown}");
+    for (sha, why) in [
+        (None, "haven't reviewed"),
+        (Some("0123"), "changed since you reviewed"),
+    ] {
+        let body = serde_json::json!({ "action": "accept", "sha": sha }).to_string();
+        let (code, said) = ui.send("POST", "/api/envs/web/project", true, &body);
+        assert_eq!(code, 400, "{said}");
+        assert!(said.contains(why), "{said}");
+        assert_eq!(status()["state"], "new");
+    }
+    // The text changed after it was shown: the sha shown no longer accepts it.
+    std::fs::write(proj.join("luoto.toml"), "presets = [\"pypi\"]\n").unwrap();
+    let body = serde_json::json!({ "action": "accept", "sha": shown["sha"] }).to_string();
+    let (code, said) = ui.send("POST", "/api/envs/web/project", true, &body);
+    assert_eq!(code, 400, "{said}");
+    assert!(said.contains("changed since you reviewed"), "{said}");
+    let shown = status();
+    assert_eq!(shown["state"], "new");
+    let body = serde_json::json!({ "action": "accept", "sha": shown["sha"] }).to_string();
+    let (code, said) = ui.send("POST", "/api/envs/web/project", true, &body);
+    assert_eq!(code, 200, "{said}");
+    assert_eq!(status()["state"], "accepted");
+}
+
+#[test]
+fn listings_of_an_env_with_nothing_yet_name_the_command_that_adds_some() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    for (args, adds) in [
+        (
+            &["agent", "list", "-e", "web"][..],
+            "`luoto agent add -e web <agent>`",
+        ),
+        (&["repo", "list", "-e", "web"], "`luoto repo add -e web"),
+        (
+            &["feed", "list", "-e", "web"],
+            "`luoto feed add -e web <feed URL>`",
+        ),
+        (
+            &["var", "list", "-e", "web"],
+            "`luoto var set -e web NAME=value`",
+        ),
+    ] {
+        let out = h.ok(args);
+        assert!(flat(&out.stdout).contains(adds), "{args:?}: {}", out.stdout);
+    }
+    let list = h.ok(&["list"]).stdout;
+    assert!(
+        list.lines()
+            .any(|l| l.split_whitespace().take(3).eq(["web", "absent", "absent"])),
+        "{list}"
+    );
+    let json: serde_json::Value = serde_json::from_str(&h.ok(&["list", "--json"]).stdout).unwrap();
+    assert_eq!(json[0]["env"], "web", "{json}");
+    // Doctor finds no images on a runtime with none, and says so in its lines.
+    let doctor = h.run(&["doctor"]);
+    assert!(
+        doctor.stdout.contains("env web: not running"),
+        "{}",
+        doctor.all()
+    );
+}
+
+#[test]
+fn a_feed_is_added_listed_and_removed_with_its_token_by_ref() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let feed = "https://pkgs.dev.azure.com/acme/web/_packaging/feed/npm/registry/";
+    let asked = h.run(&["feed", "add", "-e", "web", feed]);
+    assert_eq!(asked.code, 1, "{}", asked.all());
+    assert!(asked.stderr.contains("--token <REF>`"), "{}", asked.stderr);
+    assert_eq!(h.read_env("web"), ENV);
+    let added = h.ok(&["feed", "add", "-e", "web", feed, "--token", "env:ADO_PAT"]);
+    assert!(
+        flat(&added.stdout).contains("luoto feed rm -e web acme/web/feed"),
+        "{}",
+        added.stdout
+    );
+    assert!(h.read_env("web").contains("token = \"env:ADO_PAT\""));
+    assert!(
+        h.ok(&["feed", "list", "-e", "web"])
+            .stdout
+            .contains("acme/web/feed  Azure DevOps")
+    );
+    h.ok(&["status", "-e", "web"]);
+    h.ok(&["feed", "rm", "-e", "web", "acme/web/feed"]);
+    assert_eq!(h.read_env("web"), ENV);
+}
+
+#[test]
+fn a_repo_is_added_listed_and_removed_and_the_file_loads_each_time() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    std::fs::create_dir_all(h.home().join("api")).unwrap();
+    let added = h.ok(&["repo", "add", "-e", "web", "./api"]);
+    assert!(
+        flat(&added.stdout).contains("added repo `api` to env `web`"),
+        "{}",
+        added.stdout
+    );
+    let cloned = h.ok(&["repo", "add", "-e", "web", "acme/tools"]);
+    assert!(
+        flat(&cloned.stdout)
+            .contains("`luoto repo auth -e web acme/tools --access push --token <REF>`"),
+        "{}",
+        cloned.stdout
+    );
+    let listed = flat(&h.ok(&["repo", "list", "-e", "web"]).stdout);
+    for want in [
+        "api copied in from",
+        "tools cloned from acme/tools (not yet: `luoto up -e web`)",
+    ] {
+        assert!(listed.contains(want), "{want}: {listed}");
+    }
+    h.ok(&["status", "-e", "web"]);
+    h.ok(&["repo", "rm", "-e", "web", "api"]);
+    h.ok(&["repo", "rm", "-e", "web", "tools"]);
+    assert!(
+        h.ok(&["repo", "list", "-e", "web"])
+            .stdout
+            .contains("has no repos")
+    );
+    h.ok(&["status", "-e", "web"]);
+}
+
+#[test]
+fn requests_of_a_stopped_env_name_the_command_that_starts_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    assert!(
+        h.ok(&["requests", "-e", "web"])
+            .stdout
+            .contains("no pending requests")
+    );
+    for args in [
+        &["approve", "-e", "web", "3"][..],
+        &["approve", "-e", "web", "3", "--yes"],
+        &["reject", "-e", "web", "3"],
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(
+            flat(&out.stderr).contains("env `web` is not running: `luoto up -e web`"),
+            "{args:?}: {}",
+            out.stderr
+        );
+    }
+    let none = h.run(&["approve", "-e", "nope", "3"]);
+    assert!(none.stderr.contains("`luoto list`"), "{}", none.stderr);
+}
+
+#[test]
+fn an_env_removed_with_yes_is_gone_from_the_list() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.write_env("api", ENV);
+    let out = h.ok(&["rm", "-e", "web", "--yes"]);
+    assert!(out.stdout.contains("env `web` removed"), "{}", out.stdout);
+    assert!(!h.env_file("web").exists());
+    let list = h.ok(&["list"]).stdout;
+    assert!(!list.lines().any(|l| l.starts_with("web ")), "{list}");
+    assert!(list.lines().any(|l| l.starts_with("api ")), "{list}");
+}
+
+/// What `path` holds, for a failing assertion.
+fn show(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}

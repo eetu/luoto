@@ -157,6 +157,21 @@ pub fn wrap(s: &str, indent: &str, width: usize) -> String {
         .join("\n")
 }
 
+/// Each line of `s` [`wrap`]ped to `width` under its own indent, blank lines kept.
+pub fn wrap_lines(s: &str, width: usize) -> String {
+    s.split('\n')
+        .map(|line| {
+            let body = line.trim_start();
+            if body.is_empty() {
+                String::new()
+            } else {
+                wrap(body, &line[..line.len() - body.len()], width)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// `s` after `label` (`warning: `), under the text after the label: each line of its first
 /// paragraph [`wrap`]ped to `width`, a line's own indent kept beyond that; what follows a blank
 /// line (a TOML snippet) as it is written.

@@ -55,12 +55,8 @@ async fn send(
     content_type: &str,
     body: Zeroizing<String>,
 ) -> Result<(u16, Zeroizing<String>)> {
-    let https = uri.scheme_str() != Some("http");
+    let https = require_https(uri, cfg!(any(test, feature = "test-hooks")))?;
     let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
-    #[cfg(not(any(test, feature = "test-hooks")))]
-    if !https {
-        anyhow::bail!("tokens are minted over https only");
-    }
     let tcp = TcpStream::connect((host, port)).await?;
     let mut req = http::Request::post(uri.path())
         .header(http::header::HOST, host)
@@ -106,6 +102,16 @@ async fn send(
     }
 }
 
+/// Whether `uri` is reached over TLS: anything but `http`. Plain HTTP only where
+/// `plain_allowed` (the tests' local servers).
+fn require_https(uri: &http::Uri, plain_allowed: bool) -> Result<bool> {
+    let https = uri.scheme_str() != Some("http");
+    if !https && !plain_allowed {
+        bail!("tokens are minted over https only");
+    }
+    Ok(https)
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -144,6 +150,15 @@ mod tests {
             Zeroizing::new("x".into()),
         )
         .await
+    }
+
+    #[test]
+    fn tokens_are_minted_over_https_only() {
+        let uri = |s: &str| s.parse::<http::Uri>().unwrap();
+        let e = require_https(&uri("http://login.microsoftonline.com/t"), false).unwrap_err();
+        assert!(e.to_string().contains("https only"), "{e}");
+        assert!(require_https(&uri("https://api.github.com/app"), false).unwrap());
+        assert!(!require_https(&uri("http://127.0.0.1:1/token"), true).unwrap());
     }
 
     #[tokio::test]

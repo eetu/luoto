@@ -215,3 +215,7 @@ mod tests {
         assert!(!glob_match("/**/**/**/**/**/b", &path));
     }
 }
+
+#[cfg(test)]
+#[path = "glob_props.rs"]
+mod props;

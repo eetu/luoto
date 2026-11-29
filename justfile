@@ -80,10 +80,10 @@ types:
 it:
     cargo test -p luoto-integration -- --ignored --test-threads=1
 
-# End to end, pull-on-stop and gRPC: an env each, made and removed in this build's instance
-# (`luoto-dev`). Needs a container runtime and `just images`.
+# End to end, pull-on-stop, gRPC, shares, servers and an older config format: envs made and
+# removed in this build's instance (`luoto-dev`). Needs a container runtime and `just images`.
 e2e:
-    cargo test -p luoto --test pull_on_stop --test grpc -- --ignored --nocapture
+    cargo test -p luoto --test pull_on_stop --test grpc --test shares --test servers --test old_config -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:

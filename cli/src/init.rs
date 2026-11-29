@@ -834,7 +834,10 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
         if let Some(hint) =
             repos::credential_hint(&name, &repos::remotes(&cfg.workspace), &cfg.credentials)
         {
-            out_text!("\n{hint}");
+            out_text!(
+                "\n{}",
+                crate::text::wrap_lines(&hint, crate::text::columns())
+            );
         }
         if cfg.workspace.url.is_some() {
             out!("\n`luoto up -e {name}` clones it");

@@ -16,7 +16,7 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state and net) + init.sh + AGENTS.md
+             agent-setup, state, net, live-watch and live-apply) + init.sh + AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -33,11 +33,14 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 
 ## Conventions
 
+- luoto enforces where the sandbox meets this machine, its secrets and the gate. Between
+  sandboxes the user links, and in other deliberate choices, it shows what flows (one line at
+  setup, then status) and leaves opinions to the guides: no refusal, no question.
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
   container's resolver and default route are the gate, set by luoto.
-- Adding an ecosystem, agent, model provider or editor is a TOML file in `shared/{presets,
-  agents,providers,editors}`, not code. Presets use exact hosts; the preset test rejects
+- Adding an ecosystem, agent, model provider, editor or server API is a TOML file in
+  `shared/{presets,agents,providers,editors,apis}`, not code. Presets use exact hosts; the preset test rejects
   risky wildcards. An agent or provider also gets its entry in `docs/agents.md` (hosts, known
   denials, what is verified).
 - Policy order in the gate: parse destination once → policy → (only if allowed) resolve, vet
@@ -129,25 +132,58 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names luoto
   sets in the env (`vars::luoto_names`) and the shell's own (`luoto_shared::variable_refused`).
 - Config files carry their format (`version`, 1 when missing); `format.rs` upgrades every
-  file in memory before it is parsed, and saving an env file writes the current format,
-  keeping the old file beside it. A config change that would break an existing file is a
-  step in `MIGRATIONS` instead: its notes name each key it drops or renames, and a test loads
-  a file in the old format. With the first step, `luoto doctor` reports files in an older
-  format and `--fix` rewrites them (a copy kept); a `luoto.toml` is only shown as a diff for
-  the team to commit. Unknown keys stay errors.
-- `model_servers.rs` owns `[model_servers]`: a server's exact host and port, only the model
-  endpoints of its APIs, its token added by the gate (over plain HTTP only to this machine,
-  `Policy.plain_http_credentials`). How an agent uses one is data (`[model_server]` in
-  `shared/agents`); `agents::configure` writes it, and removes what a gone server had.
+  file in memory before it is parsed, its notes said once a file as the command ends (with
+  `luoto doctor --fix`) unless the command wrote the file, and saving an env file writes the
+  current format, keeping the old file beside it when the upgrade changed more than
+  `version`. A config change that would break an existing file is a step in `MIGRATIONS`
+  instead: its notes name each key it drops or renames, and a test loads a file in the old
+  format. `luoto doctor` reports config.toml and env files an upgrade changes and `--fix`
+  rewrites them (a copy kept). A `luoto.toml` is upgraded without a word while no step changes
+  what it may hold; a step that does must show the team the diff to commit. Unknown keys stay
+  errors.
+- `servers.rs` owns `[servers]` (`luoto server`): an API code in the env calls, on its exact
+  host and port; the gate opens only the endpoints of the APIs it names (`api`, data in
+  `shared/apis`) and its `paths` (neither: every path), websockets only with `ws`, and adds its
+  token on that port only, in a header or `param` (over plain HTTP only to this machine,
+  `Policy.plain_http_credentials`; never where another credential goes: two credentials never
+  set one header or parameter on a request, `check_server_tokens`,
+  `check_custom_credentials`). Any API works with `paths` alone; a known one only makes
+  it easier, and is its inference interface only: its data file says what it keeps closed
+  (what stores data, acts on the account, or reaches out from this machine), which `server
+  add` shows beside `--path '/**'`. Each part (an API's endpoints with its methods, the
+  server's own paths) is a rule and an injection of its own; on a provider's host the
+  provider's server-tool `body_denies` apply; hosts go through `normalize_host`. A server with
+  an API agents start on is a model server: how an agent uses one is data (`[model_server]`
+  in `shared/agents`); `agents::configure` writes it, and removes what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
-- `shares.rs` owns `[shares]`: folders of this machine an env reads at `/shares/<name>`.
-  They are cloned (`std::fs::copy`) into `shares::root()/<instance>/<env>/<name>` at `up` and
-  `luoto share sync` (what changed by size and mtime; no link followed), and that env folder
-  is bound read-only into the dev container; nothing is written through a link among the
-  clones. luoto's podman VM mounts only that root, read-only (`machine::ensure_shares`: asked,
-  one VM restart). Only the env's own file names one (`import` drops an archive's);
-  `shares::checked` (inside home but not home or app data, or on a disk; never a key folder)
-  runs at every sync.
+- `shares.rs` owns `[shares.<name>]` (`luoto share`): a folder of this machine or another
+  env's `/workspace` (or a folder under it), kept live at `/shares/<name>` in a volume of the
+  receiving env's own, mounted only while it has a share; luoto's VM mounts none of your
+  folders. Only the env's own file names one (`import` drops an archive's); a folder of this
+  machine passes `shares::checked` (inside home but not home or app data, or on a disk; never
+  a key folder) whenever its relay starts. `liverelay.rs` runs in the watcher: `sandbox
+  live-watch` in the source (or the same `luoto_shared::live::source` engine reading a folder
+  here with `notify`) joined to `sandbox live-apply` in the receiver over `exec`. The source
+  says what is gone: a delete, and after a listing again (a `.gitignore` changed, an event
+  missed) whatever it told of and no longer lists, before what it lists; a file's frames, once
+  begun, go before anything queued. It reads nothing through a link, `.gitignore` included:
+  each folder above a file must be one, when listed and when sent. `never` matches any name in a
+  path; under a left-out folder an include takes back only what it names. Every frame passes
+  `liverelay::Check` (plain paths, kinds, the share's caps, a file's bytes no more than listed
+  and matching their hash), and its caps count all the receiver may hold (folders made above
+  an entry, a gone folder's contents, a file's bytes until another lands); bytes stay in
+  memory. The source sends no more than the credit
+  granted, returned for every frame as it is taken, or its relay ends; so does one whose
+  receiver leaves its requests unread; neither env waits on the other, and a relay's `Drop`
+  kills its helpers and never joins its threads. The receiver writes without following links
+  (`fstatat` then `openat` and an inode check: gVisor ignores `O_NOFOLLOW` with
+  `O_DIRECTORY`), lands a file by rename once hashed, never deletes by a file's absence and
+  removes a folder only once empty. Nothing is read back for the source. A removed share's
+  folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
+  keeps its shares as they are), and `up` prunes what the config no longer names
+  (`liverelay::prune`).
+  `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
+  receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the
@@ -161,9 +197,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   sets no signal handler for this (the kernel clears an ended process's memory, and a handler
   would outlive the step that set it). Per-run env for the sandbox goes to its `/run/luoto`
   tmpfs.
-- `machine.rs` owns luoto's podman VM on macOS/Windows: no host mounts but the shares root
-  (read-only, once a share needs it), a subordinate ID range per env, gVisor plus the `luoto-runsc` wrapper (podman keeps a container's runtime path but
-  not its flags). The remote podman client can't choose a runtime, so gVisor containers are
+- `machine.rs` owns luoto's podman VM on macOS/Windows: no host mounts (a VM made by luoto
+  0.7 or older may keep its read-only shares folder, which `doctor` accepts and nothing uses),
+  a subordinate ID range per env, gVisor plus the `luoto-runsc` wrapper (podman keeps a
+  container's runtime path but not its flags). The remote podman client can't choose a runtime, so gVisor containers are
   created by podman inside the VM (`podman machine ssh`); every later call uses the connection.
 - On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no luoto VM. The
   dev container has no NIC: its only path is the tun link to the gate (`shared/src/tun.rs`;
@@ -318,13 +355,38 @@ to one of these changes the test named for it, on purpose, and this list with it
 - `just types` regenerates the UI's API types (`frontend/src/lib/generated/api.ts`) from the
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
-- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop and gRPC against a
-  runtime: an env each, made and removed in the `luoto-dev` instance), `just test-ui` (Playwright),
-  `just lint`, `just format`, `just shots` (README screenshots; needs a runtime).
+- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
+  on this machine and an older config format, against a runtime: envs made and removed in the `luoto-dev` instance), `just test-ui`
+  (Playwright), `just lint`, `just format`, `just shots` (README screenshots; needs a runtime).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);
   `just review-ui-claude` adds Claude's reading of the screenshots (Anthropic credentials).
+- A change carries the cheapest test that fails without it:
+  - a rule: a unit test beside it; over many inputs (paths, hosts, configs, frames), a
+    property from a fixed seed with no regressions files (`PROPTEST_RNG_SEED=<n>` explores),
+    and a failure it finds becomes a named test beside its fix. `compile_props.rs` checks
+    what `compile` makes of servers and credentials against a `Model` built from the config
+    and the data files, never from `compile`'s output: a new credential kind, provider or API
+    joins its generators and the model. `relay_sim.rs` runs a share in one thread (the real
+    `Source`, the relay's `Check` and credit, a model of `live-apply`) and a hostile
+    watching side (`LUOTO_SIM_CASES`, `LUOTO_SIM_SEED` search further). The gate has no
+    proptest: its properties (`screen_props.rs`) use a seeded generator;
+  - a command as people run it: `cli/tests/cli.rs`, the built binary in a home of its own on
+    a stub runtime, `luoto ui` included; every run checks 80 columns and that an error names
+    its fix;
+  - what people read: `doc_tests.rs` loads every TOML block in the docs as the file it shows
+    and parses every `luoto` command in them, the agents briefing and the UI
+    (`frontend/e2e/fixtures/commands.txt`);
+  - what a released version wrote: `cli/tests/fixtures/upgrade/<version>/` (env files,
+    config.toml, an archive's head, an env's state), added at each release; every later
+    version loads them;
+  - gate and vault against upstreams: `just it`; a real runtime: `just e2e`.
+
+  Before a release, the `release-review` workflow (`.claude/workflows/`) reviews the branch;
+  its coverage area names the harness an untested change belongs in. Worktrees sharing one
+  `CARGO_TARGET_DIR` overwrite each other's binaries, so `cli.rs` and `just it` there can run
+  another worktree's build.
 - CI runs the `luoto` and `luoto-shared` tests on Windows too, where a temp path is
   `C:\Users\…`: formatted into a TOML basic string (`"…"`) its backslashes are escapes, so use a
   literal string (`'…'`) or serialize it; a path in a shell line needs `#[cfg(unix)]`.

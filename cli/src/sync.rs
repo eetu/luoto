@@ -165,7 +165,7 @@ fn flush_gates(ctx: &Ctx) -> Result<Vec<String>> {
 }
 
 /// What [`reload`] did.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Reloaded {
     pub read: usize,
     pub changed: usize,
@@ -205,6 +205,26 @@ pub fn reload(ctx: &Ctx, refs: &BTreeSet<String>, held_only: bool) -> Result<Rel
         failed,
         expires: std::mem::take(&mut batch.expires),
     })
+}
+
+/// The watcher's [`reload`], with no one there to unlock: of `refs`, only those the vault
+/// holds as `status` says are read, and the vault takes only those it still holds, so one
+/// locked meanwhile stays locked. The refs read, and what reloading them did.
+pub fn renew(
+    ctx: &Ctx,
+    status: &VaultStatus,
+    refs: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, Reloaded)> {
+    let held: BTreeSet<String> = refs
+        .iter()
+        .filter(|r| status.loaded_refs.contains(r))
+        .cloned()
+        .collect();
+    if held.is_empty() {
+        return Ok((held, Reloaded::default()));
+    }
+    let reloaded = reload(ctx, &held, true)?;
+    Ok((held, reloaded))
 }
 
 /// Recompile every env, re-register bindings and load all secrets (after a VM reboot), with
@@ -280,25 +300,33 @@ pub fn with_grants<T>(
     if rules.is_empty() {
         return Ok(f());
     }
-    let expires = Utc::now() + ttl;
-    let grants: Vec<Rule> = rules
-        .iter()
-        .map(|r| Rule {
-            id: Some(config::new_rule_id()),
-            expires: Some(expires),
-            note: Some(note.to_string()),
-            ..r.clone()
-        })
-        .collect();
+    let grants = grants(rules, ttl, note, Utc::now());
     EnvFile::load(&ctx.paths, env)?.add_rules(&grants)?;
     let push = || -> Result<()> { apply_policy(ctx, env, &env::plan(ctx, env)?.compiled) };
     push()?;
     let out = f();
-    let ids: Vec<&String> = grants.iter().filter_map(|g| g.id.as_ref()).collect();
-    EnvFile::load(&ctx.paths, env)?
-        .retain_rules(|r| r.id.as_ref().is_none_or(|id| !ids.contains(&id)))?;
+    revoke(&mut EnvFile::load(&ctx.paths, env)?, &grants)?;
     push()?;
     Ok(out)
+}
+
+/// `rules` as grants: each with an id of its own, `note`, and an expiry `ttl` after `now`.
+fn grants(rules: &[Rule], ttl: chrono::TimeDelta, note: &str, now: DateTime<Utc>) -> Vec<Rule> {
+    rules
+        .iter()
+        .map(|r| Rule {
+            id: Some(config::new_rule_id()),
+            expires: Some(now + ttl),
+            note: Some(note.to_string()),
+            ..r.clone()
+        })
+        .collect()
+}
+
+/// Remove `grants` from `file`, by id, and nothing else.
+fn revoke(file: &mut EnvFile, grants: &[Rule]) -> Result<usize> {
+    let ids: Vec<&String> = grants.iter().filter_map(|g| g.id.as_ref()).collect();
+    file.retain_rules(|r| r.id.as_ref().is_none_or(|id| !ids.contains(&id)))
 }
 
 /// Agent/placeholder env + sandbox secrets, written to a tmpfs inside the dev container
@@ -361,6 +389,11 @@ fn vars_sum(compiled: &Compiled) -> String {
     hex::encode(h.finalize())
 }
 
+/// vars.sum's text: one line, as the hook's `read` succeeds only on a line it read whole.
+fn vars_sum_line(sum: &str) -> String {
+    format!("{sum}\n")
+}
+
 /// fish's single quotes: only `\\` and `\'` are escapes, and newlines are kept.
 fn fish_quote(v: &str) -> String {
     format!("'{}'", v.replace('\\', "\\\\").replace('\'', "\\'"))
@@ -405,13 +438,15 @@ pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()
     // Git's remote rewrites and SSH's pinned host keys (the system configs init.sh writes read
     // them from here), the shells' env and last its fingerprint, in one extraction. The tar
     // goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
+    let live = crate::shares::view_json(&ctx.paths, env);
     let tar = Zeroizing::new(runtime_tar(&[
+        ("live.json", live.as_bytes()),
         ("gitconfig", compiled.git_config.as_bytes()),
         ("ssh_known_hosts", compiled.known_hosts.as_bytes()),
         ("netrc", compiled.netrc.as_bytes()),
         ("env.fish", fish.as_bytes()),
         ("env.sh", script.as_bytes()),
-        (VARS_SUM, shells.as_bytes()),
+        (VARS_SUM, vars_sum_line(&shells).as_bytes()),
         (ENV_SUM, runtime_env_sum(compiled).as_bytes()),
     ])?);
     ctx.rt.run_stdin(
@@ -445,6 +480,187 @@ fn runtime_tar(files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A context on `rt` with no config, and an empty compile.
+    #[cfg(unix)]
+    fn bare(dir: &std::path::Path, rt: crate::runtime::Runtime) -> (Ctx, Compiled) {
+        let ctx = Ctx {
+            paths: crate::paths::Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            },
+            global: config::GlobalConfig::default(),
+            rt,
+        };
+        let compiled = Compiled {
+            policy: Default::default(),
+            bindings: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            sandbox_refs: BTreeMap::new(),
+            dev_env: BTreeMap::new(),
+            git_config: String::new(),
+            known_hosts: String::new(),
+            netrc: String::new(),
+            tenant_from: None,
+            warnings: Vec::new(),
+            trusted_cas: Vec::new(),
+        };
+        (ctx, compiled)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runtime_env_reaches_the_env_on_stdin_never_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("token");
+        std::fs::write(&secret, "s3cr3t\n").unwrap();
+        let rt = crate::runtime::recording(dir.path(), "");
+        let (ctx, mut compiled) = bare(dir.path(), rt);
+        let token_ref = format!("file:{}", secret.display());
+        compiled.sandbox_refs.insert("TOKEN".into(), token_ref);
+        write_runtime_env(&ctx, "e", &compiled).unwrap();
+
+        let argv = std::fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert!(argv.contains("\ntar\n"), "{argv}");
+        assert!(!argv.contains("s3cr3t"), "{argv}");
+        let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
+        let mut tar = tar::Archive::new(stdin.as_slice());
+        let env_sh = tar
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .find(|e| e.path().unwrap().to_str() == Some("env.sh"))
+            .map(|mut e| {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut e, &mut s).unwrap();
+                s
+            })
+            .unwrap();
+        assert!(env_sh.contains("export TOKEN=s3cr3t\n"), "{env_sh}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_watcher_renews_only_what_the_vault_holds_and_only_while_it_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("token");
+        std::fs::write(&secret, "s3cr3t").unwrap();
+        let rt = crate::runtime::recording(dir.path(), r#"{"ok":true,"data":0}"#);
+        let (ctx, _) = bare(dir.path(), rt);
+        let token_ref = format!("file:{}", secret.display());
+        let refs = BTreeSet::from([token_ref.clone()]);
+        let status = |loaded_refs: Vec<String>| VaultStatus {
+            version: String::new(),
+            started: Utc::now(),
+            locked: loaded_refs.is_empty(),
+            loaded_refs,
+            envs: Vec::new(),
+            swap_kib: 0,
+            swap_max: None,
+        };
+
+        let (read, _) = renew(&ctx, &status(Vec::new()), &refs).unwrap();
+        assert!(read.is_empty());
+        assert!(
+            !dir.path().join("stdin.log").exists(),
+            "the vault was asked"
+        );
+
+        let (read, _) = renew(&ctx, &status(vec![token_ref.clone()]), &refs).unwrap();
+        assert_eq!(read, refs);
+        let sent = std::fs::read(dir.path().join("stdin.log")).unwrap();
+        match &serde_json::from_slice::<VaultCtl>(&sent).unwrap() {
+            VaultCtl::Load { secrets, held_only } => {
+                assert!(*held_only);
+                assert_eq!(secrets[&token_ref], "s3cr3t");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn grants_expire_after_their_ttl_and_revoking_removes_only_them() {
+        let text = "[[allow]]\nid = \"keep\"\nhost = \"mine.example\"\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut file = EnvFile::parse(path.clone(), text).unwrap();
+        let now = Utc::now();
+        let ttl = chrono::TimeDelta::minutes(30);
+        let asked = [Rule::read("pypi.org"), Rule::read("files.pythonhosted.org")];
+        let grants = grants(&asked, ttl, "installing deps", now);
+        assert_eq!(grants.len(), 2);
+        for (g, r) in grants.iter().zip(&asked) {
+            assert_eq!(g.host, r.host);
+            assert_eq!(g.expires, Some(now + ttl));
+            assert_eq!(g.note.as_deref(), Some("installing deps"));
+        }
+        let ids: BTreeSet<&str> = grants.iter().filter_map(|g| g.id.as_deref()).collect();
+        assert_eq!(ids.len(), 2, "each grant has an id of its own");
+        assert!(!ids.contains("keep"));
+
+        file.add_rules(&grants).unwrap();
+        let mut file =
+            EnvFile::parse(path.clone(), &std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file.cfg.allow.len(), 3);
+        assert_eq!(revoke(&mut file, &grants).unwrap(), 2);
+        let file = EnvFile::parse(path.clone(), &std::fs::read_to_string(&path).unwrap()).unwrap();
+        let left: Vec<Option<&str>> = file.cfg.allow.iter().map(|r| r.id.as_deref()).collect();
+        assert_eq!(left, [Some("keep")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_open_shell_takes_changed_variables_at_its_prompt() {
+        let first = BTreeMap::from([
+            ("A".to_string(), "x'y".to_string()),
+            ("B;rm".to_string(), "1".to_string()),
+        ]);
+        let (script, _) = env_scripts(&first, "s1");
+        assert!(!script.contains("B;rm"), "{script}");
+        let lines: Vec<&str> = script.lines().collect();
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["export LUOTO_ENV_NAMES='A'", "export LUOTO_ENV_SUM=s1"]
+        );
+        let (next, _) = env_scripts(&BTreeMap::from([("C".into(), "2".into())]), "s2");
+
+        let init = include_str!("../../tools/assets/init.sh");
+        let (_, rest) = init
+            .split_once("cat >/etc/luoto-shell.sh <<'EOF'\n")
+            .unwrap();
+        let (shell, _) = rest.split_once("\nEOF\n").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().to_str().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        write("shell.sh", &shell.replace(RUN_DIR, run));
+        write("env.sh", &script);
+        write(VARS_SUM, &vars_sum_line("s1"));
+        write("next.sh", &next);
+        write("next.sum", &vars_sum_line("s2"));
+        let out = std::process::Command::new("sh")
+            .args([
+                "-c",
+                r#". "$1/shell.sh"
+printf 'A=%s\n' "$A"
+mv "$1/next.sh" "$1/env.sh"
+mv "$1/next.sum" "$1/vars.sum"
+false
+__luoto_env
+printf 'rc=%s\n' "$?"
+printf 'A=%s C=%s\n' "${A-unset}" "${C-unset}""#,
+                "sh",
+            ])
+            .arg(run)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "A=x'y\nrc=1\nA=unset C=2\n",
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     #[test]
     fn fish_quoting_keeps_multi_line_values_and_quotes() {

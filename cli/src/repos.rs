@@ -633,6 +633,40 @@ impl Seeded {
     }
 }
 
+/// What [`seed`] does with a repo not in place yet.
+#[derive(Debug, PartialEq, Eq)]
+enum SeedStep {
+    /// The env's own folder (or clone) has an entry by its name.
+    LeftOut,
+    /// A folder's repo whose `/workspace/<name>` was there before it: taken for the folder's
+    /// copy, whatever is there (an earlier repo's, or what code in the env made) would be
+    /// pulled into that folder.
+    NotCopied,
+    /// A remote's repo whose `/workspace/<name>` is there: left as it is.
+    AlreadyThere,
+    /// Copy it in, or clone it.
+    Seed,
+}
+
+/// The step for repo `name`: `own` holds the env's own workspace's entries, lowercased, and
+/// `found` the names `/workspace` has an entry for.
+fn seed_step(
+    name: &str,
+    repo: &Repo,
+    own: &BTreeSet<String>,
+    found: &BTreeSet<String>,
+) -> SeedStep {
+    if own.contains(&name.to_lowercase()) {
+        SeedStep::LeftOut
+    } else if found.contains(name) && repo.dir.is_some() {
+        SeedStep::NotCopied
+    } else if found.contains(name) {
+        SeedStep::AlreadyThere
+    } else {
+        SeedStep::Seed
+    }
+}
+
 pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> Seeded {
     let ws = &cfg.workspace;
     let mut failed = Vec::new();
@@ -666,33 +700,34 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
     // repo, and `pull` would then leave it out of the folder.
     let own = own_entries(ctx, env, ws);
     for (name, r) in pending {
-        if own.contains(&name.to_lowercase()) {
-            failed.push(format!(
-                "{name}: left out, as the env's {} has its own `{name}`; give the repo another \
-                 name",
-                if ws.dir.is_some() { "folder" } else { "clone" }
-            ));
-            continue;
-        }
-        // Taken for a folder's copy, whatever is there (an earlier repo's, or what code in the
-        // env made) would be pulled into that folder.
-        if found.contains(name) && r.dir.is_some() {
-            failed.push(format!(
-                "{name}: not copied in, as /workspace/{name} was there before this repo, and \
-                 `luoto pull` would bring it to {}; delete it in the env and `luoto up -e {env}`, \
-                 or add the repo under another --name",
-                display(r.dir.as_deref().unwrap_or_default())
-            ));
-            continue;
-        }
-        if found.contains(name) {
-            out!(
-                "repo {name}: /workspace/{name} is there already (from the env's folder or an \
-                 earlier repo of that name) and is left as it is; to start it over, delete it \
-                 in the env and `luoto up`"
-            );
-            now.insert(name.clone());
-            continue;
+        match seed_step(name, r, &own, &found) {
+            SeedStep::LeftOut => {
+                failed.push(format!(
+                    "{name}: left out, as the env's {} has its own `{name}`; give the repo \
+                     another name",
+                    if ws.dir.is_some() { "folder" } else { "clone" }
+                ));
+                continue;
+            }
+            SeedStep::NotCopied => {
+                failed.push(format!(
+                    "{name}: not copied in, as /workspace/{name} was there before this repo, and \
+                     `luoto pull` would bring it to {}; delete it in the env and `luoto up -e \
+                     {env}`, or add the repo under another --name",
+                    display(r.dir.as_deref().unwrap_or_default())
+                ));
+                continue;
+            }
+            SeedStep::AlreadyThere => {
+                out!(
+                    "repo {name}: /workspace/{name} is there already (from the env's folder or \
+                     an earlier repo of that name) and is left as it is; to start it over, \
+                     delete it in the env and `luoto up`"
+                );
+                now.insert(name.clone());
+                continue;
+            }
+            SeedStep::Seed => {}
         }
         let result = match (&r.dir, &r.url) {
             (Some(dir), _) => copy_in(ctx, env, ws, name, dir),
@@ -1685,8 +1720,15 @@ fn write_access(
     }
     match f.relist_repo(table, host, &same, to, token)? {
         Relisted::Emptied => println!(
-            "  the {} credential had no other repo, so it is removed (not its token)",
-            forge.name()
+            "{}",
+            text::wrap(
+                &format!(
+                    "the {} credential had no other repo, so it is removed (not its token)",
+                    forge.name()
+                ),
+                "  ",
+                text::columns()
+            )
         ),
         Relisted::Moved => {}
         Relisted::No if access == Access::Public => {}
@@ -2008,7 +2050,7 @@ pub fn ask_missing(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<bool> {
     }
     if !crate::prompt::interactive() {
         if let Some(h) = hint(env, &needs, &cfg.credentials, all.iter().any(|u| is_ssh(u))) {
-            out_text!("\n{h}");
+            out_text!("\n{}", text::wrap_lines(&h, text::columns()));
         }
         return Ok(false);
     }
@@ -2378,10 +2420,11 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let repos = listed(&ctx, env_name)?;
     if repos.is_empty() {
-        out!(
+        let none = format!(
             "env `{env_name}` has no repos besides its folder (`luoto repo add -e {env_name} \
              <folder|owner/repo|url>`)"
         );
+        out_text!("{}", text::wrap(&none, "", text::columns()));
         return Ok(ExitCode::SUCCESS);
     }
     let width = repos.iter().map(|r| r.name.len()).max().unwrap_or(0);
@@ -2402,11 +2445,18 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
             ),
         };
         let state = if r.present {
-            ""
+            String::new()
         } else {
-            " (not yet: `luoto up`)"
+            format!(" (not yet: `luoto up -e {env_name}`)")
         };
-        println!("{:<width$}  {what}{from}{state}", r.name);
+        println!(
+            "{}",
+            text::hang(
+                &format!("{:<width$}  ", r.name),
+                &format!("{what}{from}{state}"),
+                text::columns()
+            )
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2728,6 +2778,32 @@ repos = ["other/app"]
         };
         assert!(check(&ws(&[("api", relative)])).is_err());
         assert!(check(&ws(&[("Api", url("acme/a")), ("api", url("acme/b"))])).is_err());
+    }
+
+    #[test]
+    fn what_predates_a_folder_repo_in_the_workspace_is_never_taken_as_its_copy() {
+        let folder = Repo {
+            dir: Some("/srv/api".into()),
+            ..Default::default()
+        };
+        let remote = Repo {
+            url: Some("acme/api".into()),
+            ..Default::default()
+        };
+        let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+        let (none, api) = (set(&[]), set(&["api"]));
+        assert_eq!(seed_step("api", &folder, &none, &none), SeedStep::Seed);
+        assert_eq!(seed_step("api", &remote, &none, &none), SeedStep::Seed);
+        assert_eq!(seed_step("api", &folder, &none, &api), SeedStep::NotCopied);
+        assert_eq!(
+            seed_step("api", &remote, &none, &api),
+            SeedStep::AlreadyThere
+        );
+        // The env's own folder or clone has an entry by that name, in any case.
+        for r in [&folder, &remote] {
+            assert_eq!(seed_step("api", r, &api, &none), SeedStep::LeftOut);
+            assert_eq!(seed_step("API", r, &api, &api), SeedStep::LeftOut);
+        }
     }
 
     #[test]

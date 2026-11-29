@@ -111,14 +111,25 @@ placeholder_env = { STRIPE_API_KEY = "sk_test_luoto_placeholder" }   # what the 
 # header = "authorization", format = "Bearer {secret}" are the defaults
 write = true
 
+[servers.ocr]                 # a server code in the env calls: `luoto server add`
+url = "http://localhost:9000" # as this machine reaches it; the env calls host.docker.internal
+paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
+token = "keyring:luoto/ocr"   # added by the gate; none for a keyless server
+# api = ["openai"]            # a known API's inference endpoints: anthropic, openai, ollama
+# param = "key"               # the token in the query instead of `authorization: Bearer`
+# ws = true                   # websockets too
+# placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
+
 [sandbox_secrets]             # deliberately exposed to code in the sandbox (env vars)
 DATABASE_URL = "op://Dev/local-db/url"
 
 [env]                         # plain environment variables in the env's shells
 RUST_LOG = "debug"
 
-[shares]                      # folders of this machine the env reads at /shares/<name>
-recordings = "/Users/me/Recordings"   # `luoto share add` writes these
+[shares.code]                 # a folder kept live at /shares/<name>: `luoto share add`
+from = "pipeline"             # an env, `pipeline:/workspace/jobs`, or a folder of this machine
+exclude = [".envrc"]          # left out besides what .gitignore leaves out
+include = ["dist/client/**"]  # taken back from what .gitignore leaves out
 
 [cas.corp]                    # an internal CA, trusted for these hosts only
 hosts = ["*.corp.example", "nexus.tools.example"]
@@ -174,26 +185,28 @@ The wizard offers pasting into your OS keychain or 1Password first, and queries 
 vault and item by ID, so a rename doesn't break them; with the app's CLI integration on, `op`
 unlocks with Touch ID in any terminal: [how the questions go](agents.md#credentials)).
 
+`[servers.<name>]` is a server code in the env calls: an API on this machine, your network or
+the internet, at its exact host and port, its token added by the gate on that port only
+([servers](guides/servers.md)). `luoto server add <url> [--name] [--api] [--path] [--method]
+[--token <REF>]` adds one, `luoto server` lists them, `luoto server rm` removes one. With a
+model API (`api = ["anthropic"]`, `["openai"]`) agents can start on it
+([model servers](guides/model-servers.md)).
+
 `[sandbox_secrets]` are resolved on your machine at `up` and written to a memory-only file in
 the dev container that every shell loads; they leave with the container. Anything that only
 needs a token in an HTTP header belongs under `[credentials.custom.<name>]` instead, where the
 sandbox never sees it. `luoto var` sets and removes both `[env]` and `[sandbox_secrets]`
 ([guide](guides/env-vars.md)).
 
-`[shares]` names folders of this machine the env reads at `/shares/<name>`, read-only, for data
-too large for a repo such as recordings or datasets. `luoto share add <folder> [--name <name>]`
-adds one; `luoto share` lists them with what changed since the last sync;
-`luoto share rm <name>` removes one. The env reads clones in `~/.local/share/luoto-shares`,
-which take no space until a file changes on APFS (macOS), btrfs and XFS when the folder is on
-the same disk, and are copies otherwise. Every `luoto up`, and `luoto share sync`, clones again
-the files that changed (by size and modification time) and removes the ones you deleted. A
-running env sees a share added or removed at once; one started before it had any shares needs
-`luoto up --recreate` once. With podman on macOS, luoto's VM mounts the shares folder
-read-only: the first share adds it, after a yes, by restarting the VM (every env in it stops
-until its next `luoto up`). A share is a folder inside your home folder, never home itself, a
-dot-folder or `~/Library`, or on a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key
-folder (`.ssh`, `.aws`, …) or one inside it; only its plain files are cloned, never what a link
-in it points to, and only the env's own file names one. Not on Windows yet.
+`[shares.<name>]` keeps a folder live at `/shares/<name>`: a folder of this machine or another
+env's `/workspace` (or a folder under it), relayed by the background watcher as each change
+settles, so the env's file watchers see it ([shares](guides/shares.md)).
+`luoto share add <folder or env> [--name <name>] [--include <glob>] [--exclude <glob>]` adds
+one, `luoto share` lists them, `luoto share sync` lists their sources again, `luoto share rm`
+removes one and its folder. Nothing written at `/shares` goes back. A folder of this machine
+is inside your home folder, never home itself, a dot-folder or `~/Library`, or on a disk
+(`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder (`.ssh`, `.aws`, …) or one
+inside it. Only the env's own file names one; `luoto import` leaves an archive's out.
 
 A GitHub App for luoto needs only repository permissions such as Contents and Pull requests;
 luoto refuses Workflows, Actions, Secrets and Administration

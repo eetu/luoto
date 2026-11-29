@@ -7,8 +7,26 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
 ### Added
 
+- `luoto share add <env>` shares another env's folder too (`pipeline:/workspace/jobs`, or its
+  whole `/workspace`). [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/shares.md).
+- An agent in an env knows its shares (`sandbox status`), and suggests an env without an
+  agent, the code shared into it, as a safe place to work with production data.
+- `luoto server add <url>`: code in an env calls any API on this machine, your network or the
+  internet, its token added by the gate on that port only, so servers can share a host.
+  [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
+- A server on a model provider's host keeps the provider's server-tool guards.
+- A server can take websockets (`--ws`), its token in the query (`--param key`), and
+  placeholder variables for a client that won't start without a key (`--placeholder-env`).
+- `api = ["ollama"]` opens Ollama's native API (chat, generate, embeddings), never its model
+  pulls, pushes or deletes.
+- `luoto doctor --fix` rewrites config files in an older format, keeping each old one, and
+  removes what luoto 0.7 copied of shared folders.
+- A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
+  HTTP, read-only.
 - gRPC works under an ordinary rule (`--write --path '/<package.Service>/*'`), inspected and
   with credentials added: the gate speaks HTTP/2 with clients and servers that take it.
 - A gRPC call the gate refuses fails with `PERMISSION_DENIED` and the gate's explanation, and
@@ -18,11 +36,46 @@ release may break.
 - A TLS client offering only protocols the gate doesn't speak shows in `luoto egress` with the
   tunnel rule that passes it.
 
+### Changed
+
+- **Breaking:** shares are live: a change in the folder reaches `/shares/<name>` as it settles
+  and the env's file watchers fire, instead of at `up` and `luoto share sync`. An env started
+  before needs `luoto up --recreate` once.
+- **Breaking:** a share is a copy in the env's own volume (up to 200,000 files or 10 GiB) that
+  the env can change, instead of a read-only mount; luoto's VM mounts none of your folders.
+- **Breaking:** `[model_servers]` is now `[servers]`. Older files load as before; `luoto doctor
+  --fix` rewrites them, `[shares]` entries included.
+- A server with `api = ["openai"]` opens OpenAI's audio, image and moderation endpoints too
+  (a whisper server on this machine); files, batches and the rest that store data stay closed.
+- A share leaves out what `.gitignore` leaves out (`--include` and `--exclude` adjust it), and
+  `luoto share sync` lists its source again instead of copying it.
+
 ### Fixed
 
 - On a host the gate adds a credential to, a streamed response (server-sent events, JSON
   lines) reached the client only once its first 64 KiB had arrived.
 - A POST refused for a private address was told to allow the host without `--write`.
+- A credential on one port of a host stripped the auth a client sent to another port of it.
+- A `[credentials.custom]` setting the header or parameter another credential sets on the
+  same requests was accepted, and either token could go; it is refused, naming both.
+- `luoto approve` and `luoto reject` of a stopped env failed with a gate control error; they
+  say the env isn't running and name `luoto up -e <env>`, as the UI now does.
+- Lines of `luoto status` (a long rule host), `luoto rm`, `repo list` and empty listings ran
+  past 80 columns.
+- An open bash or zsh shell in an env never took variables changed by `luoto var` or an
+  approved request; it takes them at its next prompt.
+- A port forward stalled when the relay in the env wrote a lot of error output.
+
+### Security
+
+- A credential a JSON response echoed with escapes (`\/`, `\u` codes) reached the client; the
+  gate takes it out as it does an unescaped echo.
+- On Apple's `container`, a container network whose subnet luoto couldn't read dropped out of
+  the addresses a private dial refuses; no dial starts until the networks are known.
+- The vault kept signing SSH logins for a session bound under a host key the env no longer
+  pins, or under its old key, for up to an hour; `luoto vault lock` now ends every session.
+- The signed URL a package feed's redirect opens also took a request body or a websocket
+  upgrade; it takes only a plain read.
 
 ## [0.7.6] - 2026-11-28
 
@@ -716,7 +769,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/eetu/luoto/compare/v0.7.6...v0.8.0
 [0.7.6]: https://github.com/eetu/luoto/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/eetu/luoto/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/eetu/luoto/compare/v0.7.3...v0.7.4

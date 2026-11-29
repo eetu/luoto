@@ -62,9 +62,27 @@ impl Dialers {
         })
     }
 
-    /// The runtime's container networks, as `Runtime::container_nets` lists them.
+    /// The runtime's container networks, as `Runtime::container_nets` lists them. One whose
+    /// subnet doesn't parse couldn't be refused: the networks are unknown, so no dialer starts
+    /// until a listing reads whole.
     pub fn set_nets(&mut self, subnets: &[(String, String)]) {
-        let nets = subnets.iter().filter_map(|(_, s)| s.parse().ok()).collect();
+        let mut nets = Vec::with_capacity(subnets.len());
+        for (name, s) in subnets {
+            match s.parse::<IpNet>() {
+                Ok(n) => nets.push(n),
+                Err(_) => {
+                    out!(
+                        "{} network `{}` has a subnet that doesn't parse ({}): no private dials \
+                         start",
+                        chrono::Utc::now(),
+                        crate::text::display(name),
+                        crate::text::display(s)
+                    );
+                    self.known = false;
+                    return;
+                }
+            }
+        }
         *self.nets.write().unwrap_or_else(|e| e.into_inner()) = nets;
         self.known = true;
     }
@@ -560,5 +578,28 @@ mod tests {
                 .unwrap();
         }
         drop(d);
+    }
+
+    #[tokio::test]
+    async fn a_network_whose_subnet_does_not_parse_starts_no_dialer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dial.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let mut d = Dialers::new().unwrap();
+        d.set_nets(&[
+            ("podman".into(), "10.88.0.0/16".into()),
+            ("odd".into(), "10.89.0.0/99".into()),
+        ]);
+        d.keep(&[("web".into(), path.clone())]);
+        let accepted = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+        assert!(accepted.is_err(), "a dialer started");
+        drop(d);
+        // A listing read before is unknown again too.
+        let mut d = Dialers::new().unwrap();
+        d.set_nets(&[("podman".into(), "10.88.0.0/16".into())]);
+        d.set_nets(&[("odd".into(), String::new())]);
+        d.keep(&[("web".into(), path)]);
+        let accepted = tokio::time::timeout(Duration::from_millis(300), listener.accept()).await;
+        assert!(accepted.is_err(), "a dialer started");
     }
 }

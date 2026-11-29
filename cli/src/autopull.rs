@@ -776,9 +776,11 @@ impl Report {
     }
 
     /// Whether the env holds nothing its folders lack, as far as a pull can tell: `--rm`
-    /// removes only then.
+    /// removes only then. A report of no folder tells nothing.
     pub fn removable(&self) -> bool {
-        !self.incomplete() && self.folders.iter().all(|f| f.never_copied.is_empty())
+        !self.folders.is_empty()
+            && !self.incomplete()
+            && self.folders.iter().all(|f| f.never_copied.is_empty())
     }
 
     fn retry(&self) -> bool {
@@ -1270,6 +1272,28 @@ fn plan_folder(
     })
 }
 
+/// Write one folder's journaled entries (`folder`) and bring its base up to date with what
+/// landed; `r` says what did, and is complete once both are on disk.
+fn land(paths: &Paths, env: &str, w: &Work, folder: &PlannedFolder, r: &mut FolderReport) {
+    let picked: Vec<(String, String)> = folder
+        .entries
+        .iter()
+        .map(|e| (e.path.clone(), e.tmp.clone()))
+        .collect();
+    let done = w.plan.write(&picked);
+    r.held.extend(done.failed);
+    r.written = done.written;
+    if let Some(why) = done.unsynced {
+        r.deferred = Some(format!("what was written isn't synced to disk ({why})"));
+        return;
+    }
+    let new = w.plan.rebased(Some(&w.old), &r.written);
+    match new.save(paths, env, w.target.repo.as_deref()) {
+        Ok(()) => r.complete = true,
+        Err(e) => r.deferred = Some(format!("what was pulled isn't recorded ({e:#})")),
+    }
+}
+
 /// Pull the stopped env's files into its folders.
 fn pull_stopped(ctx: &Ctx, env: &str, report: &mut Report) -> Result<()> {
     let ws = EnvFile::load(&ctx.paths, env)?.cfg.workspace;
@@ -1332,23 +1356,7 @@ fn pull_stopped(ctx: &Ctx, env: &str, report: &mut Report) -> Result<()> {
         let (Some(w), Some(folder)) = (w, w.as_ref().and_then(|_| planned.next())) else {
             continue;
         };
-        let picked: Vec<(String, String)> = folder
-            .entries
-            .iter()
-            .map(|e| (e.path.clone(), e.tmp.clone()))
-            .collect();
-        let done = w.plan.write(&picked);
-        r.held.extend(done.failed);
-        r.written = done.written;
-        if let Some(why) = done.unsynced {
-            r.deferred = Some(format!("what was written isn't synced to disk ({why})"));
-            continue;
-        }
-        let new = w.plan.rebased(Some(&w.old), &r.written);
-        match new.save(&ctx.paths, env, w.target.repo.as_deref()) {
-            Ok(()) => r.complete = true,
-            Err(e) => r.deferred = Some(format!("what was pulled isn't recorded ({e:#})")),
-        }
+        land(&ctx.paths, env, w, folder, r);
     }
     // A folder with nothing to write is as done as one written: only a failed sync or base
     // leaves the journal open.
@@ -2021,6 +2029,71 @@ mod tests {
         assert!(d.held[4].1.contains("git repository"));
     }
 
+    fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        for (path, data) in files {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, path, *data).unwrap();
+        }
+        b.into_inner().unwrap()
+    }
+
+    #[test]
+    fn an_unattended_pulls_base_records_only_what_landed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = paths(dir.path());
+        let d = dir.path().join("web");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), "1").unwrap();
+        std::fs::write(d.join("b.txt"), "1").unwrap();
+        let print = |b: &[u8]| Print::of_bytes(b, false);
+        let old = Base {
+            files: ["a.txt", "b.txt"]
+                .map(|rel| (rel.to_string(), print(b"1")))
+                .into(),
+            head: None,
+        };
+        old.save(&p, "web", None).unwrap();
+        let raw = tar_of(&[("./a.txt", b"2"), ("./b.txt", b"2")]);
+        let read = TarRead { raw, failed: None };
+        let plan = workspace::build_plan(&read, &d, &[], Some(&old)).unwrap();
+        let folder = PlannedFolder {
+            dir: plan.dir.clone(),
+            entries: ["a.txt", "b.txt"]
+                .map(|rel| Planned {
+                    path: rel.into(),
+                    tmp: workspace::temp_name(),
+                    new: print(b"2"),
+                    was: Some(print(b"1")),
+                })
+                .into(),
+        };
+        let w = Work {
+            target: PullTarget {
+                repo: None,
+                dest: d.clone(),
+                skip: Vec::new(),
+                home: true,
+            },
+            plan,
+            write: vec!["a.txt".into(), "b.txt".into()],
+            old,
+        };
+        // Saved in the folder after the plan was made: its write fails.
+        std::fs::write(d.join("b.txt"), "mine").unwrap();
+        let mut r = FolderReport::default();
+        land(&p, "web", &w, &folder, &mut r);
+        assert_eq!(r.written, ["a.txt"]);
+        assert_eq!(r.held.len(), 1, "{:?}", r.held);
+        assert!(r.complete);
+        let now = Base::load(&p, "web", None).unwrap();
+        assert_eq!(now.files["a.txt"], print(b"2"));
+        assert_eq!(now.files["b.txt"], print(b"1"));
+    }
+
     #[test]
     fn a_stop_pulls_with_the_setting_or_when_its_run_asked_unless_on_hold() {
         // (setting, asked, hold)
@@ -2309,6 +2382,9 @@ mod tests {
             f.ignored = 4;
         });
         assert!(fine.removable());
+        // `--rm` after a stop that gave no report, or one that read no folder.
+        assert!(!Report::default().removable());
+        assert!(!report(vec![]).removable());
         let failed = Report {
             error: Some("no volume".into()),
             ..report(vec![])

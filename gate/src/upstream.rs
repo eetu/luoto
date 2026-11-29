@@ -83,9 +83,6 @@ pub async fn dial_tcp_to(
     allow_private: bool,
     private_only: bool,
 ) -> Result<Box<dyn Io>, DialError> {
-    // Only this name reaches this machine, however it resolves (luoto's gateway, the runtime's
-    // hosts file); another the sandbox's DNS answers for may point at it too, which no rule for
-    // that name lets through.
     let this_name = host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE);
     let mut addrs: Vec<SocketAddr> = if let Some(addr) = test_server(state, host) {
         vec![addr]
@@ -94,7 +91,7 @@ pub async fn dial_tcp_to(
         let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
             vec![SocketAddr::new(ip, port)]
         } else if let Some(at) = state.cfg.host_gateway.as_deref()
-            && host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE)
+            && this_name
         {
             // Never DNS: on a LAN, a resolver may name another machine this.
             gateway = true;
@@ -106,31 +103,11 @@ pub async fn dial_tcp_to(
                 .map_err(|e| DialError::Failed(format!("DNS lookup for {host} failed: {e}")))?
                 .collect()
         };
-        if addrs.is_empty() {
-            return Err(DialError::Failed(format!("{host} has no addresses")));
-        }
-        // Any private record taints the name: mixed answers are a rebinding trick.
-        if addrs
-            .iter()
-            .any(|a| refused(a.ip(), gateway, allow_private))
-        {
-            return Err(DialError::Denied(DenyReason::PrivateAddress));
-        }
-        if private_only && addrs.iter().any(|a| !is_private(a.ip())) {
-            return Err(DialError::Denied(DenyReason::Guard {
-                reason: format!(
-                    "{host} gets credentials over plain HTTP only on this machine, and it \
-                     resolves elsewhere"
-                ),
-            }));
-        }
-        if !this_name && allow_private {
-            let machine = this_machine_addrs(state);
-            if addrs.iter().any(|a| machine.contains(&a.ip())) {
-                return Err(on_this_machine(host));
-            }
-        }
-        addrs
+        let reach = Reach {
+            private: allow_private,
+            private_only,
+        };
+        vet(host, addrs, gateway, reach, || this_machine_addrs(state))?
     };
     // IPv4 first: many networks (CI runners among them) have no IPv6 route, and each address
     // that can't connect costs a timeout.
@@ -197,6 +174,46 @@ pub async fn dial_tcp_to(
     Err(DialError::Failed(cannot_connect(
         host, port, &failed, timed_out,
     )))
+}
+
+/// The addresses `host` resolved to, if a dial under `reach` may go to every one of them.
+/// `gateway`: they are luoto's own address for this machine, not a DNS answer. `machine`: the
+/// addresses that are this machine, asked only when a private one may be dialed.
+fn vet(
+    host: &str,
+    addrs: Vec<SocketAddr>,
+    gateway: bool,
+    reach: Reach,
+    machine: impl FnOnce() -> Vec<IpAddr>,
+) -> Result<Vec<SocketAddr>, DialError> {
+    if addrs.is_empty() {
+        return Err(DialError::Failed(format!("{host} has no addresses")));
+    }
+    // Any private record taints the name: mixed answers are a rebinding trick.
+    if addrs
+        .iter()
+        .any(|a| refused(a.ip(), gateway, reach.private))
+    {
+        return Err(DialError::Denied(DenyReason::PrivateAddress));
+    }
+    if reach.private_only && addrs.iter().any(|a| !is_private(a.ip())) {
+        return Err(DialError::Denied(DenyReason::Guard {
+            reason: format!(
+                "{host} gets credentials over plain HTTP only on this machine, and it \
+                 resolves elsewhere"
+            ),
+        }));
+    }
+    // Only this name reaches this machine, however it resolves (luoto's gateway, the runtime's
+    // hosts file); another the sandbox's DNS answers for may point at it too, which no rule for
+    // that name lets through.
+    if !host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE) && reach.private {
+        let machine = machine();
+        if addrs.iter().any(|a| machine.contains(&a.ip())) {
+            return Err(on_this_machine(host));
+        }
+    }
+    Ok(addrs)
 }
 
 /// What the host's dialer answers for one of the Mac's own addresses (`cli/src/hostdial.rs`).
@@ -506,6 +523,115 @@ mod connect_tests {
                 "; if this machine reaches it over a VPN, the rule needs private access"
             )
         );
+    }
+}
+
+/// Whatever a name resolves to, a dial goes only where its reach allows, to every address:
+/// never where the gate never dials (luoto's gateway, in its own range, aside), to no private
+/// address without private access, only to private ones for a credential over plain HTTP, and
+/// to this machine only by its own name. The cases come from a seeded generator.
+#[cfg(test)]
+mod vet_props {
+    use std::net::{IpAddr, SocketAddr};
+
+    use luoto_shared::host::{is_never_dialed, is_private};
+
+    use super::{DialError, Reach, vet};
+    use crate::screen::props::Rng;
+
+    const ADDRS: &[&str] = &[
+        // Public.
+        "8.8.8.8",
+        "93.184.216.34",
+        "2606:4700::1111",
+        // RFC 1918, CGNAT, unique-local.
+        "10.0.0.5",
+        "172.16.3.4",
+        "192.168.1.20",
+        "100.64.0.1",
+        "fd12::1",
+        // Loopback, metadata.
+        "127.0.0.1",
+        "::1",
+        "169.254.169.254",
+        "fd00:ec2::254",
+        // luoto's own range, where Apple's NAT networks are.
+        "10.212.0.2",
+        "10.212.3.1",
+        // A v4 address written as v6.
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.5",
+        "::ffff:8.8.8.8",
+        // NAT64: well-known (a public v4 inside), local-use.
+        "64:ff9b::808:808",
+        "64:ff9b:1::a00:5",
+    ];
+
+    /// The addresses that are this machine, as a runtime gives them: private.
+    const MACHINE: &[&str] = &["10.0.0.5", "192.168.1.20", "10.212.3.1", "fd12::1"];
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap()
+    }
+
+    fn in_luotos_range(ip: IpAddr) -> bool {
+        matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == [10, 212])
+    }
+
+    #[test]
+    fn a_dial_goes_only_where_its_reach_allows() {
+        let mut rng = Rng(0x7665_745f_6164_6472);
+        let mut allowed = 0;
+        for _ in 0..20_000 {
+            let this_name = rng.below(2) == 0;
+            let host = if this_name {
+                luoto_shared::THIS_MACHINE
+            } else {
+                "api.example"
+            };
+            // luoto's own address for this machine is one address, for its own name only.
+            let gateway = this_name && rng.below(2) == 0;
+            let n = if gateway { 1 } else { 1 + rng.below(4) };
+            let addrs: Vec<SocketAddr> = (0..n)
+                .map(|_| SocketAddr::new(ip(rng.pick(ADDRS)), 443))
+                .collect();
+            let reach = Reach {
+                private: rng.below(2) == 0,
+                private_only: rng.below(3) == 0,
+            };
+            let machine: Vec<IpAddr> = MACHINE
+                .iter()
+                .filter(|_| rng.below(2) == 0)
+                .map(|s| ip(s))
+                .collect();
+            let asked = std::cell::Cell::new(false);
+            let vetted = vet(host, addrs.clone(), gateway, reach, || {
+                asked.set(true);
+                machine.clone()
+            });
+
+            let ips = || addrs.iter().map(SocketAddr::ip);
+            let never = ips().any(|a| is_never_dialed(a) && !(gateway && in_luotos_range(a)));
+            let private = !reach.private && ips().any(is_private);
+            let elsewhere = reach.private_only && ips().any(|a| !is_private(a));
+            let here = !this_name && reach.private && ips().any(|a| machine.contains(&a));
+            let case = format!("{host} {addrs:?} gateway={gateway} {reach:?} {machine:?}");
+            match vetted {
+                Ok(v) => {
+                    allowed += 1;
+                    assert_eq!(v, addrs, "{case}");
+                    assert!(!never && !private && !elsewhere && !here, "{case}");
+                }
+                Err(DialError::Denied(_)) => {
+                    assert!(never || private || elsewhere || here, "refused: {case}");
+                }
+                Err(DialError::Failed(e)) => panic!("{case}: {e}"),
+            }
+            // This machine's addresses are read only for a name that isn't its own, with
+            // private access.
+            assert!(!asked.get() || (!this_name && reach.private), "{case}");
+        }
+        assert!(allowed > 1000, "only {allowed} cases were allowed");
     }
 }
 

@@ -1,7 +1,7 @@
 //! Coding agents inside envs: install (through short-lived egress grants), link the luoto
 //! briefing into the agent's global instructions, register the sandbox MCP server, run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -10,10 +10,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::TimeDelta;
-use luoto_shared::policy::Rule;
 use luoto_shared::profiles;
 
-use crate::config::{EnvConfig, EnvFile, ModelServer, ProviderValue};
+use crate::config::{EnvConfig, EnvFile, ProviderValue, Server};
 use crate::connect::session;
 use crate::env::{self, Ctx, UID};
 use crate::logs::InstallLog;
@@ -21,7 +20,7 @@ use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::text::sh_quote;
 use crate::wizard::{Answer, Mode};
-use crate::{autopull, events, model_servers, names, secrets, sync};
+use crate::{autopull, events, names, secrets, servers, sync};
 use sha2::{Digest, Sha256};
 
 /// `luoto agent list`: the env's agents (its luoto.toml's included) and how each signs in.
@@ -29,10 +28,11 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let cfg = env::layered(&ctx, env_name)?;
     if cfg.agents.is_empty() {
-        out!(
+        let none = format!(
             "env `{env_name}` has no agents (`luoto agent add -e {env_name} <agent>`; \
              `luoto agent list --available` lists them)"
         );
+        out_text!("{}", crate::text::wrap(&none, "", crate::text::columns()));
         return Ok(ExitCode::SUCCESS);
     }
     let width = crate::text::columns();
@@ -117,9 +117,12 @@ fn installed(ctx: &Ctx, dev: &str, a: &profiles::Agent) -> bool {
     )
 }
 
-/// Install `agent` in a running env unless it is there: grant its install hosts for 15
-/// minutes, run the install steps as the dev user, revoke the grants; then wire up briefing
-/// and MCP. `up` calls it for the agents the config lists ([`ensure`]).
+/// How long an agent's install has read access to its install hosts.
+pub const INSTALL_FOR: TimeDelta = TimeDelta::minutes(15);
+
+/// Install `agent` in a running env unless it is there: grant its install hosts for
+/// [`INSTALL_FOR`], run the install steps as the dev user, revoke the grants; then wire up
+/// briefing and MCP. `up` calls it for the agents the config lists ([`ensure`]).
 pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
     let a = profile(agent)?;
     let dev = names::dev(env_name);
@@ -131,7 +134,7 @@ pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
         );
         let log = InstallLog::new(&ctx.paths, env_name);
         log.note(&what);
-        let rules: Vec<Rule> = a.install_hosts.iter().map(|h| Rule::read(h)).collect();
+        let rules = crate::deps::install_rules(&[], &a.install_hosts);
         // `curl … | bash` fails with its download where the shell can say so.
         let script = format!(
             "(set -o pipefail) 2>/dev/null && set -o pipefail; {}",
@@ -142,7 +145,7 @@ pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
                 ctx,
                 env_name,
                 &rules,
-                TimeDelta::minutes(15),
+                INSTALL_FOR,
                 &format!("installing {agent} (auto-revoked)"),
                 || {
                     log.run(
@@ -289,7 +292,7 @@ fn summary(env_name: &str, name: &str, a: &profiles::Agent, cfg: &EnvConfig) -> 
         let model = cfg
             .agents
             .get(name)
-            .and_then(|o| model_servers::model_for(o, server, s))
+            .and_then(|o| servers::model_for(o, server, s))
             .unwrap_or("?");
         rows.push(("starts on", format!("model server `{server}` ({})", s.url)));
         rows.push((
@@ -508,10 +511,23 @@ fn ask(ctx: &Ctx, env_name: &str, name: &str, a: &profiles::Agent, mode: Mode) -
                 settle(env_name, name, a, &f.cfg);
                 return Ok(true);
             }
-            Answer::ModelServer => match model_servers::ask(&ctx.global, a, &f.cfg)? {
+            Answer::ModelServer => match servers::ask(&ctx.global, a, &f.cfg)? {
                 crate::wizard::Step::Got(p) => {
-                    if f.cfg.model_servers.get(&p.name) != Some(&p.server) {
-                        f.set_model_server(&p.name, &p.server)?;
+                    // The env's file with it, compiled before anything is written: a server
+                    // that can't work (its token where another credential goes) is said, and
+                    // the questions start again.
+                    let mut with = f.cfg.clone();
+                    with.servers.insert(p.name.clone(), p.server.clone());
+                    if let Some((_, o)) = with.agents.0.iter_mut().find(|(n, _)| n == name) {
+                        o.model_server = Some(p.name.clone());
+                        o.model = Some(p.model.clone());
+                    }
+                    if let Err(e) = crate::compile::compile(env_name, &with, None, &[]) {
+                        err_text!("{e:#}");
+                        continue;
+                    }
+                    if f.cfg.servers.get(&p.name) != Some(&p.server) {
+                        f.set_server(&p.name, &p.server)?;
                     }
                     f.set_agent_opts(
                         name,
@@ -683,14 +699,14 @@ pub fn settings(
     a: &profiles::Agent,
     opts: &crate::config::AgentOpts,
     cfg: &EnvConfig,
-    before: &model_servers::Written,
-) -> (Vec<profiles::JsonSet>, model_servers::Written) {
+    before: &servers::Written,
+) -> (Vec<profiles::JsonSet>, servers::Written) {
     let s = match &a.model_server {
-        Some(m) => model_servers::sets(m, opts, &cfg.model_servers, before),
-        None => model_servers::Sets {
+        Some(m) => servers::sets(m, opts, &cfg.servers, before),
+        None => servers::Sets {
             removes: Vec::new(),
             adds: Vec::new(),
-            now: model_servers::Written::default(),
+            now: servers::Written::default(),
         },
     };
     let on_server = opts.model_server.is_some() && a.model_server.is_some();
@@ -723,46 +739,70 @@ pub fn configure(
     write: Write,
 ) -> Result<()> {
     let state = EnvState::load(&ctx.paths, env_name)?;
-    let mut written = state
-        .as_ref()
-        .map(|s| s.agent_servers.clone())
-        .unwrap_or_default();
-    let mut sums = state.map(|s| s.agent_sets).unwrap_or_default();
-    for (name, opts) in &cfg.agents.0 {
-        if only.is_some_and(|o| o != name) {
-            continue;
-        }
-        let Some(a) = profiles::agent(name) else {
-            continue;
-        };
-        let before = written.get(name).cloned().unwrap_or_default();
-        let (sets, now) = settings(&a, opts, cfg, &before);
-        let sum = hex::encode(Sha256::digest(
-            serde_json::to_vec(&sets).unwrap_or_default(),
-        ));
-        let skip = match write {
-            Write::All => false,
-            Write::Set => sets.is_empty(),
-            Write::Changed => sets.is_empty() || sums.get(name) == Some(&sum),
-        };
-        if skip {
-            continue;
-        }
-        if let Err(e) = register(ctx, env_name, &a, &sets) {
+    let mut done = Configured {
+        written: state
+            .as_ref()
+            .map(|s| s.agent_servers.clone())
+            .unwrap_or_default(),
+        sums: state.map(|s| s.agent_sets).unwrap_or_default(),
+    };
+    done.configure(cfg, only, write, |a, sets| {
+        register(ctx, env_name, a, sets).inspect_err(|e| {
             crate::progress::warn(&format!("{} not set up for luoto ({e:#})", a.description));
-            continue;
-        }
-        if now.is_empty() {
-            written.remove(name);
-        } else {
-            written.insert(name.clone(), now);
-        }
-        sums.insert(name.clone(), sum);
-    }
+        })
+    });
     EnvState::update(&ctx.paths, env_name, |s| {
-        s.agent_servers = written;
-        s.agent_sets = sums;
+        s.agent_servers = done.written;
+        s.agent_sets = done.sums;
     })
+}
+
+/// What [`configure`] keeps in the env's state, by agent: what it has written for model
+/// servers, and the sum of the sets it last wrote.
+#[derive(Debug, Default, PartialEq)]
+struct Configured {
+    written: BTreeMap<String, servers::Written>,
+    sums: BTreeMap<String, String>,
+}
+
+impl Configured {
+    /// [`configure`] with `register` setting an agent up: an agent it fails for keeps what was
+    /// recorded for it, as its config does.
+    fn configure(
+        &mut self,
+        cfg: &EnvConfig,
+        only: Option<&str>,
+        write: Write,
+        mut register: impl FnMut(&profiles::Agent, &[profiles::JsonSet]) -> Result<()>,
+    ) {
+        for (name, opts) in &cfg.agents.0 {
+            if only.is_some_and(|o| o != name) {
+                continue;
+            }
+            let Some(a) = profiles::agent(name) else {
+                continue;
+            };
+            let before = self.written.get(name).cloned().unwrap_or_default();
+            let (sets, now) = settings(&a, opts, cfg, &before);
+            let sum = hex::encode(Sha256::digest(
+                serde_json::to_vec(&sets).unwrap_or_default(),
+            ));
+            let skip = match write {
+                Write::All => false,
+                Write::Set => sets.is_empty(),
+                Write::Changed => sets.is_empty() || self.sums.get(name) == Some(&sum),
+            };
+            if skip || register(&a, &sets).is_err() {
+                continue;
+            }
+            if now.is_empty() {
+                self.written.remove(name);
+            } else {
+                self.written.insert(name.clone(), now);
+            }
+            self.sums.insert(name.clone(), sum);
+        }
+    }
 }
 
 /// Which agents [`configure`] writes.
@@ -777,12 +817,9 @@ pub enum Write {
 }
 
 /// The model server agent `a` starts on in `cfg`, by name.
-pub fn starts_on<'a>(
-    cfg: &'a EnvConfig,
-    a: &profiles::Agent,
-) -> Option<(&'a str, &'a ModelServer)> {
+pub fn starts_on<'a>(cfg: &'a EnvConfig, a: &profiles::Agent) -> Option<(&'a str, &'a Server)> {
     let name = cfg.agents.get(&a.name)?.model_server.as_deref()?;
-    Some((name, cfg.model_servers.get(name)?))
+    Some((name, cfg.servers.get(name)?))
 }
 
 /// The env's model servers agent `a` can use: the one it starts on, or one a session can
@@ -792,7 +829,7 @@ pub fn usable_servers<'a>(cfg: &'a EnvConfig, a: &profiles::Agent) -> Vec<&'a st
         return Vec::new();
     };
     let start = starts_on(cfg, a).map(|(n, _)| n);
-    cfg.model_servers
+    cfg.servers
         .iter()
         .filter(|(n, s)| {
             s.api.contains(&m.api) && (Some(n.as_str()) == start || m.switch.is_some())
@@ -1811,6 +1848,92 @@ fn headless_argv(
 mod tests {
     use super::*;
 
+    /// An env whose only agent, Claude Code, has `opts`, with a model server `local` serving
+    /// the Anthropic API when `server`.
+    fn claude_env(opts: &crate::config::AgentOpts, server: bool) -> EnvConfig {
+        let local: Server =
+            toml::from_str("url = \"http://localhost:11434\"\napi = [\"anthropic\"]\n").unwrap();
+        EnvConfig {
+            servers: server
+                .then(|| ("local".to_string(), local))
+                .into_iter()
+                .collect(),
+            agents: crate::config::Agents(vec![("claude".into(), opts.clone())]),
+            ..Default::default()
+        }
+    }
+
+    fn on_server() -> crate::config::AgentOpts {
+        crate::config::AgentOpts {
+            model: Some("qwen3".into()),
+            model_server: Some("local".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn claude_on_a_model_server_gets_its_url_and_one_model_and_loses_them_with_it() {
+        let a = profiles::agent("claude").unwrap();
+        let at = |sets: &[profiles::JsonSet], path: &[&str]| -> Vec<serde_json::Value> {
+            sets.iter()
+                .filter(|s| s.file == "~/.claude/settings.json" && s.path == path)
+                .map(|s| s.value.clone())
+                .collect()
+        };
+        let opts = on_server();
+        let (sets, now) = settings(&a, &opts, &claude_env(&opts, true), &Default::default());
+        let url = at(&sets, &["env", "ANTHROPIC_BASE_URL"]);
+        assert!(
+            matches!(url.as_slice(), [u] if u.as_str().is_some_and(|u| u.starts_with("http") && !u.contains('{'))),
+            "{url:?}"
+        );
+        assert_eq!(at(&sets, &["model"]), [serde_json::json!("qwen3")]);
+        assert_eq!(now.default.as_deref(), Some("local"));
+
+        // The server gone, a cloud model chosen: what the server's entries wrote comes back
+        // null, ahead of what is written now.
+        let cloud = crate::config::AgentOpts {
+            model: Some("opus".into()),
+            ..Default::default()
+        };
+        let (sets, after) = settings(&a, &cloud, &claude_env(&cloud, false), &now);
+        assert!(after.is_empty());
+        for d in &a.model_server.as_ref().unwrap().default {
+            assert!(
+                sets.iter()
+                    .any(|s| s.file == d.file && s.path == d.path && s.value.is_null()),
+                "{:?} stays",
+                d.path
+            );
+        }
+        let adds = sets.iter().position(|s| !s.value.is_null()).unwrap();
+        assert!(sets[adds..].iter().all(|s| !s.value.is_null()), "{sets:?}");
+        assert_eq!(at(&sets[adds..], &["model"]), [serde_json::json!("opus")]);
+    }
+
+    #[test]
+    fn an_agent_that_fails_to_set_up_keeps_what_was_recorded_for_it() {
+        let opts = on_server();
+        let cfg = claude_env(&opts, true);
+        let old = servers::Written {
+            each: BTreeSet::from(["old".to_string()]),
+            default: Some("old".into()),
+        };
+        let recorded = Configured {
+            written: BTreeMap::from([("claude".to_string(), old)]),
+            sums: BTreeMap::from([("claude".to_string(), "old sum".to_string())]),
+        };
+        let mut done = Configured {
+            written: recorded.written.clone(),
+            sums: recorded.sums.clone(),
+        };
+        done.configure(&cfg, None, Write::All, |_, _| bail!("the env stopped"));
+        assert_eq!(done, recorded);
+        done.configure(&cfg, None, Write::All, |_, _| Ok(()));
+        assert_eq!(done.written["claude"].default.as_deref(), Some("local"));
+        assert_ne!(done.sums["claude"], "old sum");
+    }
+
     #[test]
     fn rm_after_a_run_loses_no_unpushed_work_unasked() {
         // Nothing unpushed: removed, whoever runs it.
@@ -1996,7 +2119,7 @@ mod tests {
         let both = cfg(r#"
 [credentials.openai]
 api_key = "env:KEY"
-[model_servers.mtplx]
+[servers.mtplx]
 url = "http://localhost:8000"
 api = ["openai", "anthropic"]
 [agents.codex]
@@ -2027,7 +2150,7 @@ model = "qwen3"
         let claude = agent("claude");
         assert!(!has_credential(&both, &claude));
         let only = cfg(r#"
-[model_servers.box]
+[servers.box]
 url = "https://box.lan"
 api = ["anthropic"]
 model = "q"

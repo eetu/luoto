@@ -612,19 +612,19 @@ pub struct EnvConfig {
     pub mute: Vec<Mute>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub credentials: Credentials,
-    /// Model servers agents can use beside their providers (`model_servers.rs`).
+    /// Model servers agents can use beside their providers (`servers.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub model_servers: BTreeMap<String, ModelServer>,
+    pub servers: BTreeMap<String, Server>,
     /// Secrets deliberately exposed to code in the sandbox as env vars.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub sandbox_secrets: BTreeMap<String, String>,
     /// Plain env vars for the dev container.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    /// Folders of this machine the env reads at `/shares/<name>`, never writes (`luoto share`,
-    /// `shares.rs`). Only the env's own file names them.
+    /// Folders kept live in this env at `/shares/<name>`, from another env or this machine
+    /// (`luoto share`, `shares.rs`). Only the env's own file names them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub shares: BTreeMap<String, String>,
+    pub shares: BTreeMap<String, crate::shares::Share>,
     /// Transparent catch-all for tools that ignore the proxy settings (default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent: Option<bool>,
@@ -696,7 +696,7 @@ pub struct AgentOpts {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// The `[model_servers]` entry it starts on, `model` naming the model there; without it,
+    /// The `[servers]` entry it starts on, `model` naming the model there; without it,
     /// its provider. Each developer's own: a luoto.toml can't set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_server: Option<String>,
@@ -738,15 +738,24 @@ impl AgentOpts {
     }
 }
 
-/// `[model_servers.<name>]`: a server with an OpenAI- and/or Anthropic-compatible API, on this
-/// machine, your network or the internet.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// `[servers.<name>]`: a server code in the env calls, on this machine, your network or the
+/// internet (`servers.rs`). With a model API (`api`), agents can start on it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ModelServer {
+pub struct Server {
     /// As this machine reaches it: `http://localhost:11434`, `https://models.example.com`.
     pub url: String,
-    /// What it serves: `anthropic`, `openai`.
+    /// The APIs it serves, as `shared/apis` names them: `anthropic`, `openai`, `ollama`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub api: Vec<String>,
+    /// Paths of any other API it serves, as globs (`/v1/**`). With neither this nor `api`,
+    /// every path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
+    /// The methods code in the env may use there; default: every method, or GET and POST on a
+    /// server with only `api`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<String>,
     /// The model agents use there unless their own `model` names another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -761,6 +770,16 @@ pub struct ModelServer {
     /// as it is (`x-api-key`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    /// The query parameter the token goes in instead of a header (`key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+    /// Websockets too, on its paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ws: bool,
+    /// Variables set in the env with placeholder values, for clients that won't start without
+    /// a key (`OPENAI_API_KEY = "placeholder"`); the gate adds the real token.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placeholder_env: BTreeMap<String, String>,
     /// Its host name is on a private network, as a self-hosted one is (an address of one
     /// says so itself).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -992,8 +1011,11 @@ pub struct EnvFile {
     pub path: PathBuf,
     pub doc: DocumentMut,
     pub cfg: EnvConfig,
-    /// The format the file is in on disk; `save` keeps a copy of an older one.
+    /// The format the file is in on disk.
     from: u32,
+    /// Its upgrade to the current format changed more than `version`: `save` keeps the old
+    /// file beside it.
+    upgraded: bool,
 }
 
 /// The error for an env name that names none.
@@ -1027,6 +1049,7 @@ impl EnvFile {
             doc,
             cfg,
             from: up.from,
+            upgraded: !up.notes.is_empty(),
         })
     }
 
@@ -1053,22 +1076,28 @@ impl EnvFile {
 
     pub fn save(&mut self) -> Result<()> {
         let text = self.doc.to_string();
-        // Re-validate what we are about to write.
+        // Re-validate what we are about to write: a file that wouldn't load again is never
+        // written.
         self.cfg = toml::from_str(&text).context("edited env config no longer parses")?;
-        // Writing upgrades the file to the current format; the old one stays beside it.
-        if self.from < crate::format::CURRENT {
+        crate::shares::check_config(&self.cfg.shares).context("edited env config")?;
+        // Writing upgrades the file to the current format; an old one the upgrade changed stays
+        // beside it.
+        let kept = if self.upgraded {
             let old = self.path.with_extension(format!("toml.v{}", self.from));
             std::fs::copy(&self.path, &old)
                 .with_context(|| format!("keep {} as {}", self.path.display(), old.display()))?;
-            eprintln!(
-                "{} is now config format {}; the old one is {}",
-                self.path.display(),
-                crate::format::CURRENT,
-                old.display()
-            );
-            self.from = crate::format::CURRENT;
+            Some(old)
+        } else {
+            None
+        };
+        std::fs::write(&self.path, text)
+            .with_context(|| format!("write {}", self.path.display()))?;
+        if let Some(old) = kept {
+            crate::format::written(&self.path, self.from, &old);
+            self.upgraded = false;
         }
-        std::fs::write(&self.path, text).with_context(|| format!("write {}", self.path.display()))
+        self.from = crate::format::CURRENT;
+        Ok(())
     }
 
     /// `allow` as an array of tables, in the order of `cfg.allow`.
@@ -1814,30 +1843,36 @@ impl EnvFile {
         self.save()
     }
 
-    /// `[model_servers.<name>]` as `server` has it, in place of what it had.
-    pub fn set_model_server(&mut self, name: &str, server: &ModelServer) -> Result<()> {
+    /// `[servers.<name>]` as `server` has it, in place of what it had.
+    pub fn set_server(&mut self, name: &str, server: &Server) -> Result<()> {
         let path = self.path.display().to_string();
         let servers = self
             .doc
-            .entry("model_servers")
+            .entry("servers")
             .or_insert_with(|| {
                 let mut t = toml_edit::Table::new();
                 t.set_implicit(true);
                 toml_edit::Item::Table(t)
             })
             .as_table_like_mut()
-            .with_context(|| format!("`model_servers` in {path} is not a table"))?;
+            .with_context(|| format!("`servers` in {path} is not a table"))?;
         let mut t = toml_edit::Table::new();
         t.insert("url", toml_edit::value(server.url.as_str()));
-        let mut api = toml_edit::Array::new();
-        for a in &server.api {
-            api.push(a.as_str());
+        for (k, list) in [
+            ("api", &server.api),
+            ("paths", &server.paths),
+            ("methods", &server.methods),
+        ] {
+            if !list.is_empty() {
+                let arr: toml_edit::Array = list.iter().map(String::as_str).collect();
+                t.insert(k, toml_edit::value(arr));
+            }
         }
-        t.insert("api", toml_edit::value(api));
         for (k, v) in [
             ("model", &server.model),
             ("token", &server.token),
             ("header", &server.header),
+            ("param", &server.param),
         ] {
             if let Some(v) = v {
                 t.insert(k, toml_edit::value(v.as_str()));
@@ -1845,6 +1880,16 @@ impl EnvFile {
         }
         if let Some(c) = server.context.and_then(|c| i64::try_from(c).ok()) {
             t.insert("context", toml_edit::value(c));
+        }
+        if server.ws {
+            t.insert("ws", toml_edit::value(true));
+        }
+        if !server.placeholder_env.is_empty() {
+            let mut vars = toml_edit::InlineTable::new();
+            for (k, v) in &server.placeholder_env {
+                vars.insert(k, v.as_str().into());
+            }
+            t.insert("placeholder_env", toml_edit::value(vars));
         }
         if server.private {
             t.insert("private", toml_edit::value(true));
@@ -2478,6 +2523,41 @@ host = "telemetry.example"
         assert!(format!("{e:#}").contains("luoto egress open -e"), "{e:#}");
     }
 
+    /// config.toml as `luoto setup` wrote it in each release
+    /// (`cli/tests/fixtures/upgrade/<version>/global/`).
+    #[test]
+    fn config_toml_released_versions_wrote_loads() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let file = version.path().join("global").join("config.toml");
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            seen += 1;
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            };
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.global_config(), &text).unwrap();
+            let at = file.display();
+            let g = load_global(&paths).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            assert_eq!(
+                (g.runtime.as_deref(), g.connection.as_deref()),
+                (Some("podman"), Some("luoto")),
+                "{at}"
+            );
+            assert_eq!(
+                g.gvisor.as_deref(),
+                Some("/usr/local/lib/gvisor/luoto-runsc")
+            );
+            assert_eq!(g.cas.len(), 1, "{at}");
+        }
+        assert!(seen >= 2, "only {seen} fixtures");
+    }
+
     #[test]
     fn pulling_on_stop_is_set_in_an_envs_own_file_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -2494,7 +2574,12 @@ host = "telemetry.example"
             "{saved}"
         );
         f.set_pull_on_stop(false).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // Saving writes the current format, under the file's opening comment.
+        let current = format!(
+            "# my env\nversion = {}\n[workspace]\ndir = \"/srv/web\"\n",
+            crate::format::CURRENT
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), current);
 
         let e = parse_global("[workspace]\ndangerously_pull_on_stop = true\n").unwrap_err();
         assert!(

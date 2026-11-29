@@ -2324,11 +2324,11 @@ pub struct Pulled {
 
 /// Bring the base of `target`'s folder up to date after `plan` was applied (`written`): from
 /// now on a pull knows those files are the same on both sides.
-pub fn settle(ctx: &Ctx, env: &str, target: &PullTarget, plan: &PullPlan, written: &[String]) {
+pub fn settle(paths: &Paths, env: &str, target: &PullTarget, plan: &PullPlan, written: &[String]) {
     if !target.home {
         return;
     }
-    let old = target.base(&ctx.paths, env);
+    let old = target.base(paths, env);
     if old.is_none() && !plan.whole(written.len()) {
         return;
     }
@@ -2336,7 +2336,7 @@ pub fn settle(ctx: &Ctx, env: &str, target: &PullTarget, plan: &PullPlan, writte
     if old.as_ref() == Some(&new) {
         return;
     }
-    if let Err(e) = new.save(&ctx.paths, env, target.repo.as_deref()) {
+    if let Err(e) = new.save(paths, env, target.repo.as_deref()) {
         crate::progress::warn(&format!(
             "what was pulled isn't recorded ({e:#}): the next pull lists it again"
         ));
@@ -2366,7 +2366,7 @@ pub fn apply_pulls(ctx: &Ctx, name: &str, digest: &str, include_risky: bool) -> 
     };
     for (target, plan) in targets.iter().zip(&plans) {
         let done = apply_pull(plan, take);
-        settle(ctx, name, target, plan, &done.written);
+        settle(&ctx.paths, name, target, plan, &done.written);
         pulled.written += done.written.len();
         pulled.skipped += done.skipped;
         pulled.conflicts += done.conflicts;
@@ -3725,5 +3725,105 @@ mod tests {
         };
         let plan = plan_of(&built, plain.path(), &[]);
         assert_eq!(Unpulled::of(&plan, &target, Vec::new()).changed, 3);
+    }
+
+    #[test]
+    fn the_base_after_a_pull_records_only_what_landed_and_only_for_the_home_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        let d = dir.path().join("web");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.txt"), "1").unwrap();
+        std::fs::write(d.join("b.txt"), "1").unwrap();
+        let old = base_of(&[("a.txt", b"1"), ("b.txt", b"1")]);
+        old.save(&paths, "web", None).unwrap();
+        let plan = plan_based(&tar_of(&[("./a.txt", b"2"), ("./b.txt", b"2")]), &d, &old);
+        // Saved in the folder after the plan was made: its write fails.
+        std::fs::write(d.join("b.txt"), "mine").unwrap();
+        let done = apply_pull(&plan, PLAIN);
+        assert_eq!(done.written, ["a.txt"]);
+        assert_eq!(done.failed.len(), 1);
+
+        let target = |home| PullTarget {
+            repo: None,
+            dest: d.clone(),
+            skip: Vec::new(),
+            home,
+        };
+        // A pull `--to` another folder, which wrote every file there.
+        let file = paths.env_state("web").join("base").join("workspace.json");
+        let before = std::fs::read(&file).unwrap();
+        let all: Vec<String> = plan.entries.iter().map(|e| e.path.clone()).collect();
+        settle(&paths, "web", &target(false), &plan, &all);
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        settle(&paths, "web", &target(true), &plan, &done.written);
+        let now = Base::load(&paths, "web", None).unwrap();
+        assert_eq!(now.files["a.txt"], Print::of_bytes(b"2", false));
+        assert_eq!(now.files["b.txt"], Print::of_bytes(b"1", false));
+    }
+
+    #[test]
+    fn the_pull_digest_changes_with_what_a_pull_would_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let file = |data: &[u8], mode| tarball(&[("./a", data, mode)], &[]);
+        let link = |to: &str| tarball(&[], &[("./l", to)]);
+        let digest = |raw: &[u8]| plan_of(raw, d, &[]).digest;
+        assert_eq!(digest(&file(b"1", 0o644)), digest(&file(b"1", 0o644)));
+        assert_ne!(digest(&file(b"1", 0o644)), digest(&file(b"2", 0o644)));
+        assert_ne!(digest(&file(b"1", 0o644)), digest(&file(b"1", 0o755)));
+        assert_ne!(digest(&link("a")), digest(&link("b")));
+        let other = tempfile::tempdir().unwrap();
+        let b = plan_of(&file(b"1", 0o644), other.path(), &[]);
+        assert_ne!(
+            plans_digest(&[plan_of(&file(b"1", 0o644), d, &[]), b.clone()]),
+            plans_digest(&[plan_of(&file(b"2", 0o644), d, &[]), b]),
+            "one folder's change changes the digest over all of them"
+        );
+    }
+
+    /// Whether `target`, read from the folder of a link at `rel` one part at a time, never
+    /// climbs above the root.
+    fn stays_under_root(rel: &[&str], target: &[&str]) -> bool {
+        let mut at = rel[..rel.len() - 1].to_vec();
+        for part in target {
+            match *part {
+                ".." => {
+                    if at.pop().is_none() {
+                        return false;
+                    }
+                }
+                "." => {}
+                name => at.push(name),
+            }
+        }
+        true
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_pulled_link_stays_inside_exactly_when_no_part_of_its_target_climbs_out(
+            rel in proptest::collection::vec(proptest::sample::select(vec!["a", "src"]), 1..=4),
+            target in proptest::collection::vec(
+                proptest::sample::select(vec!["..", ".", "x"]),
+                0..=6,
+            ),
+        ) {
+            let got = link_stays_inside(Path::new(&rel.join("/")), Path::new(&target.join("/")));
+            proptest::prop_assert_eq!(got, stays_under_root(&rel, &target));
+        }
+    }
+
+    #[test]
+    fn a_link_that_climbs_out_of_the_folder_is_told_from_one_that_climbs_within_it() {
+        let inside = |rel: &str, target: &str| link_stays_inside(Path::new(rel), Path::new(target));
+        assert!(!inside("l", "../x"));
+        assert!(inside("a/l", "../x"));
+        assert!(!inside("a/l", "../../x"));
+        assert!(inside("a/l", "x/../../y"));
+        assert!(!inside("a/l", "../../a/x"), "out and back in is out");
     }
 }

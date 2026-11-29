@@ -1,7 +1,9 @@
-//! Model servers (`[model_servers.<name>]`): an OpenAI- and/or Anthropic-compatible API on this
-//! machine, your network or the internet, that agents use beside their providers. The gate
-//! allows only the model endpoints of the APIs a server serves, on its exact host and port, and
-//! adds its token; the sandbox reaches one on this machine as [`HOST`].
+//! Servers (`[servers.<name>]`, `luoto server`): an API on this machine, your network or the
+//! internet that code in the env calls. The gate allows its exact host and port, only the
+//! endpoints of the model APIs it serves (`api`) and the paths it names (`paths`), and adds its
+//! token there; the sandbox reaches one on this machine as [`HOST`]. The APIs `api` names are
+//! data (`luoto_shared::apis`, `shared/apis`); one an agent can start on makes it a model
+//! server, beside the agents' providers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -10,14 +12,10 @@ use anyhow::{Context, Result, bail};
 use luoto_shared::profiles::{self, AgentModelServer, JsonSet};
 use serde_json::Value;
 
-use crate::config::{AgentOpts, EnvConfig, GlobalConfig, ModelServer};
+use crate::config::{AgentOpts, EnvConfig, GlobalConfig, Server};
 use crate::prompt::{Ask, menu_help};
 use crate::text;
 use crate::wizard::{Question, Secret, SecretAsk, Step, ask_menu, secret};
-
-pub const ANTHROPIC: &str = "anthropic";
-pub const OPENAI: &str = "openai";
-pub const APIS: [&str; 2] = [ANTHROPIC, OPENAI];
 
 /// This machine as the sandbox reaches it ([`luoto_shared::THIS_MACHINE`]).
 pub const HOST: &str = luoto_shared::THIS_MACHINE;
@@ -70,14 +68,10 @@ impl Endpoint {
             None if https => 443,
             None => 80,
         };
-        let host = host.to_ascii_lowercase();
-        if host.is_empty()
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
-        {
-            return Err(format!("`{host}` is not a host name or address"));
-        }
+        // As the gate reads it, so its rule matches: a trailing dot, `127.1` and a long IPv6
+        // form are written as the address they are.
+        let host = luoto_shared::host::normalize_host(host)
+            .map_err(|_| format!("`{host}` is not a host name or address"))?;
         let path = path.trim_end_matches('/');
         if path.contains(['?', '#', '*', '\\', '%']) || path.split('/').any(|s| s == "..") {
             return Err(format!("`/{path}` is not a plain path"));
@@ -145,21 +139,75 @@ impl Endpoint {
     }
 }
 
-/// The model endpoints of `apis` under `base`: the model list, and each API's own.
+/// The endpoints of `apis` (as `shared/apis` lists them) under `base`.
 pub fn endpoints(apis: &[String], base: &str) -> Vec<String> {
-    let mut paths = vec!["/v1/models", "/v1/models/*"];
-    if apis.iter().any(|a| a == ANTHROPIC) {
-        paths.extend(["/v1/messages", "/v1/messages/count_tokens"]);
+    let mut out: Vec<String> = Vec::new();
+    for a in apis.iter().filter_map(|a| luoto_shared::apis::get(a)) {
+        for p in a.paths {
+            let p = format!("{base}{p}");
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
     }
-    if apis.iter().any(|a| a == OPENAI) {
-        paths.extend([
-            "/v1/chat/completions",
-            "/v1/completions",
-            "/v1/responses",
-            "/v1/embeddings",
-        ]);
+    out
+}
+
+/// What the gate opens on a server: paths (empty, every path) with the methods they take there
+/// (empty, every method). Each is a rule of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub paths: Vec<String>,
+    pub methods: Vec<String>,
+}
+
+/// The methods the APIs `apis` name take, each once.
+fn api_methods(apis: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in apis.iter().filter_map(|a| luoto_shared::apis::get(a)) {
+        for m in a.methods {
+            if !out.contains(&m) {
+                out.push(m);
+            }
+        }
     }
-    paths.iter().map(|p| format!("{base}{p}")).collect()
+    out
+}
+
+/// What the gate opens on server `s`, `base` its path before `/v1`: the endpoints of the APIs
+/// it names with those APIs' methods (`methods` narrows them, never widens), then its own
+/// `paths` with `methods` (default every method). With neither `api` nor `paths`, everything
+/// under its address's path: every path for an address without one.
+pub fn parts(s: &Server, base: &str) -> Vec<Part> {
+    let own: Vec<String> = s.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
+    let mut out = Vec::new();
+    if !s.api.is_empty() {
+        let mut methods = api_methods(&s.api);
+        if !own.is_empty() {
+            methods.retain(|m| own.contains(m));
+        }
+        out.push(Part {
+            paths: endpoints(&s.api, base),
+            methods,
+        });
+    }
+    if !s.paths.is_empty() {
+        out.push(Part {
+            paths: s.paths.clone(),
+            methods: own,
+        });
+    } else if s.api.is_empty() {
+        let paths = if base.is_empty() {
+            Vec::new()
+        } else {
+            vec![base.to_string(), format!("{base}/**")]
+        };
+        out.push(Part {
+            paths,
+            methods: own,
+        });
+    }
+    out
 }
 
 /// A server's name: what its tables and the agents' config keys are called.
@@ -171,17 +219,43 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// `[model_servers.<name>]` checked: its address, or what is wrong with it.
-pub fn check(name: &str, s: &ModelServer) -> Result<Endpoint> {
-    let at = format!("model_servers.{name}");
+/// `[servers.<name>]` checked: its address, or what is wrong with it.
+pub fn check(name: &str, s: &Server) -> Result<Endpoint> {
+    let at = format!("servers.{name}");
     if !valid_name(name) {
         bail!("{at}: a name is lowercase letters, digits, `-` and `_`");
     }
-    if s.api.is_empty() {
-        bail!("{at}: `api` names what it serves: \"anthropic\", \"openai\" or both");
+    if let Some(a) = s.api.iter().find(|a| luoto_shared::apis::get(a).is_none()) {
+        let known: Vec<&str> = luoto_shared::apis::names().collect();
+        bail!(
+            "{at}: api `{a}` is none of {}; another API's paths go in `paths`",
+            known.join(", ")
+        );
     }
-    if let Some(a) = s.api.iter().find(|a| !APIS.contains(&a.as_str())) {
-        bail!("{at}: api `{a}` is not \"anthropic\" or \"openai\"");
+    if let Some(p) = s.paths.iter().find(|p| !plain_glob(p)) {
+        bail!("{at}: path `{p}` is not a plain path or glob starting with `/` (`/v1/**`)");
+    }
+    if let Some(m) = s
+        .methods
+        .iter()
+        .find(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        bail!("{at}: `{m}` is not an HTTP method");
+    }
+    // `methods` narrows what the APIs take, never widens it; narrowed to nothing, the rule
+    // would read as every method.
+    if !s.api.is_empty() && !s.methods.is_empty() {
+        let theirs = api_methods(&s.api);
+        if !s
+            .methods
+            .iter()
+            .any(|m| theirs.contains(&m.to_ascii_uppercase()))
+        {
+            bail!(
+                "{at}: `methods` leaves none of what its APIs take ({}); name one of them",
+                theirs.join(", ")
+            );
+        }
     }
     let ep = Endpoint::parse(&s.url).map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
     if s.token.is_some() && !ep.https && !ep.this_machine() {
@@ -195,29 +269,53 @@ pub fn check(name: &str, s: &ModelServer) -> Result<Endpoint> {
     {
         bail!("{at}: `{h}` is not a header name");
     }
+    if let Some(q) = &s.param {
+        if s.header.is_some() {
+            bail!("{at}: the token goes in `header` or `param`, not both");
+        }
+        if q.is_empty()
+            || !q
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        {
+            bail!("{at}: `{q}` is not a query parameter name");
+        }
+    }
+    if let Some(why) = s
+        .placeholder_env
+        .keys()
+        .find_map(|n| luoto_shared::variable_refused(n))
+    {
+        bail!("{at}: placeholder_env: {why}");
+    }
     Ok(ep)
 }
 
-/// Every `[model_servers]` entry checked, and the set as a whole: the gate adds a token by
-/// host and path, not port, so a token can't share its host with another server.
-pub fn check_all(servers: &BTreeMap<String, ModelServer>) -> Result<()> {
-    let mut by_host: BTreeMap<String, Vec<(&str, bool)>> = BTreeMap::new();
+/// A path or glob as a rule takes it: from `/`, no query, fragment, escape or `..`.
+fn plain_glob(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.contains(['?', '#', '\\', '%', ' ', '\0'])
+        && !p.split('/').any(|s| s == "..")
+}
+
+/// Every `[servers]` entry checked, and the set as a whole: the gate adds a token by host,
+/// port and path, so servers share a host freely, but not a host and port where one has a
+/// token, which would reach the other's paths.
+pub fn check_all(servers: &BTreeMap<String, Server>) -> Result<()> {
+    let mut by_address: BTreeMap<(String, u16), Vec<(&str, bool)>> = BTreeMap::new();
     for (name, s) in servers {
         let ep = check(name, s)?;
-        by_host
-            .entry(ep.sandbox_host().to_string())
+        by_address
+            .entry((ep.sandbox_host().to_string(), ep.port))
             .or_default()
             .push((name, s.token.is_some()));
     }
-    for (host, on) in by_host {
+    for ((host, port), on) in by_address {
         if on.len() > 1 && on.iter().any(|(_, t)| *t) {
-            let names: Vec<String> = on
-                .iter()
-                .map(|(n, _)| format!("model_servers.{n}"))
-                .collect();
+            let names: Vec<String> = on.iter().map(|(n, _)| format!("servers.{n}")).collect();
             bail!(
-                "{}: on one host ({host}) with a token; the gate adds a token by host, not port, \
-                 so it would reach them all. Keep one of them, or give each its own host name",
+                "{}: one server ({host}:{port}) with a token; keep one entry, its `api` and \
+                 `paths` naming all it serves",
                 names.join(" and ")
             );
         }
@@ -227,7 +325,7 @@ pub fn check_all(servers: &BTreeMap<String, ModelServer>) -> Result<()> {
 
 /// What an agent's model is on server `name`: its own `model` where it starts there, else
 /// the server's.
-pub fn model_for<'a>(opts: &'a AgentOpts, name: &str, s: &'a ModelServer) -> Option<&'a str> {
+pub fn model_for<'a>(opts: &'a AgentOpts, name: &str, s: &'a Server) -> Option<&'a str> {
     if opts.model_server.as_deref() == Some(name) {
         opts.model.as_deref().or(s.model.as_deref())
     } else {
@@ -263,7 +361,7 @@ pub struct Sets {
 pub fn sets(
     m: &AgentModelServer,
     opts: &AgentOpts,
-    servers: &BTreeMap<String, ModelServer>,
+    servers: &BTreeMap<String, Server>,
     before: &Written,
 ) -> Sets {
     let mut now = Written::default();
@@ -435,21 +533,24 @@ pub struct Probe {
     pub contexts: BTreeMap<String, u64>,
     /// Who its models say they are from, when that names the server (`mtplx`).
     pub owner: Option<String>,
-    pub anthropic: Option<bool>,
-    pub openai: Option<bool>,
+    /// Whether it serves each API with a probe (`shared/apis`), by name: `None` when it
+    /// didn't answer that far.
+    pub serves: BTreeMap<String, Option<bool>>,
 }
 
 impl Probe {
     /// The APIs it serves, as `api` names them; empty when unknown.
     pub fn apis(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        if self.anthropic == Some(true) {
-            out.push(ANTHROPIC.to_string());
-        }
-        if self.openai == Some(true) {
-            out.push(OPENAI.to_string());
-        }
-        out
+        self.serves
+            .iter()
+            .filter(|(_, s)| **s == Some(true))
+            .map(|(a, _)| a.clone())
+            .collect()
+    }
+
+    /// Whether it may serve `api`: it does, or it didn't say.
+    pub fn may_serve(&self, api: &str) -> bool {
+        self.serves.get(api).copied().flatten() != Some(false)
     }
 
     /// What it is, in a menu's few words.
@@ -457,11 +558,16 @@ impl Probe {
         if self.needs_token {
             return "answers, needs a token".into();
         }
-        let apis = match (self.anthropic, self.openai) {
-            (Some(true), Some(true)) => "Anthropic and OpenAI API",
-            (Some(true), _) => "Anthropic API",
-            (_, Some(true)) => "OpenAI API",
-            _ => "answers",
+        let titles: Vec<String> = self
+            .apis()
+            .iter()
+            .filter_map(|a| luoto_shared::apis::get(a))
+            .map(|a| a.title)
+            .collect();
+        let apis = if titles.is_empty() {
+            "answers".to_string()
+        } else {
+            format!("{} API", titles.join(" and "))
         };
         match self.models.len() {
             0 => apis.to_string(),
@@ -493,8 +599,12 @@ pub fn probe(ep: &Endpoint, token: Option<&str>, header: &str) -> Probe {
         p.contexts = contexts(&body);
         p.owner = owner(&body);
     }
-    p.anthropic = has_endpoint(ep, token, header, "/v1/messages");
-    p.openai = has_endpoint(ep, token, header, "/v1/chat/completions");
+    for a in luoto_shared::apis::all() {
+        if let Some(path) = &a.probe {
+            p.serves
+                .insert(a.name, has_endpoint(ep, token, header, path));
+        }
+    }
     p
 }
 
@@ -654,7 +764,7 @@ pub fn scan() -> Vec<(u16, Probe)> {
 /// the agent's model there.
 pub struct Picked {
     pub name: String,
-    pub server: ModelServer,
+    pub server: Server,
     pub model: String,
 }
 
@@ -676,11 +786,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
     let found = crate::progress::wait("looking for model servers on this machine", scan);
     let current = cfg.agents.get(&a.name).and_then(|o| o.model_server.clone());
     let mut rows: Vec<(Row, String, String)> = Vec::new();
-    for (name, s) in cfg
-        .model_servers
-        .iter()
-        .filter(|(_, s)| s.api.contains(&m.api))
-    {
+    for (name, s) in cfg.servers.iter().filter(|(_, s)| s.api.contains(&m.api)) {
         let mark = if current.as_deref() == Some(name.as_str()) {
             " (current)"
         } else {
@@ -693,20 +799,14 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
         ));
     }
     let have_ports: Vec<u16> = cfg
-        .model_servers
+        .servers
         .values()
         .filter_map(|s| Endpoint::parse(&s.url).ok())
         .filter(Endpoint::this_machine)
         .map(|e| e.port)
         .collect();
     for (port, p) in found {
-        let serves = |known: Option<bool>| known != Some(false);
-        let fits = if m.api == ANTHROPIC {
-            serves(p.anthropic)
-        } else {
-            serves(p.openai)
-        };
-        if have_ports.contains(&port) || !fits {
+        if have_ports.contains(&port) || !p.may_serve(&m.api) {
             continue;
         }
         let what = p.describe();
@@ -733,7 +833,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
         };
         let picked = match row {
             Row::Have(name) => {
-                let s = cfg.model_servers[&name].clone();
+                let s = cfg.servers[&name].clone();
                 let ep = match check(&name, &s) {
                     Ok(ep) => ep,
                     Err(e) => {
@@ -754,7 +854,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
                         let context = p.contexts.get(&model).copied().or(s.context);
                         Some(Picked {
                             name,
-                            server: ModelServer { context, ..s },
+                            server: Server { context, ..s },
                             model,
                         })
                     }
@@ -923,14 +1023,13 @@ fn new_server(
     let context = p.contexts.get(&model).copied();
     Ok(Some(Picked {
         name,
-        server: ModelServer {
+        server: Server {
             url: ep.url(),
             api,
-            model: None,
             context,
             token,
-            header: None,
             private,
+            ..Default::default()
         },
         model,
     }))
@@ -963,22 +1062,35 @@ fn ask_address() -> Result<Step<Endpoint>> {
     })
 }
 
-/// What a server that didn't answer serves: both, or the agent's API alone.
+/// What a server that didn't answer serves: the agent's API alone, or every API agents start
+/// on (`shared/apis`).
 fn ask_api(m: &AgentModelServer) -> Result<Option<Vec<String>>> {
-    let both = vec![ANTHROPIC.to_string(), OPENAI.to_string()];
-    let (label, short) = if m.api == ANTHROPIC {
-        ("Anthropic API", "/v1/messages")
-    } else {
-        ("OpenAI API", "/v1/chat/completions, /v1/responses")
+    let for_agents: Vec<luoto_shared::apis::Api> =
+        luoto_shared::apis::all().filter(|a| a.agents).collect();
+    let title = |name: &str| {
+        for_agents
+            .iter()
+            .find(|a| a.name == name)
+            .map_or_else(|| name.to_string(), |a| a.title.clone())
     };
-    let rows = vec![
-        (vec![m.api.clone()], label.to_string(), short.to_string()),
-        (
-            both,
-            "Both".to_string(),
-            "Anthropic's and OpenAI's".to_string(),
-        ),
-    ];
+    let mut rows = vec![(
+        vec![m.api.clone()],
+        format!("{} API", title(&m.api)),
+        m.endpoint.clone(),
+    )];
+    if for_agents.len() > 1 {
+        let titles: Vec<String> = for_agents.iter().map(|a| a.title.clone()).collect();
+        rows.push((
+            for_agents.iter().map(|a| a.name.clone()).collect(),
+            if for_agents.len() == 2 {
+                "Both"
+            } else {
+                "All of these"
+            }
+            .to_string(),
+            titles.join(" and "),
+        ));
+    }
     ask_menu(Question {
         text: "Which API does it serve?".into(),
         rows,
@@ -1058,7 +1170,7 @@ fn suggest_name(ep: &Endpoint, owner: Option<&str>, cfg: &EnvConfig) -> String {
                 format!("{base}-{i}")
             }
         })
-        .find(|n| !cfg.model_servers.contains_key(n))
+        .find(|n| !cfg.servers.contains_key(n))
         .unwrap_or(base)
 }
 
@@ -1086,23 +1198,271 @@ fn readable_token(global: &GlobalConfig, r: &str) -> Option<String> {
     }
 }
 
-fn header_of(s: &ModelServer) -> &str {
+fn header_of(s: &Server) -> &str {
     s.header.as_deref().unwrap_or("authorization")
+}
+
+/// The `luoto server add` that writes server `name` of env `env` as it is, with its token
+/// (`<REF>` for one to give): `add` replaces an entry whole, so the command names all of it.
+pub fn add_command(env: &str, name: &str, s: &Server, token: &str) -> String {
+    let q = text::sh_quote;
+    let mut out = format!("luoto server add -e {env} {} --name {name}", q(&s.url));
+    for a in &s.api {
+        out.push_str(&format!(" --api {a}"));
+    }
+    for p in &s.paths {
+        out.push_str(&format!(" --path {}", q(p)));
+    }
+    for m in &s.methods {
+        out.push_str(&format!(" --method {m}"));
+    }
+    if let Some(h) = &s.header {
+        out.push_str(&format!(" --header {h}"));
+    }
+    if let Some(p) = &s.param {
+        out.push_str(&format!(" --param {p}"));
+    }
+    if s.ws {
+        out.push_str(" --ws");
+    }
+    for (k, v) in &s.placeholder_env {
+        out.push_str(&format!(" --placeholder-env {}", q(&format!("{k}={v}"))));
+    }
+    if s.private {
+        out.push_str(" --private");
+    }
+    out.push_str(&format!(" --token {token}"));
+    out
+}
+
+/// What server `s` opens, in a few words: each part (its APIs, its paths) with its methods,
+/// and websockets.
+pub fn serves(s: &Server) -> String {
+    let base = Endpoint::parse(&s.url).map(|e| e.base).unwrap_or_default();
+    let mut said: Vec<String> = parts(s, &base)
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let what = if i == 0 && !s.api.is_empty() {
+                format!("{} API", s.api.join(", "))
+            } else if part.paths.is_empty() {
+                "every path".to_string()
+            } else {
+                part.paths.join(", ")
+            };
+            let how = if part.methods.is_empty() {
+                "every method".to_string()
+            } else {
+                part.methods.join(", ")
+            };
+            format!("{what} ({how})")
+        })
+        .collect();
+    if s.ws {
+        said.push("websockets too, their messages unread".into());
+    }
+    said.join("; ")
+}
+
+/// What the APIs server `s` names keep closed (`shared/apis`); none when it names none, or opens
+/// every path itself.
+pub fn closed(s: &Server) -> Option<String> {
+    if s.api.is_empty() || s.paths.iter().any(|p| p == "/**") {
+        return None;
+    }
+    let parts: Vec<String> = s
+        .api
+        .iter()
+        .filter_map(|a| luoto_shared::apis::get(a))
+        .map(|a| a.closed)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
+/// One line per server, as `status` and `server list` show them.
+pub fn lines(cfg: &EnvConfig) -> Vec<String> {
+    cfg.servers
+        .iter()
+        .map(|(name, s)| {
+            let token = s
+                .token
+                .as_deref()
+                .map(|t| format!(", token {}", crate::secrets::shown_ref(t)))
+                .unwrap_or_default();
+            format!("{name} {}: {}{token}", text::display(&s.url), serves(s))
+        })
+        .collect()
+}
+
+/// What `luoto server add` is given.
+pub struct Add {
+    pub url: String,
+    pub name: Option<String>,
+    pub api: Vec<String>,
+    pub paths: Vec<String>,
+    pub methods: Vec<String>,
+    pub token: Option<String>,
+    pub header: Option<String>,
+    pub param: Option<String>,
+    pub ws: bool,
+    /// `NAME=value` pairs.
+    pub placeholder_env: Vec<String>,
+    pub private: bool,
+}
+
+/// `[servers.<name>]` set to `server` in env `env`'s file `f`, compiled before it is written: a
+/// server that can't work (its token where another credential goes) leaves the file as it was.
+pub(crate) fn save_checked(
+    f: &mut crate::config::EnvFile,
+    env: &str,
+    name: &str,
+    server: &Server,
+) -> Result<()> {
+    let mut with = f.cfg.clone();
+    with.servers.insert(name.to_string(), server.clone());
+    crate::compile::compile(env, &with, None, &[])?;
+    if f.cfg.servers.get(name) != Some(server) {
+        f.set_server(name, server)?;
+    }
+    Ok(())
+}
+
+/// `luoto server add`: code in env `env` may call the server at `a.url`, the gate adding its
+/// token; applied at once to a running env.
+pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    if let Some(t) = &a.token {
+        crate::secrets::check_ref(t)?;
+    }
+    let ep = Endpoint::parse(&a.url).map_err(anyhow::Error::msg)?;
+    let mut f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    let name = a
+        .name
+        .clone()
+        .unwrap_or_else(|| suggest_name(&ep, None, &f.cfg));
+    let had = f.cfg.servers.get(&name).cloned();
+    let mut placeholder_env = BTreeMap::new();
+    for pair in &a.placeholder_env {
+        let Some((k, v)) = pair.split_once('=') else {
+            bail!(
+                "--placeholder-env takes NAME=value, not `{}`",
+                text::display(pair)
+            );
+        };
+        placeholder_env.insert(k.to_string(), v.to_string());
+    }
+    // A model server's model and window, which the agent questions found, stay.
+    let server = Server {
+        url: ep.url(),
+        api: a.api.iter().map(|x| x.to_ascii_lowercase()).collect(),
+        paths: a.paths,
+        methods: a.methods.iter().map(|m| m.to_ascii_uppercase()).collect(),
+        token: a.token,
+        header: a.header,
+        param: a.param,
+        ws: a.ws,
+        placeholder_env,
+        private: a.private,
+        model: had.as_ref().and_then(|h| h.model.clone()),
+        context: had.as_ref().and_then(|h| h.context),
+    };
+    save_checked(&mut f, env, &name, &server)?;
+    let applied = crate::sync::reapply(&ctx, env)?.is_some();
+    let reach = if ep.this_machine() {
+        format!("{} (the env calls {})", ep.url(), ep.sandbox_url())
+    } else {
+        ep.url()
+    };
+    let token = server
+        .token
+        .as_deref()
+        .map(|t| {
+            let at = match &server.param {
+                Some(q) => format!(" in `?{q}=`"),
+                None => String::new(),
+            };
+            format!("{}{at}, added by the gate", crate::secrets::shown_ref(t))
+        })
+        .unwrap_or_else(|| "none".into());
+    let applies = if applied {
+        "now".to_string()
+    } else {
+        format!("at the next `luoto up -e {env}`")
+    };
+    let title = match had {
+        Some(h) if h != server => format!("server {name} (changed)"),
+        _ => format!("server {name}"),
+    };
+    let mut rows = vec![("address", reach), ("serves", serves(&server))];
+    if let Some(c) = closed(&server) {
+        rows.push(("closed", format!("{c} (`--path '/**'` opens them)")));
+    }
+    let in_env = if server.placeholder_env.is_empty() {
+        "no placeholder variable".to_string()
+    } else {
+        let names: Vec<&str> = server.placeholder_env.keys().map(String::as_str).collect();
+        format!("{} (placeholders)", names.join(", "))
+    };
+    rows.extend([
+        ("token", token),
+        ("in the env", in_env),
+        ("applies", applies),
+        ("remove it", format!("luoto server rm -e {env} {name}")),
+    ]);
+    block!(
+        "{}",
+        crate::prompt::rows(&title, &rows, crate::text::columns())
+    );
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `luoto server rm`: refused while an agent starts on it.
+pub fn rm(env: &str, name: &str) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    let mut f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    if let Some((agent, _)) = f
+        .cfg
+        .agents
+        .0
+        .iter()
+        .find(|(_, o)| o.model_server.as_deref() == Some(name))
+    {
+        bail!(
+            "agent `{agent}` starts on server `{name}`; give it another way in first (`luoto \
+             agent auth -e {env} {agent}`)"
+        );
+    }
+    if !f.remove_from_table("servers", name)? {
+        bail!("env `{env}` has no server `{name}` (`luoto server list -e {env}` lists them)");
+    }
+    out!("removed server `{name}` from env `{env}` (not its token)");
+    crate::sync::reapply(&ctx, env)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `luoto server list`.
+pub fn list(env: &str) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    let f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    if f.cfg.servers.is_empty() {
+        out!("env `{env}` calls no server (`luoto server add -e {env} <url>`)");
+    }
+    for line in lines(&f.cfg) {
+        out_text!("{}", text::wrap(&line, "  ", text::columns()));
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn server(url: &str, api: &[&str], model: Option<&str>) -> ModelServer {
-        ModelServer {
+    fn server(url: &str, api: &[&str], model: Option<&str>) -> Server {
+        Server {
             url: url.into(),
             api: api.iter().map(|a| a.to_string()).collect(),
             model: model.map(str::to_string),
-            context: None,
-            token: None,
-            header: None,
-            private: false,
+            ..Default::default()
         }
     }
 
@@ -1148,7 +1508,7 @@ mod tests {
             model_server: Some("m".into()),
             ..Default::default()
         };
-        let window = |s: &ModelServer| {
+        let window = |s: &Server| {
             let servers = [("m".to_string(), s.clone())].into();
             super::sets(
                 claude.model_server.as_ref().unwrap(),
@@ -1207,10 +1567,9 @@ mod tests {
             owner(r#"{"data":[{"id":"q","owned_by":"a"},{"id":"r","owned_by":"b"}]}"#),
             None
         );
-        let cfg: EnvConfig = toml::from_str(
-            "[model_servers.mtplx]\nurl = \"http://localhost:9\"\napi = [\"openai\"]",
-        )
-        .unwrap();
+        let cfg: EnvConfig =
+            toml::from_str("[servers.mtplx]\nurl = \"http://localhost:9\"\napi = [\"openai\"]")
+                .unwrap();
         let ep = Endpoint::parse("http://localhost:8000").unwrap();
         assert_eq!(suggest_name(&ep, Some("mtplx"), &cfg), "mtplx-2");
         assert_eq!(suggest_name(&ep, None, &cfg), "local-8000");
@@ -1228,29 +1587,252 @@ mod tests {
         s.url = "http://localhost:8000".into();
         assert!(check("gpu", &s).is_ok());
         assert!(check("Bad Name", &s).is_err());
-        assert!(check("gpu", &server("http://localhost", &[], None)).is_err());
         assert!(check("gpu", &server("http://localhost", &["gemini"], None)).is_err());
     }
 
     #[test]
-    fn only_the_model_endpoints_of_its_apis() {
-        let anthropic = endpoints(&["anthropic".into()], "");
-        assert!(anthropic.contains(&"/v1/messages".to_string()));
-        assert!(!anthropic.iter().any(|p| p.contains("chat")));
-        let both = endpoints(&["openai".into(), "anthropic".into()], "/proxy");
-        assert!(both.contains(&"/proxy/v1/responses".to_string()));
-        assert!(
-            !both
-                .iter()
-                .any(|p| p.contains("/api/") || p.contains("pull"))
+    fn a_server_without_a_model_api_names_its_paths_and_methods() {
+        let any = server("http://localhost:9000", &[], None);
+        assert!(check("ocr", &any).is_ok());
+        let everything = Part {
+            paths: vec![],
+            methods: vec![],
+        };
+        assert_eq!(parts(&any, ""), [everything]);
+        let mut own = any.clone();
+        own.paths = vec!["/v1/**".into()];
+        own.methods = vec!["post".into()];
+        assert_eq!(
+            parts(&own, ""),
+            [Part {
+                paths: vec!["/v1/**".into()],
+                methods: vec!["POST".into()]
+            }]
         );
+        for bad in ["v1/**", "/a/../b", "/a?b", "/a b"] {
+            let mut s = any.clone();
+            s.paths = vec![bad.into()];
+            assert!(check("ocr", &s).is_err(), "{bad}");
+        }
+        let mut s = any.clone();
+        s.methods = vec!["GET POST".into()];
+        assert!(check("ocr", &s).is_err());
+        let model = server("http://localhost:8000", &["openai"], None);
+        assert_eq!(parts(&model, "")[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn an_addresss_path_is_what_a_server_without_api_or_paths_opens() {
+        let s = server("https://internal.example/ocr", &[], None);
+        let ep = check("ocr", &s).unwrap();
+        assert_eq!(
+            parts(&s, &ep.base)[0].paths,
+            ["/ocr".to_string(), "/ocr/**".to_string()]
+        );
+        assert!(
+            serves(&s).starts_with("/ocr, /ocr/** (every method)"),
+            "{}",
+            serves(&s)
+        );
+    }
+
+    #[test]
+    fn the_command_that_changes_a_servers_token_names_all_of_the_server() {
+        let mut s = server("http://localhost:9000", &["openai"], None);
+        s.paths = vec!["/v1/**".into()];
+        s.param = Some("key".into());
+        s.ws = true;
+        s.placeholder_env = [("API_KEY".to_string(), "x y".to_string())].into();
+        let cmd = add_command("stt", "ocr", &s, "<REF>");
+        assert_eq!(
+            cmd,
+            "luoto server add -e stt http://localhost:9000 --name ocr --api openai --path \
+             '/v1/**' --param key --ws --placeholder-env 'API_KEY=x y' --token <REF>"
+        );
+    }
+
+    #[test]
+    fn a_host_is_written_as_the_gate_reads_it() {
+        for (url, host) in [
+            ("http://localhost.:8000", "localhost"),
+            ("http://127.1:8000", "127.0.0.1"),
+            ("http://[fd00:0:0:0:0:0:0:1]:8000", "fd00::1"),
+            ("https://GPU.lan.:8443", "gpu.lan"),
+        ] {
+            assert_eq!(Endpoint::parse(url).unwrap().host, host, "{url}");
+        }
+        assert!(
+            Endpoint::parse("http://localhost.:8000")
+                .unwrap()
+                .this_machine()
+        );
+        assert!(Endpoint::parse("http://127.1:8000").unwrap().this_machine());
+        assert!(Endpoint::parse("http://a..b:1").is_err());
+    }
+
+    #[test]
+    fn a_token_goes_in_a_header_or_a_query_and_placeholders_are_plain_names() {
+        let mut s = server("http://localhost:9000", &[], None);
+        s.param = Some("key".into());
+        assert!(check("stt", &s).is_ok());
+        s.header = Some("x-api-key".into());
+        assert!(check("stt", &s).is_err(), "both");
+        s.header = None;
+        s.param = Some("a key".into());
+        assert!(check("stt", &s).is_err());
+        s.param = None;
+        s.placeholder_env = [("OPENAI_API_KEY".to_string(), "placeholder".to_string())].into();
+        assert!(check("stt", &s).is_ok());
+        for bad in ["PATH", "LUOTO_X", "1KEY", "HTTPS_PROXY"] {
+            s.placeholder_env = [(bad.to_string(), "x".to_string())].into();
+            assert!(check("stt", &s).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn apis_together_open_each_endpoint_once_under_the_servers_root() {
+        let both = endpoints(&["openai".into(), "anthropic".into()], "/proxy");
+        let models = both.iter().filter(|p| *p == "/proxy/v1/models").count();
+        assert_eq!(models, 1, "{both:?}");
+        assert!(both.contains(&"/proxy/v1/messages".to_string()));
+        assert!(both.contains(&"/proxy/v1/responses".to_string()));
+        assert!(both.iter().all(|p| p.starts_with("/proxy/v1/")));
+        let s = server("http://localhost:8000", &["openai", "anthropic"], None);
+        assert_eq!(parts(&s, "")[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn paths_of_its_own_take_every_method_and_its_apis_keep_theirs() {
+        let mut s = server("http://localhost:8000", &["openai"], None);
+        s.paths = vec!["/tokenize".into()];
+        let p = parts(&s, "");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].methods, ["GET", "POST"], "the API's own");
+        assert!(p[0].paths.contains(&"/v1/chat/completions".to_string()));
+        assert_eq!(
+            p[1],
+            Part {
+                paths: vec!["/tokenize".into()],
+                methods: vec![]
+            }
+        );
+        assert!(
+            serves(&s).contains("/tokenize (every method)"),
+            "{}",
+            serves(&s)
+        );
+        // `methods` narrows the API's, never widens them.
+        s.methods = vec!["GET".into(), "DELETE".into()];
+        let p = parts(&s, "");
+        assert_eq!(
+            (p[0].methods.clone(), p[1].methods.clone()),
+            (
+                vec!["GET".to_string()],
+                vec!["GET".to_string(), "DELETE".to_string()]
+            )
+        );
+        s.methods = vec!["DELETE".into()];
+        let err = check("x", &s).unwrap_err().to_string();
+        assert!(err.contains("leaves none of what its APIs take"), "{err}");
+        s.methods.clear();
+        s.ws = true;
+        assert!(serves(&s).ends_with("websockets too, their messages unread"));
+    }
+
+    #[test]
+    fn the_apis_are_data_with_their_own_endpoints_and_methods() {
+        let names: Vec<&str> = luoto_shared::apis::names().collect();
+        assert_eq!(names, ["anthropic", "openai", "ollama"]);
+        let err = check("x", &server("http://localhost", &["audio"], None)).unwrap_err();
+        assert!(
+            err.to_string().contains("anthropic, openai, ollama"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn what_an_api_keeps_closed_is_said_unless_every_path_is_open() {
+        let both = server("http://localhost:11434", &["openai", "ollama"], None);
+        let said = closed(&both).unwrap();
+        assert!(
+            said.contains("vector stores") && said.contains("model pulls"),
+            "{said}"
+        );
+        let mut all = both.clone();
+        all.paths = vec!["/**".into()];
+        assert_eq!(closed(&all), None);
+        assert_eq!(closed(&server("http://localhost:9000", &[], None)), None);
+    }
+
+    #[test]
+    fn ollamas_native_api_opens_inference_and_none_of_its_model_management() {
+        let ollama = endpoints(&["ollama".into()], "");
+        for inference in [
+            "/api/chat",
+            "/api/generate",
+            "/api/embed",
+            "/api/tags",
+            "/api/show",
+        ] {
+            assert!(ollama.contains(&inference.to_string()), "{inference}");
+        }
+        for management in ["pull", "push", "create", "copy", "delete", "blobs"] {
+            assert!(
+                !ollama.iter().any(|p| p.contains(management)),
+                "{management}"
+            );
+        }
+        assert!(!luoto_shared::apis::get("ollama").unwrap().agents);
+        // Beside its OpenAI-compatible endpoints, which agents use.
+        let both = server("http://localhost:11434", &["openai", "ollama"], None);
+        assert!(check("ollama", &both).is_ok());
+        assert!(
+            parts(&both, "")[0]
+                .paths
+                .contains(&"/v1/chat/completions".to_string())
+        );
+    }
+
+    #[test]
+    fn an_api_is_its_whole_inference_interface_and_nothing_that_stores_data() {
+        let openai = endpoints(&["openai".into()], "");
+        for inference in [
+            "/v1/chat/completions",
+            "/v1/responses",
+            "/v1/embeddings",
+            "/v1/audio/transcriptions",
+            "/v1/audio/speech",
+            "/v1/images/generations",
+            "/v1/moderations",
+        ] {
+            assert!(openai.contains(&inference.to_string()), "{inference}");
+        }
+        let anthropic = endpoints(&["anthropic".into()], "");
+        assert!(anthropic.contains(&"/v1/messages/count_tokens".to_string()));
+        let all: Vec<&String> = openai.iter().chain(&anthropic).collect();
+        for stored in [
+            "files",
+            "uploads",
+            "batches",
+            "fine_tuning",
+            "assistants",
+            "threads",
+            "vector_stores",
+            "conversations",
+            "realtime",
+            "/api/",
+            "pull",
+        ] {
+            assert!(!all.iter().any(|p| p.contains(stored)), "{stored}");
+        }
+        assert!(!anthropic.iter().any(|p| p.contains("chat")));
     }
 
     #[test]
     fn an_agent_gets_each_server_and_loses_what_it_no_longer_has() {
         let codex = luoto_shared::profiles::agent("codex").unwrap();
         let m = codex.model_server.unwrap();
-        let servers: BTreeMap<String, ModelServer> = [
+        let servers: BTreeMap<String, Server> = [
             (
                 "mtplx".to_string(),
                 server(
@@ -1299,7 +1881,7 @@ mod tests {
     fn an_entry_that_needs_a_model_waits_for_one() {
         let opencode = luoto_shared::profiles::agent("opencode").unwrap();
         let m = opencode.model_server.unwrap();
-        let servers: BTreeMap<String, ModelServer> = [(
+        let servers: BTreeMap<String, Server> = [(
             "box".to_string(),
             server("https://box.lan", &["openai"], None),
         )]

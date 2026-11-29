@@ -182,7 +182,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
 
 ## Model servers
 
-How each agent uses a `[model_servers]` entry
+How each agent uses a `[servers]` entry with a model API
 ([guides/model-servers.md](guides/model-servers.md)):
 
 - **Claude Code:** the one it starts on goes in `~/.claude/settings.json` (`ANTHROPIC_BASE_URL`,

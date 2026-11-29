@@ -4,6 +4,7 @@
 
 mod agent_setup;
 mod gate;
+mod live;
 mod mcp;
 mod net;
 mod selftest;
@@ -109,6 +110,18 @@ enum Cmd {
         #[arg(long, default_value = "/run/luoto-net/net.sock")]
         socket: std::path::PathBuf,
     },
+    /// List a folder and send its changes, for a live share (run by luoto's watcher).
+    #[command(hide = true)]
+    LiveWatch {
+        root: std::path::PathBuf,
+        #[arg(long)]
+        exclude: Vec<String>,
+        #[arg(long)]
+        include: Vec<String>,
+    },
+    /// Write what a live share sends under a folder (run by luoto's watcher).
+    #[command(hide = true)]
+    LiveApply { root: std::path::PathBuf },
     /// Link the luoto briefing and register the MCP server for an agent (used by `luoto agent add`).
     #[command(hide = true)]
     AgentSetup {
@@ -191,6 +204,12 @@ fn main() -> ExitCode {
         Cmd::Mcp => mcp::serve(),
         Cmd::SshAgent { socket } => ssh_agent::serve(&socket).map(|()| ExitCode::SUCCESS),
         Cmd::Net { socket } => net::serve(&socket).map(|()| ExitCode::SUCCESS),
+        Cmd::LiveWatch {
+            root,
+            exclude,
+            include,
+        } => live::watch(&root, &exclude, &include).map(|()| ExitCode::SUCCESS),
+        Cmd::LiveApply { root } => live::apply(&root).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());
@@ -234,6 +253,31 @@ where
     } else {
         t.format("%Y-%m-%d %H:%M %:z").to_string()
     }
+}
+
+/// This env's live shares, as luoto wrote them.
+fn live_view() -> luoto_shared::live::View {
+    std::fs::read(luoto_shared::live::VIEW_FILE)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn live_text(v: &luoto_shared::live::View) -> String {
+    let mut out = String::new();
+    if !v.receives.is_empty() {
+        out.push_str("\nshares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
+        for r in &v.receives {
+            out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
+        }
+    }
+    for s in &v.sends {
+        out.push_str(&format!(
+            "\n{} is shared with env {}: what you save there reaches it as you save it\n",
+            s.folder, s.to
+        ));
+    }
+    out
 }
 
 pub fn render_status(s: &SandboxStatus) -> String {
@@ -291,6 +335,7 @@ where
             s.credentialed_hosts.join(", ")
         ));
     }
+    out.push_str(&live_text(&live_view()));
     if !s.recent_denials.is_empty() {
         out.push_str("\nrecent denials:\n");
         for e in s.recent_denials.iter().take(10) {
@@ -814,6 +859,32 @@ mod tests {
             ..r
         };
         assert!(!describe_filed(&exact).contains("risks"));
+    }
+
+    #[test]
+    fn status_says_what_is_shared_live_and_which_way() {
+        use luoto_shared::live::{Received, Sent, View};
+        assert_eq!(live_text(&View::default()), "");
+        let said = live_text(&View {
+            receives: vec![Received {
+                name: "code".into(),
+                from: "pipeline".into(),
+                path: "/shares/code".into(),
+            }],
+            sends: vec![Sent {
+                to: "prod".into(),
+                folder: "/workspace".into(),
+            }],
+        });
+        assert!(
+            said.contains("/shares/code") && said.contains("from pipeline"),
+            "{said}"
+        );
+        assert!(said.contains("overwritten and reaches nobody"), "{said}");
+        assert!(
+            said.contains("/workspace is shared with env prod"),
+            "{said}"
+        );
     }
 
     #[test]

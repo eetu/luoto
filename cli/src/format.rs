@@ -12,10 +12,37 @@ use toml_edit::DocumentMut;
 type Step = fn(&mut DocumentMut) -> Vec<String>;
 
 /// `MIGRATIONS[i]` upgrades format `i + 1` to `i + 2`.
-const MIGRATIONS: &[Step] = &[];
+const MIGRATIONS: &[Step] = &[servers_and_shares];
 
 /// The format this luoto reads and writes.
 pub const CURRENT: u32 = MIGRATIONS.len() as u32 + 1;
+
+/// Format 1 to 2: `[model_servers]` is `[servers]`, which holds any API code in the env calls;
+/// a share is a table naming where it comes from (`docs = { from = "~/docs" }`), kept live.
+fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(item) = doc.remove("model_servers") {
+        doc.insert("servers", item);
+        notes.push("`[model_servers]` is now `[servers]`".into());
+    }
+    if let Some(shares) = doc.get_mut("shares").and_then(|i| i.as_table_like_mut()) {
+        let mut changed = false;
+        // In place, so the key and the comments around the entry stay.
+        for (_, item) in shares.iter_mut() {
+            let Some(old) = item.as_value() else { continue };
+            let Some(folder) = old.as_str() else { continue };
+            let mut t = toml_edit::InlineTable::new();
+            t.insert("from", folder.into());
+            *t.decor_mut() = old.decor().clone();
+            *item = toml_edit::Item::Value(toml_edit::Value::InlineTable(t));
+            changed = true;
+        }
+        if changed {
+            notes.push("shares are `name = { from = \"…\" }`, kept live".into());
+        }
+    }
+    notes
+}
 
 /// A file's text in the current format.
 #[derive(Debug)]
@@ -23,12 +50,105 @@ pub struct Upgraded {
     pub text: String,
     /// The format the file was in.
     pub from: u32,
+    /// What the upgrade changed, for the user; empty when it changed nothing but `version`.
+    pub notes: Vec<String>,
 }
 
-/// `text` (the file at `path`) in the current format; prints what an upgrade changed. Refuses
-/// a file written by a newer luoto, whose keys this one would misread.
+/// The files this process has said an upgrade of.
+static SAID: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// What upgrades of files said, by file, yet to be shown: at the end of the command
+/// ([`say_pending`]), unless the file was written meanwhile, which says so itself.
+static PENDING: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Whether `path`'s upgrade is yet to be said; from now on it has been.
+fn first_saying(path: &Path) -> bool {
+    SAID.lock().is_ok_and(|mut said| {
+        let new = !said.iter().any(|p| p == path);
+        if new {
+            said.push(path.to_path_buf());
+        }
+        new
+    })
+}
+
+/// `text` (the file at `path`) in the current format; what an upgrade changed is said once a
+/// file, when the command ends. Refuses a file written by a newer luoto, whose keys this one
+/// would misread.
 pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
-    upgrade_with(path, text, MIGRATIONS)
+    let up = upgrade_with(path, text, MIGRATIONS)?;
+    if !up.notes.is_empty()
+        && first_saying(path)
+        && let Ok(mut pending) = PENDING.lock()
+    {
+        let line = format!(
+            "{}: config format {}, read as {CURRENT} ({}); `luoto doctor --fix` rewrites it",
+            crate::ssh::tilde(path),
+            up.from,
+            crate::text::display(&up.notes.join("; "))
+        );
+        pending.push((path.to_path_buf(), line));
+    }
+    Ok(up)
+}
+
+/// File `path` was just written in the current format, with the old one kept at `old`: said
+/// in place of what its upgrade would have said.
+pub fn written(path: &Path, from: u32, old: &Path) {
+    first_saying(path);
+    if let Ok(mut pending) = PENDING.lock() {
+        pending.retain(|(p, _)| p != path);
+    }
+    let line = format!(
+        "{} is now config format {CURRENT}; format {from} is kept as {}",
+        crate::ssh::tilde(path),
+        crate::ssh::tilde(old)
+    );
+    crate::progress::say(|| {
+        err_text!("{}", crate::text::wrap(&line, "  ", crate::text::columns()))
+    });
+}
+
+/// Say what upgrades of files not written since changed: the command's last words.
+pub fn say_pending() {
+    let pending = PENDING
+        .lock()
+        .map(|mut p| std::mem::take(&mut *p))
+        .unwrap_or_default();
+    for (_, line) in pending {
+        err_text!("{}", crate::text::wrap(&line, "  ", crate::text::columns()));
+    }
+}
+
+/// `text` in the current format, saying nothing: for a file read only to look into (an
+/// archive's).
+pub fn quietly(text: &str) -> Result<Upgraded> {
+    upgrade_with(Path::new("config"), text, MIGRATIONS)
+}
+
+/// The config files of this luoto that an upgrade changes, with what it changes: config.toml
+/// and every env's file. The caller says so; loading them later in this process doesn't.
+pub fn outdated(paths: &crate::paths::Paths) -> Vec<(std::path::PathBuf, Upgraded)> {
+    let envs = crate::config::list_envs(paths).unwrap_or_default();
+    std::iter::once(paths.global_config())
+        .chain(envs.iter().map(|e| paths.env_config(e)))
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            let up = upgrade_with(&p, &text, MIGRATIONS).ok()?;
+            (!up.notes.is_empty() && first_saying(&p)).then_some((p, up))
+        })
+        .collect()
+}
+
+/// Rewrite `path` as `up` has it, keeping the old file beside it (`<file>.v<format>`); where
+/// the old one went.
+pub fn rewrite(path: &Path, up: &Upgraded) -> Result<std::path::PathBuf> {
+    let old = path.with_extension(format!("toml.v{}", up.from));
+    std::fs::copy(path, &old)
+        .with_context(|| format!("keep {} as {}", path.display(), old.display()))?;
+    std::fs::write(path, &up.text).with_context(|| format!("write {}", path.display()))?;
+    Ok(old)
 }
 
 fn upgrade_with(path: &Path, text: &str, steps: &[Step]) -> Result<Upgraded> {
@@ -55,18 +175,45 @@ fn upgrade_with(path: &Path, text: &str, steps: &[Step]) -> Result<Upgraded> {
         return Ok(Upgraded {
             text: text.to_string(),
             from,
+            notes: Vec::new(),
         });
     }
+    let mut notes = Vec::new();
     for step in &steps[(from - 1) as usize..] {
-        for note in step(&mut doc) {
-            eprintln!("{}: {}", path.display(), crate::text::display(&note));
-        }
+        notes.extend(step(&mut doc));
     }
+    let had_version = doc.contains_key("version");
     doc["version"] = toml_edit::value(i64::from(current));
+    let text = doc.to_string();
     Ok(Upgraded {
-        text: doc.to_string(),
+        text: if had_version {
+            text
+        } else {
+            opening_comments_first(&text)
+        },
         from,
+        notes,
     })
+}
+
+/// A `version` toml_edit added renders above the file's opening comments when no key comes
+/// before its first table: those comments go back to the top.
+fn opening_comments_first(text: &str) -> String {
+    let Some((first, rest)) = text.split_once('\n') else {
+        return text.to_string();
+    };
+    if !first.starts_with("version = ") {
+        return text.to_string();
+    }
+    let lead: usize = rest
+        .split_inclusive('\n')
+        .take_while(|l| l.trim_start().starts_with('#'))
+        .map(str::len)
+        .sum();
+    if lead == 0 {
+        return text.to_string();
+    }
+    format!("{}{first}\n{}", &rest[..lead], &rest[lead..])
 }
 
 #[cfg(test)]
@@ -102,9 +249,155 @@ mod tests {
     }
 
     #[test]
+    fn format_1_model_servers_are_servers() {
+        let old = "# my env\n[model_servers.mtplx]\nurl = \"http://localhost:8000\"\n\
+                   api = [\"anthropic\"]\n\n[agents.claude]\nmodel_server = \"mtplx\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(up.notes, ["`[model_servers]` is now `[servers]`"]);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.servers["mtplx"].api, ["anthropic"]);
+        assert!(!up.text.contains("model_servers"), "{}", up.text);
+        assert!(
+            up.text.starts_with("# my env\nversion = 2\n"),
+            "{}",
+            up.text
+        );
+        let plain = upgrade_with(Path::new("y.toml"), "agents = []\n", MIGRATIONS).unwrap();
+        assert!(plain.notes.is_empty() && plain.text.contains("version = 2"));
+    }
+
+    #[test]
+    fn an_upgrade_changes_both_keys_once_and_an_upgraded_file_stays_as_it_is() {
+        let old = "# web\n[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
+                   [shares]\ndata = \"/data\"\nnotes = \"~/notes\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(up.notes.len(), 2, "{:?}", up.notes);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares.len(), 2);
+        assert_eq!(cfg.shares["notes"].from, "~/notes");
+        assert!(cfg.servers.contains_key("m"));
+        let again = upgrade_with(Path::new("x.toml"), &up.text, MIGRATIONS).unwrap();
+        assert_eq!((again.text, again.notes.len()), (up.text, 0));
+    }
+
+    #[test]
+    fn a_share_keeps_its_key_and_comments_as_it_becomes_a_table() {
+        let old = "[shares]\n# recordings of the week\ndata = \"/data\" # big\nnotes = \"~/n\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert!(
+            up.text.contains("# recordings of the week\ndata = "),
+            "{}",
+            up.text
+        );
+        assert!(up.text.contains("\"/data\" } # big"), "{}", up.text);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares["data"].from, "/data");
+    }
+
+    #[test]
+    fn an_upgrade_is_said_at_the_end_unless_the_file_was_written() {
+        let read = Path::new("/pending/read.toml");
+        let saved = Path::new("/pending/saved.toml");
+        let old = "[model_servers.m]\nurl = \"http://localhost:1\"\napi = [\"openai\"]\n";
+        upgrade(read, old).unwrap();
+        upgrade(saved, old).unwrap();
+        written(saved, 1, Path::new("/pending/saved.toml.v1"));
+        let pending: Vec<std::path::PathBuf> = PENDING
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert!(pending.iter().any(|p| p == read));
+        assert!(!pending.iter().any(|p| p == saved));
+        upgrade(saved, old).unwrap();
+        assert!(
+            !PENDING.lock().unwrap().iter().any(|(p, _)| p == saved),
+            "said once"
+        );
+    }
+
+    #[test]
+    fn a_files_upgrade_is_said_once_a_process() {
+        let p = Path::new("/said-once/web.toml");
+        assert!(first_saying(p));
+        assert!(!first_saying(p));
+        assert!(first_saying(Path::new("/said-once/api.toml")));
+    }
+
+    #[test]
+    fn format_1_shares_are_folders_kept_live() {
+        let old = "[shares]\nrecordings = \"/Users/me/Recordings\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(up.notes.len(), 1, "{:?}", up.notes);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares["recordings"].from, "/Users/me/Recordings");
+        assert!(crate::shares::check_config(&cfg.shares).is_ok());
+    }
+
+    #[test]
     fn a_current_file_is_read_as_written() {
         let text = format!("# kept\nversion = {CURRENT}\nshell = \"zsh\"\n");
         let up = upgrade(Path::new("x.toml"), &text).unwrap();
         assert_eq!((up.from, up.text), (CURRENT, text));
+    }
+
+    /// Env files as released versions wrote them (`cli/tests/fixtures/upgrade/<version>/*.toml`,
+    /// one set added at each release; its folders hold the version's other files): each loads
+    /// here, upgrades the same way twice, keeps its comments, and saves and is rewritten by
+    /// `doctor --fix` to what it upgrades to, the old text kept beside it.
+    #[test]
+    fn env_files_released_versions_wrote_load_upgrade_and_save() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            for file in std::fs::read_dir(version.path()).unwrap().flatten() {
+                let file = file.path();
+                if !file.is_file() {
+                    continue;
+                }
+                let at = file.display().to_string();
+                let text = std::fs::read_to_string(&file).unwrap();
+                seen += 1;
+
+                let loaded = crate::config::EnvFile::parse(file.clone(), &text)
+                    .unwrap_or_else(|e| panic!("{at}: {e:#}"));
+                let up = upgrade_with(&file, &text, MIGRATIONS).unwrap();
+                let again = upgrade_with(&file, &up.text, MIGRATIONS).unwrap();
+                assert_eq!(again.text, up.text, "{at}: the same twice");
+                assert!(again.notes.is_empty(), "{at}");
+                for line in text.lines() {
+                    if let Some(i) = line.find("# ") {
+                        assert!(up.text.contains(&line[i..]), "{at}: lost `{}`", &line[i..]);
+                    }
+                }
+
+                let tmp = tempfile::tempdir().unwrap();
+                let saved = tmp.path().join("env.toml");
+                std::fs::write(&saved, &text).unwrap();
+                let mut f = crate::config::EnvFile::parse(saved.clone(), &text).unwrap();
+                f.save().unwrap();
+                let written = std::fs::read_to_string(&saved).unwrap();
+                assert_eq!(written, up.text, "{at}: saved as upgraded");
+                let kept = saved.with_extension(format!("toml.v{}", up.from));
+                assert_eq!(
+                    kept.exists(),
+                    !up.notes.is_empty(),
+                    "{at}: the old one kept"
+                );
+                if kept.exists() {
+                    assert_eq!(std::fs::read_to_string(&kept).unwrap(), text, "{at}");
+                }
+                let back = crate::config::EnvFile::parse(saved.clone(), &written).unwrap();
+                assert_eq!(back.cfg, loaded.cfg, "{at}: reloads to what it loaded as");
+
+                let fixed = tmp.path().join("fixed.toml");
+                std::fs::write(&fixed, &text).unwrap();
+                let old = rewrite(&fixed, &up).unwrap();
+                assert_eq!(std::fs::read_to_string(&fixed).unwrap(), up.text, "{at}");
+                assert_eq!(std::fs::read_to_string(&old).unwrap(), text, "{at}");
+            }
+        }
+        assert!(seen >= 4, "only {seen} fixtures");
     }
 }

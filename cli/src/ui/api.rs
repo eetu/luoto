@@ -90,7 +90,6 @@ pub fn routes() -> Router<Ui> {
             get(project_status).post(project_action),
         )
         .route("/envs/{name}/pull", get(pull_plan).post(pull_apply))
-        .route("/envs/{name}/shares", get(shares_view).post(shares_sync))
         .route("/envs/{name}/down", post(env_down))
         .route("/envs/{name}/{action}", post(env_action))
         .route("/vault", get(vault_view))
@@ -495,6 +494,10 @@ struct EnvDetail {
     pull_on_stop: bool,
     /// Its last unattended pull.
     last_pull: Option<crate::autopull::Summary>,
+    /// The shares it receives, one line each as `luoto status` says it.
+    shares: Vec<String>,
+    /// Where its folders are shared, as `<share> to <env>`.
+    shares_to: Vec<String>,
 }
 
 async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
@@ -517,7 +520,14 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             ctx.global.gvisor.is_some(),
         )
         .into();
+        let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
+        let shares_to = crate::shares::sent_from(&ctx.paths, &name)
+            .into_iter()
+            .map(|(env, share)| format!("{share} to {env}"))
+            .collect();
         Ok(EnvDetail {
+            shares,
+            shares_to,
             ports,
             isolation,
             pull_on_stop: crate::autopull::on(&ctx.paths, &name),
@@ -539,18 +549,6 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
     })
     .await
     .map(Json)
-}
-
-async fn shares_view(Path(name): Path<String>) -> ApiResult<crate::shares::SharesView> {
-    blocking(move || crate::shares::view(&Ctx::load()?, &name))
-        .await
-        .map(Json)
-}
-
-async fn shares_sync(Path(name): Path<String>) -> ApiResult<crate::shares::SyncedShares> {
-    blocking(move || crate::shares::sync_for_ui(&Ctx::load()?, &name))
-        .await
-        .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -643,10 +641,19 @@ struct Decision {
 /// The request with `id`, if it is the one filed at `created`.
 fn shown(ctx: &Ctx, name: &str, id: u64, created: DateTime<Utc>) -> anyhow::Result<AccessRequest> {
     let req = rules::request(ctx, name, id)?;
-    if req.created != created {
-        anyhow::bail!("request #{id} is not the one shown; reload the requests");
-    }
+    filed_at(&req, created)?;
     Ok(req)
+}
+
+/// `req` was filed at `created`, so it is the request the user was shown.
+fn filed_at(req: &AccessRequest, created: DateTime<Utc>) -> anyhow::Result<()> {
+    if req.created != created {
+        anyhow::bail!(
+            "request #{} is not the one shown; reload the requests",
+            req.id
+        );
+    }
+    Ok(())
 }
 
 async fn approve(
@@ -905,5 +912,30 @@ mod tests {
         let swapped = check_reviewed("presets = [\"pypi\"]\n", Some(&project::sha(text)));
         assert!(format!("{:#}", swapped.unwrap_err()).contains("changed since you reviewed"));
         assert!(check_reviewed(text, None).is_err());
+    }
+
+    #[test]
+    fn a_decision_applies_only_to_the_request_filed_when_the_one_shown_was() {
+        let req: AccessRequest = serde_json::from_value(json!({
+            "id": 3,
+            "host": "api.example.com",
+            "access": "read",
+            "reason": "r",
+            "status": "pending",
+            "created": "2026-11-29T10:00:00.123456789Z",
+        }))
+        .unwrap();
+        // As the UI sends it back: the `created` it was given, through JSON.
+        let d: Decision = serde_json::from_value(json!({ "created": req.created })).unwrap();
+        filed_at(&req, d.created).unwrap();
+        let r: Rejection = serde_json::from_value(json!({ "created": req.created })).unwrap();
+        filed_at(&req, r.created).unwrap();
+        // The gate restarted and numbered another request 3.
+        let other = filed_at(&req, req.created + TimeDelta::seconds(1)).unwrap_err();
+        assert!(
+            other.to_string().contains("#3 is not the one shown"),
+            "{other}"
+        );
+        assert!(filed_at(&req, req.created - TimeDelta::nanoseconds(1)).is_err());
     }
 }

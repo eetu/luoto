@@ -71,3 +71,26 @@ pub fn gate_lookup(rt: &Runtime, env: &str) -> Result<LookupReply> {
 pub fn vault_status(rt: &Runtime) -> Result<VaultStatus> {
     vault(rt, &VaultCtl::Status)
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    #[test]
+    fn a_control_payload_goes_on_stdin_never_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::runtime::recording(dir.path(), r#"{"ok":true,"data":1}"#);
+        let op = VaultCtl::Load {
+            secrets: BTreeMap::from([("env:X".into(), "s3cr3t".into())]),
+            held_only: false,
+        };
+        assert_eq!(vault::<usize>(&rt, &op).unwrap(), 1);
+        let argv = std::fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert!(argv.contains("/luoto-vault\nctl\n"), "{argv}");
+        assert!(!argv.contains("s3cr3t"), "{argv}");
+        let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
+        assert_eq!(stdin, *luoto_shared::ctl::to_json(&op).unwrap());
+    }
+}

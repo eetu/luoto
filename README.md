@@ -28,8 +28,9 @@ faster, often with their permission prompts off.
 
 luoto gives each project a sandbox where that doesn't work:
 
-- **It sees only the project.** The project is copied in, with any folder you share; your
-  home folder, SSH keys and other repositories stay on your machine.
+- **It sees only the project.** The project is copied in, with any folder you share (kept
+  live, another env's too); your home folder, SSH keys and other repositories stay on your
+  machine.
 - **It reaches only what you allowed.** Every request leaves through a gate with per-host
   rules, read-only by default beyond what installs and the agent's model need. Anything else
   is blocked and shown to you, with a one-click allow.
@@ -103,6 +104,7 @@ Step by step, for a task:
 | [Agent settings](docs/guides/agent-settings.md)               | set an agent's model, effort and arguments, or your own settings in every env |
 | [Your settings in every env](docs/guides/your-settings.md)    | bring your shell, prompt, git and editor settings into every env              |
 | [Model servers](docs/guides/model-servers.md)                 | use Ollama, LM Studio, MTPLX or another server of yours beside the cloud      |
+| [Servers](docs/guides/servers.md)                             | let code in an env call an API of yours, its token outside the env            |
 | [Azure](docs/guides/azure.md)                                 | run `az`, terraform and the SDKs on your subscriptions                        |
 | [Cloud APIs](docs/guides/cloud-apis.md)                       | use Hetzner, UpCloud, DigitalOcean or Cloudflare from an env                  |
 | [Environment variables](docs/guides/env-vars.md)              | set a plain value, a secret the code reads, or a token it never sees          |
@@ -146,7 +148,8 @@ An env cloned from a remote has no folder here, so it always takes `-e`.
 | what the env may do with a repo: fetch it if public, read it, or push                                | `luoto repo auth acme/api`                                                                                                         |
 | environment variables: a plain value, or a secret the code reads                                     | `luoto var set RUST_LOG=debug`<br>`luoto var set DATABASE_URL`<br>`luoto var`                                                      |
 | a private package feed (Azure DevOps, GitHub Packages, Gitea, Forgejo, GitLab)                       | `luoto feed add <feed URL>`<br>`luoto feed`                                                                                        |
-| a folder of this machine the env reads, read-only (recordings, datasets)                             | `luoto share add ~/Recordings`<br>`luoto share sync`                                                                               |
+| a folder of this machine or another env's, kept live (its watchers fire; nothing goes back)          | `luoto share add ~/Recordings`<br>`luoto share add -e prod pipeline`                                                               |
+| an API on this machine the env's code calls, its token outside the env                               | `luoto server add http://localhost:9000`                                                                                           |
 | a dev server in your browser                                                                         | run it: its port is forwarded to localhost here (`luoto status` lists it)<br>`luoto forward 8080:5173` (to another local port)     |
 | your work out: push from the env (with a GitHub, Azure DevOps or SSH credential), or copy files back | `git push`<br>`luoto pull`                                                                                                         |
 | an agent's changes in your folder when its env stops, with nobody reviewing them                     | `luoto pull --on-stop on`<br>`luoto run --dangerously-pull`                                                                        |

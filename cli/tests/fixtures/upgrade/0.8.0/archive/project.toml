@@ -1,0 +1,2 @@
+presets = ["npm"]
+ports = [5173]

@@ -86,13 +86,16 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   credentialed host the gate removes any credential the client sent before injecting its own
   (the usual auth headers and token query parameters, and every header or parameter that
   host's credentials go in, on any path, in any spelling), so a dependency carrying an
-  attacker's token cannot use it, and it injects only over TLS:
-  plain HTTP to a credentialed host is refused, except to a model server on this machine
-  (`[model_servers]`), whose requests never leave it; the gate dials one only where every
+  attacker's token cannot use it; a credential on port 80 or 443 does so on both, one on
+  another port (a server's) only there, so a keyless server beside it keeps its client's
+  auth. It injects only over TLS:
+  plain HTTP to a credentialed host is refused, except to a server on this machine
+  (`[servers]`), whose requests never leave it; the gate dials one only where every
   address of its name is private. A credential goes only on the port, methods and
   paths its own rules allow (443, or the port its config names; a `[credentials.custom]` one
   on every port of its host): a wider rule (one you add, an approved request) lets more
-  requests through, but they go without it.
+  requests through, but they go without it. A server's token is refused where another
+  credential goes, so no request carries two.
 - **GitHub writes.** Pushes only to the granted repositories, never to protected branches
   (default `main`, `master`, in any case) or branch deletions, and to tags only where the
   credential sets `allow_tags`; push options, which a forge acts on past the ref checks, and
@@ -126,8 +129,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   feed's own links name its files by project and feed ID; a PAT with only Packaging (Read)
   keeps it to what it reads. A stored package downloads from a signed URL on Azure Storage or
   Azure Artifacts' blob store, on a host per file, so no rule names those hosts: the gate lets through only the exact URL a
-  feed's redirect named, for GET and HEAD, for ten minutes, without the client's own
-  authorization or cookies. The sandbox never chooses that URL.
+  feed's redirect named, for GET and HEAD without a body or an upgrade, for ten minutes,
+  without the client's own authorization or cookies. The sandbox never chooses that URL.
 - **Other package feeds.** Each goes on its feed's paths, with GET and HEAD only. A GitHub
   Packages token (a classic one, as the registries take no other) on the listed owners' paths
   of the npm, Maven, NuGet and RubyGems registries; such a token reaches more at GitHub than
@@ -173,8 +176,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   the env can log in with a key of its own, to any account at that forge, and push what it
   read. An SSH credential opens that channel out of the env. Prefer a deploy key, and HTTPS
   credentials where repo scoping or that channel matters.
-- **Filesystem.** The sandbox sees only its env's folder and the folders of the repos you add
-  to it (a repository's `luoto.toml` names remotes only). It gets a copy, without what git
+- **Filesystem.** The sandbox sees only its env's folder, the folders of the repos you add
+  to it (a repository's `luoto.toml` names remotes only), and what you share into it. It gets a copy, without what git
   ignores in a repository, and never writes to the host; work leaves through git pushes or a
   `pull`, reviewed unless you say otherwise (Unattended pulls, below). luoto keeps a
   fingerprint of each file it copied in, so a pull offers what the env changed: a file you
@@ -199,9 +202,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   file that can't be written is named and the rest are written, each through a temporary
   file of luoto's own beside it, keeping the permissions of the file it replaces. `pull`
   never writes into your home folder or a folder that holds it. With podman on macOS and
-  Windows, envs run only in luoto's own VM, which mounts none of your folders but luoto's
-  shares folder, read-only (`luoto doctor` checks), so an escape reaches what you shared, not
-  your home directory.
+  Windows, envs run only in luoto's own VM, which mounts none of your folders (`luoto doctor`
+  checks; one luoto 0.7 or older made may still mount that version's shares folder,
+  read-only), so an escape into it doesn't reach your home directory.
 - **Unattended pulls** (`luoto pull --on-stop on`, `luoto run --dangerously-pull`). Off unless
   you turn it on, per env: only the env's own file sets `dangerously_pull_on_stop` (not
   `config.toml`, not a `luoto.toml`, and `luoto import` leaves an archive's out). The env's
@@ -231,15 +234,6 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   the background; a removal that was to follow (`--rm`) is never resumed. After a run cut
   short (Ctrl-C, `--timeout`, a kill, a stop under the agent) nothing is pulled until you
   have reviewed a pull.
-- **Shared folders** (`luoto share`). A folder you share is cloned into luoto's shares
-  folder and the env's clones are mounted read-only at `/shares`, readable by any code
-  there; nothing flows back, and a change in the folder arrives only with a sync. Only its
-  plain files are cloned, never what a link in it points to. Only the env's own file names
-  one (never a `luoto.toml`, and `luoto import` leaves an archive's out), checked again at
-  every sync: a folder inside your home folder but not home itself, a dot-folder or
-  `~/Library`, or on a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder
-  (`.ssh`, `.aws`, …) or one inside it. luoto's podman VM mounts the whole shares folder, so
-  an escape from one env into the VM reads every env's shares.
 - **Repositories cloned inside** (`luoto init <remote>`). The env's workspace is cloned in the
   env, through the gate, as the unprivileged user, with nothing on the host: git brings no
   hooks, submodules aren't fetched and LFS files stay pointers, and `.gitattributes` filters
@@ -254,6 +248,25 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   gave the remote. A shell or editor you open in it starts mise there, and an agent you start
   there reads the clone's files and can run the hooks and MCP servers the clone configures
   for it. git's output on the way, the remote's messages included, is shown escaped.
+- **Shares** (`luoto share`). A folder of this machine, or of another env, is kept up to date
+  at `/shares/<name>` in the env whose own file names it (never a `luoto.toml`; `import` drops
+  an archive's), readable by any code there. luoto's watcher joins `sandbox live-watch` in a
+  source env (or, for a folder of this machine, its own watching of it here) to `sandbox
+  live-apply` in the receiver, each over `exec`; no network, credential or vault channel joins
+  the envs, and luoto's VM mounts none of your folders. Every frame is checked on this machine
+  before it crosses: plain relative paths, files, folders and links only (no FIFOs or
+  sockets), permission bits only, the share's caps (200,000 files, 10 GiB), a file's bytes no
+  more than listed and matching its hash; the bytes stay in memory, never on this machine's
+  disk or in a log. A watching side that sends past its credit, or a receiver that leaves its
+  requests unread, ends the relay. Nothing is read through a link: each folder above a file is
+  checked to be one, when listed and when sent. The receiver writes as its
+  own user, never through a link (each folder of a path is checked, then opened only if it is
+  still what was checked), and a file lands by rename once its bytes match. Nothing goes back:
+  luoto never reads the receiver's copy for the source, and what the receiver changes in it is
+  written over at the source's next change. A folder of this machine is checked whenever its
+  relay starts: inside your home folder but not home itself, a dot-folder or `~/Library`, or on
+  a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), never a key folder (`.ssh`, `.aws`, …) or one
+  inside it, and the key folders inside it never cross.
 - **Moving an env** (`luoto export`, `luoto import`). An archive holds no secret value, CA
   key or vault token: the config's refs stay refs, read where the env is imported, and import
   makes a new CA, vault token and subnet. The archive is untrusted input (the sandbox wrote
@@ -327,15 +340,20 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   endpoints are denied, as are Anthropic's managed agents, sessions and environments (code
   run in Anthropic's cloud with a network of its own), and so are requests asking them to
   fetch a URL (a tool, or an image or file given by URL) or call an MCP server (unless
-  `server_tools = true`); the other providers' are not.
-- **Model servers on this machine** (`[model_servers]`). The gate lets the sandbox reach only
-  the server's port and model endpoints, but the server runs with your privileges outside the
-  VM, so its request parsing is in reach of code in the env; its token may go there over
-  plain HTTP. That never leaves the machine because the gate never asks DNS for the name the
-  sandbox gives this machine, `host.docker.internal`, which a resolver on your network could
-  answer with another machine: podman's and Docker's hosts files give it, and on Apple's
-  `container` the gate dials its own gateway, this machine. A server that forwards to a
-  cloud service sends the prompts there.
+  `server_tools = true`); the other providers' are not. A server on a provider's host
+  (`[servers]` with `url = "https://api.openai.com"`) keeps the same denials and can't open
+  websockets; `server_tools = true` is only the provider credential's to set.
+- **Servers on this machine** (`[servers]`). The gate lets the sandbox reach only the
+  server's port and the paths it names (a known API's inference endpoints), but the server runs
+  with your privileges outside the VM, so its request parsing is in reach of code in the env;
+  its token may go there over plain HTTP. That never leaves the machine because the gate never
+  asks DNS for the name the sandbox gives this machine, `host.docker.internal`, which a
+  resolver on your network could answer with another machine: podman's and Docker's hosts
+  files give it, and on Apple's `container` the gate dials its own gateway, this machine. A
+  model server that forwards to a cloud service sends the prompts there.
+- **Websockets to a server with a token** (`ws = true`). The handshake is screened for the
+  token; the messages after it are not, so a server that echoes its request over the socket
+  hands the token to the env.
 - **Azure write access.** With `access = "write"`, code in the sandbox can do on the listed
   subscriptions whatever the identity's roles allow: create resources that reach the internet,
   read keys that `listKeys` returns. The gate refuses, at every scope, the writes that give
@@ -418,6 +436,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Risky pulls.** `luoto pull --include-risky` writes the sandbox's symlinks. Each target is
   checked to stay in the folder as written, but it can lead through another link (one on the
   host, or one the same pull writes) that points elsewhere.
+- **Shares between envs.** Code from the source env reaches the receiver as it is saved, and
+  runs there with the receiver's credentials and egress when you run it: what you'd review in
+  a pull, a share doesn't wait for. `.git` crosses too, so its config and hooks
+  (`core.fsmonitor`, filters) run on the receiver's next git command; `--exclude` them where
+  that matters. A source can fill the receiver's volume up to the share's caps (10 GiB,
+  200,000 files). Splitting an agent from data it must not see holds only while nothing of the
+  receiver's reaches the agent's env some other way (a pull into a folder the agent's env
+  reads, what you paste into its chat).
 - **Social engineering.** Access requests are written by code in the sandbox. Read the host
   and access, not the reason; grant less than asked where that will do (`luoto approve --read`,
   `--path`, `--host`, `--inspect`). A request may ask for what a rule of yours may be (a wildcard, an address range,

@@ -280,6 +280,66 @@ mod tests {
         assert_eq!(p.uri.query(), Some("key=real"));
     }
 
+    /// A vault answering value `v<n>` to the nth request, the first held until `release` is
+    /// notified; how many requests it has had.
+    fn slow_vault(
+        sock: &std::path::Path,
+        release: std::sync::Arc<tokio::sync::Notify>,
+    ) -> std::sync::Arc<AtomicU64> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::UnixListener::bind(sock).unwrap();
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (count, release) = (count.clone(), release.clone());
+                tokio::spawn(async move {
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !req.ends_with(b"}") {
+                        let n = s.read(&mut buf).await.unwrap();
+                        assert!(n > 0, "the request ended early");
+                        req.extend_from_slice(&buf[..n]);
+                    }
+                    let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n == 1 {
+                        release.notified().await;
+                    }
+                    let body = format!(r#"{{"value":"v{n}"}}"#);
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    s.write_all(answer.as_bytes()).await.unwrap();
+                });
+            }
+        });
+        asked
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_credential_fetched_across_a_flush_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vault.sock");
+        let release = std::sync::Arc::new(tokio::sync::Notify::new());
+        let asked = slow_vault(&sock, release.clone());
+        let client = std::sync::Arc::new(VaultClient::new(sock, "t".into()));
+        let c = client.clone();
+        let first = tokio::spawn(async move { c.get("b").await });
+        let start = Instant::now();
+        while asked.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "never asked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        client.flush();
+        release.notify_one();
+        assert_eq!(first.await.unwrap().unwrap(), "v1");
+        assert_eq!(client.get("b").await.unwrap(), "v2");
+        assert_eq!(client.get("b").await.unwrap(), "v2", "cached");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn strips_token_parameters_in_any_spelling() {
         use luoto_shared::creds::strip_query;

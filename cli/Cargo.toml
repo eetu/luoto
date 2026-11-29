@@ -11,6 +11,7 @@ name = "luoto"
 path = "src/main.rs"
 
 [dependencies]
+notify.workspace = true
 luoto-shared.workspace = true
 anyhow.workspace = true
 serde.workspace = true
@@ -54,6 +55,7 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true
 syn.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }
 x509-parser = { workspace = true, features = ["verify"] }

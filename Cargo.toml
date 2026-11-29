@@ -5,7 +5,7 @@ default-members = ["shared", "gate", "vault", "tools", "cli"]
 
 [workspace.package]
 edition = "2024"
-version = "0.7.6"
+version = "0.8.0"
 license = "MIT"
 rust-version = "1.88"
 
@@ -47,6 +47,7 @@ base64 = "0.23"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "p256", "rsa"] }
 rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 hex = "0.4"
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 libc = "0.2"
 time = "0.3"
 zeroize = { version = "1.9", features = ["derive", "serde"] }
@@ -69,6 +70,7 @@ mime_guess = "2"
 rusqlite = { version = "0.41", features = ["bundled"] }
 
 tempfile = "3"
+proptest = { version = "1", default-features = false, features = ["std"] }
 # Reads the UI API's Rust types to generate the frontend's (cli/tests/api_types.rs).
 syn = { version = "2", features = ["full"] }
 wiremock = "0.6"

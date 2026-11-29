@@ -244,10 +244,11 @@ pub fn rm(env_name: &str, entry: &str) -> Result<ExitCode> {
         Feed::Forge { host, .. } => forge_cred(&cfg, host).is_none(),
     };
     if gone {
-        println!(
-            "  the {} credential had no other repo or feed, so it is removed (not its token)",
+        let line = format!(
+            "the {} credential had no other repo or feed, so it is removed (not its token)",
             feed.service()
         );
+        println!("{}", crate::text::wrap(&line, "  ", crate::text::columns()));
     }
     crate::sync::reapply(&ctx, env_name)?;
     Ok(ExitCode::SUCCESS)

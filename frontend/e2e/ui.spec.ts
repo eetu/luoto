@@ -1,6 +1,7 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 import type { Pulled, PullPlans, Reloaded, SelftestReport } from "../src/lib/types";
+import { command, known } from "./commands";
 import egressHosts from "./fixtures/egress";
 import { fixture, mockApi } from "./mock";
 
@@ -117,7 +118,7 @@ test("the env panel shows how to connect", async ({ page }) => {
   await mockApi(page);
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
-  await expect(page.getByText("luoto open -e web", { exact: true })).toBeVisible();
+  await expect(page.getByText(command("luoto open -e web"), { exact: true })).toBeVisible();
 });
 
 test("a new env waits until its folder's luoto.toml is on screen", async ({ page }) => {
@@ -189,7 +190,7 @@ test("an env cloned from a remote shows where it comes from and pulls only in a 
   await expect(page.getByText("cloned from", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("acme/api", { exact: true })).toBeVisible();
   await expect(page.getByText("(develop)")).toBeVisible();
-  await expect(page.getByText("luoto pull -e api --to <new folder>")).toBeVisible();
+  await expect(page.getByText(command("luoto pull -e api --to <new folder>"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Pull changes…" })).toHaveCount(0);
   await expect(page.getByText(/in the env's clone, read when it starts/)).toBeVisible();
 });
@@ -213,7 +214,7 @@ test("a remote in the new-env dialog is made in a terminal", async ({ page }) =>
   await page.getByRole("button", { name: "New env" }).click();
   await page.getByPlaceholder("~/dev/my-project").fill("acme/web");
 
-  await expect(page.getByText("luoto init acme/web")).toBeVisible();
+  await expect(page.getByText(command("luoto init acme/web"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
   expect(writes).toHaveLength(0);
 });
@@ -527,7 +528,7 @@ test("a wildcard request is granted for one host it tried, the command to match"
   );
   await page.getByText("as a command").click();
   await expect(
-    page.getByText("luoto approve -e web 13 --host docs.corp.example --for 1h"),
+    page.getByText(command("luoto approve -e web 13 --host docs.corp.example --for 1h")),
   ).toBeVisible();
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
@@ -796,39 +797,6 @@ test("the env panel lists its variables, a secret by where it is kept", async ({
   await expect(page.getByText("set by luoto: GIT_TERMINAL_PROMPT")).toBeVisible();
 });
 
-test("the env panel shows its shares, what changed on this machine, and syncs them", async ({
-  page,
-}) => {
-  const writes = await mockApi(page);
-  await page.route(
-    (url) => url.pathname === "/api/envs/web/shares",
-    async (route, req) => {
-      if (req.method() === "POST") {
-        writes.push({ method: "POST", path: "/api/envs/web/shares", body: null });
-        await route.fulfill({
-          json: {
-            said: ["share recordings: 1 file(s) updated; 3 file(s), 1.5 GB in all"],
-            failed: false,
-          },
-        });
-        return;
-      }
-      const synced = writes.some((w) => w.path === "/api/envs/web/shares");
-      const view = fixture("shares");
-      if (synced) view.shares[0].changed = 0;
-      await route.fulfill({ json: view });
-    },
-  );
-  await open(page);
-  await page.getByRole("button", { name: /^web/ }).click();
-
-  await expect(page.getByText("/shares/recordings")).toBeVisible();
-  await expect(page.getByText("1 changed on this machine since the last sync")).toBeVisible();
-  await page.getByRole("button", { name: "Sync", exact: true }).click();
-  await expect(page.getByText("3 files, 1.5 GB, up to date")).toBeVisible();
-  await expect(page.getByText("share recordings: 1 file(s) updated")).toBeVisible();
-});
-
 test("the vault is a view of every env's credentials, each with how to change it", async ({
   page,
 }) => {
@@ -848,7 +816,7 @@ test("the vault is a view of every env's credentials, each with how to change it
   await github.click();
   await expect(page.getByText("web: github")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /luoto repo auth -e web acme\/web/ }),
+    page.getByRole("button", { name: command("luoto repo auth -e web acme/web") }),
   ).toBeVisible();
   await page.getByRole("row", { name: /custom\.billing/ }).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: /Copy change command/ })).toBeDisabled();
@@ -872,7 +840,7 @@ test("the env panel links the ports forwarded from the env", async ({ page }) =>
     "http://localhost:5173",
   );
   await expect(page.getByText("3000 is taken on this machine")).toBeVisible();
-  await expect(page.getByText("luoto forward -e web <port>:3000")).toBeVisible();
+  await expect(page.getByText(command("luoto forward -e web <port>:3000"))).toBeVisible();
   // A port picked for a server (a login's callback) is forwarded, folded away.
   const picked = page.getByRole("link", { name: "http://localhost:54815" });
   await expect(picked).toBeHidden();
@@ -939,6 +907,35 @@ test("with desktop notifications on, the page shows none of its own", async ({ p
   await expect(page.getByRole("button", { name: "browser notifications" })).toHaveCount(0);
 });
 
+test("an env without shares shows the command that adds one", async ({ page }) => {
+  await mockApi(page);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(page.getByText(command("luoto share add -e web <folder or env>"))).toBeVisible();
+});
+
+test("an env's shares show as luoto status says them, with the sync command", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.route(
+    (url) => url.pathname === "/api/envs/web",
+    (route) =>
+      route.fulfill({
+        json: {
+          ...fixture("env"),
+          shares: ["code from pipeline: live, 3 written, last just now"],
+          shares_to: ["docs to prod"],
+        },
+      }),
+  );
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(page.getByText("/shares/code from pipeline: live, 3 written")).toBeVisible();
+  await expect(page.getByText("docs to prod: this env's files reach it")).toBeVisible();
+  await expect(page.getByText(command("luoto share sync -e web"))).toBeVisible();
+});
+
 test("an env's disk use is measured when its panel shows and on refresh", async ({ page }) => {
   await mockApi(page);
   let reads = 0;
@@ -981,7 +978,7 @@ test("a nearly full VM disk is flagged beside the envs, with what frees it", asy
   await expect(page.getByText("4.2 GB free of 106.8 GB")).toBeVisible();
   await expect(page.getByText(/nearly full, and a full disk stops every env/)).toBeVisible();
   await expect(page.getByText(/41 superseded images, up to 18\.3 GB/)).toBeVisible();
-  await expect(page.getByText("luoto prune", { exact: true })).toBeVisible();
+  await expect(page.getByText(command("luoto prune"), { exact: true })).toBeVisible();
 });
 
 test("first setup lists every runtime, offers the ready ones and runs no install", async ({
@@ -1011,7 +1008,7 @@ test("first setup lists every runtime, offers the ready ones and runs no install
   await expect(
     page.getByRole("link", { name: "https://docs.docker.com/engine/install/" }),
   ).toBeVisible();
-  await expect(page.getByText("luoto setup --runtime podman")).toBeVisible();
+  await expect(page.getByText(command("luoto setup --runtime podman"))).toBeVisible();
 
   await expect(page.getByText("recommended")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Install/ })).toHaveCount(0);
@@ -1045,9 +1042,9 @@ test("setup with several runtimes ready starts at the first and follows the pick
   await open(page);
 
   await expect(page.getByRole("radio", { name: /Apple's container/ })).toBeChecked();
-  await expect(page.getByText("luoto setup --runtime container")).toBeVisible();
+  await expect(page.getByText(command("luoto setup --runtime container"))).toBeVisible();
   await page.getByRole("radio", { name: /Docker/ }).check();
-  await expect(page.getByText("luoto setup --runtime docker")).toBeVisible();
+  await expect(page.getByText(command("luoto setup --runtime docker"))).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(0);
 });
 
@@ -1228,7 +1225,7 @@ test("an env that pulls when it stops says so, and its stop says what the pull d
   await expect(
     page.getByText(/pulls when it stops: what the env changed is written/),
   ).toBeVisible();
-  await expect(page.getByText("luoto pull --on-stop off -e web")).toBeVisible();
+  await expect(page.getByText(command("luoto pull --on-stop off -e web"))).toBeVisible();
   await expect(page.getByText(`last pull at a stop: ${last}`)).toBeVisible();
 
   // Something left to review is said as a problem, in the pull's own words.
@@ -1640,4 +1637,270 @@ test("the new-env dialog says why it can't create yet", async ({ page }) => {
   await expect(dialog.getByText("pick a folder")).toBeVisible();
   await page.getByPlaceholder("~/dev/my-project").press("Enter");
   await expect(page.getByRole("status")).toHaveText("pick a folder");
+});
+
+/** A pending write request for api.example.com, listed as the env's only one. */
+async function oneRequest(page: Page, id: number): Promise<void> {
+  const request = {
+    id,
+    host: "api.example.com",
+    access: "write",
+    reason: "post the results",
+    status: "pending",
+    created: new Date().toISOString(),
+  };
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests",
+    (route) => route.fulfill({ json: [request] }),
+  );
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await page.getByRole("button", { name: /access to api\.example\.com/ }).click();
+}
+
+const approvals = (writes: { path: string }[]) => writes.filter((w) => w.path.endsWith("/approve"));
+
+/** The status bar, beside a request's own check. */
+const statusBar = (page: Page) => page.locator("span[role=status]");
+
+test("a request luoto refuses shows why and can't be approved", async ({ page }) => {
+  const refused =
+    "api.example.com is refused by a [[deny]] rule (no uploads): approving request #20 would open nothing; reject it, or remove the deny first";
+  const writes = await mockApi(page, [
+    {
+      method: "POST",
+      path: /^\/api\/envs\/web\/requests\/20\/risks$/,
+      status: () => 400,
+      body: () => ({ error: refused }),
+    },
+  ]);
+  await oneRequest(page, 20);
+  await expect(page.getByText(refused)).toBeVisible();
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect(approve).toBeDisabled();
+  await approve.click({ force: true });
+  expect(approvals(writes)).toEqual([]);
+});
+
+test("a check that couldn't run blocks approving until it runs again", async ({ page }) => {
+  let unreachable = true;
+  const writes = await mockApi(page, [
+    {
+      method: "POST",
+      path: /^\/api\/envs\/web\/requests\/22\/risks$/,
+      abort: () => unreachable,
+      body: () => [],
+    },
+  ]);
+  await oneRequest(page, 22);
+  await expect(page.getByText(/Couldn't check what approving it risks/)).toBeVisible();
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect(approve).toBeDisabled();
+  await approve.click({ force: true });
+  expect(approvals(writes)).toEqual([]);
+
+  unreachable = false;
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByText(/Couldn't check/)).toHaveCount(0);
+  await expect(approve).toBeEnabled();
+  expect(approvals(writes)).toEqual([]);
+});
+
+test("a check still running keeps Approve off", async ({ page }) => {
+  const writes = await mockApi(page, [
+    { method: "POST", path: /^\/api\/envs\/web\/requests\/23\/risks$/, hang: true, body: () => [] },
+  ]);
+  await oneRequest(page, 23);
+  await expect(page.locator(".check[aria-busy=true]")).toHaveCount(1);
+  const approve = page.getByRole("button", { name: "Approve", exact: true });
+  await expect(approve).toBeDisabled();
+  await page.waitForTimeout(500);
+  await expect(approve).toBeDisabled();
+  await approve.click({ force: true });
+  expect(approvals(writes)).toEqual([]);
+});
+
+test("an answer to an earlier choice never enables Approve", async ({ page }) => {
+  const writes = await mockApi(page);
+  const refused = "read-only is refused here";
+  let release = () => {};
+  const late = new Promise<void>((done) => (release = done));
+  let [asked, answered] = [false, false];
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests/24/risks",
+    async (route, req) => {
+      const { narrow } = req.postDataJSON() as { narrow?: { read?: boolean } };
+      if (narrow?.read) return route.fulfill({ status: 400, json: { error: refused } });
+      // The check of the choice as it opened answers last, with nothing to confirm.
+      asked = true;
+      await late;
+      await route.fulfill({ json: [] });
+      answered = true;
+    },
+  );
+  await oneRequest(page, 24);
+  await expect.poll(() => asked).toBe(true);
+  await page
+    .getByRole("group", { name: "grant" })
+    .getByRole("button", { name: "read-only" })
+    .click();
+  await expect(page.getByText(refused)).toBeVisible();
+  release();
+  await expect.poll(() => answered).toBe(true);
+  await page.waitForTimeout(200);
+  await expect(page.getByText(refused)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve", exact: true })).toBeDisabled();
+  expect(approvals(writes)).toEqual([]);
+});
+
+test("approving a batch never confirms risks: one with risks stays ticked to review", async ({
+  page,
+}) => {
+  const created = new Date().toISOString();
+  const pending = (id: number, host: string) => ({
+    id,
+    host,
+    access: "write",
+    reason: "r",
+    status: "pending",
+    created,
+  });
+  const writes = await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web\/requests$/,
+      body: () => [pending(3, "upload.example"), pending(4, "api.example.com")],
+    },
+    {
+      method: "POST",
+      path: /^\/api\/envs\/web\/requests\/\d+\/approve$/,
+      status: (req) => (req.url().includes("/3/") ? 409 : 200),
+      body: (req) =>
+        req.url().includes("/3/")
+          ? { error: "confirm risks", risks: ["write access lets code upload data"] }
+          : { host: "api.example.com", access: "write" },
+    },
+  ]);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await page.getByRole("checkbox", { name: "select all" }).check();
+  await page.getByRole("button", { name: "Approve 2" }).click();
+
+  await expect(statusBar(page)).toHaveText("approved 1; #3 need review one by one");
+  const sent = approvals(writes) as { path: string; body: { force?: boolean } }[];
+  expect(sent.map((w) => w.path)).toEqual([
+    "/api/envs/web/requests/3/approve",
+    "/api/envs/web/requests/4/approve",
+  ]);
+  expect(sent.every((w) => !w.body.force)).toBe(true);
+  await expect(page.getByRole("checkbox", { name: "select request #3" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "select request #4" })).not.toBeChecked();
+});
+
+test("a request approved from its menu that has risks opens for review", async ({ page }) => {
+  const created = new Date().toISOString();
+  const writes = await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web\/requests$/,
+      body: () => [
+        { id: 3, host: "upload.example", access: "write", reason: "r", status: "pending", created },
+      ],
+    },
+    {
+      method: "POST",
+      path: /^\/api\/envs\/web\/requests\/3\/approve$/,
+      status: () => 409,
+      body: () => ({ error: "confirm risks", risks: ["write access lets code upload data"] }),
+    },
+  ]);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await page.getByRole("listitem").filter({ hasText: "upload.example" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Approve/ }).click();
+
+  await expect(page.getByText("access request #3")).toBeVisible();
+  await expect(statusBar(page)).toHaveText("#3 has risks to confirm");
+  const sent = approvals(writes) as { body: { force?: boolean } }[];
+  expect(sent).toHaveLength(1);
+  expect(sent[0].body.force).toBeFalsy();
+});
+
+test("the command beside a request is the choice made, as luoto approve takes it", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await oneRequest(page, 9);
+  await page.getByText("as a command").click();
+  await expect(page.getByText(command("luoto approve -e web 9 --for 1h"))).toBeVisible();
+  await page
+    .getByRole("group", { name: "grant" })
+    .getByRole("button", { name: "read-only" })
+    .click();
+  await page.getByRole("textbox", { name: "paths" }).fill("/v1/** /v2/items");
+  await page.getByRole("switch", { name: "allow private address" }).click();
+  await page.getByRole("combobox", { name: "for" }).selectOption({ label: "1 day" });
+  await expect(
+    page.getByText(
+      command("luoto approve -e web 9 --read --path '/v1/**' --path /v2/items --private --for 1d"),
+    ),
+  ).toBeVisible();
+});
+
+test("every command the UI offers to copy is one luoto's tests parse", async ({ page }) => {
+  const created = new Date().toISOString();
+  await mockApi(page, [
+    // None of its own variables, and a luoto.toml with needs: the commands that add them.
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web$/,
+      body: () => ({ ...fixture("env"), variables: [] }),
+    },
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web\/project$/,
+      body: () => ({
+        ...fixture("project"),
+        state: "accepted",
+        current: [["presets", "npm"]],
+        needs: ['[credentials.azure]\ntenant = "…"'],
+      }),
+    },
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web\/requests$/,
+      body: () => [
+        {
+          id: 5,
+          host: "",
+          access: "read",
+          reason: "the app reads it",
+          status: "pending",
+          created,
+          install: { kind: "var", name: "APP_MODE" },
+        },
+      ],
+    },
+  ]);
+  const shown = new Set<string>();
+  const collect = async () => {
+    for (const c of await page.locator("button.cmd code").allTextContents()) shown.add(c);
+  };
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  for (const shownFirst of ["luoto open -e web", "luoto project needs -e web"]) {
+    await expect(page.getByText(command(shownFirst), { exact: true })).toBeVisible();
+  }
+  await collect();
+  await page.getByRole("button", { name: /the variable APP_MODE/ }).click();
+  await expect(page.getByText("variable request #5")).toBeVisible();
+  await collect();
+  await page.getByRole("button", { name: "no secrets in use" }).click();
+  for (const row of [/github/, /claude/]) {
+    await page.getByRole("row", { name: row }).first().click();
+    await expect(page.getByRole("button", { name: /^luoto / }).first()).toBeVisible();
+    await collect();
+  }
+  expect(shown.size).toBeGreaterThan(10);
+  expect([...shown].filter((c) => !known(c))).toEqual([]);
 });

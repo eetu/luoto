@@ -307,7 +307,7 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     // What is the same on both sides is known from here on, written or not.
     let settle = |written: &[Vec<String>]| {
         for ((t, plan), w) in targets.iter().zip(&plans).zip(written) {
-            workspace::settle(&ctx, name, t, plan, w);
+            workspace::settle(&ctx.paths, name, t, plan, w);
         }
     };
     let none = vec![Vec::new(); plans.len()];
@@ -643,11 +643,12 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             .url
             .filter(|_| f.cfg.workspace.dir.is_none())
     });
+    let say = |line: String| out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
     if let Some(url) = &url {
-        out!(
+        say(format!(
             "`{name}` is cloned from {}: its work exists only in the env, unless pushed",
             crate::text::display(url)
-        );
+        ));
     }
     let ws = EnvFile::load(&ctx.paths, name)
         .ok()
@@ -656,10 +657,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
         .as_ref()
         .is_some_and(|w| w.dir.is_none() && w.url.is_none())
     {
-        out!(
+        say(format!(
             "`{name}` is a virtual workspace: what is only in its /workspace, and its clones' \
              work unless pushed, goes with it"
-        );
+        ));
     }
     let repos = seeded_repos(&ctx, name);
     if ctx.rt.is_running(&names::dev(name)) {
@@ -677,10 +678,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             ),
         }
     } else if url.is_some() || !repos.is_empty() {
-        out!(
+        say(format!(
             "env `{name}` is not running: after `luoto up -e {name}`, `luoto rm` names the repos \
              with work no remote has"
-        );
+        ));
     }
     if !yes
         && !confirm(&format!(
@@ -693,8 +694,27 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             &format!("luoto rm -e {name} --yes"),
         ));
     }
+    let sent = crate::shares::sent_from(&ctx.paths, name);
+    // The envs it received from: their `sandbox status` stops naming it as a receiver.
+    let sources: Vec<String> = EnvFile::load(&ctx.paths, name)
+        .map(|f| {
+            f.cfg
+                .shares
+                .values()
+                .filter_map(|s| s.source().ok()?.env().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     remove_env(&ctx, name)?;
     out!("env `{name}` removed");
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    crate::shares::write_views(&ctx, &sources);
+    for (env, share) in sent {
+        say(format!(
+            "env `{env}` had share `{share}` from it, which has no source now \
+             (`luoto share rm -e {env} {share}` removes it)"
+        ));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -741,7 +761,8 @@ pub fn unpulled(ctx: &Ctx, name: &str) -> Result<Vec<workspace::Unpulled>> {
     Ok(found)
 }
 
-/// Remove env `name`: its containers and volumes, its host key and its config file.
+/// Remove env `name`: its containers and volumes, its host key and its config file, with the
+/// older formats of it kept beside it.
 pub fn remove_env(ctx: &Ctx, name: &str) -> Result<()> {
     // Volumes live in the VM, which may have stopped on idle; a deleted VM took them along.
     if machine::gone(&ctx.rt) {
@@ -752,8 +773,28 @@ pub fn remove_env(ctx: &Ctx, name: &str) -> Result<()> {
     }
     crate::ssh::forget_host_key(ctx, name)?;
     std::fs::remove_file(ctx.paths.env_config(name))?;
+    for old in old_formats(&ctx.paths, name) {
+        let _ = std::fs::remove_file(old);
+    }
     crate::ssh::write_config(ctx)?;
     Ok(())
+}
+
+/// The older formats of env `name`'s file kept beside it (`<name>.toml.v1`).
+fn old_formats(paths: &crate::paths::Paths, name: &str) -> Vec<std::path::PathBuf> {
+    let prefix = format!("{name}.toml.v");
+    std::fs::read_dir(paths.envs_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|f| {
+                f.strip_prefix(&prefix)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 pub fn reset_home(name: &str, yes: bool) -> Result<ExitCode> {
@@ -1133,6 +1174,30 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         j.insert("ports".into(), urls.into());
         rows.push(("ports", ports_text(name, &p)));
     }
+    if !f.cfg.servers.is_empty() {
+        let lines = crate::servers::lines(&f.cfg);
+        j.insert("servers".into(), lines.clone().into());
+        rows.push(("servers", lines.join("\n")));
+    }
+    if !f.cfg.shares.is_empty() {
+        // Text and JSON from one list: every share, however it is doing.
+        let listed = crate::shares::listed(&ctx.paths, name, &f.cfg, dev == "running");
+        let lines: Vec<String> = listed
+            .iter()
+            .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
+            .collect();
+        j.insert(
+            "shares".into(),
+            serde_json::to_value(&listed).unwrap_or_default(),
+        );
+        rows.push(("shares", lines.join("\n")));
+    }
+    let sent = crate::shares::sent_from(&ctx.paths, name);
+    if !sent.is_empty() {
+        let to: Vec<String> = sent.iter().map(|(e, n)| format!("{n} to {e}")).collect();
+        j.insert("shares_to".into(), to.clone().into());
+        rows.push(("shares to", to.join(", ")));
+    }
     if gate == "running" {
         let s = ctl::gate_status(&ctx.rt, name)?;
         let current = crate::ca::load(&ca_dir).ok().flatten();
@@ -1284,8 +1349,10 @@ fn print_rules(p: &env::Plan) {
     let style = crate::style::out();
     println!();
     for (i, line) in rule_lines(&rows, crate::text::columns()).iter().enumerate() {
-        // The heading, the origins and what narrows a rule step back for the rules.
-        let rule = line.starts_with("  ") && !line.starts_with("    ");
+        // The heading, the origins and what narrows a rule (indented by four) step back for
+        // the rules.
+        let narrows = line.starts_with("    ") && !line[4..].starts_with(' ');
+        let rule = line.starts_with("  ") && !narrows;
         if i > 0 && rule {
             println!("{line}");
         } else {
@@ -1396,15 +1463,22 @@ const READ_ONLY: &str = "read-only";
 
 /// The rules of `luoto status`, in the policy's order: a heading, each origin on a line
 /// before the run of rules it made, each rule under it (id, host, access, in columns as wide
-/// as what they hold), and what narrows a rule on the lines under it, wrapped to `width`.
+/// as what they hold, but a host too long for `width` with its access on the line under it), and
+/// what narrows a rule on the lines under it, wrapped to `width`.
 fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
     let id_w = rows
         .iter()
         .map(|r| r.id.chars().count())
         .fold("RULE".len(), usize::max);
+    let access_w = rows
+        .iter()
+        .map(|r| r.access.chars().count())
+        .fold("ACCESS".len(), usize::max);
+    let room = width.saturating_sub(id_w + access_w + 6);
     let host_w = rows
         .iter()
         .map(|r| r.host.chars().count())
+        .filter(|w| *w <= room)
         .fold("HOST".len(), usize::max);
     let mut out = vec![format!("  {:<id_w$}  {:<host_w$}  ACCESS", "RULE", "HOST")];
     let mut origin = None;
@@ -1413,10 +1487,15 @@ fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
             out.push(r.origin.clone());
             origin = Some(&r.origin);
         }
-        out.push(format!(
-            "  {:<id_w$}  {:<host_w$}  {}",
-            r.id, r.host, r.access
-        ));
+        if r.host.chars().count() > host_w {
+            out.push(format!("  {:<id_w$}  {}", r.id, r.host));
+            out.push(format!("  {:<id_w$}  {:<host_w$}  {}", "", "", r.access));
+        } else {
+            out.push(format!(
+                "  {:<id_w$}  {:<host_w$}  {}",
+                r.id, r.host, r.access
+            ));
+        }
         for m in &r.more {
             out.extend(
                 crate::text::hang("    ", m, width)
@@ -1571,6 +1650,74 @@ pub struct Approval {
     pub force: bool,
 }
 
+/// A question `luoto approve` asks before it grants.
+#[derive(Debug, PartialEq)]
+enum Ask<'a> {
+    /// The request asks for the host on the user's network or VPN, which the flags don't give.
+    Private,
+    /// The approval itself, accepting these risks.
+    Approve(&'a [String]),
+    /// The host resolves to these private addresses here.
+    Resolved(&'a str),
+}
+
+/// What `luoto approve` grants once its questions are answered.
+#[derive(Debug, PartialEq)]
+struct Grant {
+    /// On the user's network or VPN.
+    private: bool,
+    /// Its risks accepted.
+    force: bool,
+    /// The private addresses the host resolves to here, if it was looked up.
+    at: String,
+}
+
+/// How `luoto approve` grants `req` of env `name` with `how`, from `ask`'s answers: `risks`
+/// what approving with private access or without asks to confirm, `resolved` the private
+/// addresses the host resolves to here. A no to the approval declines it.
+fn decide(
+    name: &str,
+    req: &AccessRequest,
+    how: Approval,
+    risks: impl FnOnce(bool) -> Result<Vec<String>>,
+    resolved: impl FnOnce() -> Vec<String>,
+    mut ask: impl FnMut(Ask) -> bool,
+) -> Result<Grant> {
+    let Approval {
+        mut private,
+        yes,
+        force,
+    } = how;
+    if req.private && !private {
+        // `--yes` approves as asked.
+        private = yes || ask(Ask::Private);
+    }
+    // What the yes accepts, shown before it is asked (`--yes` leaves them to `--force`).
+    let shown = risks(private)?;
+    if !yes && !ask(Ask::Approve(&shown)) {
+        let private = if private { " --private" } else { "" };
+        return Err(crate::prompt::declined(
+            "approved",
+            &format!("luoto approve -e {name} {}{private} --yes", req.id),
+        ));
+    }
+    let asked = private;
+    // Looked up only once approved, as the gate does: the name is the sandbox's, and a lookup
+    // carries whatever it put in it. On a private address here, it is reached only if the
+    // user says so.
+    let at = if private || req.private || req.install.is_some() {
+        String::new()
+    } else {
+        resolved().join(", ")
+    };
+    if !at.is_empty() && !yes {
+        private = ask(Ask::Resolved(&at));
+    }
+    // A yes on the terminal accepted the risks it showed; private access since adds its own.
+    let force = force || (!yes && private == asked);
+    Ok(Grant { private, force, at })
+}
+
 pub fn approve(
     name: &str,
     id: u64,
@@ -1578,11 +1725,6 @@ pub fn approve(
     narrow: &Narrowing,
     how: Approval,
 ) -> Result<ExitCode> {
-    let Approval {
-        mut private,
-        yes,
-        force,
-    } = how;
     let ctx = Ctx::load()?;
     let req = rules::request(&ctx, name, id)?;
     println!("request #{id}: {}", fmt_request(&req));
@@ -1606,53 +1748,35 @@ pub fn approve(
         let rule = rules::grant(&req, narrow)?;
         println!("grants less: {}", rules::describe(&rule));
     }
-    if req.private && !private {
-        // `--yes` approves as asked.
-        private = yes
-            || confirm(&format!(
+    let host = narrow.host.as_deref().unwrap_or(&req.host);
+    let Grant { private, force, at } = decide(
+        name,
+        &req,
+        how,
+        |private| rules::approval_risks(&ctx, name, &req, narrow, private),
+        || rules::resolve(host).private,
+        |asked| match asked {
+            Ask::Private => confirm(&format!(
                 "It asks to reach {} on your network or VPN. Let the rule reach it there?",
                 crate::text::display(&req.host)
-            ));
-    }
-    // What the yes accepts, shown before it is asked (`--yes` leaves them to `--force`).
-    let shown = rules::approval_risks(&ctx, name, &req, narrow, private)?;
-    if !yes {
-        for r in &shown {
-            crate::progress::warn(r);
-        }
-    }
-    let question = if shown.is_empty() {
-        "Approve?"
-    } else {
-        "Approve, accepting these risks?"
-    };
-    if !yes && !confirm(question) {
-        let private = if private { " --private" } else { "" };
-        return Err(crate::prompt::declined(
-            "approved",
-            &format!("luoto approve -e {name} {id}{private} --yes"),
-        ));
-    }
-    let asked = private;
-    // Looked up only once approved, as the gate does: the name is the sandbox's, and a lookup
-    // carries whatever it put in it. On a private address here, it is reached only if the
-    // user says so.
-    let host = narrow.host.as_deref().unwrap_or(&req.host);
-    let resolved = if private || req.private || req.install.is_some() {
-        rules::Resolved::default()
-    } else {
-        rules::resolve(host)
-    };
-    let at = resolved.private.join(", ");
-    if !at.is_empty() && !yes {
-        private = confirm(&format!(
-            "{} resolves to {at}, a private address (your network or a VPN). Let the rule reach \
-             it?",
-            crate::text::display(host)
-        ));
-    }
-    // A yes on the terminal accepted the risks it showed; private access since adds its own.
-    let force = force || (!yes && private == asked);
+            )),
+            Ask::Approve(risks) => {
+                for r in risks {
+                    crate::progress::warn(r);
+                }
+                confirm(if risks.is_empty() {
+                    "Approve?"
+                } else {
+                    "Approve, accepting these risks?"
+                })
+            }
+            Ask::Resolved(at) => confirm(&format!(
+                "{} resolves to {at}, a private address (your network or a VPN). Let the rule \
+                 reach it?",
+                crate::text::display(host)
+            )),
+        },
+    )?;
     match rules::accepting_risks(force, |force| {
         rules::approve(&ctx, name, &req, ttl, narrow, private, force)
     })? {
@@ -2309,6 +2433,157 @@ pub fn lock() -> Result<ExitCode> {
 mod tests {
     use super::*;
 
+    fn request(private: bool) -> AccessRequest {
+        serde_json::from_value(serde_json::json!({
+            "id": 3,
+            "host": "k8s.example.com",
+            "access": "write",
+            "private": private,
+            "reason": "r",
+            "status": "pending",
+            "created": "2026-11-29T10:00:00Z",
+        }))
+        .unwrap()
+    }
+
+    /// [`decide`] for `req` with `how`, answering `answers` in turn and resolving the host to
+    /// `at`: what it grants, the questions asked, and the private access its risks were
+    /// asked for.
+    fn decided(
+        req: &AccessRequest,
+        how: Approval,
+        at: &[&str],
+        answers: &[bool],
+    ) -> (Result<Grant>, Vec<String>, Option<bool>) {
+        let mut asked = Vec::new();
+        let mut answers = answers.iter();
+        let mut risks_for = None;
+        let grant = decide(
+            "web",
+            req,
+            how,
+            |private| {
+                risks_for = Some(private);
+                Ok(vec!["a risk".into()])
+            },
+            || at.iter().map(|a| a.to_string()).collect(),
+            |q| {
+                asked.push(format!("{q:?}"));
+                *answers.next().expect("a question nobody answers")
+            },
+        );
+        (grant, asked, risks_for)
+    }
+
+    const ASKED: Approval = Approval {
+        private: false,
+        yes: false,
+        force: false,
+    };
+
+    #[test]
+    fn approving_with_yes_asks_nothing_and_leaves_risks_to_force() {
+        for req in [request(false), request(true)] {
+            let yes = Approval { yes: true, ..ASKED };
+            let (grant, asked, _) = decided(&req, yes, &["10.0.0.5"], &[]);
+            let grant = grant.unwrap();
+            assert!(asked.is_empty(), "{asked:?}");
+            assert!(!grant.force);
+            // As asked: private only when the request asks for it.
+            assert_eq!(grant.private, req.private);
+        }
+        let forced = Approval {
+            yes: true,
+            force: true,
+            ..ASKED
+        };
+        assert!(decided(&request(false), forced, &[], &[]).0.unwrap().force);
+    }
+
+    #[test]
+    fn a_yes_on_the_terminal_accepts_the_risks_it_showed() {
+        let (grant, asked, risks_for) = decided(&request(true), ASKED, &[], &[true, true]);
+        assert_eq!(asked, ["Private", "Approve([\"a risk\"])"]);
+        assert_eq!(risks_for, Some(true), "the risks of what the answer grants");
+        assert_eq!(
+            grant.unwrap(),
+            Grant {
+                private: true,
+                force: true,
+                at: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn a_no_declines_with_the_command_as_answered() {
+        let (grant, _, _) = decided(&request(true), ASKED, &[], &[true, false]);
+        let e = grant.unwrap_err().to_string();
+        assert!(
+            e.contains("`luoto approve -e web 3 --private --yes`"),
+            "{e}"
+        );
+        let (grant, _, risks_for) = decided(&request(true), ASKED, &[], &[false, false]);
+        let e = grant.unwrap_err().to_string();
+        assert!(e.contains("`luoto approve -e web 3 --yes`"), "{e}");
+        assert_eq!(risks_for, Some(false));
+    }
+
+    #[test]
+    fn private_access_given_after_the_yes_is_not_forced() {
+        // The host resolves to a private address here: asked after the yes, whose risks were
+        // those of a rule without it.
+        let (grant, asked, risks_for) =
+            decided(&request(false), ASKED, &["10.0.0.5"], &[true, true]);
+        assert_eq!(asked[1], "Resolved(\"10.0.0.5\")");
+        assert_eq!(risks_for, Some(false));
+        let grant = grant.unwrap();
+        assert!(grant.private && !grant.force, "{grant:?}");
+        assert_eq!(grant.at, "10.0.0.5");
+        // Kept off, the rule is the one whose risks the yes accepted.
+        let (grant, _, _) = decided(&request(false), ASKED, &["10.0.0.5"], &[true, false]);
+        let grant = grant.unwrap();
+        assert!(!grant.private && grant.force, "{grant:?}");
+    }
+
+    #[test]
+    fn a_name_the_request_or_flags_make_private_is_never_looked_up() {
+        let private = Approval {
+            private: true,
+            ..ASKED
+        };
+        // Asking for it is enough, even when the user turns it off.
+        let (grant, asked, _) = decided(&request(true), ASKED, &["10.0.0.5"], &[false, true]);
+        assert_eq!(grant.unwrap().at, "", "{asked:?}");
+        let (grant, asked, _) = decided(&request(false), private, &["10.0.0.5"], &[true]);
+        assert_eq!(grant.unwrap().at, "", "{asked:?}");
+    }
+
+    #[test]
+    fn an_envs_older_formats_are_its_own_and_no_other_envs() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            config: dir.path().to_path_buf(),
+            data: dir.path().join("data"),
+        };
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        for f in [
+            "web.toml",
+            "web.toml.v1",
+            "web.toml.v12",
+            "web.toml.vx",
+            "webapp.toml.v1",
+        ] {
+            std::fs::write(paths.envs_dir().join(f), "").unwrap();
+        }
+        let mut found: Vec<String> = old_formats(&paths, "web")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(found, ["web.toml.v1", "web.toml.v12"]);
+    }
+
     #[test]
     fn an_egress_hint_allows_what_the_denial_needed() {
         let denied = |reason: &str, port: u16| events::HostSummary {
@@ -2455,6 +2730,40 @@ mod tests {
                 "  r1                 a.example:8443                        POST",
                 "    until 14:05",
                 "read-only: GET, HEAD, OPTIONS",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_host_too_long_for_its_column_gives_its_access_the_line_under_it() {
+        let long = "a-rather-long-host-name.internal-services.corp.example.com";
+        let row = |id: &str, host: &str, access: &str| RuleRow {
+            id: id.into(),
+            host: host.into(),
+            access: access.into(),
+            origin: "user".into(),
+            more: vec!["until 14:05".into()],
+        };
+        let lines = rule_lines(
+            &[
+                row("provider-openai", "api.openai.com", "any method"),
+                row("r1a2b3c", long, READ_ONLY),
+            ],
+            79,
+        );
+        fits(&lines);
+        let cols = |id: &str, host: &str, access: &str| format!("  {id:<15}  {host:<14}  {access}");
+        assert_eq!(
+            lines,
+            [
+                cols("RULE", "HOST", "ACCESS"),
+                "user".into(),
+                cols("provider-openai", "api.openai.com", "any method"),
+                "    until 14:05".into(),
+                format!("  {:<15}  {long}", "r1a2b3c"),
+                cols("", "", READ_ONLY),
+                "    until 14:05".into(),
+                "read-only: GET, HEAD, OPTIONS".into(),
             ]
         );
     }

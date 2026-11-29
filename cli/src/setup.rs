@@ -607,8 +607,7 @@ fn podman_ready(
 ) -> Result<()> {
     let rt = Runtime::from_config(global)?;
     if rt.flavor == Flavor::Podman && machine::supported() {
-        // Envs run in luoto's own VM: none of your folders but the shares folder once you share
-        // one, an ID range per env, gVisor.
+        // Envs run in luoto's own VM: none of your folders, an ID range per env, gVisor.
         if !machine::exists(&rt.bin) {
             let memory = machine::host_memory_mib().map_or(4096, |m| (m / 4).clamp(4096, 16_384));
             let cpus = u32::try_from(d.cpus / 2).unwrap_or(2).max(2);
@@ -617,9 +616,6 @@ fn podman_ready(
         machine::start(&rt.bin, o.yes)?;
         let mounts = crate::progress::wait("checking luoto's VM", || {
             machine::prepare(&rt.bin)?;
-            if machine::has_shares(&rt.bin) {
-                machine::mount_shares(&rt.bin)?;
-            }
             machine::host_mounts(&rt.bin)
         })?;
         if !mounts.is_empty() {
@@ -951,12 +947,13 @@ impl Checks {
 }
 
 /// `luoto doctor`; with `report` (`--report [FILE]`), its checks and more go to a redacted
-/// file for a bug report (`report.rs`), also when the checks can't run.
-pub fn doctor(report: Option<Option<String>>, network: bool) -> Result<ExitCode> {
+/// file for a bug report (`report.rs`), also when the checks can't run; with `fix`, config
+/// files in an older format are rewritten.
+pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Result<ExitCode> {
     let mut out = Checks::default();
     let ctx = Ctx::load();
     let checked = match &ctx {
-        Ok(ctx) => checks(ctx, network, &mut out),
+        Ok(ctx) => checks(ctx, network, fix, &mut out),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let ok = match (checked, &report) {
@@ -980,9 +977,49 @@ pub fn doctor(report: Option<Option<String>>, network: bool) -> Result<ExitCode>
 /// The checks, printed and kept in `out`; whether all passed.
 /// Only `network` contacts anyone outside this machine; each env's gate is asked about a host
 /// its own rules name.
-fn checks(ctx: &Ctx, network: bool, out: &mut Checks) -> Result<bool> {
+fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
     out.say(format!("luoto {}", luoto_shared::VERSION));
+    let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
+    let outdated = crate::format::outdated(&ctx.paths);
+    if outdated.is_empty() {
+        out.say(format!("config: format {}", crate::format::CURRENT));
+    }
+    for (path, up) in outdated {
+        let file = crate::ssh::tilde(&path);
+        let changes = up.notes.join("; ");
+        if fix {
+            let old = crate::format::rewrite(&path, &up)?;
+            out.say(wrap(format!(
+                "config: {file} rewritten in format {} ({changes}); the old one is {}",
+                crate::format::CURRENT,
+                crate::ssh::tilde(&old)
+            )));
+        } else {
+            out.say(wrap(format!(
+                "config: {file} is format {} ({changes}); `luoto doctor --fix` rewrites it",
+                up.from
+            )));
+        }
+    }
+    // What luoto 0.7 copied of shared folders: nothing reads it since shares are live.
+    if let Ok(root) = crate::shares::old_root() {
+        let mine = root.join(crate::names::instance());
+        if mine.is_dir() {
+            let at = crate::ssh::tilde(&mine);
+            if fix {
+                std::fs::remove_dir_all(&mine).with_context(|| format!("remove {at}"))?;
+                out.say(wrap(format!(
+                    "shares: removed luoto 0.7's copies of shared folders ({at})"
+                )));
+            } else {
+                out.say(wrap(format!(
+                    "shares: luoto 0.7's copies of shared folders are still in {at}; `luoto \
+                     doctor --fix` removes them"
+                )));
+            }
+        }
+    }
     if ctx.rt.flavor == Flavor::Podman && machine::supported() {
         if !machine::is_luoto(ctx.rt.connection.as_deref()) {
             out.say("VM: not luoto's own (run `luoto setup`); envs refuse to start".into());
@@ -995,7 +1032,8 @@ fn checks(ctx: &Ctx, network: bool, out: &mut Checks) -> Result<bool> {
         match crate::progress::wait("checking luoto's VM", || machine::host_mounts(&ctx.rt.bin)) {
             Ok(m) if m.is_empty() => out.say(
                 if machine::has_shares(&ctx.rt.bin) {
-                    "VM: luoto's own, none of your folders mounted but the shares folder, read-only"
+                    "VM: luoto's own, none of your folders mounted but luoto 0.7's shares folder, \
+                     read-only, which nothing uses now"
                 } else {
                     "VM: luoto's own, none of your folders mounted"
                 }

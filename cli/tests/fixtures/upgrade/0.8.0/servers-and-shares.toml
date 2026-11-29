@@ -1,0 +1,34 @@
+# luoto env `stt`. Edit freely; apply with `luoto up -e stt`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 2
+presets = [
+    "debian",
+    "pypi",
+]
+
+[workspace]
+dir = "/Users/me/dev/stt"
+
+[agents.opencode]
+model_server = "local"
+model = "qwen3-coder"
+
+# Whisper and an LLM on the Mac, one server.
+[servers.local]
+url = "http://localhost:11434"
+api = ["openai", "ollama"]
+placeholder_env = { OPENAI_API_KEY = "placeholder" }
+
+[servers.ocr]
+url = "http://localhost:9000/ocr"   # its paths under /ocr
+token = "keyring:luoto/server.ocr"
+param = "key"
+ws = true
+
+[shares.inbox]
+from = "~/Inbox/audio"
+
+[shares.code]
+from = "pipeline:/workspace/jobs"
+exclude = [".envrc"]

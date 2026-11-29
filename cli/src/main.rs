@@ -21,6 +21,8 @@ mod ctl;
 mod deps;
 mod detect;
 mod disk;
+#[cfg(test)]
+mod doc_tests;
 mod egress;
 mod env;
 mod events;
@@ -30,9 +32,9 @@ mod format;
 mod hostdial;
 mod idle;
 mod init;
+mod liverelay;
 mod logs;
 mod machine;
-mod model_servers;
 mod names;
 mod needs;
 mod notify;
@@ -50,6 +52,7 @@ mod repos;
 mod rules;
 mod runtime;
 mod secrets;
+mod servers;
 mod setup;
 mod shares;
 mod splash;
@@ -130,6 +133,9 @@ enum Cmd {
         /// lookup of example.com, the only parties doctor contacts.
         #[arg(long)]
         network: bool,
+        /// Rewrite config files in an older format, each old one kept beside it.
+        #[arg(long)]
+        fix: bool,
     },
     /// Update luoto to the latest release (asks GitHub which one that is).
     Upgrade {
@@ -433,9 +439,20 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<FeedCmd>,
     },
-    /// List, add, sync or remove the folders the env reads at /shares/<name>.
+    /// List, add or remove the servers code in the env calls.
     ///
-    /// Read-only: data too large for a repo (recordings, datasets).
+    /// Any API on this machine, your network or the internet: the gate allows its address and
+    /// paths and adds its token, which the env never holds.
+    Server {
+        #[command(flatten)]
+        e: GroupEnv,
+        #[command(subcommand)]
+        action: Option<ServerCmd>,
+    },
+    /// List, add, sync or remove the folders kept live in the env at /shares/<name>.
+    ///
+    /// A folder of this machine or another env's; each change arrives as it settles, and
+    /// nothing written at /shares goes back.
     Share {
         #[command(flatten)]
         e: GroupEnv,
@@ -770,32 +787,86 @@ enum FeedCmd {
 }
 
 #[derive(Subcommand)]
-enum ShareCmd {
-    /// List the env's shares, and which changed since the last sync.
+enum ServerCmd {
+    /// List the env's servers.
     #[command(visible_alias = "ls")]
     List,
-    /// Share a folder, read-only at /shares/<name> in the env.
+    /// Let code in the env call a server.
     ///
-    /// The env reads it as of its last sync: `luoto up` and `luoto share sync` bring it up to
-    /// date.
+    /// `luoto server add http://localhost:9000` opens every path of it; `--path` names the ones
+    /// code may call, `--api` an API luoto knows: anthropic, openai or ollama, its inference
+    /// endpoints only (agents can start on the first two).
     Add {
-        /// A folder inside your home folder (not a secret one such as ~/.ssh), or on a disk.
-        #[arg(add = ArgValueCompleter::new(PathCompleter::dir()))]
-        folder: String,
-        /// Its name (default: the folder's own, made lowercase).
+        /// As this machine reaches it: `http://localhost:9000`, `https://api.example.com`.
+        url: String,
+        /// Its name (default: from its address).
         #[arg(long)]
         name: Option<String>,
-        /// Restart luoto's VM without asking, if it needs the shares folder first.
-        #[arg(long, short)]
-        yes: bool,
+        /// An API it serves: anthropic, openai or ollama (repeatable).
+        #[arg(long, value_name = "API")]
+        api: Vec<String>,
+        /// A path or glob code may call, `/v1/**` (repeatable; default: every path).
+        #[arg(long = "path", value_name = "GLOB")]
+        paths: Vec<String>,
+        /// A method code may use (repeatable; default: every method).
+        #[arg(long = "method", value_name = "METHOD")]
+        methods: Vec<String>,
+        /// Its token, a secret reference (`keyring:…`, `op://…`); the gate adds it.
+        #[arg(long, value_name = "REF")]
+        token: Option<String>,
+        /// The header the token goes in (default: `authorization: Bearer`).
+        #[arg(long, conflicts_with = "param")]
+        header: Option<String>,
+        /// The query parameter the token goes in instead (`key` for `?key=`).
+        #[arg(long)]
+        param: Option<String>,
+        /// Websockets too, on its paths (realtime and streaming APIs).
+        #[arg(long)]
+        ws: bool,
+        /// A variable set in the env with a placeholder value, for a client that won't start
+        /// without a key: `OPENAI_API_KEY=placeholder` (repeatable).
+        #[arg(long, value_name = "NAME=VALUE")]
+        placeholder_env: Vec<String>,
+        /// Its host name is on your network (an address of one says so itself).
+        #[arg(long)]
+        private: bool,
     },
-    /// Bring the env's shares up to date now (`luoto up` does too).
+    /// Stop code in the env calling a server.
+    Rm {
+        /// The server's name.
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ShareCmd {
+    /// List the env's shares and how each is doing.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Keep a folder live in the env at /shares/<name>.
+    ///
+    /// A folder of this machine, another env (its /workspace) or a folder under that
+    /// (`api:/workspace/app`). Each change appears as it settles and the env's file watchers
+    /// see it; nothing written at /shares goes back.
+    Add {
+        /// A folder (inside your home folder, not a secret one such as ~/.ssh, or on a disk),
+        /// an env, or `<env>:/workspace/<folder>`.
+        #[arg(value_name = "FOLDER_OR_ENV", add = ArgValueCompleter::new(PathCompleter::dir()))]
+        from: String,
+        /// Its name (default: the env's, or the folder's own made lowercase).
+        #[arg(long)]
+        name: Option<String>,
+        /// Also what .gitignore leaves out but this glob names (repeatable).
+        #[arg(long, value_name = "GLOB")]
+        include: Vec<String>,
+        /// Leave out what this glob names too (repeatable).
+        #[arg(long, value_name = "GLOB")]
+        exclude: Vec<String>,
+    },
+    /// List each share's source again now.
     Sync {
         /// Only this share.
         name: Option<String>,
-        /// Restart luoto's VM without asking, if it needs the shares folder first.
-        #[arg(long, short)]
-        yes: bool,
     },
     /// Stop sharing a folder.
     Rm {
@@ -898,7 +969,9 @@ fn main() -> ExitCode {
         progress::set_verbose();
     }
     prompt::theme();
-    match run(cli.cmd) {
+    let ran = run(cli.cmd);
+    format::say_pending();
+    match ran {
         Ok(code) => code,
         Err(e) => {
             let msg = text::lines(&format!("{e:#}"));
@@ -945,7 +1018,11 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     let env = |given: Option<String>| workspace::resolve(&paths, given.as_deref());
     match cmd {
         Cmd::Setup(o) => setup::setup(o),
-        Cmd::Doctor { report, network } => setup::doctor(report, network),
+        Cmd::Doctor {
+            report,
+            network,
+            fix,
+        } => setup::doctor(report, network, fix),
         Cmd::Upgrade { check } => upgrade::upgrade(check),
         Cmd::Uninstall { yes } => uninstall::uninstall(yes),
         Cmd::Prune {
@@ -1139,18 +1216,52 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 FeedCmd::Rm { feed } => feeds::rm(&name, &feed),
             }
         }
+        Cmd::Server { e, action } => {
+            let name = env(e.env)?;
+            match action.unwrap_or(ServerCmd::List) {
+                ServerCmd::List => servers::list(&name),
+                ServerCmd::Add {
+                    url,
+                    name: server,
+                    api,
+                    paths,
+                    methods,
+                    token,
+                    header,
+                    param,
+                    ws,
+                    placeholder_env,
+                    private,
+                } => servers::add(
+                    &name,
+                    servers::Add {
+                        url,
+                        name: server,
+                        api,
+                        paths,
+                        methods,
+                        token,
+                        header,
+                        param,
+                        ws,
+                        placeholder_env,
+                        private,
+                    },
+                ),
+                ServerCmd::Rm { name: server } => servers::rm(&name, &server),
+            }
+        }
         Cmd::Share { e, action } => {
             let name = env(e.env)?;
             match action.unwrap_or(ShareCmd::List) {
                 ShareCmd::List => shares::list(&name),
                 ShareCmd::Add {
-                    folder,
+                    from,
                     name: share,
-                    yes,
-                } => shares::add(&name, &folder, share.as_deref(), yes),
-                ShareCmd::Sync { name: share, yes } => {
-                    shares::sync_cmd(&name, share.as_deref(), yes)
-                }
+                    include,
+                    exclude,
+                } => shares::add(&name, &from, share.as_deref(), &include, &exclude),
+                ShareCmd::Sync { name: share } => shares::rescan(&name, share.as_deref()),
                 ShareCmd::Rm { name: share } => shares::rm(&name, &share),
             }
         }

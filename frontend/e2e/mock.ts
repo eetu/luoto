@@ -11,7 +11,6 @@ import project from "./fixtures/project";
 import remote from "./fixtures/remote";
 import requests from "./fixtures/requests";
 import setup from "./fixtures/setup";
-import shares from "./fixtures/shares";
 import vault from "./fixtures/vault";
 
 // Fixtures are real `luoto ui` responses (env renamed to `web`), each checked against its
@@ -28,7 +27,6 @@ const fixtures = {
   remote,
   requests,
   setup,
-  shares,
   vault,
 };
 
@@ -43,6 +41,8 @@ export type Route = {
   status?: (req: Request) => number;
   /** Never answered: what waits for it stays in its loading state. */
   hang?: boolean;
+  /** Fails as an unreachable backend does, when this says so. */
+  abort?: (req: Request) => boolean;
 };
 
 type NewRuleBody = { rule: { allow_private?: boolean }; force?: boolean };
@@ -64,7 +64,6 @@ const routes: Route[] = [
   { method: "GET", path: /^\/api\/envs\/web\/egress$/, body: () => fixture("egress") },
   { method: "GET", path: /^\/api\/envs\/web\/requests$/, body: () => fixture("requests") },
   { method: "GET", path: /^\/api\/envs\/web\/project$/, body: () => fixture("project") },
-  { method: "GET", path: /^\/api\/envs\/web\/shares$/, body: () => fixture("shares") },
   // A public name, unless a test says otherwise.
   { method: "GET", path: /^\/api\/resolve$/, body: () => ({ private: [], never: false }) },
   // Nothing to confirm, unless a test says otherwise.
@@ -105,6 +104,10 @@ export async function mockApi(
       (r) => r.method === req.method() && r.path.test(path),
     );
     if (hit?.hang) return;
+    if (hit?.abort?.(req)) {
+      await route.abort("connectionrefused");
+      return;
+    }
     await route.fulfill(
       hit
         ? {

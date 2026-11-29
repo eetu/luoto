@@ -19,10 +19,10 @@ typed. Your network is never scanned. Claude Code knows the window of Claude mod
 assumes 200k for any other ("isn't recognized"), so a server that gives none needs `context`
 written by hand where its model's window is another.
 
-What it writes, in the env's own file:
+What it writes, in the env's own file (a [server](servers.md) with a model API):
 
 ```toml
-[model_servers.mtplx]
+[servers.mtplx]
 url = "http://localhost:8000"   # as this machine reaches it; a trailing /v1 is fine
 api = ["anthropic", "openai"]   # what it serves
 # model = "qwen3-coder"         # the model agents use there unless their own `model` says
@@ -38,6 +38,8 @@ model = "qwen3-coder"
 
 A team's `luoto.toml` can't hold either: which server an agent uses is each developer's own.
 
+A speech server, or any other API the env's code calls: [servers](servers.md).
+
 ## Cloud and server side by side
 
 The env can keep its cloud credential and have servers too. The first menu of `luoto agent
@@ -52,11 +54,11 @@ agent:
 
 ## What the gate allows
 
-Only the server's exact host and port, and only the model endpoints of the APIs it serves:
-`/v1/models`, Anthropic's `/v1/messages`, OpenAI's chat, completions, responses and
-embeddings. A server's own API (Ollama's model pulls and deletes, LM Studio's downloads) stays
-closed. The gate adds the token, and the sandbox holds a placeholder. A first token can take
-minutes while a model loads, so the gate waits up to 30 minutes on the server.
+Only the server's exact host and port, and only the inference endpoints of the APIs it serves
+([known APIs](servers.md#known-apis)), with their methods. A server's own API (Ollama's model
+pulls and deletes, LM Studio's downloads) stays closed. The gate adds the token, and the
+sandbox holds a placeholder. A first token can take minutes while a model loads, so the gate
+waits up to 30 minutes on the server.
 
 - **This machine:** the sandbox reaches it as `host.docker.internal`. The token may go over
   plain HTTP, since the request never leaves the machine. On Linux the server must listen on
@@ -65,12 +67,12 @@ minutes while a model loads, so the gate waits up to 30 minutes on the server.
   over HTTPS.
 - **The internet:** HTTPS with a token, as a cloud provider is.
 
-`up`, `luoto edit` and `luoto agent auth` refuse a config that can't work: an agent naming a
-server the env lacks, a server without the API the agent speaks, no model, a token over plain
-HTTP off this machine, a server with a token on the same host as another (the gate adds a
-token by host and path, not port, so it would reach both). In the agents' own configs luoto's
-entries go under `luoto-<server>` (a Codex profile and provider, an OpenCode provider), beside
-their built-in ones.
+`up`, `luoto edit` and `luoto agent auth` refuse a config that can't work, before writing it:
+an agent naming a server the env lacks, a server without the API the agent speaks, no model, a
+token over plain HTTP off this machine, a token where another credential goes (two entries
+for one host and port, or a provider's credential on its host). In the
+agents' own configs luoto's entries go under `luoto-<server>` (a Codex profile and provider,
+an OpenCode provider), beside their built-in ones.
 
 ## Speed
 

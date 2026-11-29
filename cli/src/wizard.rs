@@ -442,7 +442,7 @@ impl Mode {
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     Set(Auth),
-    /// A model server: its own questions follow (`model_servers::ask`).
+    /// A model server: its own questions follow (`servers::ask`).
     ModelServer,
     /// The config stays as it is: "Later", Esc at the first question, or what it has, picked
     /// again.
@@ -453,7 +453,7 @@ pub enum Answer {
 #[derive(Clone, PartialEq)]
 enum Pick {
     Kind(String),
-    ModelServer,
+    Server,
     LoginInside,
     Later,
 }
@@ -544,7 +544,7 @@ fn credential_with(
     if a.model_server.is_some() {
         let mark = if on_server { " (current)" } else { "" };
         rows.push((
-            Some(Pick::ModelServer),
+            Some(Pick::Server),
             format!("{SERVER}{mark}"),
             SERVER_SHORT.into(),
         ));
@@ -569,7 +569,7 @@ fn credential_with(
                         .find(|p| p.name == n)
                         .context("a provider of the agent")?
                 }
-                Step::Got((_, Some(Pick::ModelServer))) => return Ok(Answer::ModelServer),
+                Step::Got((_, Some(Pick::Server))) => return Ok(Answer::ModelServer),
                 Step::Got(_) | Step::Back => return Ok(Answer::Leave),
             }
         } else if let Some(p) = providers.first() {
@@ -682,11 +682,7 @@ fn kind_rows(h: &How) -> Vec<(Pick, String, String)> {
         .collect();
     if h.first && h.servers {
         let mark = if h.on_server { " (current)" } else { "" };
-        rows.push((
-            Pick::ModelServer,
-            format!("{SERVER}{mark}"),
-            SERVER_SHORT.into(),
-        ));
+        rows.push((Pick::Server, format!("{SERVER}{mark}"), SERVER_SHORT.into()));
     }
     if h.login && !p.login_hosts.is_empty() {
         let label = format!("{LOGIN}{}", mark(&Pick::LoginInside));
@@ -738,7 +734,7 @@ fn provider_auth(
                     at = i;
                     match pick {
                         Pick::Later => return Ok(Step::Got(Answer::Leave)),
-                        Pick::ModelServer => return Ok(Step::Got(Answer::ModelServer)),
+                        Pick::Server => return Ok(Step::Got(Answer::ModelServer)),
                         Pick::LoginInside => {
                             return Ok(Step::Got(changed(h.current, inside)));
                         }

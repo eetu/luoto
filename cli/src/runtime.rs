@@ -1338,6 +1338,27 @@ fn clear_dead_sockets(spec: &RunSpec) {
     let _ = spec;
 }
 
+/// A runtime whose binary, a script in `dir`, appends each call's arguments to `argv.log` (one
+/// a line) and its stdin to `stdin.log`, and prints `reply`.
+#[cfg(all(test, unix))]
+pub fn recording(dir: &std::path::Path, reply: &str) -> Runtime {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("runtime");
+    let d = dir.display();
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{d}/argv.log'\ncat >> '{d}/stdin.log'\n\
+         printf '%s' '{reply}'\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        bin: bin.display().to_string(),
+        flavor: Flavor::Podman,
+        connection: None,
+        api: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

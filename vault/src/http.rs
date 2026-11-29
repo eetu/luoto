@@ -285,3 +285,29 @@ fn agent_reply(vault: &Vault, env: &str, body: &[u8]) -> Response<Full<Bytes>> {
     }
     resp
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_env_name_is_a_safe_path_segment() {
+        for good in ["a", "web-2", "0", &"a".repeat(64)] {
+            assert!(valid_env(good), "{good:?}");
+        }
+        for bad in [
+            "",
+            &"a".repeat(65),
+            "A",
+            "a/b",
+            "..",
+            ".",
+            "a.b",
+            "a_b",
+            "a b",
+            "ä",
+        ] {
+            assert!(!valid_env(bad), "{bad:?}");
+        }
+    }
+}

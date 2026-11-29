@@ -11,15 +11,14 @@ use serde_json::{Value, json};
 const BRIEFING: &str = "/opt/luoto/AGENTS.md";
 const HELPER: &str = "/usr/local/bin/sandbox";
 
-fn home() -> Result<PathBuf> {
-    std::env::var("HOME")
-        .map(PathBuf::from)
-        .context("HOME is not set")
+/// The home folder, `home`, or why there is none.
+fn home(home: Option<&Path>) -> Result<&Path> {
+    home.context("HOME is not set")
 }
 
-fn expand(p: &str) -> Result<PathBuf> {
+fn expand(p: &str, h: Option<&Path>) -> Result<PathBuf> {
     Ok(match p.strip_prefix("~/") {
-        Some(rest) => home()?.join(rest),
+        Some(rest) => home(h)?.join(rest),
         None => PathBuf::from(p),
     })
 }
@@ -219,8 +218,8 @@ fn has_key(path: &Path, keys: &[&str]) -> Result<bool> {
         .is_some_and(|v| !v.is_null()))
 }
 
-fn register_mcp(kind: &str) -> Result<()> {
-    let h = home()?;
+fn register_mcp(kind: &str, h: Option<&Path>) -> Result<()> {
+    let h = home(h)?;
     match kind {
         "claude" => merge_json(
             &h.join(".claude.json"),
@@ -309,11 +308,23 @@ pub fn report_status(state: &str, app: Option<&str>) {
 }
 
 pub fn run(mcp: Option<&str>, briefing: &[String], set: &[String]) -> Result<ExitCode> {
+    let home = std::env::var("HOME").ok().map(PathBuf::from);
+    setup(home.as_deref(), mcp, briefing, set)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// [`run`] in the home folder `home`.
+fn setup(
+    home: Option<&Path>,
+    mcp: Option<&str>,
+    briefing: &[String],
+    set: &[String],
+) -> Result<()> {
     for b in briefing {
-        link_briefing(&expand(b)?)?;
+        link_briefing(&expand(b, home)?)?;
     }
     if let Some(kind) = mcp {
-        register_mcp(kind)?;
+        register_mcp(kind, home)?;
     }
     for s in set {
         let j: JsonSet = serde_json::from_str(s).context("--set takes {file, path, value}")?;
@@ -321,7 +332,7 @@ pub fn run(mcp: Option<&str>, briefing: &[String], set: &[String]) -> Result<Exi
             bail!("--set writes only in the home folder (got {})", j.file);
         }
         let keys: Vec<&str> = j.path.iter().map(String::as_str).collect();
-        let path = expand(&j.file)?;
+        let path = expand(&j.file, home)?;
         if j.if_absent && has_key(&path, &keys)? {
             continue;
         }
@@ -333,12 +344,99 @@ pub fn run(mcp: Option<&str>, briefing: &[String], set: &[String]) -> Result<Exi
             merge_json(&path, &keys, j.value)?;
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every file under `dir` but links, with its text.
+    fn files(dir: &Path) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                out.extend(files(&p));
+            } else if m.is_file() {
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                out.push((p, text));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn every_agents_setup_registers_the_helper_once_and_notes_the_briefing_once() {
+        use luoto_shared::profiles;
+        for name in profiles::agent_names() {
+            let a = profiles::agent(name).unwrap();
+            let sets: Vec<String> = a
+                .first_run
+                .iter()
+                .chain(&a.status)
+                .map(|s| serde_json::to_string(s).unwrap())
+                .collect();
+            let home = tempfile::tempdir().unwrap();
+            let h = Some(home.path());
+            for b in &a.briefing {
+                let p = expand(b, h).unwrap();
+                assert!(p.starts_with(home.path()), "{name}: {b}");
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, "my rules\n").unwrap();
+            }
+            for _ in 0..2 {
+                setup(h, a.mcp.as_deref(), &a.briefing, &sets)
+                    .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            }
+            let mcp: Vec<(PathBuf, String)> = files(home.path())
+                .into_iter()
+                .filter(|(_, text)| text.contains("luoto-sandbox"))
+                .collect();
+            assert_eq!(mcp.len(), usize::from(a.mcp.is_some()), "{name}: {mcp:?}");
+            for (path, text) in &mcp {
+                assert!(text.contains(HELPER), "{name}: {}", path.display());
+                assert_eq!(text.matches("luoto-sandbox").count(), 1, "{name}: {text}");
+            }
+            for b in &a.briefing {
+                let text = std::fs::read_to_string(expand(b, h).unwrap()).unwrap();
+                assert!(text.starts_with("my rules\n"), "{name}: {text}");
+                assert_eq!(text.matches(BRIEFING).count(), 1, "{name}: {text}");
+            }
+            // What an env's options and model servers write goes in the home folder too.
+            let servers = a
+                .model_server
+                .iter()
+                .flat_map(|m| m.each.iter().chain(&m.default));
+            let more = a.settings.values().map(|s| &s.file);
+            for f in more.chain(servers.map(|s| &s.file)) {
+                assert!(f.starts_with("~/") && !f.contains(".."), "{name}: {f}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_linked_or_missing_briefing_becomes_the_link_to_luotos() {
+        let home = tempfile::tempdir().unwrap();
+        let mine = home.path().join("dotfiles/AGENTS.md");
+        std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        std::fs::write(&mine, "my rules\n").unwrap();
+        let linked = home.path().join(".codex/AGENTS.md");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&mine, &linked).unwrap();
+        let briefing = [
+            "~/.codex/AGENTS.md".to_string(),
+            "~/.gemini/GEMINI.md".into(),
+        ];
+        for _ in 0..2 {
+            setup(Some(home.path()), None, &briefing, &[]).unwrap();
+        }
+        for at in [linked, home.path().join(".gemini/GEMINI.md")] {
+            assert_eq!(std::fs::read_link(&at).unwrap(), Path::new(BRIEFING));
+        }
+        assert_eq!(std::fs::read_to_string(&mine).unwrap(), "my rules\n");
+    }
 
     #[test]
     fn a_status_report_is_osc_7501_of_a_known_state() {

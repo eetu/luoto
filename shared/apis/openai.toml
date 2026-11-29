@@ -1,0 +1,26 @@
+# OpenAI's inference interface: every endpoint that runs a model on what it is sent. What
+# stores data or acts on the account stays out (files, uploads, batches, fine-tuning,
+# assistants, threads, vector stores, conversations, stored responses), and so does realtime,
+# a websocket of its own.
+title = "OpenAI"
+description = "OpenAI's inference endpoints: chat, completions, responses, embeddings, audio, images and moderations"
+paths = [
+  "/v1/models",
+  "/v1/models/*",
+  "/v1/chat/completions",
+  "/v1/completions",
+  "/v1/responses",
+  "/v1/embeddings",
+  "/v1/audio/transcriptions",
+  "/v1/audio/translations",
+  "/v1/audio/speech",
+  "/v1/images/generations",
+  "/v1/images/edits",
+  "/v1/images/variations",
+  "/v1/moderations",
+]
+methods = ["GET", "POST"]
+closed = "files, uploads, batches, fine-tuning, assistants, vector stores, realtime"
+# What `luoto agent auth` asks a server for to tell whether it serves this API.
+probe = "/v1/chat/completions"
+agents = true

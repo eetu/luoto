@@ -220,7 +220,7 @@ pub struct Agent {
     /// config: written at `up`, under anything the user chooses in a session.
     #[serde(default)]
     pub settings: BTreeMap<String, AgentSetting>,
-    /// How it uses a model server (`[model_servers]`), if it can.
+    /// How it uses a model server (`[servers]`), if it can.
     #[serde(default)]
     pub model_server: Option<AgentModelServer>,
 }
@@ -482,6 +482,30 @@ mod tests {
         };
         assert_eq!(user(false).unwrap().2, Read);
         assert_eq!(copilot.hosts(false)[0].2, Write);
+    }
+
+    /// An agent's rules apply with it and its install hosts open for each install, unasked: each
+    /// is one code in the sandbox could write. A login inside opens a provider's login hosts.
+    #[test]
+    fn agent_rules_install_hosts_and_login_hosts_pass_the_sandboxs_own_checks() {
+        use crate::policy::{Mode, RuleOrigin, rule_error};
+        for name in agent_names() {
+            let a = agent(name).unwrap();
+            let installs = a.install_hosts.iter().map(|h| Rule::read(h));
+            for r in a.rules.iter().cloned().chain(installs) {
+                let what = format!("agent {name} host {}", r.host);
+                assert_eq!(rule_error(&r, RuleOrigin::Sandbox), None, "{what}");
+                assert!(!r.allow_private, "{what} reaches private addresses");
+                assert_eq!(r.mode, Mode::Inspect, "{what} is a tunnel");
+                assert!(r.ca.is_none(), "{what} trusts a CA");
+            }
+        }
+        for name in provider_names() {
+            for h in provider(name).unwrap().login_hosts {
+                assert!(normalize_host(&h).is_ok(), "{name}: {h}");
+                assert_eq!(wildcard_risk(&h), WildcardRisk::None, "{name}: {h}");
+            }
+        }
     }
 
     #[test]

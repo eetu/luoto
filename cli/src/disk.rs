@@ -32,11 +32,12 @@ pub const LOW_FREE: u64 = 10_000_000_000;
 const LABEL_BUILD: &str = "luoto.build";
 
 /// An env's volumes, and what each holds.
-const VOLUMES: [(&str, &str); 4] = [
+const VOLUMES: [(&str, &str); 5] = [
     ("work", "workspace"),
     ("home", "home"),
     ("tools", "tools"),
     ("gate", "gate"),
+    ("shares", "shares"),
 ];
 
 /// Used and free bytes of the disk that holds the runtime's images, containers and volumes.

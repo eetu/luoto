@@ -26,7 +26,14 @@ const SCREEN_HEAD: usize = 64 << 10;
 /// credential that reaches the client before the rest is caught.
 const HOLD_FROM: usize = 4;
 
-const CARRIED: &str = "the response carried the request's credential back";
+pub const CARRIED: &str = "the response carried the request's credential back";
+
+/// Whether a response's `headers` carry a credential the gate put on the request: what a
+/// websocket handshake (101) is screened by, its messages then passing unread.
+pub fn headers_carry(headers: &HeaderMap, placed: &[String]) -> bool {
+    let placed: Vec<Vec<u8>> = placed.iter().map(|p| p.as_bytes().to_vec()).collect();
+    headers.values().any(|v| carries(&placed, v.as_bytes()))
+}
 
 pub async fn screen(
     headers: &mut HeaderMap,
@@ -105,18 +112,29 @@ async fn whole_json(
         }
     }
     let rest = rest.unwrap_or(body);
-    if !carries(placed, &head) {
+    let carried = carries(placed, &head);
+    // An escape (`\/`, a `\u` code) can spell a credential that a JSON reader gets back whole.
+    if !carried && !head.contains(&b'\\') {
         return Ok(prefixed(head.freeze(), rest));
     }
     if ended && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&head) {
+        // Written out again, the document has no escapes but those of quotes, backslashes
+        // and control characters.
+        if !carried && !carries(placed, &serde_json::to_vec(&v).map_err(|e| e.to_string())?) {
+            return Ok(prefixed(head.freeze(), rest));
+        }
         redact(&mut v, &|b| carries(placed, b));
         let out = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
         if !carries(placed, &out) {
             headers.insert(CONTENT_LENGTH, HeaderValue::from(out.len()));
             return Ok(prefixed(out.into(), rest));
         }
+        return Err(CARRIED.into());
     }
-    Err(CARRIED.into())
+    if carried {
+        return Err(CARRIED.into());
+    }
+    Ok(prefixed(head.freeze(), rest))
 }
 
 /// Drop every object member whose string value `carries` the credential, and blank such
@@ -335,6 +353,20 @@ mod tests {
         (tx, Chan(rx).boxed())
     }
 
+    #[test]
+    fn a_websocket_handshake_that_says_the_credential_back_is_caught() {
+        let placed = vec![TOKEN.to_string()];
+        let mut h = HeaderMap::new();
+        h.insert("upgrade", HeaderValue::from_static("websocket"));
+        assert!(!headers_carry(&h, &placed));
+        h.insert(
+            "x-echo",
+            HeaderValue::from_str(&format!("/ws?key={TOKEN}")).unwrap(),
+        );
+        assert!(headers_carry(&h, &placed));
+        assert!(!headers_carry(&h, &[]));
+    }
+
     fn data(s: &str) -> Frame<Bytes> {
         Frame::data(Bytes::copy_from_slice(s.as_bytes()))
     }
@@ -484,6 +516,34 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn an_echoed_credential_escaped_in_json_is_taken_out() {
+        let secret = "s3cr+t/tok=en";
+        let code = |c: char| format!("{}u{:04x}", '\\', c as u32);
+        let screened = |doc: String| async move {
+            let (tx, body) = streaming();
+            tx.send(data(&doc)).unwrap();
+            drop(tx);
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let mut body = screen(&mut headers, body, &[secret.to_string()])
+                .await
+                .unwrap();
+            next(&mut body).await.unwrap().unwrap()
+        };
+        // As an encoder that escapes `/` writes it, and one that writes letters as codes.
+        for echo in [
+            secret.replace('/', "\\/"),
+            format!("{}3cr+t/tok=en", code('s')),
+        ] {
+            let doc = format!(r#"{{"h":"Bearer {echo}","a":"x\ny"}}"#);
+            assert_eq!(screened(doc).await, r#"{"a":"x\ny"}"#);
+        }
+        // Escapes that spell none pass as they came.
+        let plain = r#"{"a":"x\/y\n"}"#.to_string();
+        assert_eq!(screened(plain.clone()).await, plain);
+    }
+
     #[test]
     fn an_echoed_credential_is_taken_out_of_nested_json() {
         // Gitea's LFS batch answer, with the request's Authorization copied in.
@@ -501,3 +561,7 @@ mod tests {
         assert!(out.contains("\"Accept\":\"x\"") && out.contains("objects/ab"));
     }
 }
+
+#[cfg(test)]
+#[path = "screen_props.rs"]
+pub(crate) mod props;
