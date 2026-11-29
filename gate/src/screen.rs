@@ -112,18 +112,29 @@ async fn whole_json(
         }
     }
     let rest = rest.unwrap_or(body);
-    if !carries(placed, &head) {
+    let carried = carries(placed, &head);
+    // An escape (`\/`, a `\u` code) can spell a credential that a JSON reader gets back whole.
+    if !carried && !head.contains(&b'\\') {
         return Ok(prefixed(head.freeze(), rest));
     }
     if ended && let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&head) {
+        // Written out again, the document has no escapes but those of quotes, backslashes
+        // and control characters.
+        if !carried && !carries(placed, &serde_json::to_vec(&v).map_err(|e| e.to_string())?) {
+            return Ok(prefixed(head.freeze(), rest));
+        }
         redact(&mut v, &|b| carries(placed, b));
         let out = serde_json::to_vec(&v).map_err(|e| e.to_string())?;
         if !carries(placed, &out) {
             headers.insert(CONTENT_LENGTH, HeaderValue::from(out.len()));
             return Ok(prefixed(out.into(), rest));
         }
+        return Err(CARRIED.into());
     }
-    Err(CARRIED.into())
+    if carried {
+        return Err(CARRIED.into());
+    }
+    Ok(prefixed(head.freeze(), rest))
 }
 
 /// Drop every object member whose string value `carries` the credential, and blank such
@@ -503,6 +514,34 @@ mod tests {
             next(&mut body).await,
             Some(Ok("trailers {\"x-done\": \"1\"}".into()))
         );
+    }
+
+    #[tokio::test]
+    async fn an_echoed_credential_escaped_in_json_is_taken_out() {
+        let secret = "s3cr+t/tok=en";
+        let code = |c: char| format!("{}u{:04x}", '\\', c as u32);
+        let screened = |doc: String| async move {
+            let (tx, body) = streaming();
+            tx.send(data(&doc)).unwrap();
+            drop(tx);
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            let mut body = screen(&mut headers, body, &[secret.to_string()])
+                .await
+                .unwrap();
+            next(&mut body).await.unwrap().unwrap()
+        };
+        // As an encoder that escapes `/` writes it, and one that writes letters as codes.
+        for echo in [
+            secret.replace('/', "\\/"),
+            format!("{}3cr+t/tok=en", code('s')),
+        ] {
+            let doc = format!(r#"{{"h":"Bearer {echo}","a":"x\ny"}}"#);
+            assert_eq!(screened(doc).await, r#"{"a":"x\ny"}"#);
+        }
+        // Escapes that spell none pass as they came.
+        let plain = r#"{"a":"x\/y\n"}"#.to_string();
+        assert_eq!(screened(plain.clone()).await, plain);
     }
 
     #[test]
