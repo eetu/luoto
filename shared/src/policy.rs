@@ -720,12 +720,13 @@ impl Policy {
     /// The explicit deny that refuses `req`, which beats every allow.
     pub fn explicitly_denied(&self, req: &RequestInfo<'_>) -> Option<DenyReason> {
         self.denies.iter().find_map(|d| {
-            let method_hit = d.methods.is_empty()
-                || d.methods.iter().any(|m| m.eq_ignore_ascii_case(req.method));
+            let method_hit = || {
+                d.methods.is_empty() || d.methods.iter().any(|m| m.eq_ignore_ascii_case(req.method))
+            };
             // In any case: an explicit deny on a host that routes paths without case must not
             // be stepped around with capitals.
-            let path_hit = glob::matches_any(&d.paths, true, req.path);
-            (host_matches(&d.host, req.host) && method_hit && path_hit).then(|| {
+            let path_hit = || glob::matches_any(&d.paths, true, req.path);
+            (host_matches(&d.host, req.host) && method_hit() && path_hit()).then(|| {
                 DenyReason::Explicit {
                     reason: d.reason.clone(),
                 }
