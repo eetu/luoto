@@ -28,7 +28,7 @@ pub fn apply(_root: &std::path::Path) -> anyhow::Result<()> {
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::HashMap;
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::fs::File;
     use std::io::{Read, Write};
     use std::mem::ManuallyDrop;
@@ -350,7 +350,7 @@ mod linux {
 
     // ----- applying -----
 
-    fn stat_at(dir: RawFd, name: &CString) -> Option<libc::stat> {
+    fn stat_at(dir: RawFd, name: &CStr) -> Option<libc::stat> {
         // SAFETY: a zeroed stat filled by the call.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
         let r = unsafe { libc::fstatat(dir, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
@@ -365,6 +365,68 @@ mod linux {
 
     fn is(st: &libc::stat, kind: libc::mode_t) -> bool {
         st.st_mode & libc::S_IFMT == kind
+    }
+
+    /// Folder `name` in `dir`, opened only if it is a folder and still the one checked: never
+    /// a link, which gVisor opens despite `O_NOFOLLOW` with `O_DIRECTORY`.
+    fn open_dir_at(dir: RawFd, name: &CStr) -> Result<OwnedFd> {
+        let shown = name.to_string_lossy();
+        let st = stat_at(dir, name).with_context(|| format!("{shown} isn't there"))?;
+        if !is(&st, libc::S_IFDIR) {
+            bail!("{shown} is a link or a file, not a folder");
+        }
+        // SAFETY: a valid fd and C string; the result checked below.
+        let fd = unsafe {
+            libc::openat(
+                dir,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            bail!("open {shown}: errno {}", errno());
+        }
+        // SAFETY: a new, valid fd.
+        let opened = unsafe { OwnedFd::from_raw_fd(fd) };
+        let now = stat_fd(opened.as_raw_fd()).context("fstat")?;
+        if now.st_dev != st.st_dev || now.st_ino != st.st_ino {
+            bail!("{shown} changed while it was opened");
+        }
+        Ok(opened)
+    }
+
+    /// The names in folder `dir`, but `.` and `..`.
+    fn names_in(dir: RawFd) -> Vec<CString> {
+        // SAFETY: duplicating a valid fd; `fdopendir` takes the copy and `closedir` closes it.
+        let dup = unsafe { libc::fcntl(dir, libc::F_DUPFD_CLOEXEC, 0) };
+        if dup < 0 {
+            return Vec::new();
+        }
+        // SAFETY: a valid fd of a folder.
+        let d = unsafe { libc::fdopendir(dup) };
+        if d.is_null() {
+            // SAFETY: the copy, not taken.
+            unsafe { libc::close(dup) };
+            return Vec::new();
+        }
+        // SAFETY: an open DIR; the copy shares the folder's offset, so it starts at the top.
+        unsafe { libc::rewinddir(d) };
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: an open DIR; each entry is read before the next call.
+            let ent = unsafe { libc::readdir(d) };
+            if ent.is_null() {
+                break;
+            }
+            // SAFETY: `d_name` holds a NUL-terminated name.
+            let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                out.push(name.to_owned());
+            }
+        }
+        // SAFETY: an open DIR, closed once.
+        unsafe { libc::closedir(d) };
+        out
     }
 
     /// The folder holding a share's files, opened once; every path is resolved under it.
@@ -410,40 +472,18 @@ mod linux {
             let mut dir = unsafe { OwnedFd::from_raw_fd(dup) };
             for name in names {
                 let c = cstr(name)?;
-                let st = match stat_at(dir.as_raw_fd(), &c) {
-                    Some(st) => st,
-                    None if create => {
-                        // SAFETY: a valid fd and C string.
-                        if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755) } != 0
-                            && errno() != libc::EEXIST
-                        {
-                            bail!("can't make folder {name}: errno {}", errno());
-                        }
-                        stat_at(dir.as_raw_fd(), &c).context("a folder made and gone")?
+                if stat_at(dir.as_raw_fd(), &c).is_none() {
+                    if !create {
+                        bail!("{name} isn't there");
                     }
-                    None => bail!("{name} isn't there"),
-                };
-                if !is(&st, libc::S_IFDIR) {
-                    bail!("{name} in the path is a link or a file");
+                    // SAFETY: a valid fd and C string.
+                    if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755) } != 0
+                        && errno() != libc::EEXIST
+                    {
+                        bail!("can't make folder {name}: errno {}", errno());
+                    }
                 }
-                // SAFETY: a valid fd and C string; the result checked below.
-                let fd = unsafe {
-                    libc::openat(
-                        dir.as_raw_fd(),
-                        c.as_ptr(),
-                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                    )
-                };
-                if fd < 0 {
-                    bail!("open {name}: errno {}", errno());
-                }
-                // SAFETY: a new, valid fd.
-                let next = unsafe { OwnedFd::from_raw_fd(fd) };
-                let opened = stat_fd(next.as_raw_fd()).context("fstat")?;
-                if opened.st_dev != st.st_dev || opened.st_ino != st.st_ino {
-                    bail!("{name} changed while it was opened");
-                }
-                dir = next;
+                dir = open_dir_at(dir.as_raw_fd(), &c)?;
             }
             Ok((dir, cstr(last)?))
         }
@@ -584,13 +624,16 @@ mod linux {
                         Some(_) => {
                             // A file or link where a folder goes now.
                             // SAFETY: a valid fd and C string.
-                            unsafe { libc::unlinkat(d, name.as_ptr(), 0) };
+                            if unsafe { libc::unlinkat(d, name.as_ptr(), 0) } != 0 {
+                                bail!("remove what is in the folder's place: errno {}", errno());
+                            }
                             mkdir(d, &name, e.mode)?;
                         }
                         None => mkdir(d, &name, e.mode)?,
                     }
-                    // SAFETY: a valid fd and C string; checked a folder just above.
-                    unsafe { libc::fchmodat(d, name.as_ptr(), permissions(e.mode) | 0o700, 0) };
+                    let folder = open_dir_at(d, &name)?;
+                    // SAFETY: a valid fd.
+                    unsafe { libc::fchmod(folder.as_raw_fd(), permissions(e.mode) | 0o700) };
                 }
                 Kind::Link => {
                     let target = stat_at(d, &name).and_then(|st| {
@@ -785,35 +828,31 @@ mod linux {
         set_times_fd(file.as_raw_fd(), e.mtime_ns);
     }
 
-    /// Remove the temporary files writes cut short left under the share (a helper killed
+    /// Remove the temporary files writes cut short left under folder `dir` (a helper killed
     /// mid-file, as when the env stopped). A link is never followed: one named as a temporary
     /// file goes itself, and one to a folder isn't entered.
-    fn sweep_temps(dir: &Path) {
-        let Ok(rd) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+    fn sweep_temps(dir: RawFd) {
+        for name in names_in(dir) {
+            let Some(st) = stat_at(dir, &name) else {
                 continue;
             };
-            let temp = entry
-                .file_name()
-                .as_bytes()
-                .starts_with(TEMP_PREFIX.as_bytes());
-            if meta.is_dir() {
-                sweep_temps(&path);
-            } else if temp {
-                let _ = std::fs::remove_file(&path);
+            if is(&st, libc::S_IFDIR) {
+                if let Ok(sub) = open_dir_at(dir, &name) {
+                    sweep_temps(sub.as_raw_fd());
+                }
+            } else if name.as_bytes().starts_with(TEMP_PREFIX.as_bytes()) {
+                // SAFETY: a valid fd and C string.
+                unsafe { libc::unlinkat(dir, name.as_ptr(), 0) };
             }
         }
     }
 
     pub fn apply(root: &Path) -> Result<()> {
         std::fs::create_dir_all(root).ok();
-        sweep_temps(root);
+        let root = Root::open(root)?;
+        sweep_temps(root.fd.as_raw_fd());
         let mut a = Applier {
-            root: Root::open(root)?,
+            root,
             incoming: None,
             replies: Vec::new(),
         };
@@ -928,6 +967,14 @@ mod linux {
             );
         }
 
+        /// The error of the one `Failed` the applier answered.
+        fn failed(a: &mut Applier) -> String {
+            match replies(a).as_slice() {
+                [Msg::Failed { error, .. }] => error.clone(),
+                other => panic!("not one failure: {other:?}"),
+            }
+        }
+
         #[test]
         fn a_write_never_goes_through_a_link() {
             let t = tempfile::tempdir().unwrap();
@@ -936,13 +983,169 @@ mod linux {
             let mut a = applier(t.path());
             let e = file("evil/planted", b"x");
             a.on_msg(Msg::Bytes(e.clone()));
-            assert!(matches!(replies(&mut a).as_slice(), [Msg::Failed { .. }]));
+            // Refused by its check, not by the open after it, which gVisor lets through.
+            let error = failed(&mut a);
+            assert!(error.contains("is a link or a file"), "{error}");
             a.on_msg(Msg::Entry(Entry {
                 kind: Kind::Dir,
                 ..file("evil/sub", b"")
             }));
-            assert!(matches!(replies(&mut a).as_slice(), [Msg::Failed { .. }]));
+            let error = failed(&mut a);
+            assert!(error.contains("is a link or a file"), "{error}");
             assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        }
+
+        fn mode(p: &Path) -> u32 {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::symlink_metadata(p).unwrap().permissions().mode() & 0o7777
+        }
+
+        fn dir(path: &str, mode: u32) -> Entry {
+            Entry {
+                kind: Kind::Dir,
+                mode,
+                size: 0,
+                sha256: String::new(),
+                ..file(path, b"")
+            }
+        }
+
+        #[test]
+        fn a_link_as_the_last_name_is_replaced_or_removed_never_followed() {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let t = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let (o, f) = (outside.path(), outside.path().join("f"));
+            std::fs::write(&f, "x").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let modified = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
+            let (outside_mode, f_mtime) = (mode(o), modified(&f));
+            symlink(o, t.path().join("l")).unwrap();
+            symlink(&f, t.path().join("lf")).unwrap();
+            symlink(&f, t.path().join("gone")).unwrap();
+            let mut a = applier(t.path());
+
+            a.on_msg(Msg::Entry(dir("l", 0o777)));
+            assert!(replies(&mut a).is_empty());
+            assert!(
+                std::fs::symlink_metadata(t.path().join("l"))
+                    .unwrap()
+                    .is_dir()
+            );
+            assert_eq!(mode(o), outside_mode);
+
+            let lf = file("lf", b"x");
+            a.on_msg(Msg::Entry(lf.clone()));
+            assert_eq!(
+                replies(&mut a),
+                [Msg::Need {
+                    path: "lf".into(),
+                    sha256: lf.sha256.clone()
+                }],
+                "a link to a file that has the bytes isn't the file"
+            );
+            send(&mut a, &lf, b"x");
+            assert_eq!(
+                replies(&mut a),
+                [Msg::Done {
+                    path: "lf".into(),
+                    was: None
+                }]
+            );
+            assert!(
+                std::fs::symlink_metadata(t.path().join("lf"))
+                    .unwrap()
+                    .is_file()
+            );
+            assert_eq!(mode(&f), 0o600);
+            assert_eq!(modified(&f), f_mtime);
+
+            a.on_msg(Msg::Gone {
+                path: "gone".into(),
+            });
+            assert!(replies(&mut a).is_empty());
+            assert!(std::fs::symlink_metadata(t.path().join("gone")).is_err());
+            assert_eq!(std::fs::read(&f).unwrap(), b"x");
+        }
+
+        #[test]
+        fn a_folder_entry_never_changes_what_a_link_it_cant_remove_points_to() {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let t = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let before = mode(outside.path());
+            let locked = t.path().join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            symlink(outside.path(), locked.join("l")).unwrap();
+            // The env made the folder read-only: the link in it can't be removed.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let mut a = applier(t.path());
+            a.on_msg(Msg::Entry(dir("locked/l", 0o777)));
+            let answered = replies(&mut a);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(mode(outside.path()), before, "{answered:?}");
+        }
+
+        #[test]
+        fn a_file_never_takes_the_place_of_a_folder_holding_the_envs_own_files() {
+            let t = tempfile::tempdir().unwrap();
+            let pkg = t.path().join("pkg");
+            std::fs::create_dir(&pkg).unwrap();
+            std::fs::write(pkg.join("own.pyc"), "mine").unwrap();
+            let mut a = applier(t.path());
+            let e = file("pkg", b"now a file");
+            send(&mut a, &e, b"now a file");
+            assert!(matches!(replies(&mut a).as_slice(), [Msg::Failed { .. }]));
+            assert!(pkg.join("own.pyc").exists());
+            let names: Vec<String> = std::fs::read_dir(t.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(names, ["pkg"], "no write in progress left");
+
+            std::fs::remove_file(pkg.join("own.pyc")).unwrap();
+            send(&mut a, &e, b"now a file");
+            assert!(matches!(replies(&mut a).as_slice(), [Msg::Done { .. }]));
+            assert_eq!(std::fs::read(&pkg).unwrap(), b"now a file");
+
+            a.on_msg(Msg::Entry(dir("pkg", 0o755)));
+            assert!(replies(&mut a).is_empty());
+            assert!(std::fs::symlink_metadata(&pkg).unwrap().is_dir());
+        }
+
+        #[test]
+        fn a_share_that_is_a_link_is_refused_before_anything_under_it_is_touched() {
+            let t = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let left = outside.path().join(format!("{TEMP_PREFIX}1"));
+            std::fs::write(&left, "not the share's").unwrap();
+            let share = t.path().join("share");
+            std::os::unix::fs::symlink(outside.path(), &share).unwrap();
+            assert!(apply(&share).is_err());
+            assert!(left.exists());
+        }
+
+        #[test]
+        fn a_mode_crosses_as_permissions_only_and_a_folder_stays_the_envs_to_write() {
+            let t = tempfile::tempdir().unwrap();
+            let mut a = applier(t.path());
+            let e = Entry {
+                mode: 0o6755,
+                ..file("run.sh", b"echo hi\n")
+            };
+            send(&mut a, &e, b"echo hi\n");
+            assert!(matches!(replies(&mut a).as_slice(), [Msg::Done { .. }]));
+            assert_eq!(
+                mode(&t.path().join("run.sh")),
+                0o755,
+                "never setuid or setgid"
+            );
+
+            a.on_msg(Msg::Entry(dir("d", 0o555)));
+            let f = file("d/f", b"x");
+            send(&mut a, &f, b"x");
+            assert!(matches!(replies(&mut a).as_slice(), [Msg::Done { .. }]));
+            assert_eq!(mode(&t.path().join("d")), 0o755);
         }
 
         #[test]
@@ -1001,7 +1204,7 @@ mod linux {
             std::fs::write(t.path().join("src/kept.py"), "x").unwrap();
             std::fs::write(outside.path().join(&left), "not the share's").unwrap();
             std::os::unix::fs::symlink(outside.path(), t.path().join("link")).unwrap();
-            sweep_temps(t.path());
+            sweep_temps(Root::open(t.path()).unwrap().fd.as_raw_fd());
             assert!(!t.path().join(&left).exists());
             assert!(!t.path().join("src").join(&left).exists());
             assert!(t.path().join("src/kept.py").exists());
