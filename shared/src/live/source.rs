@@ -20,6 +20,8 @@ pub const SETTLE: Duration = Duration::from_millis(20);
 pub const SETTLE_MAX: Duration = Duration::from_millis(200);
 /// The longest a file that changes as it is read waits before the next look.
 const BUSY_MAX: Duration = Duration::from_secs(5);
+/// The most of a rules file (`.gitignore`) read.
+const RULES_MAX: u64 = 1 << 20;
 
 /// How much one share may carry; past either, files are skipped and listed.
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +77,9 @@ pub struct Source {
     prior: BTreeMap<String, Entry>,
     /// Folders the ignore rules leave out but that are walked for what an include takes back.
     walked: BTreeSet<String>,
+    /// Which folder each listed or walked one is (device, inode), to tell one moved or made
+    /// over it.
+    folder_ids: HashMap<String, (u64, u64)>,
     skipped: BTreeSet<String>,
     total: u64,
     /// Paths to look at, with when they first and last changed.
@@ -105,6 +110,7 @@ impl Source {
             known: BTreeMap::new(),
             prior: BTreeMap::new(),
             walked: BTreeSet::new(),
+            folder_ids: HashMap::new(),
             skipped: BTreeSet::new(),
             total: 0,
             dirty: BTreeMap::new(),
@@ -164,6 +170,17 @@ impl Source {
         self.credit = self.credit.saturating_add(bytes);
     }
 
+    /// What the host sent: credit, a file wanted, a listing again. Anything else is no message
+    /// for this side.
+    pub fn from_host(&mut self, msg: Msg) {
+        match msg {
+            Msg::Credit { bytes } => self.grant(bytes),
+            Msg::Want { path, sha256 } => self.want(path, sha256),
+            Msg::Rescan => self.request_rescan(),
+            _ => {}
+        }
+    }
+
     /// The other side asks for `path`'s bytes, as listed with `sha256`. Only what is listed so,
     /// and once: however much the other side asks, this side holds no more than its listing.
     pub fn want(&mut self, path: String, sha256: String) {
@@ -210,6 +227,14 @@ impl Source {
         }
         self.settle(now);
         loop {
+            // A file's bytes, once begun, go before anything else, and what ends them right
+            // after: what came between could remove or take the place they land in.
+            if self.sending.is_some() {
+                if !self.send_bytes(out) {
+                    return true;
+                }
+                continue;
+            }
             if let Some(msg) = self.queue.pop_front() {
                 if !self.spend_on(&msg, out) {
                     self.queue.push_front(msg);
@@ -217,7 +242,7 @@ impl Source {
                 }
                 continue;
             }
-            if self.sending.is_some() || !self.wants.is_empty() {
+            if !self.wants.is_empty() {
                 if !self.send_bytes(out) {
                     return true;
                 }
@@ -255,18 +280,19 @@ impl Source {
         self.ignore = Ignore::new();
         self.ignore.add_excludes(&self.filter.exclude);
         self.ignore.add_includes(&self.filter.include);
-        if let Ok(text) = fs::read_to_string(self.root.join(".git/info/exclude")) {
+        if let Some(text) = self.rules(".git/info/exclude") {
             self.ignore.add_file("", &text);
         }
         self.prior = std::mem::take(&mut self.known);
         // Deletes still queued were never said: said again below, from what the listing lacks.
-        let mut told: BTreeSet<String> = self.prior.keys().cloned().collect();
+        let mut entries: BTreeSet<String> = self.prior.keys().cloned().collect();
         for m in &self.queue {
             if let Msg::Gone { path } = m {
-                told.insert(path.clone());
+                entries.insert(path.clone());
             }
         }
-        self.walked.clear();
+        let walked = std::mem::take(&mut self.walked);
+        self.folder_ids.clear();
         self.skipped.clear();
         self.total = 0;
         self.folders_changed = true;
@@ -274,35 +300,118 @@ impl Source {
         // What ends a file whose bytes went out stays, in its place before everything else.
         self.queue
             .retain(|m| matches!(m, Msg::Hello { .. } | Msg::Sent { .. } | Msg::Abort));
-        self.queue.push_back(Msg::Begin { scan: self.scan });
         let mut found = Vec::new();
         self.walk("", &mut found);
+        // What is gone goes first: a folder a link or file replaced is empty by its entry.
+        for path in self.gone_after_listing(entries, walked) {
+            self.queue.push_back(Msg::Gone { path });
+        }
+        self.queue.push_back(Msg::Begin { scan: self.scan });
         for e in found {
             self.queue.push_back(Msg::Entry(e));
         }
         self.queue.push_back(Msg::End { scan: self.scan });
-        self.say_gone_after_listing(told);
         self.idle_sent = false;
     }
 
-    /// What the other side was told of (`told`) and the listing no longer holds, left out by a
-    /// rule that changed or gone unseen, is said gone, deepest first (a child path sorts after
+    /// What the other side was told of (`entries`, and the folders `walked` for an include,
+    /// which it made to hold what the include took back) and the listing no longer holds,
+    /// left out by a rule that changed or gone unseen, deepest first (a child path sorts after
     /// its folder's). A file that was changing as it was read isn't gone: it keeps what was
     /// said of it until it settles and is looked at again.
-    fn say_gone_after_listing(&mut self, told: BTreeSet<String>) {
+    fn gone_after_listing(
+        &mut self,
+        entries: BTreeSet<String>,
+        walked: BTreeSet<String>,
+    ) -> Vec<String> {
         let prior = std::mem::take(&mut self.prior);
+        let told: BTreeSet<&String> = entries.union(&walked).collect();
+        let mut gone = Vec::new();
         for path in told.into_iter().rev() {
-            if self.known.contains_key(&path) {
+            // Walked before and still: the other side may hold it as before.
+            let still_walked = self.walked.contains(path) && !entries.contains(path);
+            if self.known.contains_key(path) || still_walked {
                 continue;
             }
+            let path = path.clone();
             if self.dirty.contains_key(&path) {
                 if let Some(e) = prior.get(&path) {
                     self.record(e.clone());
                 }
                 continue;
             }
+            gone.push(path);
+        }
+        gone
+    }
+
+    fn folder_id(&self, rel: &str) -> Option<(u64, u64)> {
+        fs::symlink_metadata(self.abs(rel))
+            .ok()
+            .filter(|m| m.is_dir())
+            .map(|m| id_of(&m))
+    }
+
+    fn note_folder(&mut self, rel: &str) {
+        if let Some(id) = self.folder_id(rel) {
+            self.folder_ids.insert(rel.to_string(), id);
+        }
+    }
+
+    /// Whether folder `rel` is another than the one listed or walked there: one moved or made
+    /// over it since.
+    fn other_folder(&self, rel: &str) -> bool {
+        self.folder_ids
+            .get(rel)
+            .is_some_and(|id| self.folder_id(rel) != Some(*id))
+    }
+
+    /// Folder `rel` is another than the one there before: what that one held and this one
+    /// doesn't is said gone, then this one is listed, an unchanged file keeping its hash.
+    fn relist_folder(&mut self, rel: &str) {
+        let prefix = format!("{rel}/");
+        let before: Vec<String> = self
+            .known
+            .range(prefix.clone()..)
+            .take_while(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let walked_before: Vec<String> = self
+            .walked
+            .range(prefix.clone()..)
+            .take_while(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in &before {
+            if let Some(e) = self.known.remove(k) {
+                self.total = self.total.saturating_sub(e.size);
+                self.prior.insert(k.clone(), e);
+            }
+        }
+        for k in &walked_before {
+            self.walked.remove(k);
+        }
+        self.folder_ids.retain(|k, _| !k.starts_with(&prefix));
+        self.note_folder(rel);
+        self.folders_changed = true;
+        let mut found = Vec::new();
+        self.walk(rel, &mut found);
+        self.prior.clear();
+        // An entry is gone once it isn't one, though a folder walked there now; a folder
+        // walked before, once neither.
+        let gone: BTreeSet<String> = before
+            .into_iter()
+            .filter(|k| !self.known.contains_key(k))
+            .chain(
+                walked_before
+                    .into_iter()
+                    .filter(|k| !self.known.contains_key(k) && !self.walked.contains(k)),
+            )
+            .collect();
+        for path in gone.into_iter().rev() {
             self.queue.push_back(Msg::Gone { path });
         }
+        self.queue.extend(found.into_iter().map(Msg::Entry));
     }
 
     /// `e` as what the other side is told is there, its size counted in the share's.
@@ -319,7 +428,7 @@ impl Source {
             return;
         }
         let dir = self.abs(rel);
-        if let Ok(text) = fs::read_to_string(dir.join(".gitignore")) {
+        if let Some(text) = self.rules(&join(rel, ".gitignore")) {
             self.ignore.add_file(rel, &text);
         }
         let Ok(rd) = fs::read_dir(&dir) else { return };
@@ -336,6 +445,7 @@ impl Source {
                 Look::Entry(e) if e.kind == Kind::Dir => {
                     self.record(e.clone());
                     found.push(e);
+                    self.note_folder(&path);
                     self.walk(&path, found);
                 }
                 Look::Entry(e) => {
@@ -344,6 +454,7 @@ impl Source {
                 }
                 Look::Walk => {
                     self.walked.insert(path.clone());
+                    self.note_folder(&path);
                     self.walk(&path, found);
                 }
                 Look::Busy => {
@@ -354,6 +465,25 @@ impl Source {
                 Look::Skip(why) => self.skip(path, why),
             }
         }
+    }
+
+    /// The text of rules file `rel`: only a file, never one reached through a link (whose
+    /// rules would tell which files cross), and no more than [`RULES_MAX`].
+    fn rules(&self, rel: &str) -> Option<String> {
+        if !self.real_above(rel) {
+            return None;
+        }
+        let abs = self.abs(rel);
+        let meta = fs::symlink_metadata(&abs).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mut text = String::new();
+        open_same(&abs, stamp_of(&meta))?
+            .take(RULES_MAX)
+            .read_to_string(&mut text)
+            .ok()?;
+        Some(text)
     }
 
     /// Whether every folder above `path` is a folder, not a link to one: nothing is read
@@ -418,6 +548,12 @@ impl Source {
                 Look::Out
             };
         }
+        // Past the share's count nothing new is listed, of any kind, as the host counts
+        // (with what is walked for an include, which the other side makes to hold it).
+        let held = self.known.get(path).map(|w| w.size);
+        if held.is_none() && self.known.len() + self.walked.len() >= self.caps.files {
+            return Look::Skip("past the share's size or file count");
+        }
         let mode = mode_of(&meta);
         if is_dir {
             return Look::Entry(Entry {
@@ -451,6 +587,10 @@ impl Source {
             return Look::Skip("not a file, folder or link");
         }
         let stamp = stamp_of(&meta);
+        let grown = self.total.saturating_sub(held.unwrap_or(0)) + stamp.size;
+        if grown > self.caps.bytes {
+            return Look::Skip("past the share's size or file count");
+        }
         // Unchanged since it was hashed (as told, or before this listing): keep its hash.
         let was = self.known.get(path).or_else(|| self.prior.get(path));
         if let Some(w) = was
@@ -460,11 +600,6 @@ impl Source {
             && w.mode == mode
         {
             return Look::Entry(w.clone());
-        }
-        let held = self.known.get(path).map(|w| w.size);
-        let grown = self.total.saturating_sub(held.unwrap_or(0)) + stamp.size;
-        if grown > self.caps.bytes || (held.is_none() && self.known.len() >= self.caps.files) {
-            return Look::Skip("past the share's size or file count");
         }
         match hash_file(&abs, stamp) {
             Hashed::Done(sha256) => Look::Entry(Entry {
@@ -516,12 +651,14 @@ impl Source {
             match self.look(&path, false) {
                 Look::Entry(e) => {
                     self.busy.remove(&path);
-                    let was_dir = self.known.get(&path).is_some_and(|k| k.kind == Kind::Dir);
+                    let was_dir = self.known.get(&path).is_some_and(|k| k.kind == Kind::Dir)
+                        || self.walked.contains(&path);
                     if was_dir && e.kind != Kind::Dir {
                         // A folder replaced by a file or link: what it held goes first.
                         self.forget(&path);
                     }
                     let new_dir = e.kind == Kind::Dir && !was_dir;
+                    let other = e.kind == Kind::Dir && was_dir && self.other_folder(&path);
                     self.folders_changed |= new_dir;
                     if self.known.get(&path) != Some(&e) {
                         self.record(e.clone());
@@ -529,9 +666,12 @@ impl Source {
                     }
                     if new_dir {
                         // Moved in with contents: no event comes for what it holds.
+                        self.note_folder(&path);
                         let mut found = Vec::new();
                         self.walk(&path, &mut found);
                         self.queue.extend(found.into_iter().map(Msg::Entry));
+                    } else if other {
+                        self.relist_folder(&path);
                     }
                 }
                 Look::Gone | Look::Out => {
@@ -539,12 +679,19 @@ impl Source {
                     self.forget(&path);
                 }
                 Look::Walk => {
+                    // A file or link replaced by a folder the rules leave out.
+                    if self.known.contains_key(&path) {
+                        self.forget(&path);
+                    }
                     if self.walked.insert(path.clone()) {
                         // Moved in with contents: what an include takes back from it comes now.
                         self.folders_changed = true;
+                        self.note_folder(&path);
                         let mut found = Vec::new();
                         self.walk(&path, &mut found);
                         self.queue.extend(found.into_iter().map(Msg::Entry));
+                    } else if self.other_folder(&path) {
+                        self.relist_folder(&path);
                     }
                 }
                 Look::Busy => {
@@ -571,30 +718,33 @@ impl Source {
     /// `path` and anything under it are no longer there.
     fn forget(&mut self, path: &str) {
         // What is under it sorts together from `path/`; a sibling such as `path.json` sorts
-        // between `path` and that, so the two are gathered apart.
+        // between `path` and that, so the two are gathered apart. A folder walked for an
+        // include goes too: the other side made it to hold what the include took back.
         let prefix = format!("{path}/");
-        let under: Vec<String> = self
-            .known
-            .get_key_value(path)
-            .map(|(k, _)| k.clone())
-            .into_iter()
-            .chain(
-                self.known
-                    .range(prefix.clone()..)
-                    .take_while(|(k, _)| k.starts_with(&prefix))
-                    .map(|(k, _)| k.clone()),
-            )
-            .collect();
-        if under.is_empty() {
-            return;
-        }
+        let mut under: BTreeSet<String> = BTreeSet::new();
+        under.extend(self.known.get_key_value(path).map(|(k, _)| k.clone()));
+        under.extend(
+            self.known
+                .range(prefix.clone()..)
+                .take_while(|(k, _)| k.starts_with(&prefix))
+                .map(|(k, _)| k.clone()),
+        );
+        under.extend(self.walked.get(path).cloned());
+        under.extend(
+            self.walked
+                .range(prefix.clone()..)
+                .take_while(|k| k.starts_with(&prefix))
+                .cloned(),
+        );
         // Deepest first, so a folder goes once it is empty.
-        for k in under.iter().rev() {
-            if let Some(e) = self.known.remove(k) {
+        for k in under.into_iter().rev() {
+            if let Some(e) = self.known.remove(&k) {
                 self.total = self.total.saturating_sub(e.size);
                 self.folders_changed |= e.kind == Kind::Dir;
             }
-            self.queue.push_back(Msg::Gone { path: k.clone() });
+            self.folders_changed |= self.walked.remove(&k);
+            self.folder_ids.remove(&k);
+            self.queue.push_back(Msg::Gone { path: k });
         }
     }
 
@@ -679,7 +829,7 @@ impl Source {
                 .or_insert((Instant::now(), Instant::now()));
             Msg::Abort
         };
-        self.queue.push_back(msg);
+        self.queue.push_front(msg);
         true
     }
 
@@ -1016,6 +1166,48 @@ mod tests {
         );
     }
 
+    fn capped(d: &Path, files: usize) -> Source {
+        let caps = Caps {
+            files,
+            bytes: 1 << 20,
+        };
+        let mut s = Source::new(d.to_path_buf(), Filter::default(), caps);
+        s.grant(1 << 20);
+        s
+    }
+
+    #[test]
+    fn a_listing_again_holds_the_caps_for_files_it_knew() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::write(d.join("a"), "a").unwrap();
+        fs::write(d.join("b"), "b").unwrap();
+        let mut s = capped(d, 2);
+        let now = Instant::now();
+        assert_eq!(paths(&drain(&mut s, now)), ["a", "b"]);
+        fs::write(d.join("0"), "new, and first in a listing").unwrap();
+        s.lost_track();
+        let msgs = drain(&mut s, now);
+        assert_eq!(paths(&msgs), ["0", "a"]);
+        assert_eq!(gone(&msgs), ["b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_count_cap_takes_folders_and_links_as_the_host_does() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir(d.join("d")).unwrap();
+        std::os::unix::fs::symlink("d", d.join("l")).unwrap();
+        fs::write(d.join("f"), "f").unwrap();
+        let msgs = drain(&mut capped(d, 2), Instant::now());
+        assert_eq!(paths(&msgs), ["d", "f"]);
+        assert!(
+            msgs.iter()
+                .any(|m| matches!(m, Msg::Skipped { path, .. } if path == "l"))
+        );
+    }
+
     fn entry<'a>(msgs: &'a [Msg], path: &str) -> &'a Entry {
         msgs.iter()
             .find_map(|m| match m {
@@ -1054,6 +1246,26 @@ mod tests {
         assert!(!msgs.iter().any(|m| matches!(m, Msg::Bytes(_))));
         s.request_rescan();
         assert_eq!(paths(&drain(&mut s, now + SETTLE_MAX)), ["a"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gitignore_is_read_only_as_a_file_never_through_a_link() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("id_ed25519"), "secret key\n*\n").unwrap();
+        let d = t.path();
+        fs::write(d.join("a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("id_ed25519"), d.join(".gitignore"))
+            .unwrap();
+        let mut s = source(d);
+        let msgs = drain(&mut s, Instant::now());
+        assert_eq!(
+            paths(&msgs),
+            [".gitignore", "a.txt"],
+            "its rules aren't read"
+        );
+        assert_eq!(entry(&msgs, ".gitignore").kind, Kind::Link);
     }
 
     #[test]
@@ -1110,6 +1322,205 @@ mod tests {
         assert!(paths(&drain(&mut s, now + SETTLE_MAX)).is_empty());
     }
 
+    /// `dist/` left out, `dist/client/**` taken back: `dist` and `dist/client` are walked, and
+    /// the other side makes them to hold `dist/client/api.ts`.
+    fn walked(d: &Path) -> Source {
+        fs::write(d.join(".gitignore"), "dist/\n").unwrap();
+        fs::create_dir_all(d.join("dist/client")).unwrap();
+        fs::write(d.join("dist/client/api.ts"), "x").unwrap();
+        let filter = Filter {
+            include: vec!["dist/client/**".into()],
+            ..Filter::default()
+        };
+        let mut s = Source::new(d.to_path_buf(), filter, Caps::default());
+        s.grant(1 << 30);
+        assert_eq!(
+            paths(&drain(&mut s, Instant::now())),
+            [".gitignore", "dist/client/api.ts"]
+        );
+        s
+    }
+
+    #[test]
+    fn a_folder_walked_for_an_include_is_said_gone_with_what_it_held() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let mut s = walked(d);
+        let now = Instant::now();
+        fs::remove_dir_all(d.join("dist")).unwrap();
+        s.changed("dist", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["dist/client/api.ts", "dist/client", "dist"]);
+        assert_eq!(s.folders().collect::<Vec<_>>(), [""], "no longer watched");
+    }
+
+    #[test]
+    fn a_folder_walked_for_an_include_and_replaced_by_a_file_goes_first() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let mut s = walked(d);
+        let now = Instant::now();
+        fs::remove_dir_all(d.join("dist")).unwrap();
+        fs::write(d.join("dist"), "a file the rule for folders leaves in").unwrap();
+        s.changed("dist", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["dist/client/api.ts", "dist/client", "dist"]);
+        assert_eq!(entry(&msgs, "dist").kind, Kind::File);
+        // And back: the file goes before the folder is walked.
+        fs::remove_file(d.join("dist")).unwrap();
+        fs::create_dir_all(d.join("dist/client")).unwrap();
+        fs::write(d.join("dist/client/api.ts"), "x").unwrap();
+        s.changed("dist", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX * 2);
+        assert_eq!(gone(&msgs), ["dist"]);
+        assert_eq!(paths(&msgs), ["dist/client/api.ts"]);
+    }
+
+    #[test]
+    fn a_folder_walked_for_an_include_gone_unseen_is_said_gone_by_a_listing() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        let mut s = walked(d);
+        fs::remove_dir_all(d.join("dist")).unwrap();
+        s.lost_track();
+        let msgs = drain(&mut s, Instant::now());
+        assert_eq!(gone(&msgs), ["dist/client/api.ts", "dist/client", "dist"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_replaced_unseen_is_emptied_before_its_listing_says_what_took_its_place() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("p/q")).unwrap();
+        fs::write(d.join("p/q/x"), "x").unwrap();
+        let mut s = source(d);
+        drain(&mut s, Instant::now());
+        fs::remove_dir_all(d.join("p")).unwrap();
+        std::os::unix::fs::symlink("elsewhere", d.join("p")).unwrap();
+        s.lost_track();
+        let msgs = drain(&mut s, Instant::now());
+        let at = |want: &Msg| msgs.iter().position(|m| m == want).unwrap();
+        let link = msgs
+            .iter()
+            .position(|m| matches!(m, Msg::Entry(e) if e.path == "p"))
+            .unwrap();
+        assert_eq!(gone(&msgs), ["p/q/x", "p/q"]);
+        assert!(at(&Msg::Gone { path: "p/q".into() }) < link);
+    }
+
+    #[test]
+    fn a_folder_said_as_one_then_left_out_but_walked_is_said_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::write(d.join("a/a"), "").unwrap();
+        let filter = Filter {
+            include: vec!["*.log".into()],
+            ..Filter::default()
+        };
+        let mut s = Source::new(d.to_path_buf(), filter, Caps::default());
+        s.grant(1 << 30);
+        let now = Instant::now();
+        assert_eq!(paths(&drain(&mut s, now)), ["a", "a/a"]);
+        fs::write(d.join(".gitignore"), "a\n").unwrap();
+        s.changed(".gitignore", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(
+            gone(&msgs),
+            ["a/a", "a"],
+            "the other side makes it again if it must"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_moved_over_another_is_listed_with_what_it_holds() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("a/c")).unwrap();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("b/x"), "x").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        fs::rename(d.join("b"), d.join("a/c")).unwrap();
+        s.changed("b", now);
+        s.changed("a/c", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["b/x", "b"]);
+        assert_eq!(paths(&msgs), ["a/c/x"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_again_in_place_says_what_the_one_before_held_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("b")).unwrap();
+        fs::write(d.join("b/x"), "x").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        fs::rename(d.join("b"), d.join("a")).unwrap();
+        fs::create_dir_all(d.join("b/y")).unwrap();
+        for p in ["b", "a", "b/y"] {
+            s.changed(p, now);
+        }
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["b/x"]);
+        assert_eq!(paths(&msgs), ["a", "a/x", "b/y"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_made_again_with_a_walked_folder_where_a_file_was_says_the_file_gone() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::write(d.join("a/b"), "").unwrap();
+        let filter = Filter {
+            exclude: vec!["b/".into()],
+            include: vec!["*.log".into()],
+            ..Filter::default()
+        };
+        let mut s = Source::new(d.to_path_buf(), filter, Caps::default());
+        s.grant(1 << 20);
+        let now = Instant::now();
+        assert_eq!(paths(&drain(&mut s, now)), ["a", "a/b"]);
+        fs::remove_dir_all(d.join("a")).unwrap();
+        fs::create_dir_all(d.join("a/b")).unwrap();
+        s.changed("a", now);
+        assert_eq!(gone(&drain(&mut s, now + SETTLE_MAX)), ["a/b"]);
+    }
+
+    #[test]
+    fn a_file_turned_into_a_walked_folder_is_said_gone_through_a_listing() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::write(d.join("b"), "a file").unwrap();
+        let filter = Filter {
+            exclude: vec!["b/".into()],
+            include: vec!["*.log".into()],
+            ..Filter::default()
+        };
+        let mut s = Source::new(d.to_path_buf(), filter, Caps::default());
+        s.grant(1 << 20);
+        let now = Instant::now();
+        assert_eq!(paths(&drain(&mut s, now)), ["b"]);
+        // No credit: its delete waits in the queue, then a .gitignore change lists again.
+        s.credit = 0;
+        fs::remove_file(d.join("b")).unwrap();
+        fs::create_dir(d.join("b")).unwrap();
+        fs::write(d.join(".gitignore"), "a\n").unwrap();
+        s.changed("b", now);
+        s.changed(".gitignore", now);
+        let mut out = Vec::new();
+        s.pump(now + SETTLE_MAX, &mut out);
+        s.grant(1 << 20);
+        assert_eq!(gone(&drain(&mut s, now + SETTLE_MAX)), ["b"]);
+    }
+
     #[test]
     fn a_file_changing_during_a_listing_is_never_said_gone() {
         let t = tempfile::tempdir().unwrap();
@@ -1122,8 +1533,7 @@ mod tests {
         s.prior = std::mem::take(&mut s.known);
         let told: BTreeSet<String> = s.prior.keys().cloned().collect();
         s.dirty.insert("log.txt".into(), (now, now));
-        s.say_gone_after_listing(told);
-        assert!(!s.queue.iter().any(|m| matches!(m, Msg::Gone { .. })));
+        assert!(s.gone_after_listing(told, BTreeSet::new()).is_empty());
         assert!(s.known.contains_key("log.txt"));
         assert!(gone(&drain(&mut s, now + SETTLE_MAX)).is_empty());
     }
