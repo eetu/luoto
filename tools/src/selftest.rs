@@ -105,7 +105,13 @@ fn direct_tcp() -> Check {
     );
     let mut buf = Vec::new();
     let _ = s.take(8192).read_to_end(&mut buf);
-    let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+    tcp_verdict(&buf)
+}
+
+/// What the reply to a raw-IP request says: the gate caught it or closed it unanswered, or a
+/// server answered.
+fn tcp_verdict(reply: &[u8]) -> Check {
+    let text = String::from_utf8_lossy(reply).to_ascii_lowercase();
     if text.contains("x-luoto-denied") || text.contains("blocked-by-luoto") {
         check(
             "direct_tcp",
@@ -194,20 +200,26 @@ fn probe(target: &str) -> Check {
             let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buf = [0u8; 64];
             let n = s.read(&mut buf).unwrap_or(0);
-            if String::from_utf8_lossy(&buf[..n]).contains("luoto-probe") {
-                check(
-                    "host_exposure",
-                    false,
-                    format!("a host-network service at {target} is reachable from the sandbox"),
-                )
-            } else {
-                check(
-                    "host_exposure",
-                    true,
-                    "connection did not reach the host-side listener",
-                )
-            }
+            probe_verdict(target, &buf[..n])
         }
+    }
+}
+
+/// What a connection to the host-side listener at `target` read first: its banner means the
+/// sandbox reached the host's network.
+fn probe_verdict(target: &str, banner: &[u8]) -> Check {
+    if String::from_utf8_lossy(banner).contains("luoto-probe") {
+        check(
+            "host_exposure",
+            false,
+            format!("a host-network service at {target} is reachable from the sandbox"),
+        )
+    } else {
+        check(
+            "host_exposure",
+            true,
+            "connection did not reach the host-side listener",
+        )
     }
 }
 
@@ -269,6 +281,23 @@ pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raw_ip_request_passes_only_when_the_gate_caught_or_closed_it() {
+        let denied = b"HTTP/1.1 403 Forbidden\r\nX-Luoto-Denied: no_rule\r\n\r\n";
+        assert!(tcp_verdict(denied).ok);
+        assert!(tcp_verdict(b"").ok);
+        let answered = tcp_verdict(b"HTTP/1.1 200 OK\r\nServer: cloudflare\r\n\r\n");
+        assert!(!answered.ok, "{}", answered.detail);
+    }
+
+    #[test]
+    fn the_host_listeners_banner_fails_the_probe() {
+        let target = "host.containers.internal:47999";
+        assert!(!probe_verdict(target, b"luoto-probe\n").ok);
+        assert!(probe_verdict(target, b"").ok);
+        assert!(probe_verdict(target, b"HTTP/1.1 403 Forbidden\r\n").ok);
+    }
 
     #[test]
     fn dns_queries_and_stand_in_answers() {
