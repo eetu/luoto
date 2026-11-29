@@ -207,8 +207,16 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
     let home = directories::BaseDirs::new()
         .map(|b| b.home_dir().to_path_buf())
         .and_then(|h| h.canonicalize().ok());
+    let own = [paths.config.clone(), paths.data.clone(), old_root()?];
+    shareable(&real, home.as_deref(), &own)?;
+    Ok(real)
+}
+
+/// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
+/// and luoto's own folders.
+fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
     let inside = |root: &Path| real.starts_with(root) && real != root;
-    let under_home = home.as_deref().is_some_and(inside);
+    let under_home = home.is_some_and(inside);
     let on_disk = DISKS.iter().any(|d| inside(Path::new(d)));
     if !under_home && !on_disk {
         bail!(
@@ -219,7 +227,6 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
     }
     // At the top of home, dot-folders and ~/Library hold tools' and apps' data and tokens.
     let app_data = home
-        .as_deref()
         .and_then(|h| real.strip_prefix(h).ok())
         .and_then(|rel| rel.components().next())
         .is_some_and(|c| {
@@ -235,9 +242,9 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
             real.display()
         );
     }
-    for own in [paths.config.clone(), paths.data.clone(), old_root()?] {
+    for own in own {
         if let Ok(own) = own.canonicalize()
-            && (real.starts_with(&own) || own.starts_with(&real))
+            && (real.starts_with(&own) || own.starts_with(real))
         {
             bail!(
                 "{} holds luoto's own files: share another folder",
@@ -245,7 +252,7 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
             );
         }
     }
-    Ok(real)
+    Ok(())
 }
 
 /// A path as a person writes it: without the verbatim prefix (`\\?\C:\…`) Windows'
@@ -788,7 +795,183 @@ mod tests {
         for bad in ["", "Audio", "-a", "a b", "a/b", ".."] {
             assert!(checked(&p, bad, &folder).is_err(), "{bad:?}");
         }
+        assert!(checked(&p, "disks", "/Volumes").is_err());
+        assert!(checked(&p, "remote", "//server/x").is_err());
+        // A link is judged by the folder it leads to.
+        #[cfg(unix)]
+        for (name, to) in [("keys", keys.as_path()), ("etc", Path::new("/etc"))] {
+            let link = ok.path().join(format!("{name}-link"));
+            std::os::unix::fs::symlink(to, &link).unwrap();
+            assert!(
+                checked(&p, name, &link.to_string_lossy()).is_err(),
+                "{to:?}"
+            );
+        }
+        // Neither a folder holding luoto's own files nor one inside them.
+        let config = ok.path().join("luoto-config");
+        std::fs::create_dir_all(&config).unwrap();
+        let config_shown = config.to_string_lossy().into_owned();
+        assert!(checked(&p, "cfg", &config_shown).is_ok());
+        let own = Paths {
+            config: config.clone(),
+            data: p.data.clone(),
+        };
+        assert!(checked(&own, "audio", &folder).is_err());
+        assert!(checked(&own, "cfg", &config_shown).is_err());
         assert_eq!(folder_name(Path::new("/x/My Recordings")), "my-recordings");
         assert_eq!(folder_name(Path::new("/x/Äänitteet")), "aanitteet");
+    }
+
+    #[test]
+    fn a_shares_state_reads_as_words_with_the_command_that_helps() {
+        let status = |from: &str, state: State| LiveStatus {
+            name: "code".into(),
+            from: from.into(),
+            state,
+            ..LiveStatus::default()
+        };
+        let text = |source: Option<&str>, s: &LiveStatus| state_text("web", source, s);
+        assert_eq!(
+            text(Some("api"), &status("api", State::Waiting)),
+            "waiting for api (`luoto up -e api`)"
+        );
+        assert_eq!(
+            text(None, &status("~/dev/app", State::Waiting)),
+            "waiting for ~/dev/app"
+        );
+        let counted = LiveStatus {
+            written: 2,
+            ..status("api", State::NeedsRecreate)
+        };
+        assert_eq!(
+            text(Some("api"), &counted),
+            "needs `luoto up -e web --recreate` for /shares"
+        );
+        let ended = LiveStatus {
+            error: Some("receiver: no space left".into()),
+            ..status("api", State::Ended)
+        };
+        assert_eq!(
+            text(Some("api"), &ended),
+            "stopped (receiver: no space left); tried again shortly"
+        );
+        let busy = LiveStatus {
+            written: 2,
+            overwritten: 1,
+            skipped_total: 3,
+            failed_total: 4,
+            ..status("api", State::Live)
+        };
+        assert_eq!(
+            text(Some("api"), &busy),
+            "live, 2 written, 1 edited here and written over, 3 skipped, 4 failed"
+        );
+    }
+
+    /// Paths whose envs are `api` (no shares) and `web`, which receives `code` from `api`,
+    /// `data` from a folder of this machine and `old` from an env that is gone.
+    fn two_envs(dir: &Path) -> Paths {
+        let paths = Paths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        std::fs::write(paths.env_config("api"), "").unwrap();
+        let web = "[shares.code]\nfrom = \"api\"\n\n[shares.data]\nfrom = \"/srv/data\"\n\n\
+                   [shares.old]\nfrom = \"gone\"\n";
+        std::fs::write(paths.env_config("web"), web).unwrap();
+        paths
+    }
+
+    #[test]
+    fn a_share_is_listed_with_what_keeps_it_from_syncing() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = two_envs(dir.path());
+        let cfg = EnvFile::load(&paths, "web").unwrap().cfg;
+        let states = |running: bool| -> Vec<(String, String, String)> {
+            listed(&paths, "web", &cfg, running)
+                .into_iter()
+                .map(|l| (l.name, l.from, l.state))
+                .collect()
+        };
+        let stopped = "not syncing: the env isn't running (`luoto up -e web`)";
+        let gone = "no env `gone` (`luoto share rm -e web old`)";
+        let row = |n: &str, f: &str, s: &str| (n.to_string(), f.to_string(), s.to_string());
+        assert_eq!(
+            states(false),
+            [
+                row("code", "api", stopped),
+                row("data", "/srv/data", stopped),
+                row("old", "gone", gone)
+            ]
+        );
+        assert_eq!(
+            states(true),
+            [
+                row("code", "api", "starting"),
+                row("data", "/srv/data", "starting"),
+                row("old", "gone", gone)
+            ]
+        );
+    }
+
+    #[test]
+    fn an_envs_view_names_what_it_receives_and_which_of_its_folders_go_where() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = two_envs(dir.path());
+        let view = |env: &str| -> luoto_shared::live::View {
+            serde_json::from_str(&view_json(&paths, env)).unwrap()
+        };
+        let (api, web) = (view("api"), view("web"));
+        assert!(api.receives.is_empty());
+        assert_eq!(
+            api.sends,
+            [luoto_shared::live::Sent {
+                to: "web".into(),
+                folder: "/workspace".into()
+            }]
+        );
+        let received: Vec<(&str, &str, &str)> = web
+            .receives
+            .iter()
+            .map(|r| (r.name.as_str(), r.from.as_str(), r.path.as_str()))
+            .collect();
+        assert_eq!(
+            received,
+            [
+                ("code", "api", "/shares/code"),
+                ("data", "/srv/data", "/shares/data"),
+                ("old", "gone", "/shares/old")
+            ]
+        );
+        assert!(web.sends.is_empty());
+        assert!(
+            api.sends
+                .iter()
+                .chain(&web.sends)
+                .all(|s| !s.folder.contains("/srv/data")),
+            "a folder of this machine is never named to an env"
+        );
+    }
+
+    #[test]
+    fn a_disk_is_shared_by_a_folder_on_it_never_its_root_or_keys() {
+        let home = Some(Path::new("/home/me"));
+        for ok in ["/Volumes/Backup", "/mnt/data/audio", "/home/me/dev/app"] {
+            assert!(shareable(Path::new(ok), home, &[]).is_ok(), "{ok}");
+        }
+        for bad in [
+            "/Volumes",
+            "/mnt",
+            "/home/me",
+            "/home",
+            "/opt/data",
+            "/Volumes/Backup/.gnupg",
+            "/srv/x/.kube/config",
+            "/home/me/.config/app",
+            "/home/me/Library/Mail",
+        ] {
+            assert!(shareable(Path::new(bad), home, &[]).is_err(), "{bad}");
+        }
     }
 }
