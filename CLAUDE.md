@@ -132,13 +132,15 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names luoto
   sets in the env (`vars::luoto_names`) and the shell's own (`luoto_shared::variable_refused`).
 - Config files carry their format (`version`, 1 when missing); `format.rs` upgrades every
-  file in memory before it is parsed (its notes said once a file, with `luoto doctor --fix`),
-  and saving an env file writes the current format, keeping the old file beside it when the
-  upgrade changed more than `version`. A config change that would break an existing file is a
-  step in `MIGRATIONS` instead: its notes name each key it drops or renames, and a test loads
-  a file in the old format. `luoto doctor` reports config.toml and env files an upgrade
-  changes and `--fix` rewrites them (a copy kept); a step that changes a `luoto.toml` shows it
-  as a diff for the team to commit instead. Unknown keys stay errors.
+  file in memory before it is parsed, its notes said once a file as the command ends (with
+  `luoto doctor --fix`) unless the command wrote the file, and saving an env file writes the
+  current format, keeping the old file beside it when the upgrade changed more than
+  `version`. A config change that would break an existing file is a step in `MIGRATIONS`
+  instead: its notes name each key it drops or renames, and a test loads a file in the old
+  format. `luoto doctor` reports config.toml and env files an upgrade changes and `--fix`
+  rewrites them (a copy kept). A `luoto.toml` is upgraded without a word while no step changes
+  what it may hold; a step that does must show the team the diff to commit. Unknown keys stay
+  errors.
 - `servers.rs` owns `[servers]` (`luoto server`): an API code in the env calls, on its exact
   host and port; the gate opens only the endpoints of the APIs it names (`api`, data in
   `shared/apis`) and its `paths` (neither: every path), websockets only with `ws`, and adds its
@@ -147,9 +149,11 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   `compile::check_server_tokens`). Any API works with `paths` alone; a known one only makes
   it easier, and is its inference interface only: its data file says what it keeps closed
   (what stores data, acts on the account, or reaches out from this machine), which `server
-  add` shows beside `--path '/**'`. A server with an API agents start on is a model server: how an agent uses one
-  is data (`[model_server]` in `shared/agents`); `agents::configure` writes it, and removes
-  what a gone server had.
+  add` shows beside `--path '/**'`. Each part (an API's endpoints with its methods, the
+  server's own paths) is a rule and an injection of its own; on a provider's host the
+  provider's server-tool `body_denies` apply; hosts go through `normalize_host`. A server with
+  an API agents start on is a model server: how an agent uses one is data (`[model_server]`
+  in `shared/agents`); `agents::configure` writes it, and removes what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
 - `shares.rs` owns `[shares.<name>]` (`luoto share`): a folder of this machine or another
   env's `/workspace` (or a folder under it), kept live at `/shares/<name>` in a volume of the

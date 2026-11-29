@@ -86,7 +86,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   credentialed host the gate removes any credential the client sent before injecting its own
   (the usual auth headers and token query parameters, and every header or parameter that
   host's credentials go in, on any path, in any spelling), so a dependency carrying an
-  attacker's token cannot use it, and it injects only over TLS:
+  attacker's token cannot use it; a credential on port 80 or 443 does so on both, one on
+  another port (a server's) only there, so a keyless server beside it keeps its client's
+  auth. It injects only over TLS:
   plain HTTP to a credentialed host is refused, except to a server on this machine
   (`[servers]`), whose requests never leave it; the gate dials one only where every
   address of its name is private. A credential goes only on the port, methods and
@@ -335,15 +337,20 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   endpoints are denied, as are Anthropic's managed agents, sessions and environments (code
   run in Anthropic's cloud with a network of its own), and so are requests asking them to
   fetch a URL (a tool, or an image or file given by URL) or call an MCP server (unless
-  `server_tools = true`); the other providers' are not.
+  `server_tools = true`); the other providers' are not. A server on a provider's host
+  (`[servers]` with `url = "https://api.openai.com"`) keeps the same denials and can't open
+  websockets; `server_tools = true` is only the provider credential's to set.
 - **Servers on this machine** (`[servers]`). The gate lets the sandbox reach only the
-  server's port and the paths it names (a model server's model endpoints), but the server runs
+  server's port and the paths it names (a known API's inference endpoints), but the server runs
   with your privileges outside the VM, so its request parsing is in reach of code in the env;
   its token may go there over plain HTTP. That never leaves the machine because the gate never
   asks DNS for the name the sandbox gives this machine, `host.docker.internal`, which a
   resolver on your network could answer with another machine: podman's and Docker's hosts
   files give it, and on Apple's `container` the gate dials its own gateway, this machine. A
   model server that forwards to a cloud service sends the prompts there.
+- **Websockets to a server with a token** (`ws = true`). The handshake is screened for the
+  token; the messages after it are not, so a server that echoes its request over the socket
+  hands the token to the env.
 - **Azure write access.** With `access = "write"`, code in the sandbox can do on the listed
   subscriptions whatever the identity's roles allow: create resources that reach the internet,
   read keys that `listKeys` returns. The gate refuses, at every scope, the writes that give

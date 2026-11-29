@@ -21,7 +21,8 @@ sockets, then drops to uid 65534 (`system.rs`).
   deletes, no signed pushes; each command exactly `old new ref`), GitHub GraphQL mutations,
   matched without case like the rules, and model API
   bodies asking for server tools (`body_denies`, read whole up to 32 MiB) → credential
-  strip on the host, inject for the injection's paths and methods, over TLS only (`creds.rs`,
+  strip on the host and port (`Policy::is_credentialed`: 80 and 443 together, another port
+  alone), inject for the injection's paths and methods, over TLS only (`creds.rs`,
   vault client) → `upstream.rs` (resolve, vet every
   address, dial) → metered response + event. `body.rs` holds the body types (capped,
   metered, replayed prefix). `screen.rs` keeps a credential the gate added from coming back:

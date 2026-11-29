@@ -16,11 +16,13 @@ release may break.
 - `luoto server add <url>`: code in an env calls any API on this machine, your network or the
   internet, its token added by the gate on that port only, so servers can share a host.
   [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
+- A server on a model provider's host keeps the provider's server-tool guards.
 - A server can take websockets (`--ws`), its token in the query (`--param key`), and
   placeholder variables for a client that won't start without a key (`--placeholder-env`).
 - `api = ["ollama"]` opens Ollama's native API (chat, generate, embeddings), never its model
   pulls, pushes or deletes.
-- `luoto doctor --fix` rewrites config files in an older format, keeping each old one.
+- `luoto doctor --fix` rewrites config files in an older format, keeping each old one, and
+  removes what luoto 0.7 copied of shared folders.
 - A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
   HTTP, read-only.
 - gRPC works under an ordinary rule (`--write --path '/<package.Service>/*'`), inspected and
@@ -35,20 +37,23 @@ release may break.
 ### Changed
 
 - **Breaking:** shares are live: a change in the folder reaches `/shares/<name>` as it settles
-  and the env's file watchers fire, instead of at `up` and `luoto share sync`. luoto's VM
-  mounts none of your folders; an env started before needs `luoto up --recreate` once.
+  and the env's file watchers fire, instead of at `up` and `luoto share sync`. An env started
+  before needs `luoto up --recreate` once.
+- **Breaking:** a share is a copy in the env's own volume (up to 200,000 files or 10 GiB) that
+  the env can change, instead of a read-only mount; luoto's VM mounts none of your folders.
 - **Breaking:** `[model_servers]` is now `[servers]`. Older files load as before; `luoto doctor
   --fix` rewrites them, `[shares]` entries included.
 - A server with `api = ["openai"]` opens OpenAI's audio, image and moderation endpoints too
   (a whisper server on this machine); files, batches and the rest that store data stay closed.
-- An env can change its copy of a share, which the next change at the source writes over;
-  nothing goes back.
+- A share leaves out what `.gitignore` leaves out (`--include` and `--exclude` adjust it), and
+  `luoto share sync` lists its source again instead of copying it.
 
 ### Fixed
 
 - On a host the gate adds a credential to, a streamed response (server-sent events, JSON
   lines) reached the client only once its first 64 KiB had arrived.
 - A POST refused for a private address was told to allow the host without `--write`.
+- A credential on one port of a host stripped the auth a client sent to another port of it.
 
 ## [0.7.6] - 2026-11-28
 
