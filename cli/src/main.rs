@@ -21,6 +21,8 @@ mod ctl;
 mod deps;
 mod detect;
 mod disk;
+#[cfg(test)]
+mod doc_tests;
 mod egress;
 mod env;
 mod events;

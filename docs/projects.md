@@ -28,7 +28,7 @@ sandbox_secrets = ["DATABASE_URL"]
 host = "api.stripe.com"
 
 [needs.azure]
-subscriptions = ["<subscription id>"]
+subscriptions = ["0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"]
 
 [needs.ca.corp]                  # the CA of the team's internal services
 hosts = ["*.corp.example"]
