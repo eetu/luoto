@@ -179,8 +179,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`fstatat` then `openat` and an inode check: gVisor ignores `O_NOFOLLOW` with
   `O_DIRECTORY`), lands a file by rename once hashed, never deletes by a file's absence and
   removes a folder only once empty. Nothing is read back for the source. A removed share's
-  folder goes only after its relay is dropped (the watcher), and `up` prunes what the config no
-  longer names (`liverelay::prune`).
+  folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
+  keeps its shares as they are), and `up` prunes what the config no longer names
+  (`liverelay::prune`).
   `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
   receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
