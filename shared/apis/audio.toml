@@ -1,0 +1,10 @@
+title = "OpenAI speech"
+description = "OpenAI's speech endpoints (a whisper server): transcription, translation and speech, for an env's code"
+paths = [
+  "/v1/models",
+  "/v1/models/*",
+  "/v1/audio/transcriptions",
+  "/v1/audio/translations",
+  "/v1/audio/speech",
+]
+methods = ["GET", "POST"]

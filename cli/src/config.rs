@@ -770,6 +770,16 @@ pub struct Server {
     /// as it is (`x-api-key`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    /// The query parameter the token goes in instead of a header (`key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param: Option<String>,
+    /// Websockets too, on its paths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ws: bool,
+    /// Variables set in the env with placeholder values, for clients that won't start without
+    /// a key (`OPENAI_API_KEY = "placeholder"`); the gate adds the real token.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub placeholder_env: BTreeMap<String, String>,
     /// Its host name is on a private network, as a self-hosted one is (an address of one
     /// says so itself).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1858,6 +1868,7 @@ impl EnvFile {
             ("model", &server.model),
             ("token", &server.token),
             ("header", &server.header),
+            ("param", &server.param),
         ] {
             if let Some(v) = v {
                 t.insert(k, toml_edit::value(v.as_str()));
@@ -1865,6 +1876,16 @@ impl EnvFile {
         }
         if let Some(c) = server.context.and_then(|c| i64::try_from(c).ok()) {
             t.insert("context", toml_edit::value(c));
+        }
+        if server.ws {
+            t.insert("ws", toml_edit::value(true));
+        }
+        if !server.placeholder_env.is_empty() {
+            let mut vars = toml_edit::InlineTable::new();
+            for (k, v) in &server.placeholder_env {
+                vars.insert(k, v.as_str().into());
+            }
+            t.insert("placeholder_env", toml_edit::value(vars));
         }
         if server.private {
             t.insert("private", toml_edit::value(true));

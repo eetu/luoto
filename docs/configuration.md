@@ -115,7 +115,10 @@ write = true
 url = "http://localhost:9000" # as this machine reaches it; the env calls host.docker.internal
 paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
 token = "keyring:luoto/ocr"   # added by the gate; none for a keyless server
-# api = ["openai"]            # a model API's endpoints: anthropic, openai, audio
+# api = ["openai"]            # a known API's endpoints: anthropic, openai, audio
+# param = "key"               # the token in the query instead of `authorization: Bearer`
+# ws = true                   # websockets too
+# placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
 
 [sandbox_secrets]             # deliberately exposed to code in the sandbox (env vars)
 DATABASE_URL = "op://Dev/local-db/url"

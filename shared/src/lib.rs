@@ -3,6 +3,7 @@
 //! one exception is `tun`, behind its feature, for the gate and the sandbox helper.
 
 pub mod api;
+pub mod apis;
 pub mod azure_identity;
 pub mod creds;
 pub mod ctl;

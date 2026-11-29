@@ -307,6 +307,7 @@ pub fn compile(
         );
     }
 
+    check_server_tokens(&b.injections)?;
     let trusted_cas = compile_cas(cfg, &b.injections, &mut upstream_cas)?;
     let policy = Policy {
         env: env.to_string(),
@@ -1234,6 +1235,36 @@ fn compile_github_one(
     Ok(repos.iter().map(|(o, r)| format!("{o}/{r}")).collect())
 }
 
+/// What a server's token is bound as in the vault, before its name.
+const SERVER_BINDING: &str = "server.";
+
+/// A server's token and another credential would both go to one host and port (a provider's
+/// on the same API host, a custom one on every port of its host): refused, as what reached the
+/// server would depend on their order.
+fn check_server_tokens(injections: &[Injection]) -> Result<()> {
+    for s in injections
+        .iter()
+        .filter(|i| i.binding.starts_with(SERVER_BINDING))
+    {
+        let Some(port) = s.port else { continue };
+        let clash = injections.iter().find(|o| {
+            o.binding != s.binding
+                && o.port.is_none_or(|p| p == port)
+                && luoto_shared::host::host_matches(&o.host, &s.host)
+        });
+        if let Some(o) = clash {
+            let name = &s.binding[SERVER_BINDING.len()..];
+            bail!(
+                "servers.{name}: its token and credential `{}` would both go to {}:{port}; keep \
+                 one: the server without `token`, or the other credential",
+                o.binding,
+                s.host
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `[servers]`: each one's paths (its model APIs' endpoints and its own) on its exact host and
 /// port (private addresses for one on this machine or a private network), its token added by
 /// the gate on that port only; and the agents that start on one, checked against it.
@@ -1258,6 +1289,7 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
                 access,
                 paths: paths.clone(),
                 allow_private: ep.this_machine() || s.private || ep.private_address(),
+                ws: s.ws,
                 // A model that loads cold can take minutes to its first token.
                 idle: Some("30m".into()),
                 ..Default::default()
@@ -1265,11 +1297,12 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
         );
         b.dev_env
             .insert(servers::TOKEN_ENV.into(), servers::PLACEHOLDER.into());
+        b.dev_env.extend(s.placeholder_env.clone());
         let Some(token) = &s.token else { continue };
         if ep.this_machine() {
             b.plain_http_credentials.push(host.clone());
         }
-        let binding = format!("model_server.{name}");
+        let binding = format!("{SERVER_BINDING}{name}");
         b.bind(
             binding.clone(),
             BindingSpec::Static {
@@ -1277,15 +1310,26 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
             },
             Origin::Server(name.clone()),
         );
-        let header = s
-            .header
-            .as_deref()
-            .unwrap_or("authorization")
-            .to_ascii_lowercase();
-        let format = if header == "authorization" {
-            "Bearer {secret}"
-        } else {
-            "{secret}"
+        let place = match &s.param {
+            Some(param) => Placement::Query {
+                param: param.clone(),
+            },
+            None => {
+                let header = s
+                    .header
+                    .as_deref()
+                    .unwrap_or("authorization")
+                    .to_ascii_lowercase();
+                let format = if header == "authorization" {
+                    "Bearer {secret}"
+                } else {
+                    "{secret}"
+                };
+                Placement::Header {
+                    name: header,
+                    format: format.into(),
+                }
+            }
         };
         b.injections.push(Injection {
             binding,
@@ -1293,10 +1337,7 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
             port: Some(ep.port),
             paths,
             methods: allowed,
-            place: Placement::Header {
-                name: header,
-                format: format.into(),
-            },
+            place,
             ignore_case: false,
         });
     }
@@ -2857,6 +2898,58 @@ methods = ["GET"]
                 .len()
         };
         assert_eq!((tokens(9000), tokens(8080), tokens(3000)), (1, 0, 0));
+    }
+
+    #[test]
+    fn a_server_takes_websockets_a_query_token_and_placeholders_when_asked() {
+        let c = compile(
+            "t",
+            &cfg(r#"
+[servers.stt]
+url = "http://localhost:9000"
+ws = true
+param = "key"
+token = "env:STT_TOKEN"
+placeholder_env = { STT_API_KEY = "placeholder" }
+"#),
+            GATE,
+            &[],
+        )
+        .unwrap();
+        let p = &c.policy;
+        let rule = &p.rules.iter().find(|r| r.id == "server-stt").unwrap().rule;
+        assert!(rule.ws);
+        let inj = p.injections_for("GET", "host.docker.internal", 9000, "/v1/stream");
+        assert!(
+            matches!(&inj[0].place, Placement::Query { param } if param == "key"),
+            "{inj:?}"
+        );
+        assert_eq!(
+            c.dev_env.get("STT_API_KEY").map(String::as_str),
+            Some("placeholder")
+        );
+    }
+
+    #[test]
+    fn a_servers_token_never_shares_a_host_and_port_with_another_credential() {
+        let server = "[servers.oa]\nurl = \"https://api.openai.com\"\napi = [\"openai\"]\n";
+        let clash = format!("{server}token = \"env:T\"\n[credentials.openai]\napi_key = \"env:K\"");
+        let Err(e) = compile("t", &cfg(&clash), GATE, &[]) else {
+            panic!("compiled: {clash}");
+        };
+        assert!(
+            format!("{e:#}").contains("would both go to api.openai.com:443"),
+            "{e:#}"
+        );
+        let custom = "[servers.api]\nurl = \"https://api.corp.example:8443\"\ntoken = \"env:T\"\n\
+                      [credentials.custom.corp]\nhost = \"api.corp.example\"\nsecret = \"env:C\"";
+        assert!(
+            compile("t", &cfg(custom), GATE, &[]).is_err(),
+            "every port of its host"
+        );
+        // Without a token the server adds nothing, so nothing clashes.
+        let keyless = format!("{server}[credentials.openai]\napi_key = \"env:K\"");
+        assert!(compile("t", &cfg(&keyless), GATE, &[]).is_ok());
     }
 
     #[test]

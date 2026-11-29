@@ -812,8 +812,18 @@ enum ServerCmd {
         #[arg(long, value_name = "REF")]
         token: Option<String>,
         /// The header the token goes in (default: `authorization: Bearer`).
-        #[arg(long)]
+        #[arg(long, conflicts_with = "param")]
         header: Option<String>,
+        /// The query parameter the token goes in instead (`key` for `?key=`).
+        #[arg(long)]
+        param: Option<String>,
+        /// Websockets too, on its paths (realtime and streaming APIs).
+        #[arg(long)]
+        ws: bool,
+        /// A variable set in the env with a placeholder value, for a client that won't start
+        /// without a key: `OPENAI_API_KEY=placeholder` (repeatable).
+        #[arg(long, value_name = "NAME=VALUE")]
+        placeholder_env: Vec<String>,
         /// Its host name is on your network (an address of one says so itself).
         #[arg(long)]
         private: bool,
@@ -1213,6 +1223,9 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                     methods,
                     token,
                     header,
+                    param,
+                    ws,
+                    placeholder_env,
                     private,
                 } => servers::add(
                     &name,
@@ -1224,6 +1237,9 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                         methods,
                         token,
                         header,
+                        param,
+                        ws,
+                        placeholder_env,
                         private,
                     },
                 ),

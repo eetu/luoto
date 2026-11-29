@@ -20,20 +20,27 @@ paths = ["/v1/**"]              # what code may call; default: every path
 # methods = ["POST"]            # default: every method
 token = "keyring:luoto/ocr"     # any secret reference; none for a keyless server
 # header = "x-api-key"          # where the token goes; default `authorization: Bearer`
+# param = "key"                 # or in the query instead (`?key=`)
+# ws = true                     # websockets too (realtime, streaming)
+# placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
 
 [servers.whisper]
 url = "http://localhost:8080"
 api = ["audio"]                 # a model API's endpoints instead of paths
 ```
 
-`luoto server rm -e stt ocr` removes one. A running env takes a change at once.
+`luoto server rm -e stt ocr` removes one. A running env takes a change at once. The flags
+match the keys: `--path`, `--method`, `--token`, `--header`, `--param`, `--ws`,
+`--placeholder-env NAME=value`, `--api`, `--private`.
 
 ## What the gate allows
 
 Only the server's exact host and port, its paths (with neither `paths` nor `api`, every path)
-and its methods. Each server's token goes only to its own port, so servers on one host, each on
-its own port, each have their own token. One host and port is one server: an entry names all it
-serves.
+and its methods; websockets only with `ws`. Each server's token goes only to its own port, so
+servers on one host, each on its own port, each have their own token. One host and port is one
+server: an entry names all it serves. A token never shares a host and port with another
+credential (`[credentials.openai]` and a server on `api.openai.com` with a token are refused
+together).
 
 - **This machine:** the env calls it as `host.docker.internal`, and its token may go over plain
   HTTP, since the request never leaves the machine. On Linux the server must listen on this
@@ -45,7 +52,10 @@ serves.
 
 ## Model APIs
 
-`api` names model APIs, whose endpoints the gate opens instead of paths:
+`api` names APIs luoto knows, whose endpoints the gate opens instead of paths; with `paths`
+too, both open (and every method, unless `methods` says). Any other API works with `paths`
+alone, so a server of a kind luoto doesn't know needs nothing new; one it knows is a file in
+`shared/apis/`.
 
 | `api`       | opens, besides `/v1/models`                                                    | used by                       |
 | ----------- | ------------------------------------------------------------------------------ | ----------------------------- |

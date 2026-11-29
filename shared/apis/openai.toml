@@ -1,0 +1,14 @@
+title = "OpenAI"
+description = "OpenAI's model API: chat, completions, responses and embeddings"
+paths = [
+  "/v1/models",
+  "/v1/models/*",
+  "/v1/chat/completions",
+  "/v1/completions",
+  "/v1/responses",
+  "/v1/embeddings",
+]
+methods = ["GET", "POST"]
+# What `luoto agent auth` asks a server for to tell whether it serves this API.
+probe = "/v1/chat/completions"
+agents = true

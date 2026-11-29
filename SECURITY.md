@@ -92,7 +92,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   address of its name is private. A credential goes only on the port, methods and
   paths its own rules allow (443, or the port its config names; a `[credentials.custom]` one
   on every port of its host): a wider rule (one you add, an approved request) lets more
-  requests through, but they go without it.
+  requests through, but they go without it. A server's token is refused where another
+  credential goes, so no request carries two.
 - **GitHub writes.** Pushes only to the granted repositories, never to protected branches
   (default `main`, `master`, in any case) or branch deletions, and to tags only where the
   credential sets `allow_tags`; push options, which a forge acts on past the ref checks, and

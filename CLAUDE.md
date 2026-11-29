@@ -39,8 +39,8 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
   container's resolver and default route are the gate, set by luoto.
-- Adding an ecosystem, agent, model provider or editor is a TOML file in `shared/{presets,
-  agents,providers,editors}`, not code. Presets use exact hosts; the preset test rejects
+- Adding an ecosystem, agent, model provider, editor or server API is a TOML file in
+  `shared/{presets,agents,providers,editors,apis}`, not code. Presets use exact hosts; the preset test rejects
   risky wildcards. An agent or provider also gets its entry in `docs/agents.md` (hosts, known
   denials, what is verified).
 - Policy order in the gate: parse destination once → policy → (only if allowed) resolve, vet
@@ -140,11 +140,14 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   changes and `--fix` rewrites them (a copy kept); a step that changes a `luoto.toml` shows it
   as a diff for the team to commit instead. Unknown keys stay errors.
 - `servers.rs` owns `[servers]` (`luoto server`): an API code in the env calls, on its exact
-  host and port; the gate opens only the endpoints of its model APIs (`api`) and its `paths`
-  (neither: every path), and adds its token on that port only (over plain HTTP only to this
-  machine, `Policy.plain_http_credentials`). A server with a model API is a model server:
-  how an agent uses one is data (`[model_server]` in `shared/agents`); `agents::configure`
-  writes it, and removes what a gone server had.
+  host and port; the gate opens only the endpoints of the APIs it names (`api`, data in
+  `shared/apis`) and its `paths` (neither: every path), websockets only with `ws`, and adds its
+  token on that port only, in a header or `param` (over plain HTTP only to this machine,
+  `Policy.plain_http_credentials`; never where another credential goes,
+  `compile::check_server_tokens`). Any API works with `paths` alone; a known one only makes
+  it easier. A server with an API agents start on is a model server: how an agent uses one
+  is data (`[model_server]` in `shared/agents`); `agents::configure` writes it, and removes
+  what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
 - `shares.rs` owns `[shares.<name>]` (`luoto share`): a folder of this machine or another
   env's `/workspace` (or a folder under it), kept live at `/shares/<name>` in a volume of the

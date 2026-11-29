@@ -18,6 +18,8 @@ release may break.
   [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
 - A server may serve `api = ["audio"]`: OpenAI's speech endpoints (a whisper server on this
   machine), for an env's code; agents never start on one.
+- A server can take websockets (`--ws`), its token in the query (`--param key`), and
+  placeholder variables for a client that won't start without a key (`--placeholder-env`).
 - `luoto doctor --fix` rewrites config files in an older format, keeping each old one.
 - A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
   HTTP, read-only.
