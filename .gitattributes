@@ -1,0 +1,2 @@
+# Files a released luoto wrote, compared byte for byte: LF on every checkout, as luoto writes.
+cli/tests/fixtures/** text eol=lf
