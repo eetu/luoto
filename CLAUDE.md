@@ -145,7 +145,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   token on that port only, in a header or `param` (over plain HTTP only to this machine,
   `Policy.plain_http_credentials`; never where another credential goes,
   `compile::check_server_tokens`). Any API works with `paths` alone; a known one only makes
-  it easier. A server with an API agents start on is a model server: how an agent uses one
+  it easier, and is its inference interface only: its data file says what it keeps closed
+  (what stores data, acts on the account, or reaches out from this machine), which `server
+  add` shows beside `--path '/**'`. A server with an API agents start on is a model server: how an agent uses one
   is data (`[model_server]` in `shared/agents`); `agents::configure` writes it, and removes
   what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.

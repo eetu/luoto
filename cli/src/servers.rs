@@ -1188,6 +1188,21 @@ pub fn serves(s: &Server) -> String {
     format!("{}; {m}{ws}", parts.join("; "))
 }
 
+/// What the APIs server `s` names keep closed (`shared/apis`); none when it names none, or opens
+/// every path itself.
+pub fn closed(s: &Server) -> Option<String> {
+    if s.api.is_empty() || s.paths.iter().any(|p| p == "/**") {
+        return None;
+    }
+    let parts: Vec<String> = s
+        .api
+        .iter()
+        .filter_map(|a| luoto_shared::apis::get(a))
+        .map(|a| a.closed)
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// One line per server, as `status` and `server list` show them.
 pub fn lines(cfg: &EnvConfig) -> Vec<String> {
     cfg.servers
@@ -1292,28 +1307,25 @@ pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
         Some(h) if h != server => format!("server {name} (changed)"),
         _ => format!("server {name}"),
     };
+    let mut rows = vec![("address", reach), ("serves", serves(&server))];
+    if let Some(c) = closed(&server) {
+        rows.push(("closed", format!("{c} (`--path '/**'` opens them)")));
+    }
+    let in_env = if server.placeholder_env.is_empty() {
+        "no placeholder variable".to_string()
+    } else {
+        let names: Vec<&str> = server.placeholder_env.keys().map(String::as_str).collect();
+        format!("{} (placeholders)", names.join(", "))
+    };
+    rows.extend([
+        ("token", token),
+        ("in the env", in_env),
+        ("applies", applies),
+        ("remove it", format!("luoto server rm -e {env} {name}")),
+    ]);
     block!(
         "{}",
-        crate::prompt::summary(
-            &title,
-            &[
-                ("address", reach),
-                ("serves", serves(&server)),
-                ("token", token),
-                (
-                    "in the env",
-                    if server.placeholder_env.is_empty() {
-                        "no placeholder variable".to_string()
-                    } else {
-                        let names: Vec<&str> =
-                            server.placeholder_env.keys().map(String::as_str).collect();
-                        format!("{} (placeholders)", names.join(", "))
-                    },
-                ),
-                ("applies", applies),
-                ("remove it", format!("luoto server rm -e {env} {name}")),
-            ],
-        )
+        crate::prompt::rows(&title, &rows, crate::text::columns())
     );
     Ok(std::process::ExitCode::SUCCESS)
 }
@@ -1566,6 +1578,20 @@ mod tests {
             err.to_string().contains("anthropic, openai, ollama"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn what_an_api_keeps_closed_is_said_unless_every_path_is_open() {
+        let both = server("http://localhost:11434", &["openai", "ollama"], None);
+        let said = closed(&both).unwrap();
+        assert!(
+            said.contains("vector stores") && said.contains("model pulls"),
+            "{said}"
+        );
+        let mut all = both.clone();
+        all.paths = vec!["/**".into()];
+        assert_eq!(closed(&all), None);
+        assert_eq!(closed(&server("http://localhost:9000", &[], None)), None);
     }
 
     #[test]

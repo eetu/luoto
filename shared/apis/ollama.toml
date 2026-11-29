@@ -15,5 +15,6 @@ paths = [
   "/api/version",
 ]
 methods = ["GET", "POST"]
+closed = "model pulls, pushes, creates, copies, deletes"
 # What `luoto agent auth` asks a server for to tell what it serves.
 probe = "/api/chat"

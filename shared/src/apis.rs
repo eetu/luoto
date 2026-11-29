@@ -20,6 +20,9 @@ pub struct Api {
     pub paths: Vec<String>,
     /// The methods its endpoints take.
     pub methods: Vec<String>,
+    /// What of the API it keeps closed, in a few words (`model pulls, pushes, deletes`), for
+    /// `luoto server add` to say beside how to open everything.
+    pub closed: String,
     /// An endpoint an empty POST to answers other than 404 where a server serves it, for
     /// `luoto agent auth` to tell what a server on this machine is.
     #[serde(default)]
@@ -51,6 +54,11 @@ mod tests {
     fn each_api_names_plain_endpoints_and_methods() {
         for a in all() {
             assert!(!a.paths.is_empty(), "{}", a.name);
+            assert!(
+                !a.closed.trim().is_empty(),
+                "{}: says what stays closed",
+                a.name
+            );
             for p in &a.paths {
                 assert!(
                     p.starts_with('/') && !p.contains("..") && !p.contains(['?', '#', ' ']),

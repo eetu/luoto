@@ -66,7 +66,8 @@ alone, so a server of a kind luoto doesn't know needs nothing new; one it knows 
 
 What stays closed is where a server acts for the env beyond inference: a model pull or push
 reaches a registry from your machine, past the gate, and a delete removes your models.
-`--path '/**'` opens everything anyway, beside the API.
+`luoto server add` names what stays closed; `--path '/**'` opens everything anyway, beside the
+API.
 
 Agents start on a server with `anthropic` or `openai` ([model servers](model-servers.md));
 Ollama's agents use its OpenAI-compatible endpoints, so an Ollama server for both is
