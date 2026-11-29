@@ -129,8 +129,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   feed's own links name its files by project and feed ID; a PAT with only Packaging (Read)
   keeps it to what it reads. A stored package downloads from a signed URL on Azure Storage or
   Azure Artifacts' blob store, on a host per file, so no rule names those hosts: the gate lets through only the exact URL a
-  feed's redirect named, for GET and HEAD, for ten minutes, without the client's own
-  authorization or cookies. The sandbox never chooses that URL.
+  feed's redirect named, for GET and HEAD without a body or an upgrade, for ten minutes,
+  without the client's own authorization or cookies. The sandbox never chooses that URL.
 - **Other package feeds.** Each goes on its feed's paths, with GET and HEAD only. A GitHub
   Packages token (a classic one, as the registries take no other) on the listed owners' paths
   of the npm, Maven, NuGet and RubyGems registries; such a token reaches more at GitHub than

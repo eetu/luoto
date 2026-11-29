@@ -646,15 +646,19 @@ async fn handle_inner(
         websocket,
         content_length,
     };
-    // A URL an allowed redirect named goes through on its permit, unless a deny refuses it.
+    // A URL an allowed redirect named goes through on its permit, unless a deny refuses it:
+    // read, without a body or an upgrade. Anything else there is the policy's to decide.
     let here = Url::of(target.tls, &target.host, target.port, &path, query);
-    let permit = state.redirects.allows(&method, &here, Instant::now());
+    let permit = state
+        .redirects
+        .allows(&method, &here, Instant::now())
+        .filter(|_| !websocket && content_length.is_none_or(|n| n == 0));
     let decision = match &permit {
         Some(granted) => match policy.explicitly_denied(&info) {
             Some(reason) => Decision::Deny(reason),
             None => Decision::Allow {
                 rule: format!("redirect from {}", granted.from),
-                max_body: None,
+                max_body: Some(0),
                 allow_private: granted.private,
                 idle: None,
             },
