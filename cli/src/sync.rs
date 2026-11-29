@@ -461,6 +461,64 @@ fn runtime_tar(files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    /// A context on `rt` with no config, and an empty compile.
+    #[cfg(unix)]
+    fn bare(dir: &std::path::Path, rt: crate::runtime::Runtime) -> (Ctx, Compiled) {
+        let ctx = Ctx {
+            paths: crate::paths::Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            },
+            global: config::GlobalConfig::default(),
+            rt,
+        };
+        let compiled = Compiled {
+            policy: Default::default(),
+            bindings: BTreeMap::new(),
+            origins: BTreeMap::new(),
+            sandbox_refs: BTreeMap::new(),
+            dev_env: BTreeMap::new(),
+            git_config: String::new(),
+            known_hosts: String::new(),
+            netrc: String::new(),
+            tenant_from: None,
+            warnings: Vec::new(),
+            trusted_cas: Vec::new(),
+        };
+        (ctx, compiled)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_runtime_env_reaches_the_env_on_stdin_never_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("token");
+        std::fs::write(&secret, "s3cr3t\n").unwrap();
+        let rt = crate::runtime::recording(dir.path(), "");
+        let (ctx, mut compiled) = bare(dir.path(), rt);
+        let token_ref = format!("file:{}", secret.display());
+        compiled.sandbox_refs.insert("TOKEN".into(), token_ref);
+        write_runtime_env(&ctx, "e", &compiled).unwrap();
+
+        let argv = std::fs::read_to_string(dir.path().join("argv.log")).unwrap();
+        assert!(argv.contains("\ntar\n"), "{argv}");
+        assert!(!argv.contains("s3cr3t"), "{argv}");
+        let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
+        let mut tar = tar::Archive::new(stdin.as_slice());
+        let env_sh = tar
+            .entries()
+            .unwrap()
+            .map(|e| e.unwrap())
+            .find(|e| e.path().unwrap().to_str() == Some("env.sh"))
+            .map(|mut e| {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut e, &mut s).unwrap();
+                s
+            })
+            .unwrap();
+        assert!(env_sh.contains("export TOKEN=s3cr3t\n"), "{env_sh}");
+    }
+
     #[test]
     fn grants_expire_after_their_ttl_and_revoking_removes_only_them() {
         let text = "[[allow]]\nid = \"keep\"\nhost = \"mine.example\"\n";
