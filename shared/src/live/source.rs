@@ -1248,6 +1248,59 @@ mod tests {
         assert_eq!(paths(&drain(&mut s, now + SETTLE_MAX)), ["a"]);
     }
 
+    /// A share listing `a/id` ("public"), then `a` swapped for a link to a folder holding an
+    /// `id` of its own, before any event says so.
+    #[cfg(unix)]
+    fn swapped_for_a_link(d: &Path, outside: &Path) -> Source {
+        fs::write(outside.join("id"), "secret key").unwrap();
+        fs::create_dir_all(d.join("a")).unwrap();
+        fs::write(d.join("a/id"), "public").unwrap();
+        let mut s = source(d);
+        assert_eq!(paths(&drain(&mut s, Instant::now())), ["a", "a/id"]);
+        fs::remove_dir_all(d.join("a")).unwrap();
+        std::os::unix::fs::symlink(outside, d.join("a")).unwrap();
+        s
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_asked_for_is_never_read_through_a_folder_turned_link() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut s = swapped_for_a_link(t.path(), outside.path());
+        s.want("a/id".into(), sha256_hex(b"public"));
+        let mut out = Vec::new();
+        s.pump(Instant::now(), &mut out);
+        let mut d = Decoder::new(MAX_FRAME);
+        d.push(&out);
+        while let Some(body) = d.next_frame().unwrap() {
+            let f = decode(body).unwrap();
+            assert!(
+                !matches!(f, Frame::Data(_) | Frame::Msg(Msg::Bytes(_))),
+                "{f:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_change_under_a_folder_turned_link_says_the_file_gone_never_whats_beyond() {
+        let t = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let mut s = swapped_for_a_link(t.path(), outside.path());
+        let now = Instant::now();
+        s.changed("a/id", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["a/id"]);
+        let secret = sha256_hex(b"secret key");
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| matches!(m, Msg::Entry(e) if e.sha256 == secret)),
+            "{msgs:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_gitignore_is_read_only_as_a_file_never_through_a_link() {
