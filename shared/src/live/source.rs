@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-use super::{DATA_MAX, Entry, Kind, Msg, TEMP_PREFIX, VERSION, encode, encode_data, permissions};
+use super::{DATA_MAX, Entry, Kind, Msg, TEMP_PREFIX, VERSION, encode, encode_data};
 use crate::ignore::Ignore;
 
 /// A change waits this long for the next before it is looked at.
@@ -888,7 +888,7 @@ fn id_of(_meta: &fs::Metadata) -> (u64, u64) {
 #[cfg(unix)]
 fn mode_of(meta: &fs::Metadata) -> u32 {
     use std::os::unix::fs::PermissionsExt;
-    permissions(meta.permissions().mode())
+    super::permissions(meta.permissions().mode())
 }
 
 #[cfg(not(unix))]
@@ -1541,7 +1541,10 @@ mod tests {
         s.grant(1 << 20);
         let now = Instant::now();
         assert_eq!(paths(&drain(&mut s, now)), ["a", "a/b"]);
-        fs::remove_dir_all(d.join("a")).unwrap();
+        // Out of the share rather than deleted: the old folder keeps its inode, which ext4
+        // would otherwise give the new `a`.
+        let away = tempfile::tempdir().unwrap();
+        fs::rename(d.join("a"), away.path().join("a")).unwrap();
         fs::create_dir_all(d.join("a/b")).unwrap();
         s.changed("a", now);
         assert_eq!(gone(&drain(&mut s, now + SETTLE_MAX)), ["a/b"]);
