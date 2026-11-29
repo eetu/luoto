@@ -26,7 +26,14 @@ const SCREEN_HEAD: usize = 64 << 10;
 /// credential that reaches the client before the rest is caught.
 const HOLD_FROM: usize = 4;
 
-const CARRIED: &str = "the response carried the request's credential back";
+pub const CARRIED: &str = "the response carried the request's credential back";
+
+/// Whether a response's `headers` carry a credential the gate put on the request: what a
+/// websocket handshake (101) is screened by, its messages then passing unread.
+pub fn headers_carry(headers: &HeaderMap, placed: &[String]) -> bool {
+    let placed: Vec<Vec<u8>> = placed.iter().map(|p| p.as_bytes().to_vec()).collect();
+    headers.values().any(|v| carries(&placed, v.as_bytes()))
+}
 
 pub async fn screen(
     headers: &mut HeaderMap,
@@ -333,6 +340,20 @@ mod tests {
     fn streaming() -> (mpsc::UnboundedSender<Frame<Bytes>>, Body) {
         let (tx, rx) = mpsc::unbounded_channel();
         (tx, Chan(rx).boxed())
+    }
+
+    #[test]
+    fn a_websocket_handshake_that_says_the_credential_back_is_caught() {
+        let placed = vec![TOKEN.to_string()];
+        let mut h = HeaderMap::new();
+        h.insert("upgrade", HeaderValue::from_static("websocket"));
+        assert!(!headers_carry(&h, &placed));
+        h.insert(
+            "x-echo",
+            HeaderValue::from_str(&format!("/ws?key={TOKEN}")).unwrap(),
+        );
+        assert!(headers_carry(&h, &placed));
+        assert!(!headers_carry(&h, &[]));
     }
 
     fn data(s: &str) -> Frame<Bytes> {

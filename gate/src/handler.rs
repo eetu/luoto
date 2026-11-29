@@ -727,7 +727,7 @@ async fn handle_inner(
     // What the response must not carry back: every form of a credential put on the request.
     let mut placed: Vec<String> = Vec::new();
     let mut plain_to_this_machine = false;
-    if policy.is_credentialed_host(&target.host) {
+    if policy.is_credentialed(&target.host, target.port) {
         // TRACE echoes the request, credential included.
         if method == "TRACE" {
             let reason = DenyReason::Guard {
@@ -760,7 +760,7 @@ async fn handle_inner(
         }
         // The client's own credentials go whether or not the gate adds one: a method outside
         // a credential's goes without any.
-        let (headers, params) = policy.credential_names(&target.host);
+        let (headers, params) = policy.credential_names(&target.host, target.port);
         let names: Vec<String> = AUTH_HEADERS
             .iter()
             .copied()
@@ -906,6 +906,11 @@ async fn handle_inner(
     };
     let mut give_back = None;
     if status == StatusCode::SWITCHING_PROTOCOLS {
+        // The handshake is screened as any response's headers are; the messages after it
+        // pass unread.
+        if crate::screen::headers_carry(resp.headers(), &placed) {
+            return fail(ev, StatusCode::BAD_GATEWAY, crate::screen::CARRIED.into());
+        }
         if let Some(client_upgrade) = client_upgrade {
             let server_upgrade = hyper::upgrade::on(&mut resp);
             let slot = ctx.slot();
