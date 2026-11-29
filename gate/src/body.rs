@@ -380,3 +380,89 @@ impl HttpBody for Watched {
         self.inner.size_hint()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A body of `frames`, each a data frame of that many bytes, as a chunked upload sends.
+    fn chunked(frames: &[usize]) -> Body {
+        let frames = frames
+            .iter()
+            .map(|&n| Ok(Frame::data(Bytes::from(vec![b'x'; n]))))
+            .collect();
+        FromFrames(std::sync::Mutex::new(frames)).boxed()
+    }
+
+    type Frames = std::collections::VecDeque<Result<Frame<Bytes>, BodyError>>;
+
+    /// A body that yields these frames.
+    struct FromFrames(std::sync::Mutex<Frames>);
+
+    impl HttpBody for FromFrames {
+        type Data = Bytes;
+        type Error = BodyError;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, BodyError>>> {
+            Poll::Ready(self.0.lock().unwrap().pop_front())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_capped_body_passes_its_cap_and_fails_one_byte_past() {
+        let all = Capped::new(chunked(&[1, 2, 1]), 4).collect().await;
+        assert_eq!(all.unwrap().to_bytes().len(), 4);
+        let Err(e) = Capped::new(chunked(&[1, 2, 2]), 4).collect().await else {
+            panic!("five bytes passed a cap of four");
+        };
+        assert!(is_too_large(&e), "{e}");
+        // Trailers are no body.
+        let mut frames: Vec<Result<Frame<Bytes>, BodyError>> =
+            vec![Ok(Frame::data(Bytes::from_static(b"abcd")))];
+        frames.push(Ok(Frame::trailers(http::HeaderMap::new())));
+        let with_trailers = FromFrames(std::sync::Mutex::new(frames.into()));
+        assert!(
+            Capped::new(with_trailers.boxed(), 4)
+                .collect()
+                .await
+                .is_ok()
+        );
+    }
+
+    /// What the handler sees when a capped upload fails under hyper's client: the cap, through
+    /// hyper's error.
+    #[tokio::test]
+    async fn a_capped_upload_fails_its_request_as_too_large() {
+        let (client, server) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            let service =
+                hyper::service::service_fn(|req: http::Request<hyper::body::Incoming>| async {
+                    let _ = req.into_body().collect().await;
+                    Ok::<_, std::convert::Infallible>(http::Response::new(empty()))
+                });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(hyper_util::rt::TokioIo::new(server), service)
+                .await;
+        });
+        let (mut sender, conn) =
+            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(client))
+                .await
+                .unwrap();
+        tokio::spawn(conn);
+        let post = |frames: &[usize], max| {
+            http::Request::post("/upload")
+                .body(Capped::new(chunked(frames), max).boxed())
+                .unwrap()
+        };
+        let ok = sender.send_request(post(&[2, 2], 4)).await;
+        assert!(ok.is_ok(), "{ok:?}");
+        let Err(e) = sender.send_request(post(&[2, 3], 4)).await else {
+            panic!("an upload past its cap went through");
+        };
+        assert!(is_too_large(&e), "{e:?}");
+        assert!(!is_too_large(&std::io::Error::other("reset")));
+    }
+}
