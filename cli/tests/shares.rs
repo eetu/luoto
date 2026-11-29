@@ -147,7 +147,11 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
         (!seen.contains("after")).then_some(seen)
     });
 
-    said(&["share", "rm", "-e", b, "code"], 0);
-    let gone = sh(b, "ls -A /shares");
-    assert!(!gone.contains("code"), "{gone}");
+    // Removed: the watcher drops the relay, then the folder, so nothing writes it again.
+    let rm = said(&["share", "rm", "-e", b, "code"], 0);
+    assert!(rm.contains("now"), "{rm}");
+    eventually("the folder goes", || {
+        let gone = sh(b, "ls -A /shares");
+        gone.contains("code").then_some(gone)
+    });
 }
