@@ -38,7 +38,7 @@ clones the new repo, asking for its access the same way. More in
 | what it tried and was denied                       | `luoto egress --denied`                                                 |
 | another credential for an agent, or a login inside | `luoto agent auth claude`                                               |
 | an environment variable, plain or secret           | `luoto var set NAME=value`, `luoto var set NAME` ([guide](env-vars.md)) |
-| a folder of this machine, read-only                | `luoto share add ~/Recordings`                                          |
+| a folder of this machine or another env's, live    | `luoto share add ~/Recordings` ([guide](shares.md))                     |
 
 Each writes the env's own file and ends with a summary: what it set, and the command that
 changes it again.

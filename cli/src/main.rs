@@ -30,7 +30,6 @@ mod format;
 mod hostdial;
 mod idle;
 mod init;
-mod live;
 mod liverelay;
 mod logs;
 mod machine;
@@ -828,42 +827,33 @@ enum ServerCmd {
 
 #[derive(Subcommand)]
 enum ShareCmd {
-    /// List the env's shares, and which changed since the last sync.
+    /// List the env's shares and how each is doing.
     #[command(visible_alias = "ls")]
     List,
-    /// Share a folder: read-only at /shares/<name>, or live at /live/<name> with `--from`.
+    /// Keep a folder live in the env at /shares/<name>.
     ///
-    /// A folder of this machine is read as of its last sync: `luoto up` and `luoto share sync`
-    /// bring it up to date. With `--from`, another env's folder (or one of this machine) is
-    /// kept live: each change appears as it settles, and the env's file watchers see it.
+    /// A folder of this machine, another env (its /workspace) or a folder under that
+    /// (`api:/workspace/app`). Each change appears as it settles and the env's file watchers
+    /// see it; nothing written at /shares goes back.
     Add {
-        /// A folder inside your home folder (not a secret one such as ~/.ssh), or on a disk.
-        #[arg(add = ArgValueCompleter::new(PathCompleter::dir()), required_unless_present = "from", conflicts_with = "from")]
-        folder: Option<String>,
-        /// Keep this live instead: an env (`api`), a folder under its /workspace
-        /// (`api:/workspace/app`), or a folder of this machine.
-        #[arg(long, value_name = "SOURCE")]
-        from: Option<String>,
-        /// Its name (default: the folder's own, made lowercase).
+        /// A folder (inside your home folder, not a secret one such as ~/.ssh, or on a disk),
+        /// an env, or `<env>:/workspace/<folder>`.
+        #[arg(value_name = "FOLDER_OR_ENV", add = ArgValueCompleter::new(PathCompleter::dir()))]
+        from: String,
+        /// Its name (default: the env's, or the folder's own made lowercase).
         #[arg(long)]
         name: Option<String>,
-        /// With `--from`: also what .gitignore leaves out but this glob names (repeatable).
-        #[arg(long, value_name = "GLOB", requires = "from")]
+        /// Also what .gitignore leaves out but this glob names (repeatable).
+        #[arg(long, value_name = "GLOB")]
         include: Vec<String>,
-        /// With `--from`: leave out what this glob names too (repeatable).
-        #[arg(long, value_name = "GLOB", requires = "from")]
+        /// Leave out what this glob names too (repeatable).
+        #[arg(long, value_name = "GLOB")]
         exclude: Vec<String>,
-        /// Restart luoto's VM without asking, if it needs the shares folder first.
-        #[arg(long, short)]
-        yes: bool,
     },
-    /// Bring the env's shares up to date now (`luoto up` does too).
+    /// List each share's source again now.
     Sync {
         /// Only this share.
         name: Option<String>,
-        /// Restart luoto's VM without asking, if it needs the shares folder first.
-        #[arg(long, short)]
-        yes: bool,
     },
     /// Stop sharing a folder.
     Rm {
@@ -1245,30 +1235,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             match action.unwrap_or(ShareCmd::List) {
                 ShareCmd::List => shares::list(&name),
                 ShareCmd::Add {
-                    folder,
                     from,
                     name: share,
                     include,
                     exclude,
-                    yes,
-                } => match (folder, from) {
-                    (_, Some(from)) => {
-                        crate::live::add(&name, &from, share.as_deref(), &include, &exclude)
-                    }
-                    (Some(folder), None) => shares::add(&name, &folder, share.as_deref(), yes),
-                    (None, None) => anyhow::bail!("name a folder, or `--from` a source"),
-                },
-                ShareCmd::Sync { name: share, yes } => {
-                    let ctx = env::Ctx::load()?;
-                    let cfg = config::EnvFile::load(&ctx.paths, &name)?.cfg;
-                    let live = crate::live::rescan(&ctx, &name, &cfg, share.as_deref())?;
-                    let only_live = share.as_deref().is_some_and(|s| cfg.live.contains_key(s));
-                    if only_live || (live && cfg.shares.is_empty()) {
-                        Ok(ExitCode::SUCCESS)
-                    } else {
-                        shares::sync_cmd(&name, share.as_deref(), yes)
-                    }
-                }
+                } => shares::add(&name, &from, share.as_deref(), &include, &exclude),
+                ShareCmd::Sync { name: share } => shares::rescan(&name, share.as_deref()),
                 ShareCmd::Rm { name: share } => shares::rm(&name, &share),
             }
         }

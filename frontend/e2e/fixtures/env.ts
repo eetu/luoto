@@ -255,7 +255,7 @@ export default {
   ports: { published: [], forwarded: [5173], temporary: [54815], taken: [3000] },
   isolation: "gVisor: its own user-space kernel (builds about 1.6× slower)",
   pull_on_stop: false,
-  live: [],
-  live_to: [],
+  shares: [],
+  shares_to: [],
   last_pull: null,
 } satisfies EnvDetail;

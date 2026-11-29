@@ -1,4 +1,4 @@
-//! The background watcher's relay of live shares (`live.rs`). For each share whose two ends
+//! The background watcher's relay of live shares (`shares.rs`). For each share whose two ends
 //! run: `sandbox live-watch` in the source env and `sandbox live-apply` in the receiving env,
 //! each one long-lived `exec`, joined here. Every frame from the watching side is checked
 //! (`Check`) before it crosses; a file's bytes stay in memory, never on disk or in a log.
@@ -22,9 +22,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::env::{Ctx, UID};
-use crate::live::Source;
 use crate::paths::Paths;
 use crate::runtime::{Runtime, exec};
+use crate::shares::Source;
 
 /// The bytes the watching side may send ahead of what the receiving side has taken.
 const WINDOW: u64 = 4 << 20;
@@ -55,7 +55,7 @@ pub enum State {
     Live,
     /// The source env isn't running.
     Waiting,
-    /// The receiving env's dev container predates live shares: it has no `/live`.
+    /// The receiving env's dev container predates its first share: it has no writable `/shares`.
     NeedsRecreate,
     /// A side ended; the watcher starts it again.
     Ended,
@@ -268,8 +268,8 @@ impl Relay {
             ..LiveStatus::default()
         }));
         let receiver = crate::names::dev(&spec.env);
-        let target = crate::live::in_env(&spec.name);
-        if !rt.exec_sh(&receiver, UID, "test -d /live -a -w /live") {
+        let target = crate::shares::in_env(&spec.name);
+        if !rt.exec_sh(&receiver, UID, "test -d /shares -a -w /shares") {
             return Err(NotStarted {
                 state: State::NeedsRecreate,
                 error: None,
@@ -709,7 +709,7 @@ impl Relays {
             match Relay::start(&ctx.rt, spec) {
                 Ok(r) => {
                     out!(
-                        "{} live share `{}` of `{}` started",
+                        "{} share `{}` of `{}` started",
                         Utc::now(),
                         spec.name,
                         spec.env
@@ -754,7 +754,7 @@ pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Blocked)> {
         let Ok(f) = crate::config::EnvFile::load(&ctx.paths, env) else {
             continue;
         };
-        for (name, share) in &f.cfg.live {
+        for (name, share) in &f.cfg.shares {
             let Ok(mut source) = share.source() else {
                 continue;
             };

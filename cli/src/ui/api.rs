@@ -90,7 +90,6 @@ pub fn routes() -> Router<Ui> {
             get(project_status).post(project_action),
         )
         .route("/envs/{name}/pull", get(pull_plan).post(pull_apply))
-        .route("/envs/{name}/shares", get(shares_view).post(shares_sync))
         .route("/envs/{name}/down", post(env_down))
         .route("/envs/{name}/{action}", post(env_action))
         .route("/vault", get(vault_view))
@@ -495,10 +494,10 @@ struct EnvDetail {
     pull_on_stop: bool,
     /// Its last unattended pull.
     last_pull: Option<crate::autopull::Summary>,
-    /// The live shares it receives, one line each as `luoto status` says it.
-    live: Vec<String>,
-    /// Where its folders go live, as `<share> to <env>`.
-    live_to: Vec<String>,
+    /// The shares it receives, one line each as `luoto status` says it.
+    shares: Vec<String>,
+    /// Where its folders are shared, as `<share> to <env>`.
+    shares_to: Vec<String>,
 }
 
 async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
@@ -521,14 +520,14 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             ctx.global.gvisor.is_some(),
         )
         .into();
-        let live = crate::live::lines(&ctx.paths, &name, &p.cfg, dev == "running");
-        let live_to = crate::live::sent_from(&ctx.paths, &name)
+        let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
+        let shares_to = crate::shares::sent_from(&ctx.paths, &name)
             .into_iter()
             .map(|(env, share)| format!("{share} to {env}"))
             .collect();
         Ok(EnvDetail {
-            live,
-            live_to,
+            shares,
+            shares_to,
             ports,
             isolation,
             pull_on_stop: crate::autopull::on(&ctx.paths, &name),
@@ -550,18 +549,6 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
     })
     .await
     .map(Json)
-}
-
-async fn shares_view(Path(name): Path<String>) -> ApiResult<crate::shares::SharesView> {
-    blocking(move || crate::shares::view(&Ctx::load()?, &name))
-        .await
-        .map(Json)
-}
-
-async fn shares_sync(Path(name): Path<String>) -> ApiResult<crate::shares::SyncedShares> {
-    blocking(move || crate::shares::sync_for_ui(&Ctx::load()?, &name))
-        .await
-        .map(Json)
 }
 
 #[derive(Deserialize)]

@@ -405,7 +405,7 @@ pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()
     // Git's remote rewrites and SSH's pinned host keys (the system configs init.sh writes read
     // them from here), the shells' env and last its fingerprint, in one extraction. The tar
     // goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
-    let live = crate::live::view_json(&ctx.paths, env);
+    let live = crate::shares::view_json(&ctx.paths, env);
     let tar = Zeroizing::new(runtime_tar(&[
         ("live.json", live.as_bytes()),
         ("gitconfig", compiled.git_config.as_bytes()),

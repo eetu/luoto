@@ -224,7 +224,7 @@ impl Source {
         if let Ok(text) = fs::read_to_string(self.root.join(".git/info/exclude")) {
             self.ignore.add_file("", &text);
         }
-        self.known.clear();
+        let told = std::mem::take(&mut self.known);
         self.skipped.clear();
         self.total = 0;
         self.folders_changed = true;
@@ -237,6 +237,14 @@ impl Source {
             self.queue.push_back(Msg::Entry(e));
         }
         self.queue.push_back(Msg::End { scan: self.scan });
+        // What the other side was told of and the listing no longer holds (left out by a rule
+        // that changed, or gone unseen) is said gone, deepest first: a child path sorts after
+        // its folder's.
+        for path in told.into_keys().rev() {
+            if !self.known.contains_key(&path) {
+                self.queue.push_back(Msg::Gone { path });
+            }
+        }
         self.idle_sent = false;
     }
 
@@ -433,12 +441,20 @@ impl Source {
 
     /// `path` and anything under it are no longer there.
     fn forget(&mut self, path: &str) {
+        // What is under it sorts together from `path/`; a sibling such as `path.json` sorts
+        // between `path` and that, so the two are gathered apart.
         let prefix = format!("{path}/");
         let under: Vec<String> = self
             .known
-            .range(path.to_string()..)
-            .take_while(|(k, _)| *k == path || k.starts_with(&prefix))
+            .get_key_value(path)
             .map(|(k, _)| k.clone())
+            .into_iter()
+            .chain(
+                self.known
+                    .range(prefix.clone()..)
+                    .take_while(|(k, _)| k.starts_with(&prefix))
+                    .map(|(k, _)| k.clone()),
+            )
             .collect();
         if under.is_empty() {
             return;
@@ -693,6 +709,53 @@ mod tests {
             })
             .unwrap();
         assert_eq!(a.sha256, sha256_hex(b"print(1)"));
+    }
+
+    fn gone(msgs: &[Msg]) -> Vec<String> {
+        msgs.iter()
+            .filter_map(|m| match m {
+                Msg::Gone { path } => Some(path.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_a_new_gitignore_leaves_out_is_said_gone_after_it_was_sent() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("dist")).unwrap();
+        fs::write(d.join("dist/out.js"), "built").unwrap();
+        fs::write(d.join("job.py"), "print(1)").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        assert_eq!(
+            paths(&drain(&mut s, now)),
+            ["dist", "dist/out.js", "job.py"]
+        );
+        fs::write(d.join(".gitignore"), "dist/\n").unwrap();
+        s.changed(".gitignore", now);
+        let later = now + SETTLE_MAX;
+        let msgs = drain(&mut s, later);
+        assert_eq!(paths(&msgs), [".gitignore", "job.py"]);
+        assert_eq!(gone(&msgs), ["dist/out.js", "dist"]);
+    }
+
+    #[test]
+    fn a_folder_gone_takes_what_it_held_whatever_sorts_beside_it() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        fs::create_dir_all(d.join("pkg")).unwrap();
+        fs::write(d.join("pkg/a.py"), "a").unwrap();
+        fs::write(d.join("pkg.json"), "{}").unwrap();
+        fs::write(d.join("pkg-lock"), "x").unwrap();
+        let mut s = source(d);
+        let now = Instant::now();
+        drain(&mut s, now);
+        fs::remove_dir_all(d.join("pkg")).unwrap();
+        s.changed("pkg", now);
+        let msgs = drain(&mut s, now + SETTLE_MAX);
+        assert_eq!(gone(&msgs), ["pkg/a.py", "pkg"]);
     }
 
     #[test]

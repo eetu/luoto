@@ -146,20 +146,16 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   how an agent uses one is data (`[model_server]` in `shared/agents`); `agents::configure`
   writes it, and removes what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
-- `shares.rs` owns `[shares]`: folders of this machine an env reads at `/shares/<name>`.
-  They are cloned (`std::fs::copy`) into `shares::root()/<instance>/<env>/<name>` at `up` and
-  `luoto share sync` (what changed by size and mtime; no link followed), and that env folder
-  is bound read-only into the dev container; nothing is written through a link among the
-  clones. luoto's podman VM mounts only that root, read-only (`machine::ensure_shares`: asked,
-  one VM restart). Only the env's own file names one (`import` drops an archive's);
-  `shares::checked` (inside home but not home or app data, or on a disk; never a key folder)
-  runs at every sync.
-- `live.rs` owns `[live.<name>]` (`luoto share add --from`): another env's `/workspace` (or a
-  folder under it) or a folder of this machine, kept live at `/live/<name>` in a volume of the
-  receiving env's own, mounted only while it has a live share. `liverelay.rs` runs in the
-  watcher: `sandbox live-watch` in the source (or the same `luoto_shared::live::source`
-  engine reading a folder here with `notify`) joined to `sandbox live-apply` in the receiver
-  over `exec`. Every frame passes `liverelay::Check` (plain paths, kinds, a file's bytes no
+- `shares.rs` owns `[shares.<name>]` (`luoto share`): a folder of this machine or another
+  env's `/workspace` (or a folder under it), kept live at `/shares/<name>` in a volume of the
+  receiving env's own, mounted only while it has a share; luoto's VM mounts none of your
+  folders. Only the env's own file names one (`import` drops an archive's); a folder of this
+  machine passes `shares::checked` (inside home but not home or app data, or on a disk; never
+  a key folder) whenever its relay starts. `liverelay.rs` runs in the watcher: `sandbox
+  live-watch` in the source (or the same `luoto_shared::live::source` engine reading a folder
+  here with `notify`) joined to `sandbox live-apply` in the receiver over `exec`. The source
+  says what is gone: a delete, and after a listing again (a `.gitignore` changed, an event
+  missed) whatever it told of and no longer lists. Every frame passes `liverelay::Check` (plain paths, kinds, a file's bytes no
   more than listed and matching their hash); bytes stay in memory. The source sends no more
   than the credit granted, returned as the receiver takes the bytes, so neither env waits on
   the other; a relay's `Drop` kills its helpers and never joins its threads. The receiver
@@ -181,9 +177,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   sets no signal handler for this (the kernel clears an ended process's memory, and a handler
   would outlive the step that set it). Per-run env for the sandbox goes to its `/run/luoto`
   tmpfs.
-- `machine.rs` owns luoto's podman VM on macOS/Windows: no host mounts but the shares root
-  (read-only, once a share needs it), a subordinate ID range per env, gVisor plus the `luoto-runsc` wrapper (podman keeps a container's runtime path but
-  not its flags). The remote podman client can't choose a runtime, so gVisor containers are
+- `machine.rs` owns luoto's podman VM on macOS/Windows: no host mounts (a VM made by luoto
+  0.7 or older may keep its read-only shares folder, which `doctor` accepts and nothing uses),
+  a subordinate ID range per env, gVisor plus the `luoto-runsc` wrapper (podman keeps a
+  container's runtime path but not its flags). The remote podman client can't choose a runtime, so gVisor containers are
   created by podman inside the VM (`podman machine ssh`); every later call uses the connection.
 - On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no luoto VM. The
   dev container has no NIC: its only path is the tun link to the gate (`shared/src/tun.rs`;
@@ -338,7 +335,7 @@ to one of these changes the test named for it, on purpose, and this list with it
 - `just types` regenerates the UI's API types (`frontend/src/lib/generated/api.ts`) from the
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
-- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC and live shares
+- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC and shares
   against a runtime: envs made and removed in the `luoto-dev` instance), `just test-ui`
   (Playwright), `just lint`, `just format`, `just shots` (README screenshots; needs a runtime).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under

@@ -181,8 +181,6 @@ impl Drop for VolumeBox<'_> {
 fn keep_this_machines_own(cfg: &mut EnvFile) {
     cfg.doc.remove("shares");
     cfg.cfg.shares.clear();
-    cfg.doc.remove("live");
-    cfg.cfg.live.clear();
     let files: Vec<String> = cfg
         .cfg
         .cas
@@ -850,12 +848,13 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig) -> Vec<String>
                 .into(),
         );
     }
-    // Folders of the machine it came from: never shared here (`import` drops them).
+    // Shares name folders and envs of the machine it came from: never here (`import` drops
+    // them).
     if !cfg.shares.is_empty() {
         line(
             "shares",
             format!(
-                "{} of the machine it came from, left out (`luoto share add` here)",
+                "{} from the machine it came from, left out (`luoto share add` here)",
                 cfg.shares.len()
             ),
         );
@@ -1095,7 +1094,7 @@ fn clear_leftovers(ctx: &Ctx, name: &str) -> Result<()> {
         );
     }
     let vols = volumes(&ctx.rt)?;
-    if let Some(v) = ["work", "home", "tools", "gate", "live"]
+    if let Some(v) = ["work", "home", "tools", "gate", "shares"]
         .map(|w| names::volume(name, w))
         .into_iter()
         .find(|v| vols.contains(v))

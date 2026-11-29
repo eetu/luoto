@@ -693,12 +693,12 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             &format!("luoto rm -e {name} --yes"),
         ));
     }
-    let sent = crate::live::sent_from(&ctx.paths, name);
+    let sent = crate::shares::sent_from(&ctx.paths, name);
     remove_env(&ctx, name)?;
     out!("env `{name}` removed");
     for (env, share) in sent {
         out!(
-            "env `{env}` had live share `{share}` from it, which waits for it now \
+            "env `{env}` had share `{share}` from it, which waits for it now \
              (`luoto share rm -e {env} {share}`)"
         );
     }
@@ -1145,26 +1145,20 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         j.insert("servers".into(), lines.clone().into());
         rows.push(("servers", lines.join("\n")));
     }
-    if !f.cfg.live.is_empty() {
-        let lines = crate::live::lines(&ctx.paths, name, &f.cfg, dev == "running");
+    if !f.cfg.shares.is_empty() {
+        let lines = crate::shares::lines(&ctx.paths, name, &f.cfg, dev == "running");
         let seen = crate::liverelay::statuses(&ctx.paths, name);
         j.insert(
-            "live".into(),
+            "shares".into(),
             serde_json::to_value(seen).unwrap_or_default(),
         );
-        rows.push((
-            "live",
-            lines.join(
-                "
-",
-            ),
-        ));
+        rows.push(("shares", lines.join("\n")));
     }
-    let sent = crate::live::sent_from(&ctx.paths, name);
+    let sent = crate::shares::sent_from(&ctx.paths, name);
     if !sent.is_empty() {
         let to: Vec<String> = sent.iter().map(|(e, n)| format!("{n} to {e}")).collect();
-        j.insert("live_to".into(), to.clone().into());
-        rows.push(("live to", to.join(", ")));
+        j.insert("shares_to".into(), to.clone().into());
+        rows.push(("shares to", to.join(", ")));
     }
     if gate == "running" {
         let s = ctl::gate_status(&ctx.rt, name)?;

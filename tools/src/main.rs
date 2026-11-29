@@ -266,14 +266,14 @@ fn live_view() -> luoto_shared::live::View {
 fn live_text(v: &luoto_shared::live::View) -> String {
     let mut out = String::new();
     if !v.receives.is_empty() {
-        out.push_str("\nlive shares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
+        out.push_str("\nshares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
         for r in &v.receives {
             out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
         }
     }
     for s in &v.sends {
         out.push_str(&format!(
-            "\n{} is shared live with env {}: what you save there reaches it as you save it\n",
+            "\n{} is shared with env {}: what you save there reaches it as you save it\n",
             s.folder, s.to
         ));
     }
@@ -869,7 +869,7 @@ mod tests {
             receives: vec![Received {
                 name: "code".into(),
                 from: "pipeline".into(),
-                path: "/live/code".into(),
+                path: "/shares/code".into(),
             }],
             sends: vec![Sent {
                 to: "prod".into(),
@@ -877,12 +877,12 @@ mod tests {
             }],
         });
         assert!(
-            said.contains("/live/code") && said.contains("from pipeline"),
+            said.contains("/shares/code") && said.contains("from pipeline"),
             "{said}"
         );
         assert!(said.contains("overwritten and reaches nobody"), "{said}");
         assert!(
-            said.contains("/workspace is shared live with env prod"),
+            said.contains("/workspace is shared with env prod"),
             "{said}"
         );
     }

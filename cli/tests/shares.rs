@@ -1,6 +1,6 @@
-//! Live shares end to end, against the container runtime this build's instance uses
+//! Shares end to end, against the container runtime this build's instance uses
 //! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes two envs there,
-//! `e2e-live-src-<pid>` and `e2e-live-dst-<pid>`, and removes them again.
+//! `e2e-share-src-<pid>` and `e2e-share-dst-<pid>`, and removes them again.
 //!
 //! What only real envs show: the watcher relaying `sandbox live-watch` in one env to
 //! `sandbox live-apply` in the other, a change arriving as written inside the receiver (so a
@@ -71,16 +71,16 @@ impl Drop for Env {
 #[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
 fn another_envs_folder_stays_live_and_nothing_comes_back() {
     let pid = std::process::id();
-    let src = Env(format!("e2e-live-src-{pid}"));
-    let dst = Env(format!("e2e-live-dst-{pid}"));
+    let src = Env(format!("e2e-share-src-{pid}"));
+    let dst = Env(format!("e2e-share-dst-{pid}"));
     let (a, b) = (src.0.as_str(), dst.0.as_str());
     said(&["init", "--virtual", "--name", a, "--yes"], 0);
-    // The receiver's first `up` comes after the share: it starts with /live.
+    // The receiver's first `up` comes after the share: it starts with /shares.
     said(&["init", "--virtual", "--name", b, "--yes"], 0);
     said(&["down", "-e", b], 0);
-    let added = said(&["share", "add", "-e", b, "--from", a, "--name", "code"], 0);
+    let added = said(&["share", "add", "-e", b, a, "--name", "code"], 0);
     assert!(
-        added.contains("from") && added.contains("/live/code"),
+        added.contains("from") && added.contains("/shares/code"),
         "{added}"
     );
     said(&["up", "-e", b, "--recreate"], 0);
@@ -92,39 +92,39 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
          && ln -sf /etc/passwd /workspace/leak",
     );
     eventually("the folder arrives", || {
-        let seen = peek(b, "cat /live/code/pkg/job.py; readlink /live/code/leak");
+        let seen = peek(b, "cat /shares/code/pkg/job.py; readlink /shares/code/leak");
         (!(seen.contains("print(1)") && seen.contains("/etc/passwd"))).then_some(seen)
     });
-    let listed = sh(b, "cd /live/code && find . | sort");
-    assert!(
-        !listed.contains("dist"),
-        "what .gitignore leaves out stays out: {listed}"
-    );
+    // `dist` was made before the .gitignore leaving it out: it may cross, then goes.
+    eventually("what .gitignore leaves out goes", || {
+        let listed = sh(b, "cd /shares/code && find . | sort");
+        listed.contains("dist").then_some(listed)
+    });
 
     // A change lands as a new file of the receiver's own (by rename), which its watchers see.
-    let before = sh(b, "stat -c %i /live/code/pkg/job.py");
+    let before = sh(b, "stat -c %i /shares/code/pkg/job.py");
     sh(a, "printf 'print(2)\\n' > /workspace/pkg/job.py");
     eventually("the change arrives as a new file", || {
         let seen = peek(
             b,
-            "cat /live/code/pkg/job.py; stat -c %i /live/code/pkg/job.py",
+            "cat /shares/code/pkg/job.py; stat -c %i /shares/code/pkg/job.py",
         );
         (!(seen.contains("print(2)") && !seen.contains(before.trim()))).then_some(seen)
     });
     let sandbox = sh(b, "sandbox status");
     assert!(
-        sandbox.contains("/live/code") && sandbox.contains(a),
+        sandbox.contains("/shares/code") && sandbox.contains(a),
         "{sandbox}"
     );
 
     // A local edit is written over by the source's next change; a delete crosses.
-    sh(b, "echo mine > /live/code/pkg/job.py");
+    sh(b, "echo mine > /shares/code/pkg/job.py");
     sh(
         a,
         "printf 'print(3)\\n' > /workspace/pkg/job.py && rm /workspace/leak",
     );
     eventually("the source wins and the delete crosses", || {
-        let seen = peek(b, "cat /live/code/pkg/job.py; ls /live/code");
+        let seen = peek(b, "cat /shares/code/pkg/job.py; ls /shares/code");
         (!(seen.contains("print(3)") && !seen.contains("leak"))).then_some(seen)
     });
     eventually("status counts it", || {
@@ -143,11 +143,11 @@ fn another_envs_folder_stays_live_and_nothing_comes_back() {
     said(&["up", "-e", a], 0);
     sh(a, "echo after > /workspace/pkg/after.txt");
     eventually("it resumes", || {
-        let seen = peek(b, "cat /live/code/pkg/after.txt");
+        let seen = peek(b, "cat /shares/code/pkg/after.txt");
         (!seen.contains("after")).then_some(seen)
     });
 
     said(&["share", "rm", "-e", b, "code"], 0);
-    let gone = sh(b, "ls -A /live");
+    let gone = sh(b, "ls -A /shares");
     assert!(!gone.contains("code"), "{gone}");
 }

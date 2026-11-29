@@ -13,7 +13,6 @@ import type {
   ProjectStatus,
   Proposal,
   SetupInfo,
-  SharesView,
   VaultStatus,
   VaultView,
   VmDisk,
@@ -128,7 +127,6 @@ type EnvData = {
   egress: HostSummary[];
   requests: AccessRequest[];
   project: ProjectStatus;
-  shares: SharesView;
   events: LuotoEvent[];
 };
 
@@ -141,7 +139,6 @@ const envs = (of: (name: string) => Partial<EnvData> = () => ({})): Route[] => {
       egress: fixture("egress"),
       requests: fixture("requests"),
       project: fixture("project"),
-      shares: fixture("shares"),
       events: [],
       ...of(name),
     };
@@ -157,7 +154,6 @@ const envs = (of: (name: string) => Partial<EnvData> = () => ({})): Route[] => {
     one("/egress", (d) => d.egress),
     one("/requests", (d) => d.requests),
     one("/project", (d) => d.project),
-    one("/shares", (d) => d.shares),
     one("/events", (d) => d.events),
   ];
 };
@@ -354,6 +350,8 @@ const crowded: Scenario = {
             : { kind: "secret", name: `SECRET_${i}`, kept: `op://Dev/secret-${i}/value` },
         ),
         luoto_variables: list(12, (i) => `LUOTO_SETS_${i}`),
+        shares: list(8, (i) => `share-${i} from pipeline: live, ${i * 3} written, last just now`),
+        shares_to: list(3, (i) => `docs-${i} to env-${i}`),
         ports: {
           published: [8080, 8443],
           forwarded: list(12, (i) => 3000 + i),
@@ -372,10 +370,6 @@ const crowded: Scenario = {
           verdict: i % 6 ? "allow" : "deny",
         }),
       ),
-      shares: {
-        shares: list(8, (i) => ({ ...fixture("shares").shares[0], name: `share-${i}` })),
-        fix: null,
-      },
     })),
     vault({
       status: vaultStatus({ loaded_refs: list(40, (i) => `op://Dev/secret-${i}/value`) }),
@@ -456,6 +450,11 @@ const hostile: Scenario = {
         isolation: `${ESCAPES} ${UNBROKEN}`,
         pull_on_stop: true,
         last_pull: { at: at(-90), line: `${MARKUP} ${UNBROKEN}`, incomplete: true },
+        shares: [
+          `${LABEL} from ${LONG_PATH}: live, 12 written`,
+          `gone from ~/gone: stopped (${MARKUP} ${UNBROKEN}); tried again shortly`,
+        ],
+        shares_to: [`${LABEL} to ${LONG_ENV}`],
       }),
       egress: [
         blocked({ host: LONG_HOST, last_message: `${MARKUP} ${ESCAPES}`, denied: 1_234_567 }),
@@ -492,13 +491,6 @@ const hostile: Scenario = {
         error: null,
         needs: [`[credentials.custom.${LABEL}]\nhost = "${LONG_HOST}"`],
         sha: "ab".repeat(32),
-      },
-      shares: {
-        shares: [
-          { ...fixture("shares").shares[0], name: LABEL, folder: LONG_PATH },
-          { ...fixture("shares").shares[0], name: "gone", error: `${MARKUP} ${UNBROKEN}` },
-        ],
-        fix: `luoto share sync -e ${LONG_ENV}`,
       },
     })),
     vault({
@@ -556,6 +548,10 @@ const states: Scenario = {
         gate: name === "stopped" ? "stopped" : "exited",
         gate_status: null,
         denies: 14,
+        shares: [
+          "code from pipeline: waiting for pipeline (`luoto up -e pipeline`)",
+          "notes from ~/notes: needs `luoto up -e gate-down --recreate` for /shares",
+        ],
         warnings: [
           "the gate is not running: nothing leaves the env until `luoto up -e gate-down`",
           "rule u-expired expired 30 minutes ago",
@@ -617,13 +613,6 @@ const states: Scenario = {
         error: null,
         needs: ['[credentials.custom.stripe]\nhost = "api.stripe.com"\nsecret = "…"'],
         sha: "ab".repeat(32),
-      },
-      shares: {
-        shares: [
-          fixture("shares").shares[0],
-          { ...fixture("shares").shares[0], name: "gone", error: "the folder is gone" },
-        ],
-        fix: "luoto share sync -e gate-down",
       },
     })),
     vault({
@@ -778,7 +767,6 @@ const empty: Scenario = {
         gate_status: { ...fixture("env").gate_status, rules: 0 },
       }),
       egress: [],
-      shares: { shares: [], fix: null },
     })),
     vault({
       status: vaultStatus({ locked: true, loaded_refs: [], envs: [] }),

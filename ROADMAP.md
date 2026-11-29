@@ -41,8 +41,6 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Corporate networks:** egress through a company proxy.
 - **Moving work:** `fork` of an env; seed from a git bundle and `luoto fetch` into
   `refs/remotes/luoto/<env>`.
-- **A folder shared live** (Linux, or a VM that shares folders), with an audit of the files
-  host tools act on (`.git/config`, hooks, `.envrc`, editor and pre-commit configs).
 - **`luoto run` jobs:** a clean-checkout start, a CI recipe.
 - **Detached agents:** `agent run --detach`, `agent ps`, `agent attach`.
 - **Orchestrators drive envs:** agent orchestrators (including the parallel-agent tools that
@@ -55,13 +53,11 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Azure DevOps:** the `az` CLI (it addresses repos by ID) and Git LFS (served from blob
   storage); feeds with an Entra token from your `az` login instead of a PAT, for organizations
   that allow none, and publishing to a feed.
-- **Live shares, further:** into an env's own `/workspace` from its folder here (edit in your
+- **Shares, further:** into an env's own `/workspace` from its folder here (edit in your
   editor while the env hot-reloads; the relay keeps pull's fingerprints and never writes over
-  the env's own edits), and two-way between envs (`--write`, conflicts kept both ways, `.git`
-  left out).
-- **Shares on Windows,** where luoto's podman VM mounts no shares folder yet.
-- **Shares with SELinux** (Fedora): native podman on Linux without gVisor needs the clones
-  relabelled to read them.
+  the env's own edits), and two-way (`--write`, conflicts kept both ways, `.git` left out,
+  and an audit of what comes back that host tools act on: `.git/config`, hooks, `.envrc`,
+  editor and pre-commit configs).
 - **The background watcher hands over in place,** once more runs through it: a new luoto takes
   its open links and forwarded connections (exec with the descriptors kept, the bytes read and
   not yet written carried along) instead of closing them for its successor to open again.

@@ -9,11 +9,10 @@ release may break.
 
 ### Added
 
-- `luoto share add --from <env>` keeps another env's folder, or one of this machine, live at
-  `/live/<name>`: each change arrives as it settles and the env's file watchers fire; nothing
-  goes back. [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/live-shares.md).
-- An agent in an env knows its live shares (`sandbox status`), and suggests an env without an
-  agent, the code shared into it live, as a safe place to work with production data.
+- `luoto share add <env>` shares another env's folder too (`pipeline:/workspace/jobs`, or its
+  whole `/workspace`). [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/shares.md).
+- An agent in an env knows its shares (`sandbox status`), and suggests an env without an
+  agent, the code shared into it, as a safe place to work with production data.
 - `luoto server add <url>`: code in an env calls any API on this machine, your network or the
   internet, its token added by the gate on that port only, so servers can share a host.
   [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
@@ -33,8 +32,13 @@ release may break.
 
 ### Changed
 
+- **Breaking:** shares are live: a change in the folder reaches `/shares/<name>` as it settles
+  and the env's file watchers fire, instead of at `up` and `luoto share sync`. luoto's VM
+  mounts none of your folders; an env started before needs `luoto up --recreate` once.
 - **Breaking:** `[model_servers]` is now `[servers]`. Older files load as before; `luoto doctor
-  --fix` rewrites them.
+  --fix` rewrites them, `[shares]` entries included.
+- An env can change its copy of a share, which the next change at the source writes over;
+  nothing goes back.
 
 ### Fixed
 

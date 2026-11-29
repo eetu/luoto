@@ -156,10 +156,10 @@ export type EnvDetail = {
   pull_on_stop: boolean;
   /** Its last unattended pull. */
   last_pull: PullSummary | null;
-  /** The live shares it receives, one line each as `luoto status` says it. */
-  live: string[];
-  /** Where its folders go live, as `<share> to <env>`. */
-  live_to: string[];
+  /** The shares it receives, one line each as `luoto status` says it. */
+  shares: string[];
+  /** Where its folders are shared, as `<share> to <env>`. */
+  shares_to: string[];
 };
 
 /** One env's disk use. */
@@ -660,32 +660,7 @@ export type SetupInfo = {
   images_ok: boolean;
 };
 
-/** A share as it stands: its folder's files, and how many differ from the env's clones. */
-export type ShareStatus = {
-  name: string;
-  folder: string;
-  files: number;
-  bytes: number;
-  /** Files changed, added or removed in the folder since the last sync. */
-  changed: number;
-  /** Why it can't be synced (the folder gone, or refused); none when it can. */
-  error: string | null;
-};
-
-/** An env's shares as the UI shows them. */
-export type SharesView = {
-  shares: ShareStatus[];
-  /** What the env still needs to read them: the command that gives it. */
-  fix: string | null;
-};
-
 export type Source = "gate" | "vault";
-
-/** What a sync from the UI did: a line per share, for people. */
-export type SyncedShares = {
-  said: string[];
-  failed: boolean;
-};
 
 export type ToolPin = {
   tool: string;

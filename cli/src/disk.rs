@@ -37,7 +37,7 @@ const VOLUMES: [(&str, &str); 5] = [
     ("home", "home"),
     ("tools", "tools"),
     ("gate", "gate"),
-    ("live", "live shares"),
+    ("shares", "shares"),
 ];
 
 /// Used and free bytes of the disk that holds the runtime's images, containers and volumes.

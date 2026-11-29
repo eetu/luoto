@@ -101,7 +101,7 @@ HOME_DIR="$(pw 6)"
 HOME_DIR="${HOME_DIR:-/home/$USER_NAME}"
 mkdir -p "$HOME_DIR"
 # A new volume on a runtime that formats it (Apple's) is root's and holds an empty lost+found.
-for d in /workspace "$HOME_DIR" /live; do
+for d in /workspace "$HOME_DIR" /shares; do
   [ "$(ls -A "$d" 2>/dev/null)" = "lost+found" ] && rmdir "$d/lost+found" 2>/dev/null
 done
 [ "$(stat -c %u "$HOME_DIR" 2>/dev/null)" = "$USER_UID" ] || chown "$USER_UID:$USER_UID" "$HOME_DIR"
@@ -114,7 +114,7 @@ if have zsh; then
     chown "$USER_UID:$USER_UID" "$HOME_DIR/.zshrc"
   fi
 fi
-for d in /workspace /live; do
+for d in /workspace /shares; do
   if [ -d "$d" ] && [ "$(stat -c %u "$d" 2>/dev/null)" = "0" ] && [ -z "$(ls -A "$d" 2>/dev/null)" ]; then
     chown "$USER_UID:$USER_UID" "$d"
   fi

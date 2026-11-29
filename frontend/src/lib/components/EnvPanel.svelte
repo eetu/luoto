@@ -3,7 +3,6 @@
   import ConnectSection from "$lib/components/ConnectSection.svelte";
   import CredentialsSection from "$lib/components/CredentialsSection.svelte";
   import DiskSection from "$lib/components/DiskSection.svelte";
-  import LiveSection from "$lib/components/LiveSection.svelte";
   import PortsSection from "$lib/components/PortsSection.svelte";
   import ProjectSection from "$lib/components/ProjectSection.svelte";
   import RulesSection from "$lib/components/RulesSection.svelte";
@@ -46,7 +45,6 @@
 
       <WorkspaceSection />
       <SharesSection />
-      <LiveSection />
       <DiskSection />
       <ProjectSection />
       <PortsSection />

@@ -199,9 +199,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   file that can't be written is named and the rest are written, each through a temporary
   file of luoto's own beside it, keeping the permissions of the file it replaces. `pull`
   never writes into your home folder or a folder that holds it. With podman on macOS and
-  Windows, envs run only in luoto's own VM, which mounts none of your folders but luoto's
-  shares folder, read-only (`luoto doctor` checks), so an escape reaches what you shared, not
-  your home directory.
+  Windows, envs run only in luoto's own VM, which mounts none of your folders (`luoto doctor`
+  checks; one luoto 0.7 or older made may still mount that version's shares folder,
+  read-only), so an escape into it doesn't reach your home directory.
 - **Unattended pulls** (`luoto pull --on-stop on`, `luoto run --dangerously-pull`). Off unless
   you turn it on, per env: only the env's own file sets `dangerously_pull_on_stop` (not
   `config.toml`, not a `luoto.toml`, and `luoto import` leaves an archive's out). The env's
@@ -231,15 +231,6 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   the background; a removal that was to follow (`--rm`) is never resumed. After a run cut
   short (Ctrl-C, `--timeout`, a kill, a stop under the agent) nothing is pulled until you
   have reviewed a pull.
-- **Shared folders** (`luoto share`). A folder you share is cloned into luoto's shares
-  folder and the env's clones are mounted read-only at `/shares`, readable by any code
-  there; nothing flows back, and a change in the folder arrives only with a sync. Only its
-  plain files are cloned, never what a link in it points to. Only the env's own file names
-  one (never a `luoto.toml`, and `luoto import` leaves an archive's out), checked again at
-  every sync: a folder inside your home folder but not home itself, a dot-folder or
-  `~/Library`, or on a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder
-  (`.ssh`, `.aws`, …) or one inside it. luoto's podman VM mounts the whole shares folder, so
-  an escape from one env into the VM reads every env's shares.
 - **Repositories cloned inside** (`luoto init <remote>`). The env's workspace is cloned in the
   env, through the gate, as the unprivileged user, with nothing on the host: git brings no
   hooks, submodules aren't fetched and LFS files stay pointers, and `.gitattributes` filters
@@ -254,18 +245,22 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   gave the remote. A shell or editor you open in it starts mise there, and an agent you start
   there reads the clone's files and can run the hooks and MCP servers the clone configures
   for it. git's output on the way, the remote's messages included, is shown escaped.
-- **Live shares** (`luoto share add --from`). A folder of another env, or of this machine, is
-  kept up to date at `/live/<name>` in the env whose own file names it (never a `luoto.toml`;
-  `import` drops an archive's). luoto's watcher joins `sandbox live-watch` in the source to
-  `sandbox live-apply` in the receiver, each over `exec`; no network, credential or vault
-  channel joins the envs. Every frame is checked on this machine before it crosses: plain
-  relative paths, files, folders and links only (no FIFOs or sockets), permission bits only,
-  a file's bytes no more than listed and matching its hash; the bytes stay in memory, never on
-  this machine's disk or in a log. The receiver writes as its own user, never through a link
-  (each folder of a path is checked, then opened only if it is still what was checked), and a
-  file lands by rename once its bytes match. Nothing goes back: luoto never reads the
-  receiver's copy for the source. A folder of this machine is checked as a share is, and its
-  key folders never cross.
+- **Shares** (`luoto share`). A folder of this machine, or of another env, is kept up to date
+  at `/shares/<name>` in the env whose own file names it (never a `luoto.toml`; `import` drops
+  an archive's), readable by any code there. luoto's watcher joins `sandbox live-watch` in a
+  source env (or, for a folder of this machine, its own watching of it here) to `sandbox
+  live-apply` in the receiver, each over `exec`; no network, credential or vault channel joins
+  the envs, and luoto's VM mounts none of your folders. Every frame is checked on this machine
+  before it crosses: plain relative paths, files, folders and links only (no FIFOs or
+  sockets), permission bits only, a file's bytes no more than listed and matching its hash; the
+  bytes stay in memory, never on this machine's disk or in a log. The receiver writes as its
+  own user, never through a link (each folder of a path is checked, then opened only if it is
+  still what was checked), and a file lands by rename once its bytes match. Nothing goes back:
+  luoto never reads the receiver's copy for the source, and what the receiver changes in it is
+  written over at the source's next change. A folder of this machine is checked whenever its
+  relay starts: inside your home folder but not home itself, a dot-folder or `~/Library`, or on
+  a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), never a key folder (`.ssh`, `.aws`, …) or one
+  inside it, and the key folders inside it never cross.
 - **Moving an env** (`luoto export`, `luoto import`). An archive holds no secret value, CA
   key or vault token: the config's refs stay refs, read where the env is imported, and import
   makes a new CA, vault token and subnet. The archive is untrusted input (the sandbox wrote
@@ -430,9 +425,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Risky pulls.** `luoto pull --include-risky` writes the sandbox's symlinks. Each target is
   checked to stay in the folder as written, but it can lead through another link (one on the
   host, or one the same pull writes) that points elsewhere.
-- **Live shares.** Code from the source env reaches the receiver as it is saved, and runs
-  there with the receiver's credentials and egress when you run it: what you'd review in a
-  pull, a live share doesn't wait for. `.git` crosses too, so its config and hooks
+- **Shares between envs.** Code from the source env reaches the receiver as it is saved, and
+  runs there with the receiver's credentials and egress when you run it: what you'd review in
+  a pull, a share doesn't wait for. `.git` crosses too, so its config and hooks
   (`core.fsmonitor`, filters) run on the receiver's next git command; `--exclude` them where
   that matters. A source can fill the receiver's volume up to the share's caps (10 GiB,
   200,000 files). Splitting an agent from data it must not see holds only while nothing of the

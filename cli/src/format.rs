@@ -12,17 +12,32 @@ use toml_edit::DocumentMut;
 type Step = fn(&mut DocumentMut) -> Vec<String>;
 
 /// `MIGRATIONS[i]` upgrades format `i + 1` to `i + 2`.
-const MIGRATIONS: &[Step] = &[servers];
+const MIGRATIONS: &[Step] = &[servers_and_shares];
 
 /// The format this luoto reads and writes.
 pub const CURRENT: u32 = MIGRATIONS.len() as u32 + 1;
 
-/// Format 1 to 2: `[model_servers]` is `[servers]`, which holds any API code in the env calls.
-fn servers(doc: &mut DocumentMut) -> Vec<String> {
+/// Format 1 to 2: `[model_servers]` is `[servers]`, which holds any API code in the env calls;
+/// a share is a table naming where it comes from (`docs = { from = "~/docs" }`), kept live.
+fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
     let mut notes = Vec::new();
     if let Some(item) = doc.remove("model_servers") {
         doc.insert("servers", item);
         notes.push("`[model_servers]` is now `[servers]`".into());
+    }
+    if let Some(shares) = doc.get_mut("shares").and_then(|i| i.as_table_like_mut()) {
+        let folders: Vec<(String, String)> = shares
+            .iter()
+            .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
+            .collect();
+        for (name, folder) in &folders {
+            let mut t = toml_edit::InlineTable::new();
+            t.insert("from", folder.as_str().into());
+            shares.insert(name, toml_edit::value(t));
+        }
+        if !folders.is_empty() {
+            notes.push("shares are `name = { from = \"…\" }`, kept live".into());
+        }
     }
     notes
 }
@@ -37,25 +52,30 @@ pub struct Upgraded {
     pub notes: Vec<String>,
 }
 
-/// `text` (the file at `path`) in the current format; prints what an upgrade changed, once a
-/// file. Refuses a file written by a newer luoto, whose keys this one would misread.
-pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
-    static SAID: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
-    let up = upgrade_with(path, text, MIGRATIONS)?;
-    let first = SAID.lock().is_ok_and(|mut said| {
+/// The files this process has said an upgrade of.
+static SAID: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether `path`'s upgrade is yet to be said; from now on it has been.
+fn first_saying(path: &Path) -> bool {
+    SAID.lock().is_ok_and(|mut said| {
         let new = !said.iter().any(|p| p == path);
         if new {
             said.push(path.to_path_buf());
         }
         new
-    });
-    if first && !up.notes.is_empty() {
-        for note in &up.notes {
-            eprintln!("{}: {}", path.display(), crate::text::display(note));
-        }
+    })
+}
+
+/// `text` (the file at `path`) in the current format; prints what an upgrade changed, once a
+/// file. Refuses a file written by a newer luoto, whose keys this one would misread.
+pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
+    let up = upgrade_with(path, text, MIGRATIONS)?;
+    if !up.notes.is_empty() && first_saying(path) {
         eprintln!(
-            "{}: `luoto doctor --fix` writes it in config format {CURRENT}",
-            path.display()
+            "{}: config format {}, read as {CURRENT} ({}); `luoto doctor --fix` rewrites it",
+            crate::ssh::tilde(path),
+            up.from,
+            crate::text::display(&up.notes.join("; "))
         );
     }
     Ok(up)
@@ -68,7 +88,7 @@ pub fn quietly(text: &str) -> Result<Upgraded> {
 }
 
 /// The config files of this luoto that an upgrade changes, with what it changes: config.toml
-/// and every env's file.
+/// and every env's file. The caller says so; loading them later in this process doesn't.
 pub fn outdated(paths: &crate::paths::Paths) -> Vec<(std::path::PathBuf, Upgraded)> {
     let envs = crate::config::list_envs(paths).unwrap_or_default();
     std::iter::once(paths.global_config())
@@ -76,7 +96,7 @@ pub fn outdated(paths: &crate::paths::Paths) -> Vec<(std::path::PathBuf, Upgrade
         .filter_map(|p| {
             let text = std::fs::read_to_string(&p).ok()?;
             let up = upgrade_with(&p, &text, MIGRATIONS).ok()?;
-            (!up.notes.is_empty()).then_some((p, up))
+            (!up.notes.is_empty() && first_saying(&p)).then_some((p, up))
         })
         .collect()
 }
@@ -204,6 +224,16 @@ mod tests {
         );
         let plain = upgrade_with(Path::new("y.toml"), "agents = []\n", MIGRATIONS).unwrap();
         assert!(plain.notes.is_empty() && plain.text.contains("version = 2"));
+    }
+
+    #[test]
+    fn format_1_shares_are_folders_kept_live() {
+        let old = "[shares]\nrecordings = \"/Users/me/Recordings\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(up.notes.len(), 1, "{:?}", up.notes);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares["recordings"].from, "/Users/me/Recordings");
+        assert!(crate::shares::check_config(&cfg.shares).is_ok());
     }
 
     #[test]

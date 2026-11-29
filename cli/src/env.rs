@@ -580,9 +580,9 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     for v in ["home", "gate"] {
         create_volume(ctx, env, v)?;
     }
-    // Only an env that receives a live share has one: an env without keeps its spec.
-    if !p.cfg.live.is_empty() {
-        create_volume(ctx, env, "live")?;
+    // Only an env that receives a share has one: an env without keeps its spec.
+    if !p.cfg.shares.is_empty() {
+        create_volume(ctx, env, "shares")?;
     }
     crate::progress::wait("copying luoto's tools into the env", || {
         populate_tools(ctx, env, &state, &ids.tools, &trust)
@@ -721,15 +721,6 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     });
     if repos != state.repos {
         EnvState::update(&ctx.paths, env, |s| s.repos = repos)?;
-    }
-    // Shared folders: what changed in them since the last sync is cloned in again.
-    for s in crate::shares::sync(ctx, env, &p.cfg, None) {
-        if s.worth_saying() {
-            crate::progress::say(|| println!("{}", s.said()));
-        }
-    }
-    if let Some(cmd) = crate::shares::needs(ctx, env, &p.cfg) {
-        crate::progress::say(|| out!("the env can't read its shares yet: `{cmd}`"));
     }
     // New clones bring files of their own: the presets and toolchains they suggest, offered
     // as `luoto init` offers a folder's.
@@ -1244,8 +1235,8 @@ fn start_gate(
 fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) -> Result<RunSpec> {
     let rt = &ctx.rt;
     let cfg = &p.cfg;
-    // What every runtime's dev container has: its volumes, its shares (read-only at /shares;
-    // shares added later appear without a restart) and init.sh as root.
+    // What every runtime's dev container has: its volumes (the shares one once it has a
+    // share) and init.sh as root.
     let base = RunSpec {
         name: names::dev(env),
         image: p.image.clone(),
@@ -1255,18 +1246,15 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
             (names::volume(env, "tools"), "/opt/luoto".into(), true),
         ]
         .into_iter()
-        .chain((!cfg.live.is_empty()).then(|| {
+        .chain((!cfg.shares.is_empty()).then(|| {
             (
-                names::volume(env, "live"),
-                crate::live::IN_ENV.into(),
+                names::volume(env, "shares"),
+                crate::shares::IN_ENV.into(),
                 false,
             )
         }))
         .collect(),
-        binds: crate::shares::mount_source(ctx, env, cfg)?
-            .into_iter()
-            .map(|src| (src, crate::shares::IN_ENV.to_string()))
-            .collect(),
+        binds: Vec::new(),
         tmpfs: vec!["/run/luoto:rw,mode=755,size=4m".into()],
         entrypoint: Some("/opt/luoto/init.sh".into()),
         user: Some("0:0".into()),
@@ -1621,7 +1609,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
             ctx.rt.run(["network", "rm", &n])?;
         }
     }
-    for v in ["tools", "gate", "work", "home", "live"] {
+    for v in ["tools", "gate", "work", "home", "shares"] {
         let name = names::volume(env, v);
         if ctx.rt.volume_exists(&name) {
             ctx.rt.run(["volume", "rm", &name])?;
