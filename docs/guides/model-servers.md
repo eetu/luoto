@@ -54,11 +54,11 @@ agent:
 
 ## What the gate allows
 
-Only the server's exact host and port, and only the model endpoints of the APIs it serves:
-`/v1/models`, Anthropic's `/v1/messages`, OpenAI's chat, completions, responses and
-embeddings. A server's own API (Ollama's model pulls and deletes, LM Studio's downloads) stays
-closed. The gate adds the token, and the sandbox holds a placeholder. A first token can take
-minutes while a model loads, so the gate waits up to 30 minutes on the server.
+Only the server's exact host and port, and only the inference endpoints of the APIs it serves
+([known APIs](servers.md#known-apis)), with their methods. A server's own API (Ollama's model
+pulls and deletes, LM Studio's downloads) stays closed. The gate adds the token, and the
+sandbox holds a placeholder. A first token can take minutes while a model loads, so the gate
+waits up to 30 minutes on the server.
 
 - **This machine:** the sandbox reaches it as `host.docker.internal`. The token may go over
   plain HTTP, since the request never leaves the machine. On Linux the server must listen on
@@ -67,9 +67,10 @@ minutes while a model loads, so the gate waits up to 30 minutes on the server.
   over HTTPS.
 - **The internet:** HTTPS with a token, as a cloud provider is.
 
-`up`, `luoto edit` and `luoto agent auth` refuse a config that can't work: an agent naming a
-server the env lacks, a server without the API the agent speaks, no model, a token over plain
-HTTP off this machine, two entries for one host and port where one has a token. In the
+`up`, `luoto edit` and `luoto agent auth` refuse a config that can't work, before writing it:
+an agent naming a server the env lacks, a server without the API the agent speaks, no model, a
+token over plain HTTP off this machine, a token where another credential goes (two entries
+for one host and port, or a provider's credential on its host). In the
 agents' own configs luoto's entries go under `luoto-<server>` (a Codex profile and provider,
 an OpenCode provider), beside their built-in ones.
 

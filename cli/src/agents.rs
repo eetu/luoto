@@ -510,6 +510,19 @@ fn ask(ctx: &Ctx, env_name: &str, name: &str, a: &profiles::Agent, mode: Mode) -
             }
             Answer::ModelServer => match servers::ask(&ctx.global, a, &f.cfg)? {
                 crate::wizard::Step::Got(p) => {
+                    // The env's file with it, compiled before anything is written: a server
+                    // that can't work (its token where another credential goes) is said, and
+                    // the questions start again.
+                    let mut with = f.cfg.clone();
+                    with.servers.insert(p.name.clone(), p.server.clone());
+                    if let Some((_, o)) = with.agents.0.iter_mut().find(|(n, _)| n == name) {
+                        o.model_server = Some(p.name.clone());
+                        o.model = Some(p.model.clone());
+                    }
+                    if let Err(e) = crate::compile::compile(env_name, &with, None, &[]) {
+                        err_text!("{e:#}");
+                        continue;
+                    }
                     if f.cfg.servers.get(&p.name) != Some(&p.server) {
                         f.set_server(&p.name, &p.server)?;
                     }

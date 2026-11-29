@@ -1273,30 +1273,75 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
     for (name, s) in &cfg.servers {
         let ep = servers::check(name, s)?;
         let host = ep.sandbox_host().to_string();
-        let paths = servers::paths(s, &ep.base);
-        let allowed = servers::methods(s);
-        let access = if allowed.is_empty() {
-            Access::Level(AccessLevel::Write)
-        } else {
-            Access::Methods(allowed.clone())
-        };
-        b.rule(
-            format!("server-{name}"),
-            &format!("server:{name}"),
-            Rule {
-                host: host.clone(),
-                port: Some(ep.port),
-                access,
-                paths: paths.clone(),
-                allow_private: ep.this_machine() || s.private || ep.private_address(),
-                ws: s.ws,
-                // A model that loads cold can take minutes to its first token.
-                idle: Some("30m".into()),
-                ..Default::default()
-            },
-        );
-        b.dev_env
-            .insert(servers::TOKEN_ENV.into(), servers::PLACEHOLDER.into());
+        let parts = servers::parts(s, &ep.base);
+        // On a provider's own host, its server tools are guarded as its credential guards
+        // them: a request asking its servers to fetch a URL or call an MCP server is refused,
+        // and websockets, whose messages the gate can't read, aren't opened.
+        let provider = profiles::provider_names()
+            .filter_map(profiles::provider)
+            .find(|p| p.host.eq_ignore_ascii_case(&host) && !p.server_tools.is_empty());
+        if let Some(p) = &provider {
+            if s.ws {
+                bail!(
+                    "servers.{name}: websockets to {host} would pass its server tools unread; \
+                     leave out `ws` (`luoto server add -e <env> {} --name {name}` without \
+                     `--ws`), or use [credentials.{}] with `server_tools = true`",
+                    s.url,
+                    p.name
+                );
+            }
+            for t in &p.server_tools {
+                b.body_denies.push(BodyDeny {
+                    host: host.clone(),
+                    paths: t.paths.iter().map(|x| format!("{}{x}", ep.base)).collect(),
+                    keys: t.keys.clone(),
+                    tool_types: t.tool_types.clone(),
+                    tool_keys: t.tool_keys.clone(),
+                    url_keys: t.url_keys.clone(),
+                    reason: format!(
+                        "{} has {} reach the network for the request; the env allows it with \
+                         `server_tools = true` under [credentials.{}]",
+                        t.what, p.name, p.name
+                    ),
+                    ..Default::default()
+                });
+            }
+        }
+        for (i, part) in parts.iter().enumerate() {
+            let access = if part.methods.is_empty() {
+                Access::Level(AccessLevel::Write)
+            } else {
+                Access::Methods(part.methods.clone())
+            };
+            b.rule(
+                match i {
+                    0 => format!("server-{name}"),
+                    i => format!("server-{name}-{i}"),
+                },
+                &format!("server:{name}"),
+                Rule {
+                    host: host.clone(),
+                    port: Some(ep.port),
+                    access,
+                    paths: part.paths.clone(),
+                    allow_private: ep.this_machine() || s.private || ep.private_address(),
+                    ws: s.ws,
+                    // A model that loads cold can take minutes to its first token.
+                    idle: Some("30m".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        // For agents that read a server's token from a variable (Codex).
+        let for_agents = s
+            .api
+            .iter()
+            .filter_map(|a| luoto_shared::apis::get(a))
+            .any(|a| a.agents);
+        if for_agents {
+            b.dev_env
+                .insert(servers::TOKEN_ENV.into(), servers::PLACEHOLDER.into());
+        }
         b.dev_env.extend(s.placeholder_env.clone());
         let Some(token) = &s.token else { continue };
         if ep.this_machine() {
@@ -1331,15 +1376,17 @@ fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
                 }
             }
         };
-        b.injections.push(Injection {
-            binding,
-            host,
-            port: Some(ep.port),
-            paths,
-            methods: allowed,
-            place,
-            ignore_case: false,
-        });
+        for part in parts {
+            b.injections.push(Injection {
+                binding: binding.clone(),
+                host: host.clone(),
+                port: Some(ep.port),
+                paths: part.paths,
+                methods: part.methods,
+                place: place.clone(),
+                ignore_case: false,
+            });
+        }
     }
     for (agent, opts) in &cfg.agents.0 {
         let Some(name) = &opts.model_server else {
@@ -2929,6 +2976,94 @@ placeholder_env = { STT_API_KEY = "placeholder" }
             c.dev_env.get("STT_API_KEY").map(String::as_str),
             Some("placeholder")
         );
+    }
+
+    #[test]
+    fn a_server_on_a_providers_host_keeps_the_providers_server_tool_guards() {
+        let text = "[servers.oa]\nurl = \"https://api.openai.com\"\napi = [\"openai\"]\n\
+                    token = \"env:T\"\n";
+        let c = compile("t", &cfg(text), GATE, &[]).unwrap();
+        let guarded = |host: &str, path: &str| {
+            c.policy
+                .body_denies
+                .iter()
+                .any(|d| d.applies(host, "POST", path))
+        };
+        assert!(guarded("api.openai.com", "/v1/responses"));
+        // A server elsewhere has no provider's guards to keep.
+        let local = "[servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n";
+        assert!(
+            compile("t", &cfg(local), GATE, &[])
+                .unwrap()
+                .policy
+                .body_denies
+                .is_empty()
+        );
+        // Websockets would pass the server tools unread.
+        let Err(e) = compile("t", &cfg(&format!("{text}ws = true\n")), GATE, &[]) else {
+            panic!("compiled with ws");
+        };
+        assert!(format!("{e:#}").contains("server_tools = true"), "{e:#}");
+    }
+
+    #[test]
+    fn a_servers_own_paths_never_widen_the_methods_its_api_takes() {
+        let c = compile(
+            "t",
+            &cfg(
+                "[servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\
+                  paths = [\"/v1/rerank\"]\ntoken = \"env:T\"\n",
+            ),
+            GATE,
+            &[],
+        )
+        .unwrap();
+        let p = &c.policy;
+        let allows = |m: &str, path: &str| {
+            let req = RequestInfo {
+                host: "host.docker.internal",
+                port: 8000,
+                method: m,
+                path,
+                websocket: false,
+                content_length: None,
+            };
+            matches!(p.decide(&req, Utc::now()), Decision::Allow { .. })
+        };
+        assert!(allows("POST", "/v1/chat/completions"));
+        assert!(
+            !allows("DELETE", "/v1/models/ft-x"),
+            "the API's methods only"
+        );
+        assert!(allows("DELETE", "/v1/rerank"), "its own path, every method");
+        let token = |m: &str, path: &str| {
+            p.injections_for(m, "host.docker.internal", 8000, path)
+                .len()
+        };
+        assert_eq!(
+            (
+                token("POST", "/v1/chat/completions"),
+                token("DELETE", "/v1/models/x")
+            ),
+            (1, 0)
+        );
+        assert_eq!(token("PUT", "/v1/rerank"), 1);
+    }
+
+    #[test]
+    fn the_model_token_variable_comes_with_a_server_agents_start_on() {
+        let model = "[servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n";
+        let ocr = "[servers.ocr]\nurl = \"http://localhost:9000\"\n";
+        let has = |text: &str| {
+            compile("t", &cfg(text), GATE, &[])
+                .unwrap()
+                .dev_env
+                .contains_key(crate::servers::TOKEN_ENV)
+        };
+        assert!(has(model));
+        assert!(!has(ocr));
+        let ollama = "[servers.o]\nurl = \"http://localhost:11434\"\napi = [\"ollama\"]\n";
+        assert!(!has(ollama), "no agent starts on Ollama's native API");
     }
 
     #[test]

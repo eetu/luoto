@@ -68,14 +68,10 @@ impl Endpoint {
             None if https => 443,
             None => 80,
         };
-        let host = host.to_ascii_lowercase();
-        if host.is_empty()
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':'))
-        {
-            return Err(format!("`{host}` is not a host name or address"));
-        }
+        // As the gate reads it, so its rule matches: a trailing dot, `127.1` and a long IPv6
+        // form are written as the address they are.
+        let host = luoto_shared::host::normalize_host(host)
+            .map_err(|_| format!("`{host}` is not a host name or address"))?;
         let path = path.trim_end_matches('/');
         if path.contains(['?', '#', '*', '\\', '%']) || path.split('/').any(|s| s == "..") {
             return Err(format!("`/{path}` is not a plain path"));
@@ -157,34 +153,59 @@ pub fn endpoints(apis: &[String], base: &str) -> Vec<String> {
     out
 }
 
-/// The paths the gate opens on server `s` (under `base`, its path before `/v1`): its model
-/// APIs' endpoints and its own `paths`; empty, every path.
-pub fn paths(s: &Server, base: &str) -> Vec<String> {
-    let mut out = if s.api.is_empty() {
-        Vec::new()
-    } else {
-        endpoints(&s.api, base)
-    };
-    out.extend(s.paths.iter().cloned());
-    out
+/// What the gate opens on a server: paths (empty, every path) with the methods they take there
+/// (empty, every method). Each is a rule of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    pub paths: Vec<String>,
+    pub methods: Vec<String>,
 }
 
-/// The methods code in the env may use on server `s`; empty, every method. A server with
-/// only `api` takes its APIs' own.
-pub fn methods(s: &Server) -> Vec<String> {
-    if !s.methods.is_empty() {
-        return s.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
-    }
-    if !s.paths.is_empty() {
-        return Vec::new();
-    }
+/// The methods the APIs `apis` name take, each once.
+fn api_methods(apis: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for a in s.api.iter().filter_map(|a| luoto_shared::apis::get(a)) {
+    for a in apis.iter().filter_map(|a| luoto_shared::apis::get(a)) {
         for m in a.methods {
             if !out.contains(&m) {
                 out.push(m);
             }
         }
+    }
+    out
+}
+
+/// What the gate opens on server `s`, `base` its path before `/v1`: the endpoints of the APIs
+/// it names with those APIs' methods (`methods` narrows them, never widens), then its own
+/// `paths` with `methods` (default every method). With neither `api` nor `paths`, everything
+/// under its address's path: every path for an address without one.
+pub fn parts(s: &Server, base: &str) -> Vec<Part> {
+    let own: Vec<String> = s.methods.iter().map(|m| m.to_ascii_uppercase()).collect();
+    let mut out = Vec::new();
+    if !s.api.is_empty() {
+        let mut methods = api_methods(&s.api);
+        if !own.is_empty() {
+            methods.retain(|m| own.contains(m));
+        }
+        out.push(Part {
+            paths: endpoints(&s.api, base),
+            methods,
+        });
+    }
+    if !s.paths.is_empty() {
+        out.push(Part {
+            paths: s.paths.clone(),
+            methods: own,
+        });
+    } else if s.api.is_empty() {
+        let paths = if base.is_empty() {
+            Vec::new()
+        } else {
+            vec![base.to_string(), format!("{base}/**")]
+        };
+        out.push(Part {
+            paths,
+            methods: own,
+        });
     }
     out
 }
@@ -220,6 +241,21 @@ pub fn check(name: &str, s: &Server) -> Result<Endpoint> {
         .find(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic()))
     {
         bail!("{at}: `{m}` is not an HTTP method");
+    }
+    // `methods` narrows what the APIs take, never widens it; narrowed to nothing, the rule
+    // would read as every method.
+    if !s.api.is_empty() && !s.methods.is_empty() {
+        let theirs = api_methods(&s.api);
+        if !s
+            .methods
+            .iter()
+            .any(|m| theirs.contains(&m.to_ascii_uppercase()))
+        {
+            bail!(
+                "{at}: `methods` leaves none of what its APIs take ({}); name one of them",
+                theirs.join(", ")
+            );
+        }
     }
     let ep = Endpoint::parse(&s.url).map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
     if s.token.is_some() && !ep.https && !ep.this_machine() {
@@ -1166,26 +1202,66 @@ fn header_of(s: &Server) -> &str {
     s.header.as_deref().unwrap_or("authorization")
 }
 
-/// What server `s` opens, in a few words: its model APIs, its paths, its methods.
+/// The `luoto server add` that writes server `name` of env `env` as it is, with its token
+/// (`<REF>` for one to give): `add` replaces an entry whole, so the command names all of it.
+pub fn add_command(env: &str, name: &str, s: &Server, token: &str) -> String {
+    let q = text::sh_quote;
+    let mut out = format!("luoto server add -e {env} {} --name {name}", q(&s.url));
+    for a in &s.api {
+        out.push_str(&format!(" --api {a}"));
+    }
+    for p in &s.paths {
+        out.push_str(&format!(" --path {}", q(p)));
+    }
+    for m in &s.methods {
+        out.push_str(&format!(" --method {m}"));
+    }
+    if let Some(h) = &s.header {
+        out.push_str(&format!(" --header {h}"));
+    }
+    if let Some(p) = &s.param {
+        out.push_str(&format!(" --param {p}"));
+    }
+    if s.ws {
+        out.push_str(" --ws");
+    }
+    for (k, v) in &s.placeholder_env {
+        out.push_str(&format!(" --placeholder-env {}", q(&format!("{k}={v}"))));
+    }
+    if s.private {
+        out.push_str(" --private");
+    }
+    out.push_str(&format!(" --token {token}"));
+    out
+}
+
+/// What server `s` opens, in a few words: each part (its APIs, its paths) with its methods,
+/// and websockets.
 pub fn serves(s: &Server) -> String {
-    let mut parts = Vec::new();
-    if !s.api.is_empty() {
-        parts.push(format!("{} API", s.api.join(", ")));
+    let base = Endpoint::parse(&s.url).map(|e| e.base).unwrap_or_default();
+    let mut said: Vec<String> = parts(s, &base)
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let what = if i == 0 && !s.api.is_empty() {
+                format!("{} API", s.api.join(", "))
+            } else if part.paths.is_empty() {
+                "every path".to_string()
+            } else {
+                part.paths.join(", ")
+            };
+            let how = if part.methods.is_empty() {
+                "every method".to_string()
+            } else {
+                part.methods.join(", ")
+            };
+            format!("{what} ({how})")
+        })
+        .collect();
+    if s.ws {
+        said.push("websockets too, their messages unread".into());
     }
-    if !s.paths.is_empty() {
-        parts.push(s.paths.join(", "));
-    }
-    if parts.is_empty() {
-        parts.push("every path".into());
-    }
-    let m = methods(s);
-    let m = if m.is_empty() {
-        "every method".to_string()
-    } else {
-        m.join(", ")
-    };
-    let ws = if s.ws { "; websockets too" } else { "" };
-    format!("{}; {m}{ws}", parts.join("; "))
+    said.join("; ")
 }
 
 /// What the APIs server `s` names keep closed (`shared/apis`); none when it names none, or opens
@@ -1508,16 +1584,20 @@ mod tests {
     fn a_server_without_a_model_api_names_its_paths_and_methods() {
         let any = server("http://localhost:9000", &[], None);
         assert!(check("ocr", &any).is_ok());
-        assert!(
-            paths(&any, "").is_empty() && methods(&any).is_empty(),
-            "everything"
-        );
+        let everything = Part {
+            paths: vec![],
+            methods: vec![],
+        };
+        assert_eq!(parts(&any, ""), [everything]);
         let mut own = any.clone();
         own.paths = vec!["/v1/**".into()];
         own.methods = vec!["post".into()];
         assert_eq!(
-            (paths(&own, ""), methods(&own)),
-            (vec!["/v1/**".into()], vec!["POST".into()])
+            parts(&own, ""),
+            [Part {
+                paths: vec!["/v1/**".into()],
+                methods: vec!["POST".into()]
+            }]
         );
         for bad in ["v1/**", "/a/../b", "/a?b", "/a b"] {
             let mut s = any.clone();
@@ -1528,7 +1608,56 @@ mod tests {
         s.methods = vec!["GET POST".into()];
         assert!(check("ocr", &s).is_err());
         let model = server("http://localhost:8000", &["openai"], None);
-        assert_eq!(methods(&model), ["GET", "POST"]);
+        assert_eq!(parts(&model, "")[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn an_addresss_path_is_what_a_server_without_api_or_paths_opens() {
+        let s = server("https://internal.example/ocr", &[], None);
+        let ep = check("ocr", &s).unwrap();
+        assert_eq!(
+            parts(&s, &ep.base)[0].paths,
+            ["/ocr".to_string(), "/ocr/**".to_string()]
+        );
+        assert!(
+            serves(&s).starts_with("/ocr, /ocr/** (every method)"),
+            "{}",
+            serves(&s)
+        );
+    }
+
+    #[test]
+    fn the_command_that_changes_a_servers_token_names_all_of_the_server() {
+        let mut s = server("http://localhost:9000", &["openai"], None);
+        s.paths = vec!["/v1/**".into()];
+        s.param = Some("key".into());
+        s.ws = true;
+        s.placeholder_env = [("API_KEY".to_string(), "x y".to_string())].into();
+        let cmd = add_command("stt", "ocr", &s, "<REF>");
+        assert_eq!(
+            cmd,
+            "luoto server add -e stt http://localhost:9000 --name ocr --api openai --path \
+             '/v1/**' --param key --ws --placeholder-env 'API_KEY=x y' --token <REF>"
+        );
+    }
+
+    #[test]
+    fn a_host_is_written_as_the_gate_reads_it() {
+        for (url, host) in [
+            ("http://localhost.:8000", "localhost"),
+            ("http://127.1:8000", "127.0.0.1"),
+            ("http://[fd00:0:0:0:0:0:0:1]:8000", "fd00::1"),
+            ("https://GPU.lan.:8443", "gpu.lan"),
+        ] {
+            assert_eq!(Endpoint::parse(url).unwrap().host, host, "{url}");
+        }
+        assert!(
+            Endpoint::parse("http://localhost.:8000")
+                .unwrap()
+                .this_machine()
+        );
+        assert!(Endpoint::parse("http://127.1:8000").unwrap().this_machine());
+        assert!(Endpoint::parse("http://a..b:1").is_err());
     }
 
     #[test]
@@ -1559,14 +1688,45 @@ mod tests {
         assert!(both.contains(&"/proxy/v1/responses".to_string()));
         assert!(both.iter().all(|p| p.starts_with("/proxy/v1/")));
         let s = server("http://localhost:8000", &["openai", "anthropic"], None);
-        assert_eq!(methods(&s), ["GET", "POST"]);
-        let mut extra = s.clone();
-        extra.paths = vec!["/tokenize".into()];
-        assert!(methods(&extra).is_empty(), "paths of its own: every method");
-        assert!(paths(&extra, "").contains(&"/tokenize".to_string()));
-        assert!(serves(&extra).contains("every method"));
-        extra.ws = true;
-        assert!(serves(&extra).ends_with("websockets too"));
+        assert_eq!(parts(&s, "")[0].methods, ["GET", "POST"]);
+    }
+
+    #[test]
+    fn paths_of_its_own_take_every_method_and_its_apis_keep_theirs() {
+        let mut s = server("http://localhost:8000", &["openai"], None);
+        s.paths = vec!["/tokenize".into()];
+        let p = parts(&s, "");
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].methods, ["GET", "POST"], "the API's own");
+        assert!(p[0].paths.contains(&"/v1/chat/completions".to_string()));
+        assert_eq!(
+            p[1],
+            Part {
+                paths: vec!["/tokenize".into()],
+                methods: vec![]
+            }
+        );
+        assert!(
+            serves(&s).contains("/tokenize (every method)"),
+            "{}",
+            serves(&s)
+        );
+        // `methods` narrows the API's, never widens them.
+        s.methods = vec!["GET".into(), "DELETE".into()];
+        let p = parts(&s, "");
+        assert_eq!(
+            (p[0].methods.clone(), p[1].methods.clone()),
+            (
+                vec!["GET".to_string()],
+                vec!["GET".to_string(), "DELETE".to_string()]
+            )
+        );
+        s.methods = vec!["DELETE".into()];
+        let err = check("x", &s).unwrap_err().to_string();
+        assert!(err.contains("leaves none of what its APIs take"), "{err}");
+        s.methods.clear();
+        s.ws = true;
+        assert!(serves(&s).ends_with("websockets too, their messages unread"));
     }
 
     #[test]
@@ -1616,7 +1776,11 @@ mod tests {
         // Beside its OpenAI-compatible endpoints, which agents use.
         let both = server("http://localhost:11434", &["openai", "ollama"], None);
         assert!(check("ollama", &both).is_ok());
-        assert!(paths(&both, "").contains(&"/v1/chat/completions".to_string()));
+        assert!(
+            parts(&both, "")[0]
+                .paths
+                .contains(&"/v1/chat/completions".to_string())
+        );
     }
 
     #[test]

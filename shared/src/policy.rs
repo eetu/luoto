@@ -866,20 +866,30 @@ impl Policy {
             .collect()
     }
 
-    /// Hosts carrying credentials: client-supplied auth headers are always stripped there.
+    /// Hosts carrying credentials on any port: open egress never reaches one.
     pub fn is_credentialed_host(&self, host: &str) -> bool {
         self.injections.iter().any(|i| host_matches(&i.host, host))
     }
 
-    /// The header and query parameter names `host`'s credentials go in, on any path and
-    /// method: a client's own there would reach the host where the gate adds none.
-    pub fn credential_names(&self, host: &str) -> (Vec<&str>, Vec<&str>) {
+    /// Whether a credential goes to `host` on `port`: client-supplied auth headers are always
+    /// stripped there. One on 80 or 443 covers both, as a rule without a port does; one on
+    /// another port (a server's) covers that port alone, so a server beside it on the same
+    /// host keeps the client's own.
+    pub fn is_credentialed(&self, host: &str, port: u16) -> bool {
+        self.injections
+            .iter()
+            .any(|i| host_matches(&i.host, host) && credentials_port(i, port))
+    }
+
+    /// The header and query parameter names the credentials of `host` on `port` go in, on any
+    /// path and method: a client's own there would reach the host where the gate adds none.
+    pub fn credential_names(&self, host: &str, port: u16) -> (Vec<&str>, Vec<&str>) {
         let mut headers = Vec::new();
         let mut params = Vec::new();
         for i in self
             .injections
             .iter()
-            .filter(|i| host_matches(&i.host, host))
+            .filter(|i| host_matches(&i.host, host) && credentials_port(i, port))
         {
             match &i.place {
                 crate::creds::Placement::Header { name, .. } => headers.push(name.as_str()),
@@ -1161,6 +1171,18 @@ pub fn validate_rule(rule: &Rule, origin: RuleOrigin) -> Vec<Issue> {
     issues
 }
 
+/// Whether injection `i` credentials requests to `port` of its host: one without a port all of
+/// them, one on 80 or 443 both (as a rule without a port covers both), one on another port that
+/// port alone.
+fn credentials_port(i: &crate::creds::Injection, port: u16) -> bool {
+    let web = |p: u16| p == 80 || p == 443;
+    match i.port {
+        None => true,
+        Some(p) if web(p) => web(port),
+        Some(p) => p == port,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,14 +1251,51 @@ mod tests {
         };
         // Paths and methods aside: a POST elsewhere on the host loses the client's own too.
         assert_eq!(
-            p.credential_names("api.example.com"),
+            p.credential_names("api.example.com", 443),
             (vec!["X-Figma-Token"], vec!["key"])
         );
         assert_eq!(
-            p.credential_names("git.example.com"),
+            p.credential_names("git.example.com", 443),
             (vec!["authorization"], vec![])
         );
-        assert_eq!(p.credential_names("other.example"), (vec![], vec![]));
+        assert_eq!(p.credential_names("other.example", 443), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_servers_credential_is_its_ports_and_a_web_credential_both_web_ports() {
+        use crate::creds::{Injection, Placement};
+        let inj = |host: &str, port| Injection {
+            binding: "b".into(),
+            host: host.into(),
+            port,
+            paths: vec![],
+            methods: vec![],
+            place: Placement::Header {
+                name: "authorization".into(),
+                format: "Bearer {secret}".into(),
+            },
+            ignore_case: false,
+        };
+        let p = Policy {
+            injections: vec![
+                inj("host.docker.internal", Some(9000)),
+                inj("api.example.com", Some(443)),
+                inj("corp.example", None),
+            ],
+            ..Default::default()
+        };
+        // A keyless server beside a tokened one on this machine keeps the client's own auth.
+        assert!(p.is_credentialed("host.docker.internal", 9000));
+        assert!(!p.is_credentialed("host.docker.internal", 3000));
+        assert_eq!(
+            p.credential_names("host.docker.internal", 3000),
+            (vec![], vec![])
+        );
+        // A credential on 443 still covers plain HTTP on 80: a client's own never goes there.
+        assert!(p.is_credentialed("api.example.com", 80));
+        assert!(!p.is_credentialed("api.example.com", 8443));
+        assert!(p.is_credentialed("corp.example", 8443), "every port");
+        assert!(p.is_credentialed_host("host.docker.internal"));
     }
 
     #[test]
