@@ -850,6 +850,37 @@ fn source(running: bool, ws: &crate::config::Workspace) -> Source {
     }
 }
 
+/// Where the luoto.toml `text` (settings `new`) stands against the accepted one (`old`): a
+/// text that sets what the accepted one did needs no fresh yes. `declined`: the user ignored
+/// this text.
+fn state_of(
+    old: Option<&(String, ProjectConfig)>,
+    text: &str,
+    new: &ProjectConfig,
+    declined: impl FnOnce() -> bool,
+) -> State {
+    let state = match old {
+        Some((t, p)) if t == text || p == new => State::Accepted,
+        Some(_) => State::Changed,
+        None => State::New,
+    };
+    if state != State::Accepted && declined() {
+        State::Declined
+    } else {
+        state
+    }
+}
+
+/// Whether `review` accepts `text` without asking: it sets what the accepted text (`old`) set
+/// and only its formatting or comments changed, or it is new and sets nothing.
+fn accepts_unasked(state: State, old: impl FnOnce() -> Option<String>, text: &str) -> bool {
+    match state {
+        State::Accepted => old().is_some_and(|t| t != text),
+        State::New => parse(text).is_ok_and(|p| p == ProjectConfig::default()),
+        _ => false,
+    }
+}
+
 pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
     let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
     let public = crate::repos::declined(ctx, env);
@@ -918,14 +949,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
                 .extend(credentials_reached(&plan.compiled.policy, before, &new));
         }
     }
-    s.state = match &old {
-        Some((t, p)) if *t == text || *p == new => State::Accepted,
-        Some(_) => State::Changed,
-        None => State::New,
-    };
-    if s.state != State::Accepted && declined(ctx, env, &text) {
-        s.state = State::Declined;
-    }
+    s.state = state_of(old.as_ref(), &text, &new, || declined(ctx, env, &text));
     s.sha = Some(sha(&text));
     s.text = Some(text);
     Ok(s)
@@ -1280,10 +1304,9 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
              (`luoto project ignore -e {env}` drops them)"
         ),
         // Only formatting or comments changed, or the file sets nothing: nothing is granted.
-        State::Accepted if accepted(ctx, env).is_some_and(|(t, _)| t != text) => {
-            accept(ctx, env, text)?;
-        }
-        State::New if parse(text).is_ok_and(|p| p == ProjectConfig::default()) => {
+        State::Accepted | State::New
+            if accepts_unasked(st.state, || accepted(ctx, env).map(|(t, _)| t), text) =>
+        {
             accept(ctx, env, text)?;
         }
         State::New => {
@@ -1685,6 +1708,35 @@ mod tests {
             diff(&ProjectConfig::default(), &p),
             ["+ deny     registry.npmjs.org (POST, note: no audits)"]
         );
+    }
+
+    #[test]
+    fn a_changed_luoto_toml_needs_a_fresh_yes_unless_it_sets_what_was_accepted() {
+        let a = "presets = [\"npm\"]\n";
+        let old = (a.to_string(), parse(a).unwrap());
+        let state = |text: &str, declined: bool| {
+            state_of(Some(&old), text, &parse(text).unwrap(), || declined)
+        };
+        let unasked = |s: State, text: &str| accepts_unasked(s, || Some(a.to_string()), text);
+        assert_eq!(state(a, false), State::Accepted);
+        assert!(!unasked(State::Accepted, a), "nothing new to accept");
+        let commented = format!("# the team's settings\n{a}");
+        assert_eq!(state(&commented, false), State::Accepted);
+        assert!(unasked(State::Accepted, &commented));
+        let wider = format!("{a}\n[[allow]]\nhost = \"docs.rs\"\n");
+        assert_eq!(state(&wider, false), State::Changed);
+        assert!(!unasked(State::Changed, &wider));
+        assert_eq!(state(&wider, true), State::Declined);
+        assert!(!unasked(State::Declined, &wider));
+        // Never accepted: a file that sets nothing needs no yes; any setting does.
+        let new = |text: &str| state_of(None, text, &parse(text).unwrap(), || false);
+        for empty in ["", "# settings to come\n", "version = 1\n"] {
+            assert_eq!(new(empty), State::New);
+            assert!(accepts_unasked(State::New, || None, empty), "{empty:?}");
+        }
+        assert_eq!(new(a), State::New);
+        assert!(!accepts_unasked(State::New, || None, a));
+        assert!(!accepts_unasked(State::New, || None, "ports = [5173]\n"));
     }
 
     #[test]
