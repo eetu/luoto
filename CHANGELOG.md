@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-11-29
+
 ### Added
 
 - `luoto share add <env>` shares another env's folder too (`pipeline:/workspace/jobs`, or its
@@ -747,7 +749,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/eetu/luoto/compare/v0.7.6...v0.8.0
 [0.7.6]: https://github.com/eetu/luoto/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/eetu/luoto/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/eetu/luoto/compare/v0.7.3...v0.7.4

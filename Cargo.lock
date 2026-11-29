@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "luoto"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1954,7 +1954,7 @@ dependencies = [
 
 [[package]]
 name = "luoto-gate"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "luoto-integration"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "luoto-shared"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "chrono",
  "hex",
@@ -2035,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "luoto-tools"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "luoto-vault"
-version = "0.7.6"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
