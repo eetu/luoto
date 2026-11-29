@@ -58,6 +58,10 @@ release may break.
 - A credential on one port of a host stripped the auth a client sent to another port of it.
 - A `[credentials.custom]` setting the header or parameter another credential sets on the
   same requests was accepted, and either token could go; it is refused, naming both.
+- `luoto approve` and `luoto reject` of a stopped env failed with a gate control error; they
+  say the env isn't running and name `luoto up -e <env>`, as the UI now does.
+- Lines of `luoto status` (a long rule host), `luoto rm`, `repo list` and empty listings ran
+  past 80 columns.
 
 ### Security
 
