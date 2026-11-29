@@ -126,15 +126,34 @@ mod linux {
             }
         }
 
-        /// The paths events named since the last read; `Err` when the root itself went.
-        fn read(&mut self, src: &mut Source, now: Instant) -> std::result::Result<(), ()> {
+        /// Stop watching `dir` and the folders under it.
+        fn remove_under(&mut self, dir: &str) {
+            let prefix = format!("{dir}/");
+            let under: Vec<String> = self
+                .by_dir
+                .keys()
+                .filter(|d| *d == dir || d.starts_with(&prefix))
+                .cloned()
+                .collect();
+            for d in under {
+                self.remove(&d);
+            }
+        }
+
+        /// The paths events named since the last read, said changed; whether a watch ended, so
+        /// the watches are to be made again: its folder was removed (one made again in its
+        /// place, which may even have its inode, has none), or moved (its events, and those of
+        /// the folders under it, would come under names they no longer have). `Err` when the
+        /// root itself went.
+        fn read(&mut self, src: &mut Source, now: Instant) -> std::result::Result<bool, ()> {
             let mut buf = [0u8; 64 * 1024];
+            let mut ended = false;
             loop {
                 // SAFETY: reading into a buffer of its own length.
                 let n =
                     unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
                 if n <= 0 {
-                    return Ok(());
+                    return Ok(ended);
                 }
                 let mut i = 0;
                 let n = n as usize;
@@ -157,11 +176,16 @@ mod linux {
                     if mask & libc::IN_IGNORED != 0 {
                         self.by_wd.remove(&wd);
                         self.by_dir.remove(&dir);
+                        ended = true;
                         continue;
                     }
                     if mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
                         if dir.is_empty() {
                             return Err(());
+                        }
+                        if mask & libc::IN_MOVE_SELF != 0 {
+                            self.remove_under(&dir);
+                            ended = true;
                         }
                         src.changed(&dir, now);
                         continue;
@@ -254,7 +278,7 @@ mod linux {
         let mut dec = Decoder::new(MAX_FRAME);
         let mut stdin_buf = [0u8; 64 * 1024];
         set_nonblocking(0)?;
-        let (mut unwatched, mut listed_at) = (false, Instant::now());
+        let (mut unwatched, mut listed_at, mut resync) = (false, Instant::now(), false);
         loop {
             let now = Instant::now();
             if unwatched && now.duration_since(listed_at) >= RELIST {
@@ -263,7 +287,7 @@ mod linux {
             }
             let mut frames = Vec::new();
             src.pump(now, &mut frames);
-            if src.take_folders_changed() {
+            if src.take_folders_changed() || std::mem::take(&mut resync) {
                 unwatched = sync_watches(&mut ino, &mut src, now);
                 src.pump(now, &mut frames);
             }
@@ -291,8 +315,11 @@ mod linux {
             ];
             // SAFETY: two valid pollfds.
             unsafe { libc::poll(fds.as_mut_ptr(), 2, wait.as_millis() as i32) };
-            if fds[1].revents & libc::POLLIN != 0 && ino.read(&mut src, Instant::now()).is_err() {
-                bail!("the shared folder itself was removed or moved");
+            if fds[1].revents & libc::POLLIN != 0 {
+                match ino.read(&mut src, Instant::now()) {
+                    Ok(ended) => resync |= ended,
+                    Err(()) => bail!("the shared folder itself was removed or moved"),
+                }
             }
             if fds[0].revents & (libc::POLLIN | libc::POLLHUP) != 0 {
                 // SAFETY: reading into a buffer of its own length.
@@ -303,11 +330,8 @@ mod linux {
                 if n > 0 {
                     dec.push(&stdin_buf[..n as usize]);
                     while let Some(body) = dec.next_frame().context("stdin")? {
-                        match live::decode(body).context("stdin")? {
-                            Frame::Msg(Msg::Credit { bytes }) => src.grant(bytes),
-                            Frame::Msg(Msg::Want { path, sha256 }) => src.want(path, sha256),
-                            Frame::Msg(Msg::Rescan) => src.request_rescan(),
-                            _ => {}
+                        if let Frame::Msg(m) = live::decode(body).context("stdin")? {
+                            src.from_host(m);
                         }
                     }
                 }
@@ -982,6 +1006,70 @@ mod linux {
             assert!(!t.path().join("src").join(&left).exists());
             assert!(t.path().join("src/kept.py").exists());
             assert!(outside.path().join(&left).exists(), "never through a link");
+        }
+
+        /// A share of `root` listed and watched, as `watch` starts one.
+        fn watched(root: &Path) -> (Source, Inotify) {
+            let mut src = Source::new(root.to_path_buf(), Filter::default(), Caps::default());
+            src.grant(1 << 30);
+            let mut ino = Inotify::new().unwrap();
+            let now = Instant::now();
+            src.pump(now, &mut Vec::new());
+            assert!(src.take_folders_changed());
+            sync_watches(&mut ino, &mut src, now);
+            (src, ino)
+        }
+
+        /// The entries the share sends once what its watches saw settles, the watches made
+        /// again first where one ended, as `watch` does.
+        fn settle(src: &mut Source, ino: &mut Inotify) -> Vec<String> {
+            let now = Instant::now();
+            let ended = ino.read(src, now).unwrap();
+            if src.take_folders_changed() | ended {
+                sync_watches(ino, src, now);
+            }
+            let mut out = Vec::new();
+            src.pump(now + Duration::from_secs(1), &mut out);
+            let mut d = Decoder::new(MAX_FRAME);
+            d.push(&out);
+            let mut paths = Vec::new();
+            while let Some(b) = d.next_frame().unwrap() {
+                if let Frame::Msg(Msg::Entry(e)) = live::decode(b).unwrap() {
+                    paths.push(e.path);
+                }
+            }
+            paths
+        }
+
+        #[test]
+        fn a_folder_made_again_in_place_is_watched_again() {
+            let t = tempfile::tempdir().unwrap();
+            let d = t.path();
+            std::fs::create_dir(d.join("build")).unwrap();
+            std::fs::write(d.join("build/x"), "x").unwrap();
+            let (mut src, mut ino) = watched(d);
+            std::fs::remove_dir_all(d.join("build")).unwrap();
+            std::fs::create_dir(d.join("build")).unwrap();
+            settle(&mut src, &mut ino);
+            std::fs::write(d.join("build/y"), "y").unwrap();
+            assert_eq!(settle(&mut src, &mut ino), ["build/y"]);
+        }
+
+        #[test]
+        fn a_folder_moved_away_is_watched_by_its_new_name_and_its_old_one_anew() {
+            let t = tempfile::tempdir().unwrap();
+            let d = t.path();
+            std::fs::create_dir(d.join("build")).unwrap();
+            std::fs::write(d.join("build/x"), "x").unwrap();
+            let (mut src, mut ino) = watched(d);
+            std::fs::rename(d.join("build"), d.join("old")).unwrap();
+            std::fs::create_dir(d.join("build")).unwrap();
+            settle(&mut src, &mut ino);
+            std::fs::write(d.join("build/y"), "y").unwrap();
+            std::fs::write(d.join("old/z"), "z").unwrap();
+            let mut got = settle(&mut src, &mut ino);
+            got.sort();
+            assert_eq!(got, ["build/y", "old/z"]);
         }
 
         #[test]
