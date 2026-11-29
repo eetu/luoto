@@ -820,4 +820,42 @@ mod tests {
         let lines = table(&[busy], now, 79, 40);
         assert_eq!(lines.last().unwrap(), "      and 2 more");
     }
+
+    #[test]
+    fn an_env_that_cant_be_checked_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            paths: crate::paths::Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            global: GlobalConfig::default(),
+            // What is asked here never reaches a runtime.
+            rt: crate::runtime::Runtime {
+                bin: dir.path().join("no-runtime").display().to_string(),
+                flavor: crate::runtime::Flavor::Podman,
+                connection: None,
+                api: None,
+            },
+        };
+        let p = &ctx.paths;
+        std::fs::create_dir_all(p.env_state("web")).unwrap();
+        std::fs::create_dir_all(p.envs_dir()).unwrap();
+        let first = |held: Vec<String>| held.first().cloned().unwrap_or_default();
+
+        std::fs::write(p.env_state("web").join("state.json"), "{").unwrap();
+        assert!(first(check(&ctx, "web", false)).starts_with("its state couldn't be read"));
+
+        EnvState::fresh(1, None).save(p, "web").unwrap();
+        std::fs::write(p.env_config("web"), "presets = 3\n").unwrap();
+        assert!(first(check(&ctx, "web", false)).starts_with("its config couldn't be read"));
+
+        std::fs::write(p.env_config("web"), "").unwrap();
+        std::fs::write(p.env_state("web").join("work.json"), r#"{"unpushed":[]}"#).unwrap();
+        let held = autopull::lock(p, "web").unwrap();
+        assert_eq!(check(&ctx, "web", false), [Changed::Busy.why()]);
+        drop(held);
+        // Checked: it stopped holding no work, and has no folder to compare.
+        assert!(check(&ctx, "web", false).is_empty());
+    }
 }
