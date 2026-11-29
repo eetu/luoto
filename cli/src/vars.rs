@@ -420,6 +420,57 @@ mod tests {
     }
 
     #[test]
+    fn a_variable_cant_take_a_name_luoto_sets_for_a_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            paths: paths(&dir),
+            global: Default::default(),
+            // What is asked here never reaches a runtime.
+            rt: crate::runtime::Runtime {
+                bin: dir.path().join("no-runtime").display().to_string(),
+                flavor: crate::runtime::Flavor::Podman,
+                connection: None,
+                api: None,
+            },
+        };
+        std::fs::write(
+            ctx.paths.env_config("web"),
+            "[credentials.github]\napp_id = \"1\"\ninstallation_id = 2\n\
+             private_key = \"op://v/app/key\"\nrepos = [\"octo/foo\"]\n",
+        )
+        .unwrap();
+        let e = format!("{:#}", check_free(&ctx, "web", "GH_TOKEN").unwrap_err());
+        assert!(e.contains("luoto sets `GH_TOKEN` in `web` itself"), "{e}");
+        check_free(&ctx, "web", "RUST_LOG").unwrap();
+        // The sandbox's request for it, answered in the UI.
+        let req = AccessRequest {
+            id: 1,
+            host: String::new(),
+            port: None,
+            mode: None,
+            access: luoto_shared::policy::AccessLevel::Read,
+            paths: vec![],
+            private: false,
+            ws: false,
+            reason: "for gh".into(),
+            status: RequestStatus::Pending,
+            created: chrono::Utc::now(),
+            resolved: None,
+            note: None,
+            install: Some(Install::Var {
+                name: "GH_TOKEN".into(),
+                value: Some("ghp_x".into()),
+            }),
+        };
+        let e = format!(
+            "{:#}",
+            approve_with(&ctx, "web", &req, "ghp_mine".into()).unwrap_err()
+        );
+        assert!(e.contains("luoto sets `GH_TOKEN`"), "{e}");
+        assert!(of(&EnvFile::load(&ctx.paths, "web").unwrap().cfg).is_empty());
+    }
+
+    #[test]
     fn removing_the_last_one_drops_its_table() {
         let dir = tempfile::tempdir().unwrap();
         let p = paths(&dir);
