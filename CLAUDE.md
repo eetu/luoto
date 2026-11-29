@@ -164,13 +164,19 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   live-watch` in the source (or the same `luoto_shared::live::source` engine reading a folder
   here with `notify`) joined to `sandbox live-apply` in the receiver over `exec`. The source
   says what is gone: a delete, and after a listing again (a `.gitignore` changed, an event
-  missed) whatever it told of and no longer lists. Every frame passes `liverelay::Check` (plain paths, kinds, a file's bytes no
-  more than listed and matching their hash); bytes stay in memory. The source sends no more
-  than the credit granted, returned as the receiver takes the bytes, so neither env waits on
-  the other; a relay's `Drop` kills its helpers and never joins its threads. The receiver
-  writes without following links (`fstatat` then `openat` and an inode check: gVisor ignores
-  `O_NOFOLLOW` with `O_DIRECTORY`), lands a file by rename once hashed, never deletes by a
-  file's absence and removes a folder only once empty. Nothing is read back for the source.
+  missed) whatever it told of and no longer lists. It reads nothing through a link: each
+  folder above a file must be one, when listed and when sent. `never` matches any name in a
+  path; under a left-out folder an include takes back only what it names. Every frame passes
+  `liverelay::Check` (plain paths, kinds, the share's caps, a file's bytes no more than listed
+  and matching their hash); bytes stay in memory. The source sends no more than the credit
+  granted, returned for every frame as it is taken, or its relay ends; so does one whose
+  receiver leaves its requests unread; neither env waits on the other, and a relay's `Drop`
+  kills its helpers and never joins its threads. The receiver writes without following links
+  (`fstatat` then `openat` and an inode check: gVisor ignores `O_NOFOLLOW` with
+  `O_DIRECTORY`), lands a file by rename once hashed, never deletes by a file's absence and
+  removes a folder only once empty. Nothing is read back for the source. A removed share's
+  folder goes only after its relay is dropped (the watcher), and `up` prunes what the config no
+  longer names (`liverelay::prune`).
   `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
   receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):

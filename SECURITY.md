@@ -255,8 +255,11 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   live-apply` in the receiver, each over `exec`; no network, credential or vault channel joins
   the envs, and luoto's VM mounts none of your folders. Every frame is checked on this machine
   before it crosses: plain relative paths, files, folders and links only (no FIFOs or
-  sockets), permission bits only, a file's bytes no more than listed and matching its hash; the
-  bytes stay in memory, never on this machine's disk or in a log. The receiver writes as its
+  sockets), permission bits only, the share's caps (200,000 files, 10 GiB), a file's bytes no
+  more than listed and matching its hash; the bytes stay in memory, never on this machine's
+  disk or in a log. A watching side that sends past its credit, or a receiver that leaves its
+  requests unread, ends the relay. Nothing is read through a link: each folder above a file is
+  checked to be one, when listed and when sent. The receiver writes as its
   own user, never through a link (each folder of a path is checked, then opened only if it is
   still what was checked), and a file lands by rename once its bytes match. Nothing goes back:
   luoto never reads the receiver's copy for the source, and what the receiver changes in it is
