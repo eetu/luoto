@@ -2,6 +2,7 @@
 //! and verify isolation from inside before declaring the env ready. `sync` keeps a running
 //! env's gate and vault in line with its config; `state` is what the host keeps of it.
 
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -624,21 +625,12 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     let waits = |ws: &crate::config::Workspace| {
         ws.dir.is_none() && ws.url.as_deref().is_some_and(|u| repos::waits(env, u))
     };
-    let refill = fresh_work || !state.seeded;
-    // A new volume holds none of the repos, whatever the host remembers.
-    let seeded_repos = if fresh_work {
-        Default::default()
-    } else {
-        state.repos.clone()
-    };
-    // An imported env's folders came in its archive. Copied again (its volume gone), they
-    // would come from this machine's folders the archive named, which only the user's yes does.
-    let from_folders = (refill && ws.dir.is_some())
-        || ws
-            .repos
-            .iter()
-            .any(|(n, r)| r.dir.is_some() && !seeded_repos.contains(n));
-    let copy_folders = !(state.imported && from_folders) || copy_imported(ctx, env, ws)?;
+    let Fill {
+        refill,
+        needs_yes,
+        seeded: seeded_repos,
+    } = fill(&state, fresh_work, ws);
+    let copy_folders = !needs_yes || copy_imported(ctx, env, ws)?;
     if refill && !waits(ws) && (ws.dir.is_none() || copy_folders) {
         match (&ws.dir, &ws.url) {
             (Some(dir), _) => {
@@ -965,6 +957,38 @@ fn copy_imported(ctx: &Ctx, env: &str, ws: &crate::config::Workspace) -> Result<
         ));
     }
     Ok(yes)
+}
+
+/// What `up` puts in the env's workspace volume.
+#[derive(Debug, PartialEq)]
+struct Fill {
+    /// The env's folder or remote goes in: the volume was made now, or never filled.
+    refill: bool,
+    /// That would copy folders of this machine into an imported env, whose folders came in
+    /// its archive: only the user's yes does (`copy_imported`).
+    needs_yes: bool,
+    /// The repos the volume holds already.
+    seeded: BTreeSet<String>,
+}
+
+fn fill(state: &EnvState, fresh_work: bool, ws: &crate::config::Workspace) -> Fill {
+    let refill = fresh_work || !state.seeded;
+    // A new volume holds none of the repos, whatever the host remembers.
+    let seeded = if fresh_work {
+        BTreeSet::new()
+    } else {
+        state.repos.clone()
+    };
+    let from_folders = (refill && ws.dir.is_some())
+        || ws
+            .repos
+            .iter()
+            .any(|(n, r)| r.dir.is_some() && !seeded.contains(n));
+    Fill {
+        refill,
+        needs_yes: state.imported && from_folders,
+        seeded,
+    }
 }
 
 fn filled(s: &mut EnvState, cloned: bool) {
@@ -1660,5 +1684,67 @@ mod tests {
             serde_json::from_str(r#"{"octet":3,"home":null,"vault_token":"t","seeded":true}"#)
                 .unwrap();
         assert!(!old.installs_pending);
+    }
+
+    #[test]
+    fn an_imported_env_gets_this_machines_folders_only_after_a_yes() {
+        use crate::config::{Repo, Workspace};
+        let ws = |dir: Option<&str>, repos: &[(&str, &Repo)]| Workspace {
+            dir: dir.map(String::from),
+            repos: repos
+                .iter()
+                .map(|(n, r)| (n.to_string(), (*r).clone()))
+                .collect(),
+            ..Default::default()
+        };
+        let folder = Repo {
+            dir: Some("/srv/api".into()),
+            ..Default::default()
+        };
+        let remote = Repo {
+            url: Some("acme/lib".into()),
+            ..Default::default()
+        };
+        let state = |seeded, imported, repos: &[&str]| EnvState {
+            seeded,
+            imported,
+            repos: repos.iter().map(|r| r.to_string()).collect(),
+            ..EnvState::fresh(1, None)
+        };
+        let with_dir = ws(Some("/srv/web"), &[]);
+        // Its volume gone, the workspace would be copied from this machine's folder.
+        let f = fill(&state(true, true, &[]), true, &with_dir);
+        assert!(f.refill && f.needs_yes);
+        // The volume holds what came in the archive: nothing is copied again.
+        assert_eq!(
+            fill(&state(true, true, &[]), false, &with_dir),
+            Fill {
+                refill: false,
+                needs_yes: false,
+                seeded: BTreeSet::new(),
+            }
+        );
+        let with_repo = ws(None, &[("api", &folder)]);
+        assert!(fill(&state(true, true, &[]), false, &with_repo).needs_yes);
+        assert!(!fill(&state(true, true, &["api"]), false, &with_repo).needs_yes);
+        let f = fill(&state(true, true, &["api"]), true, &with_repo);
+        assert!(
+            f.needs_yes && f.seeded.is_empty(),
+            "a new volume holds no repo"
+        );
+        // A remote's repo comes from the remote.
+        assert!(
+            !fill(
+                &state(true, true, &[]),
+                false,
+                &ws(None, &[("lib", &remote)])
+            )
+            .needs_yes
+        );
+        // An env made here copies its own folders.
+        let f = fill(&state(true, false, &["api"]), true, &with_dir);
+        assert!(f.refill && !f.needs_yes && f.seeded.is_empty());
+        let f = fill(&state(false, false, &["api"]), false, &with_repo);
+        assert!(f.refill && !f.needs_yes && f.seeded.contains("api"));
     }
 }
