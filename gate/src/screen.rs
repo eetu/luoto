@@ -564,4 +564,4 @@ mod tests {
 
 #[cfg(test)]
 #[path = "screen_props.rs"]
-mod props;
+pub(crate) mod props;
