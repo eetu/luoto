@@ -145,8 +145,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   host and port; the gate opens only the endpoints of the APIs it names (`api`, data in
   `shared/apis`) and its `paths` (neither: every path), websockets only with `ws`, and adds its
   token on that port only, in a header or `param` (over plain HTTP only to this machine,
-  `Policy.plain_http_credentials`; never where another credential goes,
-  `compile::check_server_tokens`). Any API works with `paths` alone; a known one only makes
+  `Policy.plain_http_credentials`; never where another credential goes: two credentials never
+  set one header or parameter on a request, `check_server_tokens`,
+  `check_custom_credentials`). Any API works with `paths` alone; a known one only makes
   it easier, and is its inference interface only: its data file says what it keeps closed
   (what stores data, acts on the account, or reaches out from this machine), which `server
   add` shows beside `--path '/**'`. Each part (an API's endpoints with its methods, the
@@ -164,11 +165,14 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   live-watch` in the source (or the same `luoto_shared::live::source` engine reading a folder
   here with `notify`) joined to `sandbox live-apply` in the receiver over `exec`. The source
   says what is gone: a delete, and after a listing again (a `.gitignore` changed, an event
-  missed) whatever it told of and no longer lists. It reads nothing through a link: each
-  folder above a file must be one, when listed and when sent. `never` matches any name in a
+  missed) whatever it told of and no longer lists, before what it lists; a file's frames, once
+  begun, go before anything queued. It reads nothing through a link, `.gitignore` included:
+  each folder above a file must be one, when listed and when sent. `never` matches any name in a
   path; under a left-out folder an include takes back only what it names. Every frame passes
   `liverelay::Check` (plain paths, kinds, the share's caps, a file's bytes no more than listed
-  and matching their hash); bytes stay in memory. The source sends no more than the credit
+  and matching their hash), and its caps count all the receiver may hold (folders made above
+  an entry, a gone folder's contents, a file's bytes until another lands); bytes stay in
+  memory. The source sends no more than the credit
   granted, returned for every frame as it is taken, or its relay ends; so does one whose
   receiver leaves its requests unread; neither env waits on the other, and a relay's `Drop`
   kills its helpers and never joins its threads. The receiver writes without following links
@@ -357,6 +361,31 @@ to one of these changes the test named for it, on purpose, and this list with it
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);
   `just review-ui-claude` adds Claude's reading of the screenshots (Anthropic credentials).
+- A change carries the cheapest test that fails without it:
+  - a rule: a unit test beside it; over many inputs (paths, hosts, configs, frames), a
+    property from a fixed seed with no regressions files (`PROPTEST_RNG_SEED=<n>` explores),
+    and a failure it finds becomes a named test beside its fix. `compile_props.rs` checks
+    what `compile` makes of servers and credentials against a `Model` built from the config
+    and the data files, never from `compile`'s output: a new credential kind, provider or API
+    joins its generators and the model. `relay_sim.rs` runs a share in one thread (the real
+    `Source`, the relay's `Check` and credit, a model of `live-apply`) and a hostile
+    watching side (`LUOTO_SIM_CASES`, `LUOTO_SIM_SEED` search further). The gate has no
+    proptest: its properties (`screen_props.rs`) use a seeded generator;
+  - a command as people run it: `cli/tests/cli.rs`, the built binary in a home of its own on
+    a stub runtime, `luoto ui` included; every run checks 80 columns and that an error names
+    its fix;
+  - what people read: `doc_tests.rs` loads every TOML block in the docs as the file it shows
+    and parses every `luoto` command in them, the agents briefing and the UI
+    (`frontend/e2e/fixtures/commands.txt`);
+  - what a released version wrote: `cli/tests/fixtures/upgrade/<version>/` (env files,
+    config.toml, an archive's head, an env's state), added at each release; every later
+    version loads them;
+  - gate and vault against upstreams: `just it`; a real runtime: `just e2e`.
+
+  Before a release, the `release-review` workflow (`.claude/workflows/`) reviews the branch;
+  its coverage area names the harness an untested change belongs in. Worktrees sharing one
+  `CARGO_TARGET_DIR` overwrite each other's binaries, so `cli.rs` and `just it` there can run
+  another worktree's build.
 - CI runs the `luoto` and `luoto-shared` tests on Windows too, where a temp path is
   `C:\Users\…`: formatted into a TOML basic string (`"…"`) its backslashes are escapes, so use a
   literal string (`'…'`) or serialize it; a path in a shell line needs `#[cfg(unix)]`.
