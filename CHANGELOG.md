@@ -7,6 +7,13 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-29
+
+### Fixed
+
+- After an upgrade, `luoto doctor` listed luoto's new images as missing without saying what
+  fetches them; it names `luoto setup`, and the next `luoto up` pulls them too.
+
 ## [0.8.0] - 2026-11-29
 
 ### Added
@@ -769,7 +776,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/eetu/luoto/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/eetu/luoto/compare/v0.7.6...v0.8.0
 [0.7.6]: https://github.com/eetu/luoto/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/eetu/luoto/compare/v0.7.4...v0.7.5

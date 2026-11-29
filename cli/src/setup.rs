@@ -1090,6 +1090,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             ),
         });
     }
+    let mut missing = Vec::new();
     for c in ["gate", "vault", "tools", "base"] {
         let img = ctx.image(c);
         let present = ctx.rt.image_exists(&img);
@@ -1098,6 +1099,12 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             "image {img}: {}",
             if present { "ok" } else { "missing" }
         ));
+        if !present {
+            missing.push(img);
+        }
+    }
+    if let Some(hint) = missing_images_hint(&missing) {
+        out.say(hint.into());
     }
     if network && let Some((passed, line)) = network_check(ctx) {
         ok &= passed;
@@ -1267,6 +1274,18 @@ fn swap_line(v: &luoto_shared::ctl::VaultStatus) -> Option<String> {
     })
 }
 
+/// What brings back the images `doctor` found missing, as after an upgrade: a release's are
+/// pulled, a source build's (`localhost/…`) only built.
+fn missing_images_hint(missing: &[String]) -> Option<&'static str> {
+    if missing.is_empty() {
+        None
+    } else if missing.iter().any(|i| i.starts_with("localhost/")) {
+        Some("images: `luoto setup --build` builds the missing ones")
+    } else {
+        Some("images: `luoto setup` pulls the missing ones (the next `luoto up` does too)")
+    }
+}
+
 /// Full path of `bin` on PATH.
 fn which(bin: &str) -> Option<String> {
     std::env::var_os("PATH").and_then(|p| {
@@ -1280,6 +1299,23 @@ fn which(bin: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_images_name_the_command_that_brings_them_back() {
+        assert_eq!(missing_images_hint(&[]), None);
+        let released = ["ghcr.io/eetu/luoto-gate@sha256:00".to_string()];
+        assert!(
+            missing_images_hint(&released)
+                .unwrap()
+                .contains("`luoto setup` pulls")
+        );
+        let built = ["localhost/luoto-gate:dev".to_string()];
+        assert!(
+            missing_images_hint(&built)
+                .unwrap()
+                .contains("`luoto setup --build`")
+        );
+    }
 
     #[test]
     fn upstream_dns_lines() {

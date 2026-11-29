@@ -703,10 +703,18 @@ fn listings_of_an_env_with_nothing_yet_name_the_command_that_adds_some() {
     );
     let json: serde_json::Value = serde_json::from_str(&h.ok(&["list", "--json"]).stdout).unwrap();
     assert_eq!(json[0]["env"], "web", "{json}");
-    // Doctor finds no images on a runtime with none, and says so in its lines.
+    // Doctor finds no images on a runtime with none, says so in its lines, and names the
+    // command that brings them (a source build's: built).
     let doctor = h.run(&["doctor"]);
     assert!(
         doctor.stdout.contains("env web: not running"),
+        "{}",
+        doctor.all()
+    );
+    assert!(
+        doctor
+            .stdout
+            .contains("`luoto setup --build` builds the missing ones"),
         "{}",
         doctor.all()
     );
