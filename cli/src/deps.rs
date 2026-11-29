@@ -423,8 +423,34 @@ pub fn install_presets<'a>(
         .collect()
 }
 
-/// Hosts the gate denied for this env since `since`, as install-grant candidates: neither a
-/// muted denial nor an explicit deny's, which no grant lifts.
+/// How long an install of the env's packages and toolchains has the access it needs.
+pub const INSTALL_FOR: TimeDelta = TimeDelta::minutes(30);
+
+/// The presets an install of `job` opens in an env on `os` that lacks them (`have`): the
+/// system's package mirrors for system packages, and those serving its tools.
+fn install_grants(os: &str, job: &Job, have: &[String]) -> Vec<String> {
+    let mut granted = Vec::new();
+    if job.system && matches!(os, "debian" | "ubuntu" | "alpine") && !have.iter().any(|p| p == os) {
+        granted.push(os.to_string());
+    }
+    extend_unique(&mut granted, install_presets(job.tool_names(), have));
+    granted
+}
+
+/// What an install opens while it runs: the rules of the presets `names`, and read access to
+/// `hosts`.
+pub fn install_rules(names: &[String], hosts: &[String]) -> Vec<Rule> {
+    let mut rules: Vec<Rule> = names
+        .iter()
+        .filter_map(|p| presets::get(p))
+        .flat_map(|p| p.rules)
+        .collect();
+    rules.extend(hosts.iter().map(|h| Rule::read(h)));
+    rules
+}
+
+/// Hosts the gate denied for this env since `since`, as install-grant candidates
+/// ([`candidates`]).
 fn denied_since(
     ctx: &Ctx,
     env: &str,
@@ -432,7 +458,15 @@ fn denied_since(
     mutes: &events::Mutes,
 ) -> Vec<String> {
     let since = (since - TimeDelta::seconds(5)).to_rfc3339();
-    let mut evs = events::gate_events(&ctx.rt, env, Some(&since)).unwrap_or_default();
+    candidates(
+        events::gate_events(&ctx.rt, env, Some(&since)).unwrap_or_default(),
+        mutes,
+    )
+}
+
+/// The hosts `evs` denied that an install may offer to allow: neither a muted denial nor an
+/// explicit deny's, which no grant lifts, and only a host a project's `[deps] hosts` could name.
+fn candidates(mut evs: Vec<luoto_shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
     mutes.hide(&mut evs);
     evs.retain(|e| e.reason.as_deref() != Some("explicit"));
     events::summarize(&evs, mutes)
@@ -482,26 +516,11 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
         run: due && !d.run.is_empty(),
     };
 
-    let mut granted = Vec::new();
-    if job.system
-        && matches!(found.os.as_str(), "debian" | "ubuntu" | "alpine")
-        && !cfg.presets.contains(&found.os)
-    {
-        granted.push(found.os);
-    }
-    extend_unique(
-        &mut granted,
-        install_presets(job.tool_names(), &cfg.presets),
-    );
+    let granted = install_grants(&found.os, &job, &cfg.presets);
     let mut hosts = d.hosts.clone();
     let mut asked = false;
     loop {
-        let mut rules: Vec<Rule> = granted
-            .iter()
-            .filter_map(|p| presets::get(p))
-            .flat_map(|p| p.rules)
-            .collect();
-        rules.extend(hosts.iter().map(|h| Rule::read(h)));
+        let rules = install_rules(&granted, &hosts);
         let access: Vec<&str> = granted
             .iter()
             .chain(hosts.iter())
@@ -523,7 +542,7 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
                 ctx,
                 env,
                 &rules,
-                TimeDelta::minutes(30),
+                INSTALL_FOR,
                 "installing deps (auto-revoked)",
                 || run_job(&e, &d, &mut job),
             )
@@ -536,7 +555,8 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
         if denied.is_empty() {
             return Err(err);
         }
-        let note = format!("the install was denied: {}", denied.join(", "));
+        let shown = crate::text::display(&denied.join(", "));
+        let note = format!("the install was denied: {shown}");
         out_text!("{note}");
         e.log.note(&note);
         if asked
@@ -544,10 +564,7 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
                 "Allow them for installs in `{env}` (saved to [deps] hosts) and retry?"
             ))
         {
-            bail!(
-                "{err:#}; the gate denied {} (`[deps] hosts` allows hosts for installs)",
-                denied.join(", ")
-            );
+            bail!("{err:#}; the gate denied {shown} (`[deps] hosts` allows hosts for installs)");
         }
         asked = true;
         EnvFile::load(&ctx.paths, env)?.add_install_hosts(&denied)?;
@@ -619,6 +636,86 @@ mod tests {
         let p = Probe::parse(&out.stdout);
         assert_eq!(p.conf.as_deref(), Some("[settings]\n\n"));
         assert_eq!(p.marker, None);
+    }
+
+    #[test]
+    fn an_install_offers_only_plain_denied_hosts() {
+        use luoto_shared::events::{Event, EventKind, Verdict};
+        let ev = |host: &str, verdict: Verdict, reason: &str| Event {
+            kind: Some(EventKind::Http),
+            verdict: Some(verdict),
+            host: Some(host.into()),
+            port: Some(443),
+            method: Some("GET".into()),
+            reason: Some(reason.into()),
+            ..Default::default()
+        };
+        let events = vec![
+            ev("dl.example", Verdict::Deny, "no_rule"),
+            ev("noise.example", Verdict::Deny, "no_rule"),
+            ev("actions.example", Verdict::Deny, "explicit"),
+            ev("pypi.org", Verdict::Allow, "rule"),
+            ev("bad host", Verdict::Deny, "no_rule"),
+        ];
+        let mutes = events::Mutes::new(&[luoto_shared::policy::Mute {
+            host: "noise.example".into(),
+            ..Default::default()
+        }]);
+        assert_eq!(candidates(events, &mutes), ["dl.example"]);
+    }
+
+    #[test]
+    fn an_install_opens_the_systems_mirrors_only_for_system_packages() {
+        let debian: BTreeSet<String> = presets::get("debian")
+            .unwrap()
+            .rules
+            .into_iter()
+            .map(|r| r.host)
+            .collect();
+        let tools_only = Job {
+            system: false,
+            tools: vec![("/workspace".into(), vec!["node".into()])],
+            run: false,
+        };
+        let opened = install_rules(&install_grants("debian", &tools_only, &[]), &[]);
+        assert!(!opened.is_empty());
+        assert!(opened.iter().all(|r| !debian.contains(&r.host)));
+
+        let system = Job {
+            system: true,
+            tools: Vec::new(),
+            run: false,
+        };
+        let grants = install_grants("debian", &system, &[]);
+        assert_eq!(grants, ["debian"]);
+        let opened: BTreeSet<String> = install_rules(&grants, &[])
+            .into_iter()
+            .map(|r| r.host)
+            .collect();
+        assert_eq!(opened, debian);
+        assert!(install_grants("debian", &system, &["debian".into()]).is_empty());
+    }
+
+    #[test]
+    fn a_deps_host_opens_for_reads_only() {
+        let rules = install_rules(&[], &["dl.example".into()]);
+        assert_eq!(rules.len(), 1);
+        let r = &rules[0];
+        assert_eq!(r.host, "dl.example");
+        assert_eq!(
+            r.access,
+            luoto_shared::policy::Access::Level(luoto_shared::policy::AccessLevel::Read)
+        );
+        assert!(r.paths.is_empty() && r.port.is_none());
+        assert!(!r.ws && !r.allow_private);
+        assert_eq!(r.mode, luoto_shared::policy::Mode::Inspect);
+    }
+
+    #[test]
+    fn installs_hold_their_access_30_minutes_and_agents_and_editor_tools_15() {
+        assert_eq!(INSTALL_FOR, TimeDelta::minutes(30));
+        assert_eq!(crate::agents::INSTALL_FOR, TimeDelta::minutes(15));
+        assert_eq!(crate::connect::TOOL_INSTALL_FOR, TimeDelta::minutes(15));
     }
 
     #[test]

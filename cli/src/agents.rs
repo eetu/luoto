@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::TimeDelta;
-use luoto_shared::policy::Rule;
 use luoto_shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile, ProviderValue, Server};
@@ -118,9 +117,12 @@ fn installed(ctx: &Ctx, dev: &str, a: &profiles::Agent) -> bool {
     )
 }
 
-/// Install `agent` in a running env unless it is there: grant its install hosts for 15
-/// minutes, run the install steps as the dev user, revoke the grants; then wire up briefing
-/// and MCP. `up` calls it for the agents the config lists ([`ensure`]).
+/// How long an agent's install has read access to its install hosts.
+pub const INSTALL_FOR: TimeDelta = TimeDelta::minutes(15);
+
+/// Install `agent` in a running env unless it is there: grant its install hosts for
+/// [`INSTALL_FOR`], run the install steps as the dev user, revoke the grants; then wire up
+/// briefing and MCP. `up` calls it for the agents the config lists ([`ensure`]).
 pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
     let a = profile(agent)?;
     let dev = names::dev(env_name);
@@ -132,7 +134,7 @@ pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
         );
         let log = InstallLog::new(&ctx.paths, env_name);
         log.note(&what);
-        let rules: Vec<Rule> = a.install_hosts.iter().map(|h| Rule::read(h)).collect();
+        let rules = crate::deps::install_rules(&[], &a.install_hosts);
         // `curl … | bash` fails with its download where the shell can say so.
         let script = format!(
             "(set -o pipefail) 2>/dev/null && set -o pipefail; {}",
@@ -143,7 +145,7 @@ pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
                 ctx,
                 env_name,
                 &rules,
-                TimeDelta::minutes(15),
+                INSTALL_FOR,
                 &format!("installing {agent} (auto-revoked)"),
                 || {
                     log.run(

@@ -278,10 +278,8 @@ fn pick_editor(ctx: &Ctx, with: Option<&str>, facts: &dyn Fn() -> Option<Facts>)
     })
 }
 
-/// Open the env in an editor over SSH: the editor's window runs on the host; its language
-/// servers, extensions, tasks and terminals run in the sandbox.
-/// How long an install in the env has the access it needs.
-const TOOL_INSTALL_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
+/// How long an editor tool's install in the env has the access it needs.
+pub const TOOL_INSTALL_FOR: chrono::TimeDelta = chrono::TimeDelta::minutes(15);
 
 /// Install `tool` in the env with mise unless it has it: the presets that serve it open for the
 /// install only (as for toolchains), and it runs as the env's user, on its login PATH.
@@ -301,11 +299,7 @@ fn ensure_tool(
     }
     let cfg = crate::config::EnvFile::load(&ctx.paths, env)?.cfg;
     let presets = crate::deps::install_presets([tool.mise.as_str()], &cfg.presets);
-    let rules: Vec<luoto_shared::policy::Rule> = presets
-        .iter()
-        .filter_map(|p| luoto_shared::presets::get(p))
-        .flat_map(|p| p.rules)
-        .collect();
+    let rules = crate::deps::install_rules(&presets, &[]);
     let install = format!("mise use -g --yes {}", crate::text::sh_quote(&tool.mise));
     let args = crate::runtime::exec(&dev).user(user).login_sh(&install);
     let note = format!("installing {} in `{env}`", tool.program);
@@ -323,6 +317,8 @@ fn ensure_tool(
     Ok(())
 }
 
+/// Open the env in an editor over SSH: the editor's window runs on the host; its language
+/// servers, extensions, tasks and terminals run in the sandbox.
 pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     ensure_running(&ctx, name)?;
