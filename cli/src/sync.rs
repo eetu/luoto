@@ -165,7 +165,7 @@ fn flush_gates(ctx: &Ctx) -> Result<Vec<String>> {
 }
 
 /// What [`reload`] did.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub struct Reloaded {
     pub read: usize,
     pub changed: usize,
@@ -205,6 +205,26 @@ pub fn reload(ctx: &Ctx, refs: &BTreeSet<String>, held_only: bool) -> Result<Rel
         failed,
         expires: std::mem::take(&mut batch.expires),
     })
+}
+
+/// The watcher's [`reload`], with no one there to unlock: of `refs`, only those the vault
+/// holds as `status` says are read, and the vault takes only those it still holds, so one
+/// locked meanwhile stays locked. The refs read, and what reloading them did.
+pub fn renew(
+    ctx: &Ctx,
+    status: &VaultStatus,
+    refs: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, Reloaded)> {
+    let held: BTreeSet<String> = refs
+        .iter()
+        .filter(|r| status.loaded_refs.contains(r))
+        .cloned()
+        .collect();
+    if held.is_empty() {
+        return Ok((held, Reloaded::default()));
+    }
+    let reloaded = reload(ctx, &held, true)?;
+    Ok((held, reloaded))
 }
 
 /// Recompile every env, re-register bindings and load all secrets (after a VM reboot), with
@@ -517,6 +537,45 @@ mod tests {
             })
             .unwrap();
         assert!(env_sh.contains("export TOKEN=s3cr3t\n"), "{env_sh}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_watcher_renews_only_what_the_vault_holds_and_only_while_it_holds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("token");
+        std::fs::write(&secret, "s3cr3t").unwrap();
+        let rt = crate::runtime::recording(dir.path(), r#"{"ok":true,"data":0}"#);
+        let (ctx, _) = bare(dir.path(), rt);
+        let token_ref = format!("file:{}", secret.display());
+        let refs = BTreeSet::from([token_ref.clone()]);
+        let status = |loaded_refs: Vec<String>| VaultStatus {
+            version: String::new(),
+            started: Utc::now(),
+            locked: loaded_refs.is_empty(),
+            loaded_refs,
+            envs: Vec::new(),
+            swap_kib: 0,
+            swap_max: None,
+        };
+
+        let (read, _) = renew(&ctx, &status(Vec::new()), &refs).unwrap();
+        assert!(read.is_empty());
+        assert!(
+            !dir.path().join("stdin.log").exists(),
+            "the vault was asked"
+        );
+
+        let (read, _) = renew(&ctx, &status(vec![token_ref.clone()]), &refs).unwrap();
+        assert_eq!(read, refs);
+        let sent = std::fs::read(dir.path().join("stdin.log")).unwrap();
+        match &serde_json::from_slice::<VaultCtl>(&sent).unwrap() {
+            VaultCtl::Load { secrets, held_only } => {
+                assert!(*held_only);
+                assert_eq!(secrets[&token_ref], "s3cr3t");
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

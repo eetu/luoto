@@ -701,15 +701,8 @@ impl Azcli {
         let Ok(status) = crate::ctl::vault_status(&ctx.rt) else {
             return;
         };
-        let due: BTreeSet<String> = due
-            .into_iter()
-            .filter(|r| status.loaded_refs.contains(r))
-            .collect();
-        if due.is_empty() {
-            return;
-        }
-        let r = match sync::reload(ctx, &due, true) {
-            Ok(r) => r,
+        let (due, r) = match sync::renew(ctx, &status, &due) {
+            Ok(renewed) => renewed,
             Err(e) => {
                 println!("{} Azure tokens not renewed: {e:#}", Utc::now());
                 return;
@@ -737,7 +730,8 @@ impl Azcli {
 
 /// Credentials an upstream refused (401) since the last look: read again from the secret
 /// store when that needs no one there (`secrets::unattended`), else named in the log for
-/// `luoto vault reload`. Each reference at most once per [`REREAD_AFTER`].
+/// `luoto vault reload`; only those the vault holds (`sync::renew`). Each reference at most
+/// once per [`REREAD_AFTER`].
 fn reread_refused(
     ctx: &Ctx,
     running: &[String],
@@ -789,8 +783,15 @@ fn reread_refused(
         return;
     }
     let refs: Vec<&str> = due.iter().map(String::as_str).collect();
-    match sync::reload(ctx, &due, true) {
-        Ok(r) => {
+    let status = match crate::ctl::vault_status(&ctx.rt) {
+        Ok(s) => s,
+        Err(e) => {
+            println!("{} refused secrets not read again: {e:#}", Utc::now());
+            return;
+        }
+    };
+    match sync::renew(ctx, &status, &due) {
+        Ok((_, r)) => {
             println!(
                 "{} read refused secret(s) again ({}): {} changed",
                 Utc::now(),
