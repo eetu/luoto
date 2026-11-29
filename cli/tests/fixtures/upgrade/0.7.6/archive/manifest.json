@@ -1,0 +1,15 @@
+{
+  "kind": "luoto-env",
+  "format": 1,
+  "luoto": "0.7.6",
+  "instance": "luoto",
+  "env": "web",
+  "created": "2026-11-02T09:30:00Z",
+  "parts": [
+    "config",
+    "project",
+    "state",
+    "work",
+    "home"
+  ]
+}

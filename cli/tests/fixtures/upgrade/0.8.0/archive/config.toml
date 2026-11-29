@@ -1,0 +1,22 @@
+# luoto env `web`. Edit freely; apply with `luoto up -e web`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 2
+presets = [
+    "debian",
+    "github",
+    "npm",
+]
+
+[workspace]
+dir = "/Users/me/dev/web"
+
+[workspace.repos.api]
+url = "acme/api"
+
+[agents.claude]
+model_server = "local"
+
+[servers.local]
+url = "http://localhost:11434"
+api = ["anthropic"]

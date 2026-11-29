@@ -1,0 +1,11 @@
+{
+  "home": "/home/ubuntu",
+  "seeded": true,
+  "repos": [
+    "api"
+  ],
+  "public_repos": [
+    "github:acme/lib"
+  ],
+  "declined_project": "4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b4b"
+}

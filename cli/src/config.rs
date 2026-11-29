@@ -2523,6 +2523,41 @@ host = "telemetry.example"
         assert!(format!("{e:#}").contains("luoto egress open -e"), "{e:#}");
     }
 
+    /// config.toml as `luoto setup` wrote it in each release
+    /// (`cli/tests/fixtures/upgrade/<version>/global/`).
+    #[test]
+    fn config_toml_released_versions_wrote_loads() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let file = version.path().join("global").join("config.toml");
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            seen += 1;
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            };
+            std::fs::create_dir_all(&paths.config).unwrap();
+            std::fs::write(paths.global_config(), &text).unwrap();
+            let at = file.display();
+            let g = load_global(&paths).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            assert_eq!(
+                (g.runtime.as_deref(), g.connection.as_deref()),
+                (Some("podman"), Some("luoto")),
+                "{at}"
+            );
+            assert_eq!(
+                g.gvisor.as_deref(),
+                Some("/usr/local/lib/gvisor/luoto-runsc")
+            );
+            assert_eq!(g.cas.len(), 1, "{at}");
+        }
+        assert!(seen >= 2, "only {seen} fixtures");
+    }
+
     #[test]
     fn pulling_on_stop_is_set_in_an_envs_own_file_only() {
         let dir = tempfile::tempdir().unwrap();

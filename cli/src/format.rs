@@ -342,9 +342,10 @@ mod tests {
         assert_eq!((up.from, up.text), (CURRENT, text));
     }
 
-    /// Env files as released versions wrote them (`cli/tests/fixtures/upgrade/<version>/`, one
-    /// set added at each release): each loads here, upgrades the same way twice, keeps its
-    /// comments, and saves and is rewritten by `doctor --fix` to what it upgrades to.
+    /// Env files as released versions wrote them (`cli/tests/fixtures/upgrade/<version>/*.toml`,
+    /// one set added at each release; its folders hold the version's other files): each loads
+    /// here, upgrades the same way twice, keeps its comments, and saves and is rewritten by
+    /// `doctor --fix` to what it upgrades to, the old text kept beside it.
     #[test]
     fn env_files_released_versions_wrote_load_upgrade_and_save() {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
@@ -352,6 +353,9 @@ mod tests {
         for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
             for file in std::fs::read_dir(version.path()).unwrap().flatten() {
                 let file = file.path();
+                if !file.is_file() {
+                    continue;
+                }
                 let at = file.display().to_string();
                 let text = std::fs::read_to_string(&file).unwrap();
                 seen += 1;
@@ -381,13 +385,17 @@ mod tests {
                     !up.notes.is_empty(),
                     "{at}: the old one kept"
                 );
+                if kept.exists() {
+                    assert_eq!(std::fs::read_to_string(&kept).unwrap(), text, "{at}");
+                }
                 let back = crate::config::EnvFile::parse(saved.clone(), &written).unwrap();
                 assert_eq!(back.cfg, loaded.cfg, "{at}: reloads to what it loaded as");
 
                 let fixed = tmp.path().join("fixed.toml");
                 std::fs::write(&fixed, &text).unwrap();
-                rewrite(&fixed, &up).unwrap();
+                let old = rewrite(&fixed, &up).unwrap();
                 assert_eq!(std::fs::read_to_string(&fixed).unwrap(), up.text, "{at}");
+                assert_eq!(std::fs::read_to_string(&old).unwrap(), text, "{at}");
             }
         }
         assert!(seen >= 4, "only {seen} fixtures");

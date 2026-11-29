@@ -246,4 +246,66 @@ mod tests {
         EnvState::fresh(4, None).save(&paths, "moving").unwrap();
         assert_eq!(taken(&paths).unwrap(), BTreeSet::from([3, 4]));
     }
+
+    /// Copy `from` into `to`, folders and all.
+    fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let (src, dst) = (e.path(), to.join(e.file_name()));
+            if src.is_dir() {
+                copy_tree(&src, &dst);
+            } else {
+                std::fs::copy(&src, &dst).unwrap();
+            }
+        }
+    }
+
+    /// What luoto keeps of env `web` as released versions wrote it
+    /// (`cli/tests/fixtures/upgrade/<version>/data/`, laid out as luoto's data folder).
+    #[test]
+    fn what_a_released_version_kept_of_an_env_still_loads() {
+        use crate::base::{Base, Kind};
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            let data = version.path().join("data");
+            if !data.is_dir() {
+                continue;
+            }
+            seen += 1;
+            let at = data.display();
+            let dir = tempfile::tempdir().unwrap();
+            let paths = Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            };
+            copy_tree(&data, &paths.data);
+
+            let base = Base::load(&paths, "web", None).unwrap_or_else(|| panic!("{at}: base"));
+            let mut kinds: Vec<Kind> = base.files.values().map(|p| p.kind).collect();
+            kinds.dedup();
+            assert_eq!(kinds, [Kind::Link, Kind::Executable, Kind::File], "{at}");
+            assert!(base.head.is_some(), "{at}");
+
+            let state = EnvState::load(&paths, "web")
+                .unwrap_or_else(|e| panic!("{at}: {e:#}"))
+                .unwrap();
+            assert!(state.seeded && state.repos.contains("api"), "{at}");
+            assert_eq!(
+                state.agent_servers["claude"].default.as_deref(),
+                Some("local")
+            );
+
+            let work = crate::used::work(&paths, "web").unwrap_or_else(|| panic!("{at}: work"));
+            assert_eq!(work.unpushed[0].commits, 1, "{at}");
+
+            let pending = crate::autopull::Pending::load(&paths, "web");
+            assert!(
+                pending.pull && pending.dirty && pending.attempts == 1,
+                "{at}"
+            );
+        }
+        assert!(seen >= 1, "only {seen} fixtures");
+    }
 }
