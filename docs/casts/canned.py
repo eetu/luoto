@@ -1,6 +1,6 @@
 """A stand-in model server for recording casts: Anthropic's Messages API with canned replies.
 
-Agents in a cast's env reach it as a model server (`[model_servers.cast]`), so a recording
+Agents in a cast's env reach it as a model server (`[servers.cast]`), so a recording
 needs no account, costs nothing and plays the same every time. Standard library only.
 
     python3 canned.py [port]   # default 18000

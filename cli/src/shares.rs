@@ -248,6 +248,16 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
     Ok(real)
 }
 
+/// A path as a person writes it: without the verbatim prefix (`\\?\C:\…`) Windows'
+/// `canonicalize` gives, which [`parse_from`] wouldn't read back as a folder.
+fn written_path(p: &Path) -> String {
+    let text = p.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text.into_owned(),
+    }
+}
+
 /// Where share `name` is in the receiving env.
 pub fn in_env(name: &str) -> String {
     format!("{IN_ENV}/{name}")
@@ -333,11 +343,11 @@ pub fn add(
                 format!("{src}:{path}")
             }
         }
-        Source::Folder(p) => checked(&ctx.paths, &name, &p.to_string_lossy())?
-            .to_string_lossy()
-            .into_owned(),
+        Source::Folder(p) => written_path(&checked(&ctx.paths, &name, &p.to_string_lossy())?),
     };
+    let shown = parse_from(&stored)?.shown();
     let mut f = EnvFile::load(&ctx.paths, env)?;
+    let had_shares = !f.cfg.shares.is_empty();
     if f.cfg.shares.get(&name).is_some_and(|s| s.from != stored) {
         bail!("env `{env}` has a share `{name}` already; `--name` gives this one another");
     }
@@ -356,7 +366,6 @@ pub fn add(
     }
     f.set_in_tables(&["shares", &name], values)?;
     write_views(&ctx, &[env, source.env().unwrap_or(env)]);
-    let shown = parse_from(&stored)?.shown();
     let flows = match &source {
         Source::Env { env: src, .. } => {
             format!("from {src} to {env}; nothing written at {IN_ENV} goes back")
@@ -376,8 +385,20 @@ pub fn add(
         )
     );
     let dev = crate::names::dev(env);
+    // A dev container made before the env's first share has no /shares: only a recreate gives it.
+    let made = ctx
+        .rt
+        .container_state_label(&dev, crate::names::LABEL_SPEC)
+        .is_some();
     if !ctx.rt.is_running(&dev) {
-        out!("live from its next `luoto up -e {env}`");
+        if made && !had_shares {
+            out!(
+                "live from `luoto up -e {env} --recreate`, which gives it {IN_ENV} (its volumes \
+                 are kept)"
+            );
+        } else {
+            out!("live from its next `luoto up -e {env}`");
+        }
     } else if !ctx
         .rt
         .exec_sh(&dev, crate::env::UID, &format!("test -w {IN_ENV}"))
@@ -445,9 +466,16 @@ pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
             display(n)
         );
     }
+    if cfg.shares.is_empty() {
+        out!("env `{env}` has no share (`luoto share add -e {env} <folder or env>`)");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !ctx.rt.is_running(&crate::names::dev(env)) {
+        bail!("env `{env}` is not running (`luoto up -e {env}`)");
+    }
     for n in cfg.shares.keys().filter(|n| name.is_none_or(|w| w == *n)) {
         crate::liverelay::request_rescan(&ctx.paths, env, n)?;
-        out!("share `{n}` is listed again");
+        out!("asked luoto's watcher to list share `{n}` again");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -468,32 +496,66 @@ pub fn list(env: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// One line per share env `env` receives, as `status` and `share list` show them.
-pub fn lines(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<String> {
+/// A share env `env` receives, as `status` (text and JSON) and `share list` show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Listed {
+    pub name: String,
+    pub from: String,
+    /// How it is doing, in words, with the command that helps where one does.
+    pub state: String,
+}
+
+/// Each share env `env` receives, with how it is doing.
+pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<Listed> {
     let seen = crate::liverelay::statuses(paths, env);
     cfg.shares
         .iter()
         .map(|(name, share)| {
-            let from = share
-                .source()
-                .map(|s| s.shown())
-                .unwrap_or_else(|_| share.from.clone());
+            let source = share.source().ok();
+            let from = source
+                .as_ref()
+                .map(Source::shown)
+                .unwrap_or_else(|| share.from.clone());
+            let source_env = source.as_ref().and_then(Source::env);
             let state = match seen.iter().find(|s| &s.name == name) {
-                _ if !running => "not syncing: the env isn't running".to_string(),
+                _ if source_env.is_some_and(|e| !paths.env_config(e).exists()) => format!(
+                    "no env `{}` (`luoto share rm -e {env} {name}`)",
+                    source_env.unwrap_or_default()
+                ),
+                _ if !running => {
+                    format!("not syncing: the env isn't running (`luoto up -e {env}`)")
+                }
                 None => "starting".to_string(),
-                Some(s) => state_text(env, s),
+                Some(s) => state_text(env, source_env, s),
             };
-            format!("{name} from {}: {state}", display(&from))
+            Listed {
+                name: name.clone(),
+                from: display(&from),
+                state,
+            }
         })
         .collect()
 }
 
-fn state_text(env: &str, s: &LiveStatus) -> String {
+/// One line per share env `env` receives, as `status` and `share list` show them.
+pub fn lines(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<String> {
+    listed(paths, env, cfg, running)
+        .into_iter()
+        .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
+        .collect()
+}
+
+fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
     let mut out = match s.state {
         State::Starting => "starting".to_string(),
         State::Listing => "listing".to_string(),
         State::Live => "live".to_string(),
-        State::Waiting => format!("waiting for {0} (`luoto up -e {0}`)", s.from),
+        State::Waiting => {
+            let up = source_env
+                .map(|e| format!(" (`luoto up -e {e}`)"))
+                .unwrap_or_default();
+            format!("waiting for {}{up}", s.from)
+        }
         State::NeedsRecreate => {
             return format!("needs `luoto up -e {env} --recreate` for {IN_ENV}");
         }
@@ -634,6 +696,19 @@ mod tests {
             "api:/workspace/app"
         );
         assert_eq!(parse_from("api").unwrap().shown(), "api");
+    }
+
+    #[test]
+    fn a_stored_folder_is_written_as_a_person_writes_it() {
+        assert_eq!(
+            written_path(Path::new(r"\\?\C:\Users\me\data")),
+            r"C:\Users\me\data"
+        );
+        assert_eq!(written_path(Path::new("/Users/me/data")), "/Users/me/data");
+        assert_eq!(
+            written_path(Path::new(r"\\?\UNC\server\share")),
+            r"\\?\UNC\server\share"
+        );
     }
 
     #[test]

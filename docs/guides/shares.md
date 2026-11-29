@@ -30,13 +30,13 @@ $ luoto status -e pipeline
 
 What crosses: files, folders and symlinks (as links, never followed), `.git` included, but not
 what `.gitignore` leaves out. `--exclude <glob>` leaves out more, `--include <glob>` takes back
-something ignored (a generated client in `dist/`). Named pipes and sockets never cross, nor a
-key folder (`.ssh`, `.aws`, …). A share holds up to 200,000 files or 10 GiB, copied into a
-volume of the receiving env's. What the receiving env changes in its copy is written over the
+something ignored (a generated client in `dist/`). Named pipes and sockets never cross, nor,
+from a folder of this machine, a key folder (`.ssh`, `.aws`, …). A share holds up to 200,000
+files or 10 GiB, copied into a volume of the receiving env's. What the receiving env changes in its copy is written over the
 next time the source changes that file (`luoto status` counts it), and what it adds there
 itself stays: a folder the source deletes goes only once it is empty there.
-`luoto share sync -e prod` lists the sources again; `luoto share rm` removes a share and its
-folder.
+`luoto share sync -e prod` asks for the sources to be listed again; `luoto share rm` removes a
+share, and its folder goes from the env at once or, if it is stopped, at its next start.
 
 An env made before its first share gets `/shares` at its next `luoto up --recreate` (volumes
 are kept); `luoto share add` says so.

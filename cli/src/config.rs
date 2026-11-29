@@ -1076,24 +1076,28 @@ impl EnvFile {
 
     pub fn save(&mut self) -> Result<()> {
         let text = self.doc.to_string();
-        // Re-validate what we are about to write.
+        // Re-validate what we are about to write: a file that wouldn't load again is never
+        // written.
         self.cfg = toml::from_str(&text).context("edited env config no longer parses")?;
+        crate::shares::check_config(&self.cfg.shares).context("edited env config")?;
         // Writing upgrades the file to the current format; an old one the upgrade changed stays
         // beside it.
-        if self.upgraded {
+        let kept = if self.upgraded {
             let old = self.path.with_extension(format!("toml.v{}", self.from));
             std::fs::copy(&self.path, &old)
                 .with_context(|| format!("keep {} as {}", self.path.display(), old.display()))?;
-            eprintln!(
-                "{} is now config format {}; the old one is {}",
-                self.path.display(),
-                crate::format::CURRENT,
-                old.display()
-            );
+            Some(old)
+        } else {
+            None
+        };
+        std::fs::write(&self.path, text)
+            .with_context(|| format!("write {}", self.path.display()))?;
+        if let Some(old) = kept {
+            crate::format::written(&self.path, self.from, &old);
             self.upgraded = false;
         }
         self.from = crate::format::CURRENT;
-        std::fs::write(&self.path, text).with_context(|| format!("write {}", self.path.display()))
+        Ok(())
     }
 
     /// `allow` as an array of tables, in the order of `cfg.allow`.

@@ -42,7 +42,7 @@ inside() {
 }
 
 file=$("$bin" status ${env[@]+"${env[@]}"} | awk '$1 == "config" {print $2}')
-if ! grep -q '^\[model_servers\.cast\]' "$file"; then
+if ! grep -q '^\[servers\.cast\]' "$file"; then
   python3 -I - "$file" <<'PY'
 import re, sys
 path = sys.argv[1]
@@ -50,7 +50,7 @@ text = open(path).read()
 text = re.sub(r'(?m)^agents = \["claude"\]\n', "", text)
 text = re.sub(r'(?m)^\[credentials\.anthropic\]\nlogin_inside = true\n\n?', "", text)
 text += """
-[model_servers.cast]
+[servers.cast]
 url = "http://localhost:18000"
 api = ["anthropic"]
 model = "claude-sonnet-4-5"

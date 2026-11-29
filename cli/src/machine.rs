@@ -1,6 +1,7 @@
 //! luoto's own podman machine on macOS and Windows (Linux runs containers natively): a VM with
-//! none of your folders mounted but luoto's shares folder (read-only), a subordinate ID range large enough to give every env's dev
-//! container its own, and gVisor for the dev containers. Podman runs one machine at a time, so
+//! none of your folders mounted (one made by luoto 0.7 may keep its read-only shares folder), a
+//! subordinate ID range large enough to give every env's dev container its own, and gVisor for
+//! the dev containers. Podman runs one machine at a time, so
 //! starting luoto's stops whichever other machine is running, after asking.
 
 use std::path::{Path, PathBuf};
@@ -427,7 +428,7 @@ fn write_wrapper(bin: &str) -> Result<()> {
     Ok(())
 }
 
-/// Host folders mounted into the machine, but luoto's read-only shares folder.
+/// Host folders mounted into the machine, but luoto 0.7's read-only shares folder.
 pub fn host_mounts(bin: &str) -> Result<Vec<String>> {
     let out = ssh(bin, "findmnt -rn -o TARGET,FSTYPE,OPTIONS")?;
     Ok(foreign_mounts(&out))

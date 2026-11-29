@@ -26,16 +26,18 @@ fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
         notes.push("`[model_servers]` is now `[servers]`".into());
     }
     if let Some(shares) = doc.get_mut("shares").and_then(|i| i.as_table_like_mut()) {
-        let folders: Vec<(String, String)> = shares
-            .iter()
-            .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
-            .collect();
-        for (name, folder) in &folders {
+        let mut changed = false;
+        // In place, so the key and the comments around the entry stay.
+        for (_, item) in shares.iter_mut() {
+            let Some(old) = item.as_value() else { continue };
+            let Some(folder) = old.as_str() else { continue };
             let mut t = toml_edit::InlineTable::new();
-            t.insert("from", folder.as_str().into());
-            shares.insert(name, toml_edit::value(t));
+            t.insert("from", folder.into());
+            *t.decor_mut() = old.decor().clone();
+            *item = toml_edit::Item::Value(toml_edit::Value::InlineTable(t));
+            changed = true;
         }
-        if !folders.is_empty() {
+        if changed {
             notes.push("shares are `name = { from = \"…\" }`, kept live".into());
         }
     }
@@ -55,6 +57,11 @@ pub struct Upgraded {
 /// The files this process has said an upgrade of.
 static SAID: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// What upgrades of files said, by file, yet to be shown: at the end of the command
+/// ([`say_pending`]), unless the file was written meanwhile, which says so itself.
+static PENDING: std::sync::Mutex<Vec<(std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// Whether `path`'s upgrade is yet to be said; from now on it has been.
 fn first_saying(path: &Path) -> bool {
     SAID.lock().is_ok_and(|mut said| {
@@ -66,19 +73,52 @@ fn first_saying(path: &Path) -> bool {
     })
 }
 
-/// `text` (the file at `path`) in the current format; prints what an upgrade changed, once a
-/// file. Refuses a file written by a newer luoto, whose keys this one would misread.
+/// `text` (the file at `path`) in the current format; what an upgrade changed is said once a
+/// file, when the command ends. Refuses a file written by a newer luoto, whose keys this one
+/// would misread.
 pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
     let up = upgrade_with(path, text, MIGRATIONS)?;
-    if !up.notes.is_empty() && first_saying(path) {
-        eprintln!(
+    if !up.notes.is_empty()
+        && first_saying(path)
+        && let Ok(mut pending) = PENDING.lock()
+    {
+        let line = format!(
             "{}: config format {}, read as {CURRENT} ({}); `luoto doctor --fix` rewrites it",
             crate::ssh::tilde(path),
             up.from,
             crate::text::display(&up.notes.join("; "))
         );
+        pending.push((path.to_path_buf(), line));
     }
     Ok(up)
+}
+
+/// File `path` was just written in the current format, with the old one kept at `old`: said
+/// in place of what its upgrade would have said.
+pub fn written(path: &Path, from: u32, old: &Path) {
+    first_saying(path);
+    if let Ok(mut pending) = PENDING.lock() {
+        pending.retain(|(p, _)| p != path);
+    }
+    let line = format!(
+        "{} is now config format {CURRENT}; format {from} is kept as {}",
+        crate::ssh::tilde(path),
+        crate::ssh::tilde(old)
+    );
+    crate::progress::say(|| {
+        err_text!("{}", crate::text::wrap(&line, "  ", crate::text::columns()))
+    });
+}
+
+/// Say what upgrades of files not written since changed: the command's last words.
+pub fn say_pending() {
+    let pending = PENDING
+        .lock()
+        .map(|mut p| std::mem::take(&mut *p))
+        .unwrap_or_default();
+    for (_, line) in pending {
+        err_text!("{}", crate::text::wrap(&line, "  ", crate::text::columns()));
+    }
 }
 
 /// `text` in the current format, saying nothing: for a file read only to look into (an
@@ -238,6 +278,43 @@ mod tests {
         assert!(cfg.servers.contains_key("m"));
         let again = upgrade_with(Path::new("x.toml"), &up.text, MIGRATIONS).unwrap();
         assert_eq!((again.text, again.notes.len()), (up.text, 0));
+    }
+
+    #[test]
+    fn a_share_keeps_its_key_and_comments_as_it_becomes_a_table() {
+        let old = "[shares]\n# recordings of the week\ndata = \"/data\" # big\nnotes = \"~/n\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert!(
+            up.text.contains("# recordings of the week\ndata = "),
+            "{}",
+            up.text
+        );
+        assert!(up.text.contains("\"/data\" } # big"), "{}", up.text);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares["data"].from, "/data");
+    }
+
+    #[test]
+    fn an_upgrade_is_said_at_the_end_unless_the_file_was_written() {
+        let read = Path::new("/pending/read.toml");
+        let saved = Path::new("/pending/saved.toml");
+        let old = "[model_servers.m]\nurl = \"http://localhost:1\"\napi = [\"openai\"]\n";
+        upgrade(read, old).unwrap();
+        upgrade(saved, old).unwrap();
+        written(saved, 1, Path::new("/pending/saved.toml.v1"));
+        let pending: Vec<std::path::PathBuf> = PENDING
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert!(pending.iter().any(|p| p == read));
+        assert!(!pending.iter().any(|p| p == saved));
+        upgrade(saved, old).unwrap();
+        assert!(
+            !PENDING.lock().unwrap().iter().any(|(p, _)| p == saved),
+            "said once"
+        );
     }
 
     #[test]

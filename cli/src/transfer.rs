@@ -786,10 +786,25 @@ fn credential_hosts(name: &str, cfg: &EnvConfig) -> Result<Vec<(String, String)>
         .collect())
 }
 
+/// The archive's config without its shares, and how many it named: they name folders and envs
+/// of the machine it came from, so import leaves them out before it reads the rest.
+fn without_shares(text: &str) -> (String, usize) {
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return (text.to_string(), 0);
+    };
+    let n = doc
+        .get("shares")
+        .and_then(|i| i.as_table_like())
+        .map_or(0, |t| t.len());
+    doc.remove("shares");
+    (doc.to_string(), n)
+}
+
 /// What the archive is and what importing it as `name` opens on this machine: its folders
 /// as written (nothing here looks them up before the yes), the secrets `up` reads and where
-/// each credential goes, and what of the config reaches past the gate.
-fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig) -> Vec<String> {
+/// each credential goes, and what of the config reaches past the gate; `shares`, how many
+/// shares it named, which stay behind.
+fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize) -> Vec<String> {
     let m = &head.manifest;
     let mut out = vec![format!(
         "{}: env `{}`, exported by {} {} at {}",
@@ -850,13 +865,10 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig) -> Vec<String>
     }
     // Shares name folders and envs of the machine it came from: never here (`import` drops
     // them).
-    if !cfg.shares.is_empty() {
+    if shares > 0 {
         line(
             "shares",
-            format!(
-                "{} from the machine it came from, left out (`luoto share add` here)",
-                cfg.shares.len()
-            ),
+            format!("{shares} from the machine it came from, left out (`luoto share add` here)"),
         );
     }
     let refs = crate::format::quietly(&head.config)
@@ -1171,12 +1183,17 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
     if cfg_path.exists() {
         bail!("env `{name}` exists here: `--name` imports it under another name");
     }
-    // In the current format; an older one is upgraded as it is read.
-    let mut cfg = EnvFile::parse(cfg_path.clone(), &head.config).context("its config")?;
+    // In the current format; an older one is upgraded as it is read. Its shares go first, unread:
+    // they name the other machine's folders and envs, which import leaves out.
+    let (config, shares) = without_shares(&head.config);
+    let mut cfg = EnvFile::parse(cfg_path.clone(), &config).context("its config")?;
     // Its folders are text until the yes: nothing here looks one up.
     repos::check(&cfg.cfg.workspace).context("its config")?;
     repos::check_folders_text(&cfg.cfg.workspace).context("its config")?;
-    block!("{}", summary(&path, &head, &name, &cfg.cfg).join("\n"));
+    block!(
+        "{}",
+        summary(&path, &head, &name, &cfg.cfg, shares).join("\n")
+    );
     if !yes && !confirm(&format!("Import it as `{name}`?")) {
         return Err(crate::prompt::declined(
             "imported",
@@ -1338,6 +1355,22 @@ mod tests {
         let mut a = volume_container(rt, image, vol, id_map, write);
         a.extend(tar_cmd(write));
         a
+    }
+
+    #[test]
+    fn an_archives_shares_go_unread_however_they_are_written() {
+        // A share this machine couldn't read (another platform's path) doesn't stop the import.
+        let text =
+            "[shares.data]\nfrom = \"\\\\\\\\?\\\\C:\\\\x\"\n\n[workspace]\ndir = \"/srv/web\"\n";
+        assert!(EnvFile::parse("web.toml".into(), text).is_err());
+        let (config, n) = without_shares(text);
+        assert_eq!(n, 1);
+        assert!(
+            EnvFile::parse("web.toml".into(), &config).is_ok(),
+            "{config}"
+        );
+        let (_, old) = without_shares("[shares]\na = \"/a\"\nb = \"/b\"\n");
+        assert_eq!(old, 2);
     }
 
     #[test]
@@ -1527,7 +1560,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
     fn the_import_summary_shows_what_the_config_opens() {
         let cfg = EnvFile::parse("web.toml".into(), OPENS).unwrap().cfg;
         let h = head(OPENS, Some("ports = [1]\n"), Moved::default());
-        let s = summary(Path::new("web.luoto.tar"), &h, "web", &cfg).join("\n");
+        let s = summary(Path::new("web.luoto.tar"), &h, "web", &cfg, 0).join("\n");
         for want in [
             "/nonexistent/luoto-import/web: `luoto pull` writes the workspace's files here",
             "keys: ~/.ssh, where `luoto pull` writes its files",
@@ -1564,7 +1597,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             let text = OPENS.replace(there, &dir.replace('\\', "\\\\"));
             let cfg = EnvFile::parse("web.toml".into(), &text).unwrap().cfg;
             let h = head(&text, None, Moved::default());
-            summary(Path::new("x"), &h, "web", &cfg)
+            summary(Path::new("x"), &h, "web", &cfg, 0)
                 .join("\n")
                 .replace(dir, "<dir>")
         };

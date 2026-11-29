@@ -694,12 +694,24 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
         ));
     }
     let sent = crate::shares::sent_from(&ctx.paths, name);
+    // The envs it received from: their `sandbox status` stops naming it as a receiver.
+    let sources: Vec<String> = EnvFile::load(&ctx.paths, name)
+        .map(|f| {
+            f.cfg
+                .shares
+                .values()
+                .filter_map(|s| s.source().ok()?.env().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
     remove_env(&ctx, name)?;
     out!("env `{name}` removed");
+    let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+    crate::shares::write_views(&ctx, &sources);
     for (env, share) in sent {
         out!(
-            "env `{env}` had share `{share}` from it, which waits for it now \
-             (`luoto share rm -e {env} {share}`)"
+            "env `{env}` had share `{share}` from it, which has no source now \
+             (`luoto share rm -e {env} {share}` removes it)"
         );
     }
     Ok(ExitCode::SUCCESS)
@@ -1167,11 +1179,15 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         rows.push(("servers", lines.join("\n")));
     }
     if !f.cfg.shares.is_empty() {
-        let lines = crate::shares::lines(&ctx.paths, name, &f.cfg, dev == "running");
-        let seen = crate::liverelay::statuses(&ctx.paths, name);
+        // Text and JSON from one list: every share, however it is doing.
+        let listed = crate::shares::listed(&ctx.paths, name, &f.cfg, dev == "running");
+        let lines: Vec<String> = listed
+            .iter()
+            .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
+            .collect();
         j.insert(
             "shares".into(),
-            serde_json::to_value(seen).unwrap_or_default(),
+            serde_json::to_value(&listed).unwrap_or_default(),
         );
         rows.push(("shares", lines.join("\n")));
     }

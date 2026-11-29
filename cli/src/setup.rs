@@ -980,6 +980,7 @@ pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Resul
 fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
     out.say(format!("luoto {}", luoto_shared::VERSION));
+    let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
     let outdated = crate::format::outdated(&ctx.paths);
     if outdated.is_empty() {
         out.say(format!("config: format {}", crate::format::CURRENT));
@@ -989,16 +990,34 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         let changes = up.notes.join("; ");
         if fix {
             let old = crate::format::rewrite(&path, &up)?;
-            out.say(format!(
+            out.say(wrap(format!(
                 "config: {file} rewritten in format {} ({changes}); the old one is {}",
                 crate::format::CURRENT,
                 crate::ssh::tilde(&old)
-            ));
+            )));
         } else {
-            out.say(format!(
+            out.say(wrap(format!(
                 "config: {file} is format {} ({changes}); `luoto doctor --fix` rewrites it",
                 up.from
-            ));
+            )));
+        }
+    }
+    // What luoto 0.7 copied of shared folders: nothing reads it since shares are live.
+    if let Ok(root) = crate::shares::old_root() {
+        let mine = root.join(crate::names::instance());
+        if mine.is_dir() {
+            let at = crate::ssh::tilde(&mine);
+            if fix {
+                std::fs::remove_dir_all(&mine).with_context(|| format!("remove {at}"))?;
+                out.say(wrap(format!(
+                    "shares: removed luoto 0.7's copies of shared folders ({at})"
+                )));
+            } else {
+                out.say(wrap(format!(
+                    "shares: luoto 0.7's copies of shared folders are still in {at}; `luoto \
+                     doctor --fix` removes them"
+                )));
+            }
         }
     }
     if ctx.rt.flavor == Flavor::Podman && machine::supported() {

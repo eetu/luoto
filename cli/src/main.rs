@@ -447,9 +447,10 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ServerCmd>,
     },
-    /// List, add, sync or remove the folders the env reads at /shares/<name>.
+    /// List, add, sync or remove the folders kept live in the env at /shares/<name>.
     ///
-    /// Read-only: data too large for a repo (recordings, datasets).
+    /// A folder of this machine or another env's; each change arrives as it settles, and
+    /// nothing written at /shares goes back.
     Share {
         #[command(flatten)]
         e: GroupEnv,
@@ -966,7 +967,9 @@ fn main() -> ExitCode {
         progress::set_verbose();
     }
     prompt::theme();
-    match run(cli.cmd) {
+    let ran = run(cli.cmd);
+    format::say_pending();
+    match ran {
         Ok(code) => code,
         Err(e) => {
             let msg = text::lines(&format!("{e:#}"));

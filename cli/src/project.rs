@@ -63,8 +63,9 @@ pub struct ProjectRepo {
 }
 
 pub fn parse(text: &str) -> Result<ProjectConfig> {
-    let up = crate::format::upgrade(std::path::Path::new(FILE), text)
-        .context("luoto.toml is not valid TOML")?;
+    // No step so far changes what a luoto.toml may hold, so it is upgraded without a word; one
+    // that does shows the team the diff to commit (CLAUDE.md).
+    let up = crate::format::quietly(text).context("luoto.toml is not valid TOML")?;
     let mut table: toml::Table = up.text.parse().context("luoto.toml is not valid TOML")?;
     table.remove("version");
     for k in ["credentials", "sandbox_secrets"] {
