@@ -620,6 +620,133 @@ mod tests {
         assert_eq!(cred.expires_at, Some(future));
     }
 
+    #[test]
+    fn status_names_what_is_loaded_and_what_each_env_lacks() {
+        let v = Vault::new(client_tls());
+        let static_ref = |r: &str| BindingSpec::Static {
+            secret_ref: r.into(),
+        };
+        v.bind(
+            "e",
+            [0; 32],
+            BTreeMap::from([("x".into(), static_ref("a")), ("y".into(), static_ref("b"))]),
+        );
+        v.load(BTreeMap::from([("a".into(), "1".into())]), false);
+        let s = v.status();
+        assert!(!s.locked);
+        assert_eq!(s.loaded_refs, ["a"]);
+        assert_eq!(s.envs.len(), 1);
+        assert_eq!(s.envs[0].env, "e");
+        assert_eq!(s.envs[0].bindings, ["x", "y"]);
+        assert_eq!(s.envs[0].missing, ["b"]);
+    }
+
+    /// The key of the integration tests' GitHub App; it guards nothing.
+    const APP_KEY: &str = include_str!("../../integration/tests/keys/app_rsa");
+
+    /// GitHub's token endpoint: token `ghs_<repo>_<n>` for the nth request, the first held
+    /// until `release` is notified. Its base URL, and how many requests it has had.
+    async fn slow_github(release: Arc<tokio::sync::Notify>) -> (String, Arc<AtomicU64>) {
+        use http_body_util::BodyExt;
+        use hyper::body::Incoming;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicU64::new(0));
+        let count = asked.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (count, release) = (count.clone(), release.clone());
+                let svc = hyper::service::service_fn(move |req: http::Request<Incoming>| {
+                    let (count, release) = (count.clone(), release.clone());
+                    async move {
+                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                        let body = BodyExt::collect(req.into_body()).await?.to_bytes();
+                        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                        let repo = body["repositories"][0].as_str().unwrap().to_string();
+                        if n == 1 {
+                            release.notified().await;
+                        }
+                        let answer = serde_json::json!({
+                            "token": format!("ghs_{repo}_{n}"),
+                            "expires_at": Utc::now() + chrono::TimeDelta::hours(1),
+                        });
+                        let mut r = http::Response::new(http_body_util::Full::new(
+                            bytes::Bytes::from(answer.to_string()),
+                        ));
+                        *r.status_mut() = http::StatusCode::CREATED;
+                        Ok::<_, hyper::Error>(r)
+                    }
+                });
+                tokio::spawn(
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(hyper_util::rt::TokioIo::new(stream), svc),
+                );
+            }
+        });
+        (base, asked)
+    }
+
+    fn app(api: &str, repo: &str) -> BTreeMap<String, BindingSpec> {
+        BTreeMap::from([(
+            "github".into(),
+            BindingSpec::GithubApp {
+                app_id: "123".into(),
+                installation_id: 42,
+                key_ref: "app".into(),
+                repos: vec![repo.into()],
+                permissions: BTreeMap::new(),
+                api_base: api.into(),
+            },
+        )])
+    }
+
+    async fn asked_once(asked: &AtomicU64) {
+        let start = Instant::now();
+        while asked.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "never asked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mint_finishing_after_a_lock_is_neither_cached_nor_handed_out() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (api, asked) = slow_github(release.clone()).await;
+        let v = Arc::new(Vault::new(client_tls()));
+        v.bind("e", [0; 32], app(&api, "web"));
+        let unlock = || v.load(BTreeMap::from([("app".into(), APP_KEY.into())]), false);
+        unlock();
+        let v2 = v.clone();
+        let pending = tokio::spawn(async move { v2.issue("e", "github").await });
+        asked_once(&asked).await;
+        v.wipe();
+        release.notify_one();
+        assert_eq!(pending.await.unwrap(), Err(CredentialError::Locked));
+        assert!(v.lock().minted.is_empty());
+
+        unlock();
+        assert_eq!(v.issue("e", "github").await.unwrap().value, "ghs_web_2");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_mint_finishing_after_a_rebind_hands_out_a_token_of_the_new_binding() {
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (api, asked) = slow_github(release.clone()).await;
+        let v = Arc::new(Vault::new(client_tls()));
+        v.bind("e", [0; 32], app(&api, "web"));
+        v.load(BTreeMap::from([("app".into(), APP_KEY.into())]), false);
+        let v2 = v.clone();
+        let pending = tokio::spawn(async move { v2.issue("e", "github").await });
+        asked_once(&asked).await;
+        v.bind("e", [0; 32], app(&api, "lib"));
+        release.notify_one();
+        assert_eq!(pending.await.unwrap().unwrap().value, "ghs_lib_2");
+        assert_eq!(v.issue("e", "github").await.unwrap().value, "ghs_lib_2");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
     mod ssh {
         use luoto_shared::api::AgentMessage;
         use ssh_key::PrivateKey;

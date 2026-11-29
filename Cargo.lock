@@ -2085,6 +2085,7 @@ dependencies = [
  "sha2 0.11.1",
  "ssh-key",
  "subtle",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "webpki-roots",

@@ -101,3 +101,42 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
 pub fn client() -> ExitCode {
     luoto_shared::ctl::client("luoto-vault")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use crate::state::client_tls;
+
+    #[tokio::test]
+    async fn a_bind_the_vault_cant_name_a_socket_for_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let sockets = dir.path().join("vs");
+        std::fs::create_dir(&sockets).unwrap();
+        let channels = Channels::PerEnv(http::EnvSockets::new(sockets.clone()));
+        let vault = Arc::new(Vault::new(client_tls()));
+        let bind = |env: &str, token_sha256: String| {
+            dispatch(
+                &vault,
+                &channels,
+                VaultCtl::Bind {
+                    env: env.into(),
+                    token_sha256,
+                    bindings: BTreeMap::new(),
+                },
+            )
+            .ok
+        };
+        let hash = hex::encode([7u8; 32]);
+        assert!(!bind("../x", hash.clone()));
+        assert!(!dir.path().join("x").exists());
+        assert_eq!(std::fs::read_dir(&sockets).unwrap().count(), 0);
+        assert!(!bind("e", "zz".repeat(32)), "not hex");
+        assert!(!bind("e", hex::encode([7u8; 31])), "31 bytes");
+        assert!(vault.status().envs.is_empty());
+
+        assert!(bind("e", hash));
+        assert!(sockets.join("e/vault.sock").exists());
+    }
+}

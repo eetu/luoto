@@ -41,3 +41,6 @@ base64.workspace = true
 ssh-key.workspace = true
 rsa.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
