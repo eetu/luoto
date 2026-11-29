@@ -32,8 +32,9 @@ const PATTERNS: [&str; 10] = [
 ];
 const EXCLUDES: [&str; 2] = ["b/", "*.log"];
 const INCLUDES: [&str; 3] = ["a/b/**", "*.log", "b"];
-/// A key beside the share (and in its `.ssh` when the share is a folder of this machine). As
-/// rules its last line leaves everything out, so a `.gitignore` read through a link to it shows.
+/// A key beside the share (and in its `.ssh` when the share is a folder of this machine), under
+/// the names the share's paths take too. As rules its last line leaves everything out, so a
+/// `.gitignore` read through a link to it shows.
 const KEY: &[u8] = b"SECRET-KEY-0c0ffee\n*\n";
 const MARK: &[u8] = b"SECRET-KEY-0c0ffee";
 
@@ -595,14 +596,17 @@ impl Host {
         if self.ended.is_some() || bytes.is_empty() {
             return;
         }
-        let spent = bytes.len() as u64;
-        if !spend(&self.allowed, spent) {
-            return self.end("sent past its credit");
-        }
-        self.dec.push(bytes);
-        match from_source(&mut self.dec, &mut self.check, &self.status, &self.delivery) {
-            Ok(out) => self.chunks.push_back((out, spent)),
-            Err(()) => self.end("a stream that isn't one"),
+        let read = take_read(
+            bytes,
+            &self.allowed,
+            &mut self.dec,
+            &mut self.check,
+            &self.status,
+            &self.delivery,
+        );
+        match read {
+            Ok(chunk) => self.chunks.push_back(chunk),
+            Err(why) => self.end(why),
         }
     }
 
@@ -628,16 +632,15 @@ impl Host {
         if self.ended.is_some() || bytes.is_empty() {
             return;
         }
-        self.replies.push(bytes);
-        match from_receiver(&mut self.replies) {
-            Ok(ms) => {
-                for m in ms {
-                    if !on_receiver(m, &self.control, &self.status, &self.delivery) {
-                        return self.end("requests left unread");
-                    }
-                }
-            }
-            Err(()) => self.end("the receiving side's stream isn't one"),
+        let answered = take_answers(
+            bytes,
+            &mut self.replies,
+            &self.control,
+            &self.status,
+            &self.delivery,
+        );
+        if let Err(why) = answered {
+            self.end(why);
         }
     }
 
@@ -754,7 +757,10 @@ impl Sim {
         for d in [&src, &dst, &outside] {
             fs::create_dir(d).unwrap();
         }
-        fs::write(outside.join("id_ed25519"), KEY).unwrap();
+        // Under every name a path through a link to it may take, so a read through one shows.
+        for name in ["id_ed25519", "a", "b", "c.log"] {
+            fs::write(outside.join(name), KEY).unwrap();
+        }
         if setup.host {
             fs::create_dir(src.join(".ssh")).unwrap();
             fs::write(src.join(".ssh/id_ed25519"), KEY).unwrap();
@@ -1492,6 +1498,37 @@ fn a_folder_removed_while_a_file_in_it_crosses_is_removed_there_too() {
         Step::Tick(300),
         Step::Pump,
     ];
+    if let Err(why) = run(&setup, &steps) {
+        panic!("{why}");
+    }
+}
+
+#[test]
+fn a_change_under_a_folder_turned_link_reads_nothing_through_it() {
+    let setup = plain(
+        WINDOW,
+        vec![Change::Write("a/b".into(), Body::Small(b"x".to_vec()))],
+    );
+    let all = usize::MAX;
+    let round = [
+        Step::Control(all),
+        Step::Pump,
+        Step::Read(all),
+        Step::Pass(all),
+        Step::Reply(all),
+    ];
+    let mut steps = vec![];
+    steps.extend(round.iter().cloned());
+    steps.extend(round.iter().cloned());
+    // `a` becomes a link out of the share; only the event for what it held arrives, and the
+    // file is asked for before the one for `a` does.
+    steps.extend([
+        Step::Change(Change::Link("a".into(), 4)),
+        Step::Deliver(1),
+        Step::Tick(300),
+    ]);
+    steps.extend(round.iter().cloned());
+    steps.extend(round.iter().cloned());
     if let Err(why) = run(&setup, &steps) {
         panic!("{why}");
     }

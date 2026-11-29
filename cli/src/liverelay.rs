@@ -587,6 +587,181 @@ fn from_receiver(dec: &mut Decoder) -> std::result::Result<Vec<Msg>, ()> {
     }
 }
 
+/// One read of the watching side's stream, as the relay takes it: the checked frames to pass
+/// on and the credit the read spent; `Err` with why for a side that sent past its credit or a
+/// stream that isn't one, which ends the relay.
+fn take_read(
+    bytes: &[u8],
+    allowed: &Mutex<u64>,
+    dec: &mut Decoder,
+    check: &mut Check,
+    status: &Mutex<LiveStatus>,
+    delivery: &Mutex<Delivery>,
+) -> std::result::Result<(Vec<u8>, u64), &'static str> {
+    let spent = bytes.len() as u64;
+    if !spend(allowed, spent) {
+        return Err("sent past its credit");
+    }
+    dec.push(bytes);
+    let out = from_source(dec, check, status, delivery).map_err(|()| "a stream that isn't one")?;
+    Ok((out, spent))
+}
+
+/// One read of the receiving side's answers, as the relay takes it; `Err` with why for a
+/// stream that isn't one, or a watching side that leaves its requests unread, which ends the
+/// relay.
+fn take_answers(
+    bytes: &[u8],
+    dec: &mut Decoder,
+    control: &Control,
+    status: &Mutex<LiveStatus>,
+    delivery: &Mutex<Delivery>,
+) -> std::result::Result<(), &'static str> {
+    dec.push(bytes);
+    let replies = from_receiver(dec).map_err(|()| "the receiving side's stream isn't one")?;
+    if replies
+        .into_iter()
+        .all(|m| on_receiver(m, control, status, delivery))
+    {
+        Ok(())
+    } else {
+        Err("requests left unread")
+    }
+}
+
+/// Join a watching side (its frames read from `a_out`, credit and requests written to `a_in`)
+/// to a receiving side (frames written to `b_in`, its answers read from `b_out`), a thread for
+/// each. The first to end ends the relay (`ended`), what the sides said (`errors`) its status's
+/// error. The way back to the watching side.
+fn join(
+    mut a_out: impl Read + Send + 'static,
+    mut a_in: impl Write + Send + 'static,
+    mut b_out: impl Read + Send + 'static,
+    mut b_in: impl Write + Send + 'static,
+    ended: Arc<AtomicBool>,
+    status: Arc<Mutex<LiveStatus>>,
+    errors: Arc<Mutex<Vec<String>>>,
+) -> Control {
+    let (control, control_rx) = Control::new();
+    // Each read's frames to pass on, and how many bytes of credit the read spent.
+    let (data_tx, data_rx) = mpsc::channel::<(Vec<u8>, u64)>();
+    // What the watching side may still send: credit granted and not yet spent.
+    let allowed = Arc::new(Mutex::new(WINDOW));
+    let delivery: Arc<Mutex<Delivery>> = Arc::default();
+
+    let end = {
+        let status = status.clone();
+        move || {
+            if !ended.swap(true, Ordering::Relaxed)
+                && let Ok(mut s) = status.lock()
+            {
+                s.state = State::Ended;
+                let errs = errors.lock().map(|e| e.join("; ")).unwrap_or_default();
+                s.error = (!errs.is_empty()).then_some(errs);
+            }
+        }
+    };
+
+    // Credit and requests to the watching side.
+    let _ = control.credit(WINDOW);
+    std::thread::spawn({
+        let (end, control) = (end.clone(), control.clone());
+        move || {
+            for back in control_rx {
+                let Some(msg) = control.take(back) else {
+                    continue;
+                };
+                if a_in.write_all(&encode(&msg)).is_err() || a_in.flush().is_err() {
+                    break;
+                }
+            }
+            end();
+        }
+    });
+
+    // The watching side's frames, checked, to the receiving side's writer. Every byte it
+    // sends spends credit; one that sends past what it was granted is ended.
+    std::thread::spawn({
+        let (status, end, delivery, allowed) = (
+            status.clone(),
+            end.clone(),
+            delivery.clone(),
+            allowed.clone(),
+        );
+        move || {
+            let mut dec = Decoder::new(MAX_FRAME);
+            let mut check = Check::default();
+            let mut buf = vec![0u8; 256 * 1024];
+            loop {
+                let n = match a_out.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let Ok(chunk) = take_read(
+                    &buf[..n],
+                    &allowed,
+                    &mut dec,
+                    &mut check,
+                    &status,
+                    &delivery,
+                ) else {
+                    break;
+                };
+                if data_tx.send(chunk).is_err() {
+                    break;
+                }
+            }
+            end();
+        }
+    });
+
+    // Into the receiving side; each read's credit back once what of it goes on is taken.
+    std::thread::spawn({
+        let (control, end) = (control.clone(), end.clone());
+        move || {
+            for (chunk, spent) in data_rx {
+                if !chunk.is_empty() && (b_in.write_all(&chunk).is_err() || b_in.flush().is_err()) {
+                    break;
+                }
+                if !give_back(&allowed, &control, spent) {
+                    break;
+                }
+            }
+            end();
+        }
+    });
+
+    // What the receiving side answers: requests on to the watching side, results to status.
+    std::thread::spawn({
+        let control = control.clone();
+        move || {
+            let mut dec = Decoder::new(MAX_FRAME);
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = match b_out.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                if take_answers(&buf[..n], &mut dec, &control, &status, &delivery).is_err() {
+                    break;
+                }
+            }
+            end();
+        }
+    });
+    control
+}
+
+/// What the watching side of a folder of this machine leaves out: the share's globs, and every
+/// key folder wherever it is.
+fn folder_filter(spec: &Spec) -> Filter {
+    Filter {
+        exclude: spec.exclude.clone(),
+        include: spec.include.clone(),
+        never: crate::shares::KEYS.iter().map(|k| k.to_string()).collect(),
+    }
+}
+
 impl Relay {
     pub fn start(rt: &Runtime, spec: &Spec) -> std::result::Result<Relay, NotStarted> {
         Self::try_start(rt, spec).map_err(|e| match e.downcast::<NotStarted>() {
@@ -614,34 +789,30 @@ impl Relay {
         // The watching side: a helper in the source env, or this machine's folder read here.
         let ended = Arc::new(AtomicBool::new(false));
         let mut children = Vec::new();
-        let (mut a_out, a_in, a_err): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) =
-            match &spec.source {
-                Source::Env { env: src, path } => {
-                    let mut argv: Vec<String> =
-                        vec!["sandbox".into(), "live-watch".into(), path.clone()];
-                    for g in &spec.exclude {
-                        argv.extend(["--exclude".into(), g.clone()]);
-                    }
-                    for g in &spec.include {
-                        argv.extend(["--include".into(), g.clone()]);
-                    }
-                    let mut a = spawn(rt, &crate::names::dev(src), &argv)?;
-                    let out = a.stdout.take().context("stdout")?;
-                    let inp = a.stdin.take().context("stdin")?;
-                    let err = a.stderr.take().context("stderr")?;
-                    children.push(a);
-                    (Box::new(out), Box::new(inp), Some(err))
+        let (a_out, a_in, a_err): (Box<dyn Read + Send>, Box<dyn Write + Send>, _) = match &spec
+            .source
+        {
+            Source::Env { env: src, path } => {
+                let mut argv: Vec<String> =
+                    vec!["sandbox".into(), "live-watch".into(), path.clone()];
+                for g in &spec.exclude {
+                    argv.extend(["--exclude".into(), g.clone()]);
                 }
-                Source::Folder(root) => {
-                    let filter = Filter {
-                        exclude: spec.exclude.clone(),
-                        include: spec.include.clone(),
-                        never: crate::shares::KEYS.iter().map(|k| k.to_string()).collect(),
-                    };
-                    let (out, inp) = folder_source(root.clone(), filter, ended.clone())?;
-                    (Box::new(out), Box::new(inp), None)
+                for g in &spec.include {
+                    argv.extend(["--include".into(), g.clone()]);
                 }
-            };
+                let mut a = spawn(rt, &crate::names::dev(src), &argv)?;
+                let out = a.stdout.take().context("stdout")?;
+                let inp = a.stdin.take().context("stdin")?;
+                let err = a.stderr.take().context("stderr")?;
+                children.push(a);
+                (Box::new(out), Box::new(inp), Some(err))
+            }
+            Source::Folder(root) => {
+                let (out, inp) = folder_source(root.clone(), folder_filter(spec), ended.clone())?;
+                (Box::new(out), Box::new(inp), None)
+            }
+        };
         let mut b = match spawn(
             rt,
             &receiver,
@@ -657,128 +828,21 @@ impl Relay {
                 return Err(e);
             }
         };
-        let (mut b_out, mut b_in, b_err) = (
+        let (b_out, b_in, b_err) = (
             b.stdout.take().context("stdout")?,
             b.stdin.take().context("stdin")?,
             b.stderr.take().context("stderr")?,
         );
         let errors = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (control, control_rx) = Control::new();
-        // Each read's frames to pass on, and how many bytes of credit the read spent.
-        let (data_tx, data_rx) = mpsc::channel::<(Vec<u8>, u64)>();
-        // What the watching side may still send: credit granted and not yet spent.
-        let allowed = Arc::new(Mutex::new(WINDOW));
-        let delivery: Arc<Mutex<Delivery>> = Arc::default();
-
-        let end = {
-            let (ended, status, errors) = (ended.clone(), status.clone(), errors.clone());
-            move || {
-                if !ended.swap(true, Ordering::Relaxed)
-                    && let Ok(mut s) = status.lock()
-                {
-                    s.state = State::Ended;
-                    let errs = errors.lock().map(|e| e.join("; ")).unwrap_or_default();
-                    s.error = (!errs.is_empty()).then_some(errs);
-                }
-            }
-        };
-
-        // Credit and requests to the watching side.
-        let _ = control.credit(WINDOW);
-        std::thread::spawn({
-            let mut a_in = a_in;
-            let (end, control) = (end.clone(), control.clone());
-            move || {
-                for back in control_rx {
-                    let Some(msg) = control.take(back) else {
-                        continue;
-                    };
-                    if a_in.write_all(&encode(&msg)).is_err() || a_in.flush().is_err() {
-                        break;
-                    }
-                }
-                end();
-            }
-        });
-
-        // The watching side's frames, checked, to the receiving side's writer. Every byte it
-        // sends spends credit; one that sends past what it was granted is ended.
-        std::thread::spawn({
-            let (status, end, delivery, allowed) = (
-                status.clone(),
-                end.clone(),
-                delivery.clone(),
-                allowed.clone(),
-            );
-            move || {
-                let mut dec = Decoder::new(MAX_FRAME);
-                let mut check = Check::default();
-                let mut buf = vec![0u8; 256 * 1024];
-                loop {
-                    let n = match a_out.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    let spent = n as u64;
-                    if !spend(&allowed, spent) {
-                        break;
-                    }
-                    dec.push(&buf[..n]);
-                    let Ok(out) = from_source(&mut dec, &mut check, &status, &delivery) else {
-                        break;
-                    };
-                    if data_tx.send((out, spent)).is_err() {
-                        break;
-                    }
-                }
-                end();
-            }
-        });
-
-        // Into the receiving side; each read's credit back once what of it goes on is taken.
-        std::thread::spawn({
-            let (control, end, allowed) = (control.clone(), end.clone(), allowed.clone());
-            move || {
-                for (chunk, spent) in data_rx {
-                    if !chunk.is_empty()
-                        && (b_in.write_all(&chunk).is_err() || b_in.flush().is_err())
-                    {
-                        break;
-                    }
-                    if !give_back(&allowed, &control, spent) {
-                        break;
-                    }
-                }
-                end();
-            }
-        });
-
-        // What the receiving side answers: requests on to the watching side, results to status.
-        std::thread::spawn({
-            let (control, status, end) = (control.clone(), status.clone(), end.clone());
-            move || {
-                let mut dec = Decoder::new(MAX_FRAME);
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = match b_out.read(&mut buf) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => n,
-                    };
-                    dec.push(&buf[..n]);
-                    let Ok(replies) = from_receiver(&mut dec) else {
-                        break;
-                    };
-                    if !replies
-                        .into_iter()
-                        .all(|m| on_receiver(m, &control, &status, &delivery))
-                    {
-                        break;
-                    }
-                }
-                end();
-            }
-        });
-
+        let control = join(
+            a_out,
+            a_in,
+            b_out,
+            b_in,
+            ended.clone(),
+            status.clone(),
+            errors.clone(),
+        );
         let a_err = a_err.map(|e| -> Box<dyn Read + Send> { Box::new(e) });
         let b_err: Option<Box<dyn Read + Send>> = Some(Box::new(b_err));
         for (side, err) in [("source", a_err), ("receiver", b_err)] {
@@ -955,7 +1019,7 @@ impl Relays {
 
     pub fn keep(&mut self, ctx: &Ctx, running: &[String]) {
         let now = std::time::Instant::now();
-        let specs = wanted(ctx, running);
+        let wanted = wanted(&ctx.paths, running);
         for (env, name) in take_rescans(&ctx.paths) {
             if let Some((_, r)) = self.running.get(&(env, name)) {
                 r.rescan();
@@ -963,17 +1027,7 @@ impl Relays {
         }
         // A share removed from its env's config: its relay stops first (its helpers killed),
         // so nothing writes its folder after the folder goes.
-        let had: Vec<(String, String, Source)> = self
-            .running
-            .values()
-            .map(|(s, _)| s)
-            .chain(self.waiting.values().map(|(s, _, _)| s))
-            .map(|s| (s.env.clone(), s.name.clone(), s.source.clone()))
-            .collect();
-        for (env, name) in removed(&had, &specs, running) {
-            let key = (env.clone(), name.clone());
-            self.running.remove(&key);
-            self.waiting.remove(&key);
+        for (env, name) in self.drop_removed(&wanted, running) {
             let target = crate::shares::in_env(&name);
             let _ = ctx.rt.run(
                 exec(&crate::names::dev(&env))
@@ -982,54 +1036,9 @@ impl Relays {
             );
             out!("{} share `{name}` of `{env}` removed", Utc::now());
         }
-        // A share that ended, changed or is no longer wanted stops; one that ended says why.
-        let ended: Vec<(String, String)> = self
-            .running
-            .iter()
-            .filter(|(_, (spec, r))| {
-                !r.alive() || !specs.iter().any(|(s, b)| b.is_none() && s == spec)
-            })
-            .map(|(k, _)| k.clone())
-            .collect();
-        for k in ended {
-            if let Some((spec, r)) = self.running.remove(&k)
-                && !r.alive()
-            {
-                let mut st = r.status();
-                st.state = State::Ended;
-                self.waiting.insert(k, (spec, st, now + RETRY));
-            }
-        }
-        self.waiting.retain(|k, _| {
-            specs
-                .iter()
-                .any(|(s, _)| (s.env.clone(), s.name.clone()) == *k)
-        });
-        for (spec, blocked) in &specs {
+        for spec in self.due(&wanted, now) {
             let key = (spec.env.clone(), spec.name.clone());
-            let base = LiveStatus {
-                name: spec.name.clone(),
-                from: spec.source.shown(),
-                ..LiveStatus::default()
-            };
-            if let Some((state, error)) = blocked {
-                let st = LiveStatus {
-                    state: *state,
-                    error: error.clone(),
-                    ..base
-                };
-                self.waiting.insert(key, (spec.clone(), st, now));
-                continue;
-            }
-            if self.running.contains_key(&key)
-                || self
-                    .waiting
-                    .get(&key)
-                    .is_some_and(|(s, _, at)| s == spec && *at > now)
-            {
-                continue;
-            }
-            match Relay::start(&ctx.rt, spec) {
+            match Relay::start(&ctx.rt, &spec) {
                 Ok(r) => {
                     out!(
                         "{} share `{}` of `{}` started",
@@ -1038,15 +1047,15 @@ impl Relays {
                         spec.env
                     );
                     self.waiting.remove(&key);
-                    self.running.insert(key, (spec.clone(), r));
+                    self.running.insert(key, (spec, r));
                 }
                 Err(n) => {
                     let st = LiveStatus {
                         state: n.state,
                         error: n.error,
-                        ..base
+                        ..base_status(&spec)
                     };
-                    self.waiting.insert(key, (spec.clone(), st, now + RETRY));
+                    self.waiting.insert(key, (spec, st, now + RETRY));
                 }
             }
         }
@@ -1065,51 +1074,145 @@ impl Relays {
             self.saved = Some(by_env);
         }
     }
+
+    /// Forget the shares [`removed`] names, their relays stopped: what the caller removes
+    /// from the receiving envs.
+    fn drop_removed(&mut self, wanted: &Wanted, running: &[String]) -> Vec<(String, String)> {
+        let had: Vec<(String, String, Source)> = self
+            .running
+            .values()
+            .map(|(s, _)| s)
+            .chain(self.waiting.values().map(|(s, _, _)| s))
+            .map(|s| (s.env.clone(), s.name.clone(), s.source.clone()))
+            .collect();
+        let gone = removed(&had, wanted, running);
+        for key in &gone {
+            self.running.remove(key);
+            self.waiting.remove(key);
+        }
+        gone
+    }
+
+    /// Stop the relays that ended, changed or are no longer wanted (one that ended waits
+    /// [`RETRY`], saying why), record the shares that can't run yet, and give the shares to
+    /// start now. An env whose file couldn't be read keeps its relays as they are.
+    fn due(&mut self, wanted: &Wanted, now: std::time::Instant) -> Vec<Spec> {
+        let unread = |env: &str| wanted.unread.iter().any(|e| e == env);
+        let ended: Vec<(String, String)> = self
+            .running
+            .iter()
+            .filter(|((env, _), (spec, r))| {
+                !r.alive()
+                    || (!unread(env) && !wanted.specs.iter().any(|(s, b)| b.is_none() && s == spec))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in ended {
+            if let Some((spec, r)) = self.running.remove(&k)
+                && !r.alive()
+            {
+                let mut st = r.status();
+                st.state = State::Ended;
+                self.waiting.insert(k, (spec, st, now + RETRY));
+            }
+        }
+        self.waiting.retain(|(env, name), _| {
+            unread(env)
+                || wanted
+                    .specs
+                    .iter()
+                    .any(|(s, _)| s.env == *env && s.name == *name)
+        });
+        let mut due = Vec::new();
+        for (spec, blocked) in &wanted.specs {
+            let key = (spec.env.clone(), spec.name.clone());
+            if let Some((state, error)) = blocked {
+                let st = LiveStatus {
+                    state: *state,
+                    error: error.clone(),
+                    ..base_status(spec)
+                };
+                self.waiting.insert(key, (spec.clone(), st, now));
+                continue;
+            }
+            let retry_later = self
+                .waiting
+                .get(&key)
+                .is_some_and(|(s, _, at)| s == spec && *at > now);
+            if !self.running.contains_key(&key) && !retry_later {
+                due.push(spec.clone());
+            }
+        }
+        due
+    }
 }
 
-/// The live shares the running envs receive: each with the reason it can't run yet, if any.
+/// A share's status before anything is known of it.
+fn base_status(spec: &Spec) -> LiveStatus {
+    LiveStatus {
+        name: spec.name.clone(),
+        from: spec.source.shown(),
+        ..LiveStatus::default()
+    }
+}
+
 /// Why a wanted share can't run yet: the state status shows, and what was said.
 pub type Blocked = Option<(State, Option<String>)>;
 
-pub fn wanted(ctx: &Ctx, running: &[String]) -> Vec<(Spec, Blocked)> {
-    let mut out = Vec::new();
+/// The live shares the running envs receive, each with why it can't run yet, if it can't; and
+/// the running envs whose file couldn't be read (a typo, a save in progress), whose shares are
+/// left as they are.
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub specs: Vec<(Spec, Blocked)>,
+    pub unread: Vec<String>,
+}
+
+pub fn wanted(paths: &Paths, running: &[String]) -> Wanted {
+    let mut out = Wanted::default();
     for env in running {
-        let Ok(f) = crate::config::EnvFile::load(&ctx.paths, env) else {
+        let Ok(f) = crate::config::EnvFile::load(paths, env) else {
+            out.unread.push(env.clone());
             continue;
         };
         for (name, share) in &f.cfg.shares {
-            let Ok(mut source) = share.source() else {
-                continue;
-            };
-            let blocked = match &source {
-                Source::Env { env: src, .. } if src == env => continue,
-                Source::Env { env: src, .. } => env_source_blocked(&ctx.paths, running, src),
-                // Checked at every start as a share is: inside home, never a key folder.
-                Source::Folder(p) => {
-                    match crate::shares::checked(&ctx.paths, name, &p.to_string_lossy()) {
-                        Ok(real) => {
-                            source = Source::Folder(real);
-                            None
-                        }
-                        Err(e) => {
-                            Some((State::Ended, Some(crate::text::display(&format!("{e:#}")))))
-                        }
-                    }
-                }
-            };
-            out.push((
-                Spec {
-                    env: env.clone(),
-                    name: name.clone(),
-                    source,
-                    include: share.include.clone(),
-                    exclude: share.exclude.clone(),
-                },
-                blocked,
-            ));
+            out.specs
+                .extend(wanted_share(paths, running, env, name, share));
         }
     }
     out
+}
+
+/// Share `name` of env `env` as the watcher runs it, with why it can't run yet; none when it
+/// names no folder to read (a source that doesn't parse, or the env itself).
+fn wanted_share(
+    paths: &Paths,
+    running: &[String],
+    env: &str,
+    name: &str,
+    share: &crate::shares::Share,
+) -> Option<(Spec, Blocked)> {
+    let mut source = share.source().ok()?;
+    let blocked = match &source {
+        Source::Env { env: src, .. } if src == env => return None,
+        Source::Env { env: src, .. } => env_source_blocked(paths, running, src),
+        // Checked at every start as a share is: inside home, never a key folder.
+        Source::Folder(p) => match crate::shares::checked(paths, name, &p.to_string_lossy()) {
+            Ok(real) => {
+                source = Source::Folder(real);
+                None
+            }
+            Err(e) => Some((State::Ended, Some(crate::text::display(&format!("{e:#}"))))),
+        },
+    };
+    let spec = Spec {
+        env: env.to_string(),
+        name: name.to_string(),
+        source,
+        include: share.include.clone(),
+        exclude: share.exclude.clone(),
+    };
+    Some((spec, blocked))
 }
 
 /// Why a share from env `src` can't run yet, if it can't: there is no such env (its `error`
@@ -1125,10 +1228,11 @@ fn env_source_blocked(paths: &Paths, running: &[String], src: &str) -> Blocked {
 }
 
 /// The shares of running envs (`running`) the watcher had (`had`) that their env's config no
-/// longer names, or names from elsewhere now: their folder goes from the receiving env.
+/// longer names, or names from elsewhere now: their folder goes from the receiving env. An env
+/// whose file couldn't be read keeps every share.
 fn removed(
     had: &[(String, String, Source)],
-    specs: &[(Spec, Blocked)],
+    wanted: &Wanted,
     running: &[String],
 ) -> Vec<(String, String)> {
     // A folder of this machine is the same share however its path is written (checked, it is
@@ -1138,9 +1242,10 @@ fn removed(
         _ => a == b,
     };
     had.iter()
-        .filter(|(env, _, _)| running.contains(env))
+        .filter(|(env, _, _)| running.contains(env) && !wanted.unread.contains(env))
         .filter(|(env, name, source)| {
-            !specs
+            !wanted
+                .specs
                 .iter()
                 .any(|(s, _)| s.env == *env && s.name == *name && same(&s.source, source))
         })
@@ -1615,12 +1720,15 @@ mod tests {
             include: Vec::new(),
             exclude: Vec::new(),
         };
-        let specs = vec![
-            (spec("docs", Source::Folder("/real/a".into())), None),
-            (spec("moved", env_src("new")), Some((State::Waiting, None))),
-        ];
+        let wanted = Wanted {
+            specs: vec![
+                (spec("docs", Source::Folder("/real/a".into())), None),
+                (spec("moved", env_src("new")), Some((State::Waiting, None))),
+            ],
+            unread: Vec::new(),
+        };
         assert_eq!(
-            removed(&had, &specs, &["prod".into()]),
+            removed(&had, &wanted, &["prod".into()]),
             [
                 ("prod".to_string(), "code".to_string()),
                 ("prod".into(), "moved".into())
@@ -1658,6 +1766,354 @@ mod tests {
             outside.path().join("keep.txt").exists(),
             "a link goes, not what it points to"
         );
+    }
+
+    fn temp_paths(dir: &std::path::Path) -> Paths {
+        let paths = Paths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        paths
+    }
+
+    #[test]
+    fn a_folder_of_this_machine_is_checked_each_time_its_share_starts() {
+        let luoto = tempfile::tempdir().unwrap();
+        let paths = temp_paths(luoto.path());
+        let home = directories::BaseDirs::new()
+            .unwrap()
+            .home_dir()
+            .to_path_buf();
+        let mine = tempfile::Builder::new()
+            .prefix("luoto-test-")
+            .tempdir_in(&home)
+            .unwrap();
+        let keys = mine.path().join("backup/.aws");
+        std::fs::create_dir_all(&keys).unwrap();
+        let share = |from: &str| crate::shares::Share {
+            from: from.into(),
+            ..Default::default()
+        };
+        for refused in ["~", &keys.to_string_lossy()] {
+            let (spec, blocked) =
+                wanted_share(&paths, &[], "web", "data", &share(refused)).unwrap();
+            assert!(
+                matches!(&blocked, Some((State::Ended, Some(why))) if !why.is_empty()),
+                "{spec:?}: {blocked:?}"
+            );
+        }
+        let ok = share(&mine.path().to_string_lossy());
+        let (spec, blocked) = wanted_share(&paths, &[], "web", "data", &ok).unwrap();
+        assert_eq!(blocked, None);
+        assert_eq!(
+            spec.source,
+            Source::Folder(mine.path().canonicalize().unwrap())
+        );
+    }
+
+    /// Every message `frames` carries, decoded on a thread of its own.
+    fn messages(mut frames: impl Read + Send + 'static) -> mpsc::Receiver<Msg> {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut dec = Decoder::new(MAX_FRAME);
+            let mut buf = vec![0u8; 64 * 1024];
+            while let Ok(n) = frames.read(&mut buf)
+                && n > 0
+            {
+                dec.push(&buf[..n]);
+                for m in from_receiver(&mut dec).unwrap() {
+                    if tx.send(m).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        rx
+    }
+
+    /// The messages up to and with the first `last` picks, within 5 s.
+    fn until(rx: &mpsc::Receiver<Msg>, last: impl Fn(&Msg) -> bool) -> Vec<Msg> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(m) => {
+                    let done = last(&m);
+                    seen.push(m);
+                    if done {
+                        return seen;
+                    }
+                }
+                Err(_) => panic!("not within 5 s; saw {seen:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_of_this_machine_sends_its_changes_and_never_a_key_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        // As a share's folder is: checked, so the real path the OS's events name.
+        let root = dir.path().canonicalize().unwrap();
+        for keys in [".ssh", "app/.aws"] {
+            std::fs::create_dir_all(root.join(keys)).unwrap();
+            std::fs::write(root.join(keys).join("id"), "key").unwrap();
+        }
+        let spec = Spec {
+            env: "web".into(),
+            name: "data".into(),
+            source: Source::Folder(root.clone()),
+            include: Vec::new(),
+            exclude: Vec::new(),
+        };
+        let ended = Arc::new(AtomicBool::new(false));
+        let (frames, mut control) =
+            folder_source(root.clone(), folder_filter(&spec), ended.clone()).unwrap();
+        control
+            .write_all(&encode(&Msg::Credit { bytes: 1 << 20 }))
+            .unwrap();
+        let rx = messages(frames);
+        let mut seen = until(&rx, |m| matches!(m, Msg::End { .. }));
+        std::fs::write(root.join("a.txt"), "a").unwrap();
+        seen.extend(until(
+            &rx,
+            |m| matches!(m, Msg::Entry(e) if e.path == "a.txt"),
+        ));
+        ended.store(true, Ordering::Relaxed);
+        let key = |e: &Entry| e.path.split('/').any(|n| crate::shares::KEYS.contains(&n));
+        assert!(
+            !seen.iter().any(|m| matches!(m, Msg::Entry(e) if key(e))),
+            "{seen:?}"
+        );
+    }
+
+    /// A relay of these pipes, as `Relay::start` joins a helper's.
+    fn joined(
+        a_out: impl Read + Send + 'static,
+        a_in: impl Write + Send + 'static,
+        b_out: impl Read + Send + 'static,
+        b_in: impl Write + Send + 'static,
+    ) -> Relay {
+        let ended = Arc::new(AtomicBool::new(false));
+        let status: Arc<Mutex<LiveStatus>> = Arc::default();
+        let control = join(
+            a_out,
+            a_in,
+            b_out,
+            b_in,
+            ended.clone(),
+            status.clone(),
+            Arc::default(),
+        );
+        Relay {
+            ended,
+            children: Arc::default(),
+            status,
+            control,
+        }
+    }
+
+    /// A file of `size` bytes, listed then sent: its `Entry` and `Bytes`.
+    fn big_file(size: u64) -> Vec<u8> {
+        let e = Entry {
+            path: "big.bin".into(),
+            size,
+            ..file(b"")
+        };
+        framed(&[Msg::Entry(e.clone()), Msg::Bytes(e)])
+    }
+
+    fn data_frame() -> Vec<u8> {
+        let mut out = Vec::new();
+        live::encode_data(&[0u8; live::DATA_MAX], &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn a_watching_side_that_sends_past_its_credit_is_ended() {
+        let (a_out, mut source) = std::io::pipe().unwrap();
+        let (_control, a_in) = std::io::pipe().unwrap();
+        let (b_out, _answers) = std::io::pipe().unwrap();
+        // The receiving side never reads what it is sent.
+        let (_unread, b_in) = std::io::pipe().unwrap();
+        let relay = joined(a_out, a_in, b_out, b_in);
+        // Its stream stays open once written, so only the relay can end it.
+        let (_open, hold) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let mut sent = source.write_all(&big_file(3 * WINDOW)).map(|()| 0);
+            let data = data_frame();
+            while let Ok(n) = sent
+                && n < 3 * WINDOW
+            {
+                sent = source.write_all(&data).map(|()| n + data.len() as u64);
+            }
+            let _ = hold.recv();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while relay.alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!relay.alive());
+    }
+
+    /// A receiving side that takes nothing: a write waits until the test is over.
+    struct Stuck(mpsc::Receiver<()>);
+
+    impl Write for Stuck {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn credit_comes_back_only_for_what_the_receiving_side_took() {
+        let (a_out, mut source) = std::io::pipe().unwrap();
+        let (to_source, a_in) = std::io::pipe().unwrap();
+        let (b_out, _answers) = std::io::pipe().unwrap();
+        let (_release, stuck) = mpsc::channel();
+        let relay = joined(a_out, a_in, b_out, Stuck(stuck));
+        let granted = Arc::new(AtomicU64::new(0));
+        let credits = messages(to_source);
+        std::thread::spawn({
+            let granted = granted.clone();
+            move || {
+                for m in credits {
+                    if let Msg::Credit { bytes } = m {
+                        granted.fetch_add(bytes, Ordering::SeqCst);
+                    }
+                }
+            }
+        });
+        // A watching side that keeps to its credit, until none comes for a while.
+        let (data, mut next) = (data_frame(), big_file(2 * WINDOW));
+        let mut sent = 0u64;
+        let mut since = std::time::Instant::now();
+        let quiet = std::time::Duration::from_millis(500);
+        while granted.load(Ordering::SeqCst) == 0 || since.elapsed() < quiet {
+            if sent + next.len() as u64 <= granted.load(Ordering::SeqCst) {
+                source.write_all(&next).unwrap();
+                sent += next.len() as u64;
+                next.clone_from(&data);
+                since = std::time::Instant::now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert!(since.elapsed() < std::time::Duration::from_secs(5));
+        }
+        assert_eq!(granted.load(Ordering::SeqCst), WINDOW);
+        assert!(sent + data.len() as u64 > WINDOW, "it spent its credit");
+        assert!(relay.alive(), "a side that keeps to its credit runs on");
+    }
+
+    fn env_src(e: &str) -> Source {
+        Source::Env {
+            env: e.into(),
+            path: "/workspace".into(),
+        }
+    }
+
+    fn spec_of(env: &str, name: &str, source: Source) -> Spec {
+        Spec {
+            env: env.into(),
+            name: name.into(),
+            source,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        }
+    }
+
+    fn key(env: &str, name: &str) -> (String, String) {
+        (env.into(), name.into())
+    }
+
+    /// A relay whose sides run, or one of which ended.
+    fn relay(alive: bool) -> Relay {
+        Relay {
+            ended: Arc::new(AtomicBool::new(!alive)),
+            children: Arc::default(),
+            status: Arc::default(),
+            control: Control::new().0,
+        }
+    }
+
+    #[test]
+    fn a_running_env_whose_file_doesnt_read_keeps_every_share_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = temp_paths(dir.path());
+        std::fs::write(paths.env_config("api"), "").unwrap();
+        let typo = "[shares.code]\nfrom = \"api\"\n\n[shares.docs\nfrom = \"api\"\n";
+        std::fs::write(paths.env_config("prod"), typo).unwrap();
+        let running = vec!["api".to_string(), "prod".to_string()];
+        let w = wanted(&paths, &running);
+        assert_eq!(w.unread, ["prod"]);
+        assert!(w.specs.is_empty());
+
+        let (code, docs) = (
+            spec_of("prod", "code", env_src("api")),
+            spec_of("prod", "docs", env_src("api")),
+        );
+        let had = vec![
+            ("prod".to_string(), "code".to_string(), code.source.clone()),
+            ("prod".into(), "docs".into(), docs.source.clone()),
+        ];
+        assert!(removed(&had, &w, &running).is_empty());
+
+        let now = std::time::Instant::now();
+        let mut relays = Relays::default();
+        relays
+            .running
+            .insert(key("prod", "code"), (code, relay(true)));
+        let waiting = (docs, LiveStatus::default(), now + RETRY);
+        relays.waiting.insert(key("prod", "docs"), waiting);
+        assert!(relays.drop_removed(&w, &running).is_empty());
+        assert!(relays.due(&w, now).is_empty());
+        assert!(relays.running.contains_key(&key("prod", "code")));
+        assert!(relays.waiting.contains_key(&key("prod", "docs")));
+    }
+
+    #[test]
+    fn a_share_whose_side_ended_starts_again_after_a_pause_and_at_once_when_changed() {
+        let spec = spec_of("prod", "code", env_src("api"));
+        let changed = Spec {
+            exclude: vec!["*.log".into()],
+            ..spec.clone()
+        };
+        let wants = |s: &Spec| Wanted {
+            specs: vec![(s.clone(), None)],
+            unread: Vec::new(),
+        };
+        let now = std::time::Instant::now();
+        let mut relays = Relays::default();
+        relays
+            .running
+            .insert(key("prod", "code"), (spec.clone(), relay(false)));
+        assert!(relays.due(&wants(&spec), now).is_empty());
+        assert!(relays.running.is_empty());
+        assert_eq!(relays.waiting[&key("prod", "code")].1.state, State::Ended);
+        let before = now + RETRY - std::time::Duration::from_millis(1);
+        assert!(relays.due(&wants(&spec), before).is_empty());
+        assert_eq!(
+            relays.due(&wants(&spec), now + RETRY),
+            std::slice::from_ref(&spec)
+        );
+        assert_eq!(
+            relays.due(&wants(&changed), now),
+            std::slice::from_ref(&changed)
+        );
+
+        let mut relays = Relays::default();
+        relays
+            .running
+            .insert(key("prod", "code"), (spec.clone(), relay(true)));
+        assert!(relays.due(&wants(&spec), now).is_empty(), "it runs");
+        assert_eq!(relays.due(&wants(&changed), now), [changed]);
+        assert!(relays.running.is_empty(), "the one before stopped");
     }
 
     #[test]
