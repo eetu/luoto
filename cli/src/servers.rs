@@ -1310,6 +1310,23 @@ pub struct Add {
     pub private: bool,
 }
 
+/// `[servers.<name>]` set to `server` in env `env`'s file `f`, compiled before it is written: a
+/// server that can't work (its token where another credential goes) leaves the file as it was.
+pub(crate) fn save_checked(
+    f: &mut crate::config::EnvFile,
+    env: &str,
+    name: &str,
+    server: &Server,
+) -> Result<()> {
+    let mut with = f.cfg.clone();
+    with.servers.insert(name.to_string(), server.clone());
+    crate::compile::compile(env, &with, None, &[])?;
+    if f.cfg.servers.get(name) != Some(server) {
+        f.set_server(name, server)?;
+    }
+    Ok(())
+}
+
 /// `luoto server add`: code in env `env` may call the server at `a.url`, the gate adding its
 /// token; applied at once to a running env.
 pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
@@ -1349,14 +1366,7 @@ pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
         model: had.as_ref().and_then(|h| h.model.clone()),
         context: had.as_ref().and_then(|h| h.context),
     };
-    // The env's file with it, compiled before it is written: a server that can't work (its
-    // token where another credential goes) leaves the file as it was.
-    let mut with = f.cfg.clone();
-    with.servers.insert(name.clone(), server.clone());
-    crate::compile::compile(env, &with, None, &[])?;
-    if had.as_ref() != Some(&server) {
-        f.set_server(&name, &server)?;
-    }
+    save_checked(&mut f, env, &name, &server)?;
     let applied = crate::sync::reapply(&ctx, env)?.is_some();
     let reach = if ep.this_machine() {
         format!("{} (the env calls {})", ep.url(), ep.sandbox_url())

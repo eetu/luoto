@@ -561,3 +561,7 @@ mod tests {
         assert!(out.contains("\"Accept\":\"x\"") && out.contains("objects/ab"));
     }
 }
+
+#[cfg(test)]
+#[path = "screen_props.rs"]
+mod props;

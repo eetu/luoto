@@ -4786,3 +4786,7 @@ key_vaults = ["kv1"]
         );
     }
 }
+
+#[cfg(test)]
+#[path = "compile_props.rs"]
+mod props;
