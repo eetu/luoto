@@ -1,0 +1,27 @@
+# luoto env `local`. Edit freely; apply with `luoto up -e local`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu"]
+
+version = 1
+presets = [
+    "debian",
+    "toolchains",
+]
+
+[workspace]
+dir = "/Users/me/dev/local"
+
+[agents.claude]
+model_server = "mtplx"
+model = "qwen3-coder"
+
+# The Mac's MLX server, for Claude Code.
+[model_servers.mtplx]
+url = "http://localhost:8000"   # as this machine reaches it
+api = ["anthropic", "openai"]
+context = 204800
+
+[model_servers.lan]
+url = "https://gpu.lan:8443"
+api = ["openai"]
+token = "keyring:luoto/model_server.lan"
+private = true

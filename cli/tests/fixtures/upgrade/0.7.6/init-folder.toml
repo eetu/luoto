@@ -1,0 +1,15 @@
+# luoto env `web`. Edit freely; apply with `luoto up -e web`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu"]
+
+version = 1
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+    "npm",
+]
+agents = ["claude"]
+
+[workspace]
+dir = "/Users/me/dev/web"

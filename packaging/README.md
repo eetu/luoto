@@ -17,7 +17,11 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
 ## Cutting a release
 
 1. Work for a release collects on a branch named for it (`0.2.0`), whose pull request is
-   squash-merged: main has one commit per release. On that branch, bump `version` in the root
+   squash-merged: main has one commit per release. Before the bump, run the release review
+   (the `release-review` workflow in `.claude/workflows/`) and add the env files this version
+   writes under `cli/tests/fixtures/upgrade/X.Y.Z/` (the reference example of
+   `docs/configuration.md`, one `luoto init` makes, one per config area that changed), which every
+   later format must upgrade. On that branch, bump `version` in the root
    `Cargo.toml`, and in `CHANGELOG.md` rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`,
    add `[X.Y.Z]: https://github.com/eetu/luoto/compare/vPREV...vX.Y.Z` to the links at the end
    and move `[Unreleased]`'s base to `vX.Y.Z`. After the merge, `git tag vX.Y.Z` on main and `git push --tags`. The first job fails if the

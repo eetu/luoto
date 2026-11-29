@@ -1,0 +1,19 @@
+# luoto env `audio`. Edit freely; apply with `luoto up -e audio`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu"]
+
+version = 1
+presets = [
+    "debian",
+    "pypi",
+]
+
+[workspace]
+dir = "/Users/me/dev/audio"
+
+# Data too large for the repo.
+[shares]
+recordings = "/Users/me/Recordings"   # the week's sessions
+datasets = "~/datasets"
+
+[env]
+RUST_LOG = "debug"

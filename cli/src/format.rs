@@ -341,4 +341,55 @@ mod tests {
         let up = upgrade(Path::new("x.toml"), &text).unwrap();
         assert_eq!((up.from, up.text), (CURRENT, text));
     }
+
+    /// Env files as released versions wrote them (`cli/tests/fixtures/upgrade/<version>/`, one
+    /// set added at each release): each loads here, upgrades the same way twice, keeps its
+    /// comments, and saves and is rewritten by `doctor --fix` to what it upgrades to.
+    #[test]
+    fn env_files_released_versions_wrote_load_upgrade_and_save() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
+        let mut seen = 0;
+        for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
+            for file in std::fs::read_dir(version.path()).unwrap().flatten() {
+                let file = file.path();
+                let at = file.display().to_string();
+                let text = std::fs::read_to_string(&file).unwrap();
+                seen += 1;
+
+                let loaded = crate::config::EnvFile::parse(file.clone(), &text)
+                    .unwrap_or_else(|e| panic!("{at}: {e:#}"));
+                let up = upgrade_with(&file, &text, MIGRATIONS).unwrap();
+                let again = upgrade_with(&file, &up.text, MIGRATIONS).unwrap();
+                assert_eq!(again.text, up.text, "{at}: the same twice");
+                assert!(again.notes.is_empty(), "{at}");
+                for line in text.lines() {
+                    if let Some(i) = line.find("# ") {
+                        assert!(up.text.contains(&line[i..]), "{at}: lost `{}`", &line[i..]);
+                    }
+                }
+
+                let tmp = tempfile::tempdir().unwrap();
+                let saved = tmp.path().join("env.toml");
+                std::fs::write(&saved, &text).unwrap();
+                let mut f = crate::config::EnvFile::parse(saved.clone(), &text).unwrap();
+                f.save().unwrap();
+                let written = std::fs::read_to_string(&saved).unwrap();
+                assert_eq!(written, up.text, "{at}: saved as upgraded");
+                let kept = saved.with_extension(format!("toml.v{}", up.from));
+                assert_eq!(
+                    kept.exists(),
+                    !up.notes.is_empty(),
+                    "{at}: the old one kept"
+                );
+                let back = crate::config::EnvFile::parse(saved.clone(), &written).unwrap();
+                assert_eq!(back.cfg, loaded.cfg, "{at}: reloads to what it loaded as");
+
+                let fixed = tmp.path().join("fixed.toml");
+                std::fs::write(&fixed, &text).unwrap();
+                rewrite(&fixed, &up).unwrap();
+                assert_eq!(std::fs::read_to_string(&fixed).unwrap(), up.text, "{at}");
+            }
+        }
+        assert!(seen >= 4, "only {seen} fixtures");
+    }
 }
