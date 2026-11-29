@@ -18,6 +18,8 @@ release may break.
   [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
 - A server can take websockets (`--ws`), its token in the query (`--param key`), and
   placeholder variables for a client that won't start without a key (`--placeholder-env`).
+- `api = ["ollama"]` opens Ollama's native API (chat, generate, embeddings), never its model
+  pulls, pushes or deletes.
 - `luoto doctor --fix` rewrites config files in an older format, keeping each old one.
 - A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
   HTTP, read-only.

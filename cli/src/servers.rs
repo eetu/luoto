@@ -1560,9 +1560,37 @@ mod tests {
     #[test]
     fn the_apis_are_data_with_their_own_endpoints_and_methods() {
         let names: Vec<&str> = luoto_shared::apis::names().collect();
-        assert_eq!(names, ["anthropic", "openai"]);
+        assert_eq!(names, ["anthropic", "openai", "ollama"]);
         let err = check("x", &server("http://localhost", &["audio"], None)).unwrap_err();
-        assert!(err.to_string().contains("anthropic, openai"), "{err}");
+        assert!(
+            err.to_string().contains("anthropic, openai, ollama"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn ollamas_native_api_opens_inference_and_none_of_its_model_management() {
+        let ollama = endpoints(&["ollama".into()], "");
+        for inference in [
+            "/api/chat",
+            "/api/generate",
+            "/api/embed",
+            "/api/tags",
+            "/api/show",
+        ] {
+            assert!(ollama.contains(&inference.to_string()), "{inference}");
+        }
+        for management in ["pull", "push", "create", "copy", "delete", "blobs"] {
+            assert!(
+                !ollama.iter().any(|p| p.contains(management)),
+                "{management}"
+            );
+        }
+        assert!(!luoto_shared::apis::get("ollama").unwrap().agents);
+        // Beside its OpenAI-compatible endpoints, which agents use.
+        let both = server("http://localhost:11434", &["openai", "ollama"], None);
+        assert!(check("ollama", &both).is_ok());
+        assert!(paths(&both, "").contains(&"/v1/chat/completions".to_string()));
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub struct Api {
     pub agents: bool,
 }
 
-const APIS: &[(&str, &str)] = embed!("apis"; "anthropic", "openai");
+const APIS: &[(&str, &str)] = embed!("apis"; "anthropic", "openai", "ollama");
 
 pub fn names() -> impl Iterator<Item = &'static str> {
     APIS.iter().map(|(n, _)| *n)

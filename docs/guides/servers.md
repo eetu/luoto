@@ -58,13 +58,19 @@ too, both open (and every method, unless `methods` says). Any other API works wi
 alone, so a server of a kind luoto doesn't know needs nothing new; one it knows is a file in
 `shared/apis/`.
 
-| `api`       | opens (GET and POST)                                                                      | stays closed                                       |
-| ----------- | ----------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| `anthropic` | models, messages, token counting                                                          | batches, files, skills, the admin API              |
-| `openai`    | models, chat, completions, responses, embeddings, audio, images, moderations              | files, uploads, batches, fine-tuning, assistants, vector stores, realtime |
+| `api`       | opens (GET and POST)                                                         | stays closed                                                              |
+| ----------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `anthropic` | models, messages, token counting                                             | batches, files, skills, the admin API                                     |
+| `openai`    | models, chat, completions, responses, embeddings, audio, images, moderations | files, uploads, batches, fine-tuning, assistants, vector stores, realtime |
+| `ollama`    | chat, generate, embeddings, listing and showing models                       | pull, push, create, copy, delete, blobs                                   |
 
-Agents start on a server with either ([model servers](model-servers.md)); `luoto agent auth`
-finds the ones on this machine. A speech server (whisper.cpp's, faster-whisper behind an
+What stays closed is where a server acts for the env beyond inference: a model pull or push
+reaches a registry from your machine, past the gate, and a delete removes your models.
+`--path '/**'` opens everything anyway, beside the API.
+
+Agents start on a server with `anthropic` or `openai` ([model servers](model-servers.md));
+Ollama's agents use its OpenAI-compatible endpoints, so an Ollama server for both is
+`api = ["openai", "ollama"]`. `luoto agent auth` finds the ones on this machine. A speech server (whisper.cpp's, faster-whisper behind an
 OpenAI-compatible API) is `api = ["openai"]` too: run it on this machine to use its GPU, which
 an env doesn't reach.
 

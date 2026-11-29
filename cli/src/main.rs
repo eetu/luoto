@@ -791,15 +791,15 @@ enum ServerCmd {
     /// Let code in the env call a server.
     ///
     /// `luoto server add http://localhost:9000` opens every path of it; `--path` names the ones
-    /// code may call, `--api` an API luoto knows (anthropic, openai: its inference endpoints,
-    /// which agents can start on too).
+    /// code may call, `--api` an API luoto knows: anthropic, openai or ollama, its inference
+    /// endpoints only (agents can start on the first two).
     Add {
         /// As this machine reaches it: `http://localhost:9000`, `https://api.example.com`.
         url: String,
         /// Its name (default: from its address).
         #[arg(long)]
         name: Option<String>,
-        /// An API it serves: anthropic or openai (repeatable).
+        /// An API it serves: anthropic, openai or ollama (repeatable).
         #[arg(long, value_name = "API")]
         api: Vec<String>,
         /// A path or glob code may call, `/v1/**` (repeatable; default: every path).

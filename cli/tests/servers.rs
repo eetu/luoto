@@ -386,6 +386,29 @@ fn servers_on_this_machine_get_their_own_token_paths_methods_and_websockets() {
     assert_eq!(post("/v1/chat/completions"), "200");
     assert_eq!(post("/v1/messages"), "403");
     assert_eq!(post("/v1/files"), "403");
+    // Ollama's native API on the same server: chat, never its model management.
+    said(
+        &[
+            "server",
+            "add",
+            "-e",
+            e,
+            &speech.url(),
+            "--name",
+            "speech",
+            "--api",
+            "openai",
+            "--api",
+            "ollama",
+        ],
+        0,
+    );
+    assert_eq!(post("/api/chat"), "200");
+    assert_eq!(post("/api/pull"), "403");
+    assert_eq!(
+        code(e, &format!("-X DELETE {}", speech.in_env("/api/delete"))),
+        "403"
+    );
 
     // Each token reached its own server only.
     for (server, foreign) in [
