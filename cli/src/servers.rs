@@ -1539,6 +1539,25 @@ mod tests {
     }
 
     #[test]
+    fn apis_together_open_each_endpoint_once_under_the_servers_root() {
+        let both = endpoints(&["openai".into(), "audio".into()], "/proxy");
+        let models = both.iter().filter(|p| *p == "/proxy/v1/models").count();
+        assert_eq!(models, 1, "{both:?}");
+        assert!(both.contains(&"/proxy/v1/audio/transcriptions".to_string()));
+        assert!(both.contains(&"/proxy/v1/responses".to_string()));
+        assert!(both.iter().all(|p| p.starts_with("/proxy/v1/")));
+        let s = server("http://localhost:8000", &["openai", "audio"], None);
+        assert_eq!(methods(&s), ["GET", "POST"]);
+        let mut extra = s.clone();
+        extra.paths = vec!["/tokenize".into()];
+        assert!(methods(&extra).is_empty(), "paths of its own: every method");
+        assert!(paths(&extra, "").contains(&"/tokenize".to_string()));
+        assert!(serves(&extra).contains("every method"));
+        extra.ws = true;
+        assert!(serves(&extra).ends_with("websockets too"));
+    }
+
+    #[test]
     fn the_apis_are_data_with_their_own_endpoints_and_methods() {
         let names: Vec<&str> = luoto_shared::apis::names().collect();
         assert_eq!(names, ["anthropic", "openai", "audio"]);

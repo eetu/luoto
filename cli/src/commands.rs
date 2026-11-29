@@ -748,7 +748,8 @@ pub fn unpulled(ctx: &Ctx, name: &str) -> Result<Vec<workspace::Unpulled>> {
     Ok(found)
 }
 
-/// Remove env `name`: its containers and volumes, its host key and its config file.
+/// Remove env `name`: its containers and volumes, its host key and its config file, with the
+/// older formats of it kept beside it.
 pub fn remove_env(ctx: &Ctx, name: &str) -> Result<()> {
     // Volumes live in the VM, which may have stopped on idle; a deleted VM took them along.
     if machine::gone(&ctx.rt) {
@@ -759,8 +760,28 @@ pub fn remove_env(ctx: &Ctx, name: &str) -> Result<()> {
     }
     crate::ssh::forget_host_key(ctx, name)?;
     std::fs::remove_file(ctx.paths.env_config(name))?;
+    for old in old_formats(&ctx.paths, name) {
+        let _ = std::fs::remove_file(old);
+    }
     crate::ssh::write_config(ctx)?;
     Ok(())
+}
+
+/// The older formats of env `name`'s file kept beside it (`<name>.toml.v1`).
+fn old_formats(paths: &crate::paths::Paths, name: &str) -> Vec<std::path::PathBuf> {
+    let prefix = format!("{name}.toml.v");
+    std::fs::read_dir(paths.envs_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            e.file_name().to_str().is_some_and(|f| {
+                f.strip_prefix(&prefix)
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+        })
+        .map(|e| e.path())
+        .collect()
 }
 
 pub fn reset_home(name: &str, yes: bool) -> Result<ExitCode> {
@@ -2335,6 +2356,31 @@ pub fn lock() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_envs_older_formats_are_its_own_and_no_other_envs() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            config: dir.path().to_path_buf(),
+            data: dir.path().join("data"),
+        };
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        for f in [
+            "web.toml",
+            "web.toml.v1",
+            "web.toml.v12",
+            "web.toml.vx",
+            "webapp.toml.v1",
+        ] {
+            std::fs::write(paths.envs_dir().join(f), "").unwrap();
+        }
+        let mut found: Vec<String> = old_formats(&paths, "web")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(found, ["web.toml.v1", "web.toml.v12"]);
+    }
 
     #[test]
     fn an_egress_hint_allows_what_the_denial_needed() {

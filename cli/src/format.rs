@@ -227,6 +227,28 @@ mod tests {
     }
 
     #[test]
+    fn an_upgrade_changes_both_keys_once_and_an_upgraded_file_stays_as_it_is() {
+        let old = "# web\n[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
+                   [shares]\ndata = \"/data\"\nnotes = \"~/notes\"\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(up.notes.len(), 2, "{:?}", up.notes);
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.shares.len(), 2);
+        assert_eq!(cfg.shares["notes"].from, "~/notes");
+        assert!(cfg.servers.contains_key("m"));
+        let again = upgrade_with(Path::new("x.toml"), &up.text, MIGRATIONS).unwrap();
+        assert_eq!((again.text, again.notes.len()), (up.text, 0));
+    }
+
+    #[test]
+    fn a_files_upgrade_is_said_once_a_process() {
+        let p = Path::new("/said-once/web.toml");
+        assert!(first_saying(p));
+        assert!(!first_saying(p));
+        assert!(first_saying(Path::new("/said-once/api.toml")));
+    }
+
+    #[test]
     fn format_1_shares_are_folders_kept_live() {
         let old = "[shares]\nrecordings = \"/Users/me/Recordings\"\n";
         let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
