@@ -776,9 +776,11 @@ impl Report {
     }
 
     /// Whether the env holds nothing its folders lack, as far as a pull can tell: `--rm`
-    /// removes only then.
+    /// removes only then. A report of no folder tells nothing.
     pub fn removable(&self) -> bool {
-        !self.incomplete() && self.folders.iter().all(|f| f.never_copied.is_empty())
+        !self.folders.is_empty()
+            && !self.incomplete()
+            && self.folders.iter().all(|f| f.never_copied.is_empty())
     }
 
     fn retry(&self) -> bool {
@@ -2380,6 +2382,9 @@ mod tests {
             f.ignored = 4;
         });
         assert!(fine.removable());
+        // `--rm` after a stop that gave no report, or one that read no folder.
+        assert!(!Report::default().removable());
+        assert!(!report(vec![]).removable());
         let failed = Report {
             error: Some("no volume".into()),
             ..report(vec![])
