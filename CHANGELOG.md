@@ -74,6 +74,8 @@ release may break.
   the addresses a private dial refuses; no dial starts until the networks are known.
 - The vault kept signing SSH logins for a session bound under a host key the env no longer
   pins, or under its old key, for up to an hour; `luoto vault lock` now ends every session.
+- The signed URL a package feed's redirect opens also took a request body or a websocket
+  upgrade; it takes only a plain read.
 
 ## [0.7.6] - 2026-11-28
 
