@@ -641,10 +641,19 @@ struct Decision {
 /// The request with `id`, if it is the one filed at `created`.
 fn shown(ctx: &Ctx, name: &str, id: u64, created: DateTime<Utc>) -> anyhow::Result<AccessRequest> {
     let req = rules::request(ctx, name, id)?;
-    if req.created != created {
-        anyhow::bail!("request #{id} is not the one shown; reload the requests");
-    }
+    filed_at(&req, created)?;
     Ok(req)
+}
+
+/// `req` was filed at `created`, so it is the request the user was shown.
+fn filed_at(req: &AccessRequest, created: DateTime<Utc>) -> anyhow::Result<()> {
+    if req.created != created {
+        anyhow::bail!(
+            "request #{} is not the one shown; reload the requests",
+            req.id
+        );
+    }
+    Ok(())
 }
 
 async fn approve(
@@ -903,5 +912,30 @@ mod tests {
         let swapped = check_reviewed("presets = [\"pypi\"]\n", Some(&project::sha(text)));
         assert!(format!("{:#}", swapped.unwrap_err()).contains("changed since you reviewed"));
         assert!(check_reviewed(text, None).is_err());
+    }
+
+    #[test]
+    fn a_decision_applies_only_to_the_request_filed_when_the_one_shown_was() {
+        let req: AccessRequest = serde_json::from_value(json!({
+            "id": 3,
+            "host": "api.example.com",
+            "access": "read",
+            "reason": "r",
+            "status": "pending",
+            "created": "2026-11-29T10:00:00.123456789Z",
+        }))
+        .unwrap();
+        // As the UI sends it back: the `created` it was given, through JSON.
+        let d: Decision = serde_json::from_value(json!({ "created": req.created })).unwrap();
+        filed_at(&req, d.created).unwrap();
+        let r: Rejection = serde_json::from_value(json!({ "created": req.created })).unwrap();
+        filed_at(&req, r.created).unwrap();
+        // The gate restarted and numbered another request 3.
+        let other = filed_at(&req, req.created + TimeDelta::seconds(1)).unwrap_err();
+        assert!(
+            other.to_string().contains("#3 is not the one shown"),
+            "{other}"
+        );
+        assert!(filed_at(&req, req.created - TimeDelta::nanoseconds(1)).is_err());
     }
 }

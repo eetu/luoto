@@ -858,4 +858,69 @@ mod tests {
         };
         assert!(grant(&done, &Narrowing::default()).is_err());
     }
+
+    fn pending(host: &str, private: bool) -> AccessRequest {
+        AccessRequest {
+            id: 3,
+            host: host.into(),
+            port: Some(6443),
+            mode: None,
+            access: AccessLevel::Write,
+            paths: vec![],
+            private,
+            ws: false,
+            reason: "r".into(),
+            status: RequestStatus::Pending,
+            created: Utc::now(),
+            resolved: None,
+            note: None,
+            install: None,
+        }
+    }
+
+    #[test]
+    fn an_approval_reaches_private_addresses_only_when_the_answer_says_so() {
+        let policy = Policy::default();
+        let none = Narrowing::default();
+        let private = |req: &AccessRequest, answer: bool| {
+            granted(&policy, req, &none, answer).unwrap().allow_private
+        };
+        let asks = pending("k8s.example.com", true);
+        assert!(!private(&asks, false), "the user turned it off");
+        assert!(private(&asks, true));
+        let asks_not = pending("k8s.example.com", false);
+        assert!(private(&asks_not, true), "the user turned it on");
+        assert!(!private(&asks_not, false));
+    }
+
+    #[test]
+    fn a_request_a_deny_takes_whole_is_refused_naming_it() {
+        let mut policy = Policy::default();
+        policy.denies.push(luoto_shared::policy::DenyRule {
+            host: "paste.example".into(),
+            paths: vec![],
+            methods: vec![],
+            reason: "no pastebins".into(),
+        });
+        let e = granted(
+            &policy,
+            &pending("Paste.example", false),
+            &Narrowing::default(),
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        for want in ["request #3", "Paste.example", "no pastebins", "reject it"] {
+            assert!(e.contains(want), "{want}: {e}");
+        }
+        // A deny of some paths leaves the rest to approve.
+        policy.denies[0].paths = vec!["/api/**".into()];
+        granted(
+            &policy,
+            &pending("paste.example", false),
+            &Narrowing::default(),
+            false,
+        )
+        .unwrap();
+    }
 }
