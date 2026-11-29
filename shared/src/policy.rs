@@ -2097,3 +2097,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "policy_props.rs"]
+mod props;
