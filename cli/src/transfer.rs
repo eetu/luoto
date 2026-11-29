@@ -709,7 +709,7 @@ fn secret_refs(text: &str) -> Vec<(String, String)> {
     }
     let mut out = Vec::new();
     if let Ok(t) = toml::from_str::<toml::Table>(text) {
-        for key in ["credentials", "sandbox_secrets", "model_servers"] {
+        for key in ["credentials", "sandbox_secrets", "servers"] {
             if let Some(v) = t.get(key) {
                 walk(v, key.to_string(), &mut out);
             }
@@ -860,7 +860,9 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig) -> Vec<String>
             ),
         );
     }
-    let refs = secret_refs(&head.config);
+    let refs = crate::format::quietly(&head.config)
+        .map(|up| secret_refs(&up.text))
+        .unwrap_or_default();
     let az = cfg
         .credentials
         .azure
@@ -942,8 +944,8 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig) -> Vec<String>
             );
         }
     }
-    for (n, s) in &cfg.model_servers {
-        let place = match crate::model_servers::Endpoint::parse(&s.url) {
+    for (n, s) in &cfg.servers {
+        let place = match crate::servers::Endpoint::parse(&s.url) {
             Ok(ep) if ep.this_machine() => "on this machine: the env reaches its model API",
             Ok(ep) if ep.private_address() || s.private => "on a private network",
             Ok(_) => "on the internet",
@@ -1353,7 +1355,7 @@ mod tests {
         assert!(
             cfg.doc
                 .to_string()
-                .starts_with("[workspace]\ndir = \"/srv/web\"\n"),
+                .contains("[workspace]\ndir = \"/srv/web\"\n"),
             "{}",
             cfg.doc
         );

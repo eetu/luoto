@@ -1626,9 +1626,7 @@ mod tests {
         assert!(parse("image = \"x; rm\"").is_err());
         assert!(parse("[needs]\ngithub = [\"no-slash\"]").is_err());
         // Which server an agent uses is each developer's own.
-        assert!(
-            parse("[model_servers.x]\nurl = \"http://localhost:1\"\napi = [\"openai\"]").is_err()
-        );
+        assert!(parse("[servers.x]\nurl = \"http://localhost:1\"\napi = [\"openai\"]").is_err());
         let err = parse("[agents.claude]\nmodel_server = \"x\"").unwrap_err();
         assert!(
             format!("{err:#}").contains("each developer's own"),

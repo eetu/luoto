@@ -951,12 +951,13 @@ impl Checks {
 }
 
 /// `luoto doctor`; with `report` (`--report [FILE]`), its checks and more go to a redacted
-/// file for a bug report (`report.rs`), also when the checks can't run.
-pub fn doctor(report: Option<Option<String>>, network: bool) -> Result<ExitCode> {
+/// file for a bug report (`report.rs`), also when the checks can't run; with `fix`, config
+/// files in an older format are rewritten.
+pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Result<ExitCode> {
     let mut out = Checks::default();
     let ctx = Ctx::load();
     let checked = match &ctx {
-        Ok(ctx) => checks(ctx, network, &mut out),
+        Ok(ctx) => checks(ctx, network, fix, &mut out),
         Err(e) => Err(anyhow::anyhow!("{e:#}")),
     };
     let ok = match (checked, &report) {
@@ -980,9 +981,30 @@ pub fn doctor(report: Option<Option<String>>, network: bool) -> Result<ExitCode>
 /// The checks, printed and kept in `out`; whether all passed.
 /// Only `network` contacts anyone outside this machine; each env's gate is asked about a host
 /// its own rules name.
-fn checks(ctx: &Ctx, network: bool, out: &mut Checks) -> Result<bool> {
+fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
     out.say(format!("luoto {}", luoto_shared::VERSION));
+    let outdated = crate::format::outdated(&ctx.paths);
+    if outdated.is_empty() {
+        out.say(format!("config: format {}", crate::format::CURRENT));
+    }
+    for (path, up) in outdated {
+        let file = crate::ssh::tilde(&path);
+        let changes = up.notes.join("; ");
+        if fix {
+            let old = crate::format::rewrite(&path, &up)?;
+            out.say(format!(
+                "config: {file} rewritten in format {} ({changes}); the old one is {}",
+                crate::format::CURRENT,
+                crate::ssh::tilde(&old)
+            ));
+        } else {
+            out.say(format!(
+                "config: {file} is format {} ({changes}); `luoto doctor --fix` rewrites it",
+                up.from
+            ));
+        }
+    }
     if ctx.rt.flavor == Flavor::Podman && machine::supported() {
         if !machine::is_luoto(ctx.rt.connection.as_deref()) {
             out.say("VM: not luoto's own (run `luoto setup`); envs refuse to start".into());

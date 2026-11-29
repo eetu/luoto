@@ -13,7 +13,7 @@ use chrono::TimeDelta;
 use luoto_shared::policy::Rule;
 use luoto_shared::profiles;
 
-use crate::config::{EnvConfig, EnvFile, ModelServer, ProviderValue};
+use crate::config::{EnvConfig, EnvFile, ProviderValue, Server};
 use crate::connect::session;
 use crate::env::{self, Ctx, UID};
 use crate::logs::InstallLog;
@@ -21,7 +21,7 @@ use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::text::sh_quote;
 use crate::wizard::{Answer, Mode};
-use crate::{autopull, events, model_servers, names, secrets, sync};
+use crate::{autopull, events, names, secrets, servers, sync};
 use sha2::{Digest, Sha256};
 
 /// `luoto agent list`: the env's agents (its luoto.toml's included) and how each signs in.
@@ -289,7 +289,7 @@ fn summary(env_name: &str, name: &str, a: &profiles::Agent, cfg: &EnvConfig) -> 
         let model = cfg
             .agents
             .get(name)
-            .and_then(|o| model_servers::model_for(o, server, s))
+            .and_then(|o| servers::model_for(o, server, s))
             .unwrap_or("?");
         rows.push(("starts on", format!("model server `{server}` ({})", s.url)));
         rows.push((
@@ -508,10 +508,10 @@ fn ask(ctx: &Ctx, env_name: &str, name: &str, a: &profiles::Agent, mode: Mode) -
                 settle(env_name, name, a, &f.cfg);
                 return Ok(true);
             }
-            Answer::ModelServer => match model_servers::ask(&ctx.global, a, &f.cfg)? {
+            Answer::ModelServer => match servers::ask(&ctx.global, a, &f.cfg)? {
                 crate::wizard::Step::Got(p) => {
-                    if f.cfg.model_servers.get(&p.name) != Some(&p.server) {
-                        f.set_model_server(&p.name, &p.server)?;
+                    if f.cfg.servers.get(&p.name) != Some(&p.server) {
+                        f.set_server(&p.name, &p.server)?;
                     }
                     f.set_agent_opts(
                         name,
@@ -683,14 +683,14 @@ pub fn settings(
     a: &profiles::Agent,
     opts: &crate::config::AgentOpts,
     cfg: &EnvConfig,
-    before: &model_servers::Written,
-) -> (Vec<profiles::JsonSet>, model_servers::Written) {
+    before: &servers::Written,
+) -> (Vec<profiles::JsonSet>, servers::Written) {
     let s = match &a.model_server {
-        Some(m) => model_servers::sets(m, opts, &cfg.model_servers, before),
-        None => model_servers::Sets {
+        Some(m) => servers::sets(m, opts, &cfg.servers, before),
+        None => servers::Sets {
             removes: Vec::new(),
             adds: Vec::new(),
-            now: model_servers::Written::default(),
+            now: servers::Written::default(),
         },
     };
     let on_server = opts.model_server.is_some() && a.model_server.is_some();
@@ -777,12 +777,9 @@ pub enum Write {
 }
 
 /// The model server agent `a` starts on in `cfg`, by name.
-pub fn starts_on<'a>(
-    cfg: &'a EnvConfig,
-    a: &profiles::Agent,
-) -> Option<(&'a str, &'a ModelServer)> {
+pub fn starts_on<'a>(cfg: &'a EnvConfig, a: &profiles::Agent) -> Option<(&'a str, &'a Server)> {
     let name = cfg.agents.get(&a.name)?.model_server.as_deref()?;
-    Some((name, cfg.model_servers.get(name)?))
+    Some((name, cfg.servers.get(name)?))
 }
 
 /// The env's model servers agent `a` can use: the one it starts on, or one a session can
@@ -792,7 +789,7 @@ pub fn usable_servers<'a>(cfg: &'a EnvConfig, a: &profiles::Agent) -> Vec<&'a st
         return Vec::new();
     };
     let start = starts_on(cfg, a).map(|(n, _)| n);
-    cfg.model_servers
+    cfg.servers
         .iter()
         .filter(|(n, s)| {
             s.api.contains(&m.api) && (Some(n.as_str()) == start || m.switch.is_some())
@@ -1996,7 +1993,7 @@ mod tests {
         let both = cfg(r#"
 [credentials.openai]
 api_key = "env:KEY"
-[model_servers.mtplx]
+[servers.mtplx]
 url = "http://localhost:8000"
 api = ["openai", "anthropic"]
 [agents.codex]
@@ -2027,7 +2024,7 @@ model = "qwen3"
         let claude = agent("claude");
         assert!(!has_credential(&both, &claude));
         let only = cfg(r#"
-[model_servers.box]
+[servers.box]
 url = "https://box.lan"
 api = ["anthropic"]
 model = "q"

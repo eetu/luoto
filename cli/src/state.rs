@@ -47,7 +47,7 @@ pub struct EnvState {
     /// What luoto has written of the model servers into each agent's config, by agent: what it
     /// removes when a server goes (`agents::configure`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub agent_servers: BTreeMap<String, crate::model_servers::Written>,
+    pub agent_servers: BTreeMap<String, crate::servers::Written>,
     /// A digest of what luoto last wrote into each agent's config: a rule change rewrites
     /// only what changed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

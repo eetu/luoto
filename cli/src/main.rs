@@ -34,7 +34,6 @@ mod live;
 mod liverelay;
 mod logs;
 mod machine;
-mod model_servers;
 mod names;
 mod needs;
 mod notify;
@@ -52,6 +51,7 @@ mod repos;
 mod rules;
 mod runtime;
 mod secrets;
+mod servers;
 mod setup;
 mod shares;
 mod splash;
@@ -132,6 +132,9 @@ enum Cmd {
         /// lookup of example.com, the only parties doctor contacts.
         #[arg(long)]
         network: bool,
+        /// Rewrite config files in an older format, each old one kept beside it.
+        #[arg(long)]
+        fix: bool,
     },
     /// Update luoto to the latest release (asks GitHub which one that is).
     Upgrade {
@@ -434,6 +437,16 @@ enum Cmd {
         e: GroupEnv,
         #[command(subcommand)]
         action: Option<FeedCmd>,
+    },
+    /// List, add or remove the servers code in the env calls.
+    ///
+    /// Any API on this machine, your network or the internet: the gate allows its address and
+    /// paths and adds its token, which the env never holds.
+    Server {
+        #[command(flatten)]
+        e: GroupEnv,
+        #[command(subcommand)]
+        action: Option<ServerCmd>,
     },
     /// List, add, sync or remove the folders the env reads at /shares/<name>.
     ///
@@ -772,6 +785,48 @@ enum FeedCmd {
 }
 
 #[derive(Subcommand)]
+enum ServerCmd {
+    /// List the env's servers.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Let code in the env call a server.
+    ///
+    /// `luoto server add http://localhost:9000` opens every path of it; `--path` names the ones
+    /// code may call, `--api` a model API agents can start on too (anthropic, openai) or a
+    /// speech one (audio).
+    Add {
+        /// As this machine reaches it: `http://localhost:9000`, `https://api.example.com`.
+        url: String,
+        /// Its name (default: from its address).
+        #[arg(long)]
+        name: Option<String>,
+        /// A model API it serves: anthropic, openai or audio (repeatable).
+        #[arg(long, value_name = "API")]
+        api: Vec<String>,
+        /// A path or glob code may call, `/v1/**` (repeatable; default: every path).
+        #[arg(long = "path", value_name = "GLOB")]
+        paths: Vec<String>,
+        /// A method code may use (repeatable; default: every method).
+        #[arg(long = "method", value_name = "METHOD")]
+        methods: Vec<String>,
+        /// Its token, a secret reference (`keyring:…`, `op://…`); the gate adds it.
+        #[arg(long, value_name = "REF")]
+        token: Option<String>,
+        /// The header the token goes in (default: `authorization: Bearer`).
+        #[arg(long)]
+        header: Option<String>,
+        /// Its host name is on your network (an address of one says so itself).
+        #[arg(long)]
+        private: bool,
+    },
+    /// Stop code in the env calling a server.
+    Rm {
+        /// The server's name.
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum ShareCmd {
     /// List the env's shares, and which changed since the last sync.
     #[command(visible_alias = "ls")]
@@ -958,7 +1013,11 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     let env = |given: Option<String>| workspace::resolve(&paths, given.as_deref());
     match cmd {
         Cmd::Setup(o) => setup::setup(o),
-        Cmd::Doctor { report, network } => setup::doctor(report, network),
+        Cmd::Doctor {
+            report,
+            network,
+            fix,
+        } => setup::doctor(report, network, fix),
         Cmd::Upgrade { check } => upgrade::upgrade(check),
         Cmd::Uninstall { yes } => uninstall::uninstall(yes),
         Cmd::Prune {
@@ -1150,6 +1209,35 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                     storage_host,
                 } => feeds::add(&name, &feed, token.as_deref(), ca.as_deref(), &storage_host),
                 FeedCmd::Rm { feed } => feeds::rm(&name, &feed),
+            }
+        }
+        Cmd::Server { e, action } => {
+            let name = env(e.env)?;
+            match action.unwrap_or(ServerCmd::List) {
+                ServerCmd::List => servers::list(&name),
+                ServerCmd::Add {
+                    url,
+                    name: server,
+                    api,
+                    paths,
+                    methods,
+                    token,
+                    header,
+                    private,
+                } => servers::add(
+                    &name,
+                    servers::Add {
+                        url,
+                        name: server,
+                        api,
+                        paths,
+                        methods,
+                        token,
+                        header,
+                        private,
+                    },
+                ),
+                ServerCmd::Rm { name: server } => servers::rm(&name, &server),
             }
         }
         Cmd::Share { e, action } => {

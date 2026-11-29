@@ -220,7 +220,7 @@ pub struct Agent {
     /// config: written at `up`, under anything the user chooses in a session.
     #[serde(default)]
     pub settings: BTreeMap<String, AgentSetting>,
-    /// How it uses a model server (`[model_servers]`), if it can.
+    /// How it uses a model server (`[servers]`), if it can.
     #[serde(default)]
     pub model_server: Option<AgentModelServer>,
 }

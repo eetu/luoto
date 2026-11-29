@@ -36,6 +36,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   any is written.
 - **Services that come back:** a command on every start (a database after `up` or an idle
   stop), then sidecars.
+- **Private networks between envs:** envs you put on one network reach each other's servers
+  by name (an API in one, its client in another); `luoto status` names who reaches whom.
 - **Corporate networks:** egress through a company proxy.
 - **Moving work:** `fork` of an env; seed from a git bundle and `luoto fetch` into
   `refs/remotes/luoto/<env>`.
@@ -84,8 +86,7 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 
 ## Configuration
 
-Each change is a format migration (`cli/src/format.rs`); the first one also brings
-`luoto doctor --fix`.
+Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --fix` writes.
 
 - One schema at every layer, a credential library in `config.toml` (`uses = […]`), `[install]`
   replacing `[deps]` and `[tools]`, `-name` to drop an inherited item,

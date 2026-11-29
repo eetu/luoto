@@ -1140,6 +1140,11 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         j.insert("ports".into(), urls.into());
         rows.push(("ports", ports_text(name, &p)));
     }
+    if !f.cfg.servers.is_empty() {
+        let lines = crate::servers::lines(&f.cfg);
+        j.insert("servers".into(), lines.clone().into());
+        rows.push(("servers", lines.join("\n")));
+    }
     if !f.cfg.live.is_empty() {
         let lines = crate::live::lines(&ctx.paths, name, &f.cfg, dev == "running");
         let seen = crate::liverelay::statuses(&ctx.paths, name);

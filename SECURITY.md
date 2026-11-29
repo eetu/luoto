@@ -87,8 +87,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   (the usual auth headers and token query parameters, and every header or parameter that
   host's credentials go in, on any path, in any spelling), so a dependency carrying an
   attacker's token cannot use it, and it injects only over TLS:
-  plain HTTP to a credentialed host is refused, except to a model server on this machine
-  (`[model_servers]`), whose requests never leave it; the gate dials one only where every
+  plain HTTP to a credentialed host is refused, except to a server on this machine
+  (`[servers]`), whose requests never leave it; the gate dials one only where every
   address of its name is private. A credential goes only on the port, methods and
   paths its own rules allow (443, or the port its config names; a `[credentials.custom]` one
   on every port of its host): a wider rule (one you add, an approved request) lets more
@@ -340,14 +340,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   run in Anthropic's cloud with a network of its own), and so are requests asking them to
   fetch a URL (a tool, or an image or file given by URL) or call an MCP server (unless
   `server_tools = true`); the other providers' are not.
-- **Model servers on this machine** (`[model_servers]`). The gate lets the sandbox reach only
-  the server's port and model endpoints, but the server runs with your privileges outside the
-  VM, so its request parsing is in reach of code in the env; its token may go there over
-  plain HTTP. That never leaves the machine because the gate never asks DNS for the name the
-  sandbox gives this machine, `host.docker.internal`, which a resolver on your network could
-  answer with another machine: podman's and Docker's hosts files give it, and on Apple's
-  `container` the gate dials its own gateway, this machine. A server that forwards to a
-  cloud service sends the prompts there.
+- **Servers on this machine** (`[servers]`). The gate lets the sandbox reach only the
+  server's port and the paths it names (a model server's model endpoints), but the server runs
+  with your privileges outside the VM, so its request parsing is in reach of code in the env;
+  its token may go there over plain HTTP. That never leaves the machine because the gate never
+  asks DNS for the name the sandbox gives this machine, `host.docker.internal`, which a
+  resolver on your network could answer with another machine: podman's and Docker's hosts
+  files give it, and on Apple's `container` the gate dials its own gateway, this machine. A
+  model server that forwards to a cloud service sends the prompts there.
 - **Azure write access.** With `access = "write"`, code in the sandbox can do on the listed
   subscriptions whatever the identity's roles allow: create resources that reach the internet,
   read keys that `listKeys` returns. The gate refuses, at every scope, the writes that give

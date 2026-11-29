@@ -14,8 +14,12 @@ release may break.
   goes back. [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/live-shares.md).
 - An agent in an env knows its live shares (`sandbox status`), and suggests an env without an
   agent, the code shared into it live, as a safe place to work with production data.
-- A model server may serve `api = ["audio"]`: OpenAI's speech endpoints (a whisper server on
-  this machine), for an env's code; agents never start on one.
+- `luoto server add <url>`: code in an env calls any API on this machine, your network or the
+  internet, its token added by the gate on that port only, so servers can share a host.
+  [Guide](https://github.com/eetu/luoto/blob/main/docs/guides/servers.md).
+- A server may serve `api = ["audio"]`: OpenAI's speech endpoints (a whisper server on this
+  machine), for an env's code; agents never start on one.
+- `luoto doctor --fix` rewrites config files in an older format, keeping each old one.
 - A `huggingface` preset: models and datasets from the Hugging Face Hub, over Xet or plain
   HTTP, read-only.
 - gRPC works under an ordinary rule (`--write --path '/<package.Service>/*'`), inspected and
@@ -26,6 +30,11 @@ release may break.
   gate's CA.
 - A TLS client offering only protocols the gate doesn't speak shows in `luoto egress` with the
   tunnel rule that passes it.
+
+### Changed
+
+- **Breaking:** `[model_servers]` is now `[servers]`. Older files load as before; `luoto doctor
+  --fix` rewrites them.
 
 ### Fixed
 

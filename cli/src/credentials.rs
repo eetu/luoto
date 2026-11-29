@@ -177,7 +177,7 @@ fn describe(
         Origin::Ssh => ("SSH key, signed with in the vault".into(), None),
         Origin::Azure(aud) => (format!("Azure identity ({aud})"), None),
         Origin::Custom(name) => (format!("custom credential {name}"), None),
-        Origin::ModelServer(name) => (format!("model server {name}'s token"), None),
+        Origin::Server(name) => (format!("model server {name}'s token"), None),
         Origin::Provider { provider, kind } => {
             // An agent's provider: `luoto agent auth` asks again.
             let agent = cfg.agents.names().find(|a| {

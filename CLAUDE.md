@@ -132,16 +132,19 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names luoto
   sets in the env (`vars::luoto_names`) and the shell's own (`luoto_shared::variable_refused`).
 - Config files carry their format (`version`, 1 when missing); `format.rs` upgrades every
-  file in memory before it is parsed, and saving an env file writes the current format,
-  keeping the old file beside it. A config change that would break an existing file is a
+  file in memory before it is parsed (its notes said once a file, with `luoto doctor --fix`),
+  and saving an env file writes the current format, keeping the old file beside it when the
+  upgrade changed more than `version`. A config change that would break an existing file is a
   step in `MIGRATIONS` instead: its notes name each key it drops or renames, and a test loads
-  a file in the old format. With the first step, `luoto doctor` reports files in an older
-  format and `--fix` rewrites them (a copy kept); a `luoto.toml` is only shown as a diff for
-  the team to commit. Unknown keys stay errors.
-- `model_servers.rs` owns `[model_servers]`: a server's exact host and port, only the model
-  endpoints of its APIs, its token added by the gate (over plain HTTP only to this machine,
-  `Policy.plain_http_credentials`). How an agent uses one is data (`[model_server]` in
-  `shared/agents`); `agents::configure` writes it, and removes what a gone server had.
+  a file in the old format. `luoto doctor` reports config.toml and env files an upgrade
+  changes and `--fix` rewrites them (a copy kept); a step that changes a `luoto.toml` shows it
+  as a diff for the team to commit instead. Unknown keys stay errors.
+- `servers.rs` owns `[servers]` (`luoto server`): an API code in the env calls, on its exact
+  host and port; the gate opens only the endpoints of its model APIs (`api`) and its `paths`
+  (neither: every path), and adds its token on that port only (over plain HTTP only to this
+  machine, `Policy.plain_http_credentials`). A server with a model API is a model server:
+  how an agent uses one is data (`[model_server]` in `shared/agents`); `agents::configure`
+  writes it, and removes what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
 - `shares.rs` owns `[shares]`: folders of this machine an env reads at `/shares/<name>`.
   They are cloned (`std::fs::copy`) into `shares::root()/<instance>/<env>/<name>` at `up` and

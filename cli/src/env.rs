@@ -1177,7 +1177,7 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
     // knows only when told (podman's hosts file and Docker Desktop have it).
     if ctx.rt.flavor == Flavor::Docker {
         spec.add_hosts
-            .push((crate::model_servers::HOST.into(), "host-gateway".into()));
+            .push((crate::servers::HOST.into(), "host-gateway".into()));
     }
     spec
 }

@@ -25,7 +25,7 @@ use crate::config::{
     AzureCred, AzureDevopsCred, CustomCred, EnvConfig, GitCred, GithubCred, ProviderValue, SshCred,
     extend_unique,
 };
-use crate::{azure, azure_identity, model_servers, packages, trust};
+use crate::{azure, azure_identity, packages, servers, trust};
 
 /// What part of the config made a binding: how `credentials.rs` tells people what it is for
 /// and what changes it, never by reading the binding's name.
@@ -40,7 +40,7 @@ pub enum Origin {
     /// `[credentials.azure]`, for one audience (`arm`, `graph`, …).
     Azure(String),
     Custom(String),
-    ModelServer(String),
+    Server(String),
     /// A model provider's credential of one kind (`anthropic`, `oauth_token`).
     Provider {
         provider: String,
@@ -180,7 +180,7 @@ pub fn compile(
     for (pname, entries) in &cfg.credentials.providers {
         compile_provider(&mut b, pname, entries)?;
     }
-    compile_model_servers(&mut b, cfg)?;
+    compile_servers(&mut b, cfg)?;
     for (cname, c) in &cfg.credentials.custom {
         compile_custom(&mut b, cname, c)?;
     }
@@ -1234,22 +1234,28 @@ fn compile_github_one(
     Ok(repos.iter().map(|(o, r)| format!("{o}/{r}")).collect())
 }
 
-/// `[model_servers]`: each one's model endpoints on its exact host and port (private
-/// addresses for one on this machine or a private network), its token added by the gate; and
-/// the agents that start on one, checked against it.
-fn compile_model_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
-    model_servers::check_all(&cfg.model_servers)?;
-    for (name, s) in &cfg.model_servers {
-        let ep = model_servers::check(name, s)?;
+/// `[servers]`: each one's paths (its model APIs' endpoints and its own) on its exact host and
+/// port (private addresses for one on this machine or a private network), its token added by
+/// the gate on that port only; and the agents that start on one, checked against it.
+fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
+    servers::check_all(&cfg.servers)?;
+    for (name, s) in &cfg.servers {
+        let ep = servers::check(name, s)?;
         let host = ep.sandbox_host().to_string();
-        let paths = model_servers::endpoints(&s.api, &ep.base);
+        let paths = servers::paths(s, &ep.base);
+        let allowed = servers::methods(s);
+        let access = if allowed.is_empty() {
+            Access::Level(AccessLevel::Write)
+        } else {
+            Access::Methods(allowed.clone())
+        };
         b.rule(
-            format!("model-server-{name}"),
-            &format!("model_server:{name}"),
+            format!("server-{name}"),
+            &format!("server:{name}"),
             Rule {
                 host: host.clone(),
                 port: Some(ep.port),
-                access: Access::Methods(methods(&["GET", "POST"])),
+                access,
                 paths: paths.clone(),
                 allow_private: ep.this_machine() || s.private || ep.private_address(),
                 // A model that loads cold can take minutes to its first token.
@@ -1257,10 +1263,8 @@ fn compile_model_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
                 ..Default::default()
             },
         );
-        b.dev_env.insert(
-            model_servers::TOKEN_ENV.into(),
-            model_servers::PLACEHOLDER.into(),
-        );
+        b.dev_env
+            .insert(servers::TOKEN_ENV.into(), servers::PLACEHOLDER.into());
         let Some(token) = &s.token else { continue };
         if ep.this_machine() {
             b.plain_http_credentials.push(host.clone());
@@ -1271,7 +1275,7 @@ fn compile_model_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
             BindingSpec::Static {
                 secret_ref: token.clone(),
             },
-            Origin::ModelServer(name.clone()),
+            Origin::Server(name.clone()),
         );
         let header = s
             .header
@@ -1288,7 +1292,7 @@ fn compile_model_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
             host,
             port: Some(ep.port),
             paths,
-            methods: methods(&["GET", "POST"]),
+            methods: allowed,
             place: Placement::Header {
                 name: header,
                 format: format.into(),
@@ -1307,19 +1311,24 @@ fn compile_model_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
         let Some(m) = &a.model_server else {
             bail!("{at}: {} can't use a model server", a.title());
         };
-        let Some(s) = cfg.model_servers.get(name) else {
-            bail!("{at}: model_server `{name}` has no [model_servers.{name}]");
+        let Some(s) = cfg.servers.get(name) else {
+            bail!("{at}: model_server `{name}` has no [servers.{name}]");
         };
         if !s.api.contains(&m.api) {
+            let serves = if s.api.is_empty() {
+                "no model API".to_string()
+            } else {
+                s.api.join(" and ")
+            };
             bail!(
-                "{at}: {} needs the {} API, and model_servers.{name} serves {}",
+                "{at}: {} needs the {} API (`api = [\"{}\"]`), and servers.{name} serves {serves}",
                 a.title(),
                 m.api,
-                s.api.join(" and ")
+                m.api
             );
         }
-        if model_servers::model_for(opts, name, s).is_none() {
-            bail!("{at}: name the model on `{name}`: `model` here or in [model_servers.{name}]");
+        if servers::model_for(opts, name, s).is_none() {
+            bail!("{at}: name the model on `{name}`: `model` here or in [servers.{name}]");
         }
     }
     Ok(())
@@ -2747,12 +2756,12 @@ github_port = 443
             "t",
             &cfg(r#"
 agents = ["claude"]
-[model_servers.mtplx]
+[servers.mtplx]
 url = "http://localhost:8000"
 api = ["anthropic"]
 model = "qwen3"
 token = "env:MTPLX_TOKEN"
-[model_servers.gpu]
+[servers.gpu]
 url = "http://192.168.1.50:11434/v1"
 api = ["openai"]
 "#),
@@ -2788,7 +2797,7 @@ api = ["openai"]
             "/v1/chat/completions"
         ));
         let rule = |id: &str| &p.rules.iter().find(|r| r.id == id).unwrap().rule;
-        assert!(rule("model-server-mtplx").allow_private && rule("model-server-gpu").allow_private);
+        assert!(rule("server-mtplx").allow_private && rule("server-gpu").allow_private);
         assert_eq!(p.plain_http_credentials, [here]);
         assert_eq!(
             p.injections_for("POST", here, 8000, "/v1/messages").len(),
@@ -2802,12 +2811,61 @@ api = ["openai"]
     }
 
     #[test]
+    fn any_api_on_this_machine_is_a_server_with_its_own_port_and_token() {
+        let c = compile(
+            "t",
+            &cfg(r#"
+[servers.whisper]
+url = "http://localhost:8080"
+api = ["audio"]
+[servers.ocr]
+url = "http://localhost:9000"
+paths = ["/v1/**"]
+token = "env:OCR_TOKEN"
+[servers.dash]
+url = "http://localhost:3000"
+methods = ["GET"]
+"#),
+            GATE,
+            &[],
+        )
+        .unwrap();
+        let p = &c.policy;
+        let allows = |port: u16, m: &str, path: &str| {
+            let req = RequestInfo {
+                host: "host.docker.internal",
+                port,
+                method: m,
+                path,
+                websocket: false,
+                content_length: None,
+            };
+            matches!(p.decide(&req, Utc::now()), Decision::Allow { .. })
+        };
+        assert!(allows(8080, "POST", "/v1/audio/transcriptions"));
+        assert!(!allows(8080, "POST", "/v1/chat/completions"), "not its API");
+        assert!(
+            allows(9000, "PUT", "/v1/jobs/1"),
+            "every method on its paths"
+        );
+        assert!(!allows(9000, "GET", "/admin"), "outside its paths");
+        assert!(allows(3000, "GET", "/anything/at/all"), "every path");
+        assert!(!allows(3000, "POST", "/anything"), "only its methods");
+        assert!(!allows(3001, "GET", "/"), "only its port");
+        let tokens = |port: u16| {
+            p.injections_for("PUT", "host.docker.internal", port, "/v1/jobs/1")
+                .len()
+        };
+        assert_eq!((tokens(9000), tokens(8080), tokens(3000)), (1, 0, 0));
+    }
+
+    #[test]
     fn a_model_server_config_that_cant_work_is_refused() {
-        let server = "[model_servers.box]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n";
+        let server = "[servers.box]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n";
         for (text, why) in [
             (
                 "[agents.claude]\nmodel_server = \"none\"\nmodel = \"m\"",
-                "has no [model_servers.none]",
+                "has no [servers.none]",
             ),
             (
                 &*format!("{server}[agents.claude]\nmodel_server = \"box\"\nmodel = \"m\""),
@@ -2822,24 +2880,19 @@ api = ["openai"]
                 "can't use a model server",
             ),
             (
-                "[model_servers.lan]\nurl = \"http://192.168.1.5:8080\"\napi = [\"openai\"]\ntoken = \"env:T\"",
+                "[servers.lan]\nurl = \"http://192.168.1.5:8080\"\napi = [\"openai\"]\ntoken = \"env:T\"",
                 "only over HTTPS",
             ),
+            // One host and port is one server: a token would reach the other entry's paths.
             (
-                "[model_servers.a]\nurl = \"http://localhost:1\"\napi = [\"openai\"]\ntoken = \"env:A\"\n\
-                 [model_servers.b]\nurl = \"http://127.0.0.1:2\"\napi = [\"openai\"]\ntoken = \"env:B\"",
-                "on one host",
-            ),
-            // A token can't share its host with a keyless server either: it would reach it.
-            (
-                "[model_servers.a]\nurl = \"http://localhost:4000\"\napi = [\"openai\"]\ntoken = \"env:A\"\n\
-                 [model_servers.b]\nurl = \"http://localhost:11434\"\napi = [\"openai\"]",
-                "on one host",
+                "[servers.a]\nurl = \"http://localhost:4000\"\napi = [\"openai\"]\ntoken = \"env:A\"\n\
+                 [servers.b]\nurl = \"http://127.0.0.1:4000\"\npaths = [\"/ocr/**\"]",
+                "one server (host.docker.internal:4000)",
             ),
             (
-                "[model_servers.a]\nurl = \"https://gpu.example\"\napi = [\"openai\"]\ntoken = \"env:A\"\n\
-                 [model_servers.b]\nurl = \"https://gpu.example:8443\"\napi = [\"openai\"]\ntoken = \"env:B\"",
-                "on one host",
+                "[servers.ocr]\nurl = \"http://localhost:9000\"\n\
+                 [agents.claude]\nmodel_server = \"ocr\"\nmodel = \"m\"",
+                "serves no model API",
             ),
         ] {
             let Err(e) = compile("t", &cfg(text), GATE, &[]) else {

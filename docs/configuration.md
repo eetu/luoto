@@ -111,6 +111,12 @@ placeholder_env = { STRIPE_API_KEY = "sk_test_luoto_placeholder" }   # what the 
 # header = "authorization", format = "Bearer {secret}" are the defaults
 write = true
 
+[servers.ocr]                 # a server code in the env calls: `luoto server add`
+url = "http://localhost:9000" # as this machine reaches it; the env calls host.docker.internal
+paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
+token = "keyring:luoto/ocr"   # added by the gate; none for a keyless server
+# api = ["openai"]            # a model API's endpoints: anthropic, openai, audio
+
 [sandbox_secrets]             # deliberately exposed to code in the sandbox (env vars)
 DATABASE_URL = "op://Dev/local-db/url"
 
@@ -178,6 +184,13 @@ The wizard offers pasting into your OS keychain or 1Password first, and queries 
 1Password or OpenBao / Vault only when you pick its `(browse)` entry (1Password refs name the
 vault and item by ID, so a rename doesn't break them; with the app's CLI integration on, `op`
 unlocks with Touch ID in any terminal: [how the questions go](agents.md#credentials)).
+
+`[servers.<name>]` is a server code in the env calls: an API on this machine, your network or
+the internet, at its exact host and port, its token added by the gate on that port only
+([servers](guides/servers.md)). `luoto server add <url> [--name] [--api] [--path] [--method]
+[--token <REF>]` adds one, `luoto server` lists them, `luoto server rm` removes one. With a
+model API (`api = ["anthropic"]`, `["openai"]`) agents can start on it
+([model servers](guides/model-servers.md)).
 
 `[sandbox_secrets]` are resolved on your machine at `up` and written to a memory-only file in
 the dev container that every shell loads; they leave with the container. Anything that only

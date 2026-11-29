@@ -103,6 +103,7 @@ Step by step, for a task:
 | [Agent settings](docs/guides/agent-settings.md)               | set an agent's model, effort and arguments, or your own settings in every env |
 | [Your settings in every env](docs/guides/your-settings.md)    | bring your shell, prompt, git and editor settings into every env              |
 | [Model servers](docs/guides/model-servers.md)                 | use Ollama, LM Studio, MTPLX or another server of yours beside the cloud      |
+| [Servers](docs/guides/servers.md)                             | let code in an env call an API of yours, its token outside the env            |
 | [Azure](docs/guides/azure.md)                                 | run `az`, terraform and the SDKs on your subscriptions                        |
 | [Cloud APIs](docs/guides/cloud-apis.md)                       | use Hetzner, UpCloud, DigitalOcean or Cloudflare from an env                  |
 | [Environment variables](docs/guides/env-vars.md)              | set a plain value, a secret the code reads, or a token it never sees          |

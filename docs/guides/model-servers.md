@@ -19,10 +19,10 @@ typed. Your network is never scanned. Claude Code knows the window of Claude mod
 assumes 200k for any other ("isn't recognized"), so a server that gives none needs `context`
 written by hand where its model's window is another.
 
-What it writes, in the env's own file:
+What it writes, in the env's own file (a [server](servers.md) with a model API):
 
 ```toml
-[model_servers.mtplx]
+[servers.mtplx]
 url = "http://localhost:8000"   # as this machine reaches it; a trailing /v1 is fine
 api = ["anthropic", "openai"]   # what it serves
 # model = "qwen3-coder"         # the model agents use there unless their own `model` says
@@ -38,10 +38,8 @@ model = "qwen3-coder"
 
 A team's `luoto.toml` can't hold either: which server an agent uses is each developer's own.
 
-A speech server (whisper.cpp's server, faster-whisper behind an OpenAI-compatible API) serves
-`api = ["audio"]`: the env's code reaches its `/v1/audio/transcriptions`, `/translations` and
-`/speech`, with its token added by the gate; agents never start on one. Run it on this
-machine to use its GPU, which an env doesn't reach.
+A speech server (`api = ["audio"]`) or any other API is for the env's code, not agents:
+[servers](servers.md).
 
 ## Cloud and server side by side
 
@@ -72,10 +70,9 @@ minutes while a model loads, so the gate waits up to 30 minutes on the server.
 
 `up`, `luoto edit` and `luoto agent auth` refuse a config that can't work: an agent naming a
 server the env lacks, a server without the API the agent speaks, no model, a token over plain
-HTTP off this machine, a server with a token on the same host as another (the gate adds a
-token by host and path, not port, so it would reach both). In the agents' own configs luoto's
-entries go under `luoto-<server>` (a Codex profile and provider, an OpenCode provider), beside
-their built-in ones.
+HTTP off this machine, two entries for one host and port where one has a token. In the
+agents' own configs luoto's entries go under `luoto-<server>` (a Codex profile and provider,
+an OpenCode provider), beside their built-in ones.
 
 ## Speed
 

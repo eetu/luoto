@@ -1,7 +1,8 @@
-//! Model servers (`[model_servers.<name>]`): an OpenAI- and/or Anthropic-compatible API on this
-//! machine, your network or the internet, that agents use beside their providers. The gate
-//! allows only the model endpoints of the APIs a server serves, on its exact host and port, and
-//! adds its token; the sandbox reaches one on this machine as [`HOST`].
+//! Servers (`[servers.<name>]`, `luoto server`): an API on this machine, your network or the
+//! internet that code in the env calls. The gate allows its exact host and port, only the
+//! endpoints of the model APIs it serves (`api`) and the paths it names (`paths`), and adds its
+//! token there; the sandbox reaches one on this machine as [`HOST`]. A server with a model API
+//! is a model server, which agents can start on beside their providers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, bail};
 use luoto_shared::profiles::{self, AgentModelServer, JsonSet};
 use serde_json::Value;
 
-use crate::config::{AgentOpts, EnvConfig, GlobalConfig, ModelServer};
+use crate::config::{AgentOpts, EnvConfig, GlobalConfig, Server};
 use crate::prompt::{Ask, menu_help};
 use crate::text;
 use crate::wizard::{Question, Secret, SecretAsk, Step, ask_menu, secret};
@@ -171,6 +172,29 @@ pub fn endpoints(apis: &[String], base: &str) -> Vec<String> {
     paths.iter().map(|p| format!("{base}{p}")).collect()
 }
 
+/// The paths the gate opens on server `s` (under `base`, its path before `/v1`): its model
+/// APIs' endpoints and its own `paths`; empty, every path.
+pub fn paths(s: &Server, base: &str) -> Vec<String> {
+    let mut out = if s.api.is_empty() {
+        Vec::new()
+    } else {
+        endpoints(&s.api, base)
+    };
+    out.extend(s.paths.iter().cloned());
+    out
+}
+
+/// The methods code in the env may use on server `s`; empty, every method.
+pub fn methods(s: &Server) -> Vec<String> {
+    if !s.methods.is_empty() {
+        s.methods.iter().map(|m| m.to_ascii_uppercase()).collect()
+    } else if s.paths.is_empty() && !s.api.is_empty() {
+        vec!["GET".into(), "POST".into()]
+    } else {
+        Vec::new()
+    }
+}
+
 /// A server's name: what its tables and the agents' config keys are called.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -180,17 +204,27 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// `[model_servers.<name>]` checked: its address, or what is wrong with it.
-pub fn check(name: &str, s: &ModelServer) -> Result<Endpoint> {
-    let at = format!("model_servers.{name}");
+/// `[servers.<name>]` checked: its address, or what is wrong with it.
+pub fn check(name: &str, s: &Server) -> Result<Endpoint> {
+    let at = format!("servers.{name}");
     if !valid_name(name) {
         bail!("{at}: a name is lowercase letters, digits, `-` and `_`");
     }
-    if s.api.is_empty() {
-        bail!("{at}: `api` names what it serves: \"anthropic\", \"openai\", \"audio\"");
-    }
     if let Some(a) = s.api.iter().find(|a| !APIS.contains(&a.as_str())) {
-        bail!("{at}: api `{a}` is not \"anthropic\", \"openai\" or \"audio\"");
+        bail!(
+            "{at}: api `{a}` is not \"anthropic\", \"openai\" or \"audio\"; another API's \
+             paths go in `paths`"
+        );
+    }
+    if let Some(p) = s.paths.iter().find(|p| !plain_glob(p)) {
+        bail!("{at}: path `{p}` is not a plain path or glob starting with `/` (`/v1/**`)");
+    }
+    if let Some(m) = s
+        .methods
+        .iter()
+        .find(|m| m.is_empty() || !m.bytes().all(|b| b.is_ascii_alphabetic()))
+    {
+        bail!("{at}: `{m}` is not an HTTP method");
     }
     let ep = Endpoint::parse(&s.url).map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
     if s.token.is_some() && !ep.https && !ep.this_machine() {
@@ -207,26 +241,31 @@ pub fn check(name: &str, s: &ModelServer) -> Result<Endpoint> {
     Ok(ep)
 }
 
-/// Every `[model_servers]` entry checked, and the set as a whole: the gate adds a token by
-/// host and path, not port, so a token can't share its host with another server.
-pub fn check_all(servers: &BTreeMap<String, ModelServer>) -> Result<()> {
-    let mut by_host: BTreeMap<String, Vec<(&str, bool)>> = BTreeMap::new();
+/// A path or glob as a rule takes it: from `/`, no query, fragment, escape or `..`.
+fn plain_glob(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.contains(['?', '#', '\\', '%', ' ', '\0'])
+        && !p.split('/').any(|s| s == "..")
+}
+
+/// Every `[servers]` entry checked, and the set as a whole: the gate adds a token by host,
+/// port and path, so servers share a host freely, but not a host and port where one has a
+/// token, which would reach the other's paths.
+pub fn check_all(servers: &BTreeMap<String, Server>) -> Result<()> {
+    let mut by_address: BTreeMap<(String, u16), Vec<(&str, bool)>> = BTreeMap::new();
     for (name, s) in servers {
         let ep = check(name, s)?;
-        by_host
-            .entry(ep.sandbox_host().to_string())
+        by_address
+            .entry((ep.sandbox_host().to_string(), ep.port))
             .or_default()
             .push((name, s.token.is_some()));
     }
-    for (host, on) in by_host {
+    for ((host, port), on) in by_address {
         if on.len() > 1 && on.iter().any(|(_, t)| *t) {
-            let names: Vec<String> = on
-                .iter()
-                .map(|(n, _)| format!("model_servers.{n}"))
-                .collect();
+            let names: Vec<String> = on.iter().map(|(n, _)| format!("servers.{n}")).collect();
             bail!(
-                "{}: on one host ({host}) with a token; the gate adds a token by host, not port, \
-                 so it would reach them all. Keep one of them, or give each its own host name",
+                "{}: one server ({host}:{port}) with a token; keep one entry, its `api` and \
+                 `paths` naming all it serves",
                 names.join(" and ")
             );
         }
@@ -236,7 +275,7 @@ pub fn check_all(servers: &BTreeMap<String, ModelServer>) -> Result<()> {
 
 /// What an agent's model is on server `name`: its own `model` where it starts there, else
 /// the server's.
-pub fn model_for<'a>(opts: &'a AgentOpts, name: &str, s: &'a ModelServer) -> Option<&'a str> {
+pub fn model_for<'a>(opts: &'a AgentOpts, name: &str, s: &'a Server) -> Option<&'a str> {
     if opts.model_server.as_deref() == Some(name) {
         opts.model.as_deref().or(s.model.as_deref())
     } else {
@@ -272,7 +311,7 @@ pub struct Sets {
 pub fn sets(
     m: &AgentModelServer,
     opts: &AgentOpts,
-    servers: &BTreeMap<String, ModelServer>,
+    servers: &BTreeMap<String, Server>,
     before: &Written,
 ) -> Sets {
     let mut now = Written::default();
@@ -663,7 +702,7 @@ pub fn scan() -> Vec<(u16, Probe)> {
 /// the agent's model there.
 pub struct Picked {
     pub name: String,
-    pub server: ModelServer,
+    pub server: Server,
     pub model: String,
 }
 
@@ -685,11 +724,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
     let found = crate::progress::wait("looking for model servers on this machine", scan);
     let current = cfg.agents.get(&a.name).and_then(|o| o.model_server.clone());
     let mut rows: Vec<(Row, String, String)> = Vec::new();
-    for (name, s) in cfg
-        .model_servers
-        .iter()
-        .filter(|(_, s)| s.api.contains(&m.api))
-    {
+    for (name, s) in cfg.servers.iter().filter(|(_, s)| s.api.contains(&m.api)) {
         let mark = if current.as_deref() == Some(name.as_str()) {
             " (current)"
         } else {
@@ -702,7 +737,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
         ));
     }
     let have_ports: Vec<u16> = cfg
-        .model_servers
+        .servers
         .values()
         .filter_map(|s| Endpoint::parse(&s.url).ok())
         .filter(Endpoint::this_machine)
@@ -742,7 +777,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
         };
         let picked = match row {
             Row::Have(name) => {
-                let s = cfg.model_servers[&name].clone();
+                let s = cfg.servers[&name].clone();
                 let ep = match check(&name, &s) {
                     Ok(ep) => ep,
                     Err(e) => {
@@ -763,7 +798,7 @@ pub fn ask(global: &GlobalConfig, a: &profiles::Agent, cfg: &EnvConfig) -> Resul
                         let context = p.contexts.get(&model).copied().or(s.context);
                         Some(Picked {
                             name,
-                            server: ModelServer { context, ..s },
+                            server: Server { context, ..s },
                             model,
                         })
                     }
@@ -932,14 +967,13 @@ fn new_server(
     let context = p.contexts.get(&model).copied();
     Ok(Some(Picked {
         name,
-        server: ModelServer {
+        server: Server {
             url: ep.url(),
             api,
-            model: None,
             context,
             token,
-            header: None,
             private,
+            ..Default::default()
         },
         model,
     }))
@@ -1067,7 +1101,7 @@ fn suggest_name(ep: &Endpoint, owner: Option<&str>, cfg: &EnvConfig) -> String {
                 format!("{base}-{i}")
             }
         })
-        .find(|n| !cfg.model_servers.contains_key(n))
+        .find(|n| !cfg.servers.contains_key(n))
         .unwrap_or(base)
 }
 
@@ -1095,23 +1129,173 @@ fn readable_token(global: &GlobalConfig, r: &str) -> Option<String> {
     }
 }
 
-fn header_of(s: &ModelServer) -> &str {
+fn header_of(s: &Server) -> &str {
     s.header.as_deref().unwrap_or("authorization")
+}
+
+/// What server `s` opens, in a few words: its model APIs, its paths, its methods.
+pub fn serves(s: &Server) -> String {
+    let mut parts = Vec::new();
+    if !s.api.is_empty() {
+        parts.push(format!("{} API", s.api.join(", ")));
+    }
+    if !s.paths.is_empty() {
+        parts.push(s.paths.join(", "));
+    }
+    if parts.is_empty() {
+        parts.push("every path".into());
+    }
+    let m = methods(s);
+    let m = if m.is_empty() {
+        "every method".to_string()
+    } else {
+        m.join(", ")
+    };
+    format!("{}; {m}", parts.join("; "))
+}
+
+/// One line per server, as `status` and `server list` show them.
+pub fn lines(cfg: &EnvConfig) -> Vec<String> {
+    cfg.servers
+        .iter()
+        .map(|(name, s)| {
+            let token = s
+                .token
+                .as_deref()
+                .map(|t| format!(", token {}", crate::secrets::shown_ref(t)))
+                .unwrap_or_default();
+            format!("{name} {}: {}{token}", text::display(&s.url), serves(s))
+        })
+        .collect()
+}
+
+/// What `luoto server add` is given.
+pub struct Add {
+    pub url: String,
+    pub name: Option<String>,
+    pub api: Vec<String>,
+    pub paths: Vec<String>,
+    pub methods: Vec<String>,
+    pub token: Option<String>,
+    pub header: Option<String>,
+    pub private: bool,
+}
+
+/// `luoto server add`: code in env `env` may call the server at `a.url`, the gate adding its
+/// token; applied at once to a running env.
+pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    if let Some(t) = &a.token {
+        crate::secrets::check_ref(t)?;
+    }
+    let ep = Endpoint::parse(&a.url).map_err(anyhow::Error::msg)?;
+    let mut f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    let name = a
+        .name
+        .clone()
+        .unwrap_or_else(|| suggest_name(&ep, None, &f.cfg));
+    let had = f.cfg.servers.get(&name).cloned();
+    // A model server's model and window, which the agent questions found, stay.
+    let server = Server {
+        url: ep.url(),
+        api: a.api.iter().map(|x| x.to_ascii_lowercase()).collect(),
+        paths: a.paths,
+        methods: a.methods.iter().map(|m| m.to_ascii_uppercase()).collect(),
+        token: a.token,
+        header: a.header,
+        private: a.private,
+        model: had.as_ref().and_then(|h| h.model.clone()),
+        context: had.as_ref().and_then(|h| h.context),
+    };
+    let mut all = f.cfg.servers.clone();
+    all.insert(name.clone(), server.clone());
+    check_all(&all)?;
+    if had.as_ref() != Some(&server) {
+        f.set_server(&name, &server)?;
+    }
+    let applied = crate::sync::reapply(&ctx, env)?.is_some();
+    let reach = if ep.this_machine() {
+        format!("{} (the env calls {})", ep.url(), ep.sandbox_url())
+    } else {
+        ep.url()
+    };
+    let token = server
+        .token
+        .as_deref()
+        .map(|t| format!("{}, added by the gate", crate::secrets::shown_ref(t)))
+        .unwrap_or_else(|| "none".into());
+    let applies = if applied {
+        "now".to_string()
+    } else {
+        format!("at the next `luoto up -e {env}`")
+    };
+    let title = match had {
+        Some(h) if h != server => format!("server {name} (changed)"),
+        _ => format!("server {name}"),
+    };
+    block!(
+        "{}",
+        crate::prompt::summary(
+            &title,
+            &[
+                ("address", reach),
+                ("serves", serves(&server)),
+                ("token", token),
+                ("applies", applies),
+                ("remove it", format!("luoto server rm -e {env} {name}")),
+            ],
+        )
+    );
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `luoto server rm`: refused while an agent starts on it.
+pub fn rm(env: &str, name: &str) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    let mut f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    if let Some((agent, _)) = f
+        .cfg
+        .agents
+        .0
+        .iter()
+        .find(|(_, o)| o.model_server.as_deref() == Some(name))
+    {
+        bail!(
+            "agent `{agent}` starts on server `{name}`; give it another way in first (`luoto \
+             agent auth -e {env} {agent}`)"
+        );
+    }
+    if !f.remove_from_table("servers", name)? {
+        bail!("env `{env}` has no server `{name}` (`luoto server list -e {env}` lists them)");
+    }
+    out!("removed server `{name}` from env `{env}` (not its token)");
+    crate::sync::reapply(&ctx, env)?;
+    Ok(std::process::ExitCode::SUCCESS)
+}
+
+/// `luoto server list`.
+pub fn list(env: &str) -> Result<std::process::ExitCode> {
+    let ctx = crate::env::Ctx::load()?;
+    let f = crate::config::EnvFile::load(&ctx.paths, env)?;
+    if f.cfg.servers.is_empty() {
+        out!("env `{env}` calls no server (`luoto server add -e {env} <url>`)");
+    }
+    for line in lines(&f.cfg) {
+        out_text!("{line}");
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn server(url: &str, api: &[&str], model: Option<&str>) -> ModelServer {
-        ModelServer {
+    fn server(url: &str, api: &[&str], model: Option<&str>) -> Server {
+        Server {
             url: url.into(),
             api: api.iter().map(|a| a.to_string()).collect(),
             model: model.map(str::to_string),
-            context: None,
-            token: None,
-            header: None,
-            private: false,
+            ..Default::default()
         }
     }
 
@@ -1157,7 +1341,7 @@ mod tests {
             model_server: Some("m".into()),
             ..Default::default()
         };
-        let window = |s: &ModelServer| {
+        let window = |s: &Server| {
             let servers = [("m".to_string(), s.clone())].into();
             super::sets(
                 claude.model_server.as_ref().unwrap(),
@@ -1216,10 +1400,9 @@ mod tests {
             owner(r#"{"data":[{"id":"q","owned_by":"a"},{"id":"r","owned_by":"b"}]}"#),
             None
         );
-        let cfg: EnvConfig = toml::from_str(
-            "[model_servers.mtplx]\nurl = \"http://localhost:9\"\napi = [\"openai\"]",
-        )
-        .unwrap();
+        let cfg: EnvConfig =
+            toml::from_str("[servers.mtplx]\nurl = \"http://localhost:9\"\napi = [\"openai\"]")
+                .unwrap();
         let ep = Endpoint::parse("http://localhost:8000").unwrap();
         assert_eq!(suggest_name(&ep, Some("mtplx"), &cfg), "mtplx-2");
         assert_eq!(suggest_name(&ep, None, &cfg), "local-8000");
@@ -1237,8 +1420,34 @@ mod tests {
         s.url = "http://localhost:8000".into();
         assert!(check("gpu", &s).is_ok());
         assert!(check("Bad Name", &s).is_err());
-        assert!(check("gpu", &server("http://localhost", &[], None)).is_err());
         assert!(check("gpu", &server("http://localhost", &["gemini"], None)).is_err());
+    }
+
+    #[test]
+    fn a_server_without_a_model_api_names_its_paths_and_methods() {
+        let any = server("http://localhost:9000", &[], None);
+        assert!(check("ocr", &any).is_ok());
+        assert!(
+            paths(&any, "").is_empty() && methods(&any).is_empty(),
+            "everything"
+        );
+        let mut own = any.clone();
+        own.paths = vec!["/v1/**".into()];
+        own.methods = vec!["post".into()];
+        assert_eq!(
+            (paths(&own, ""), methods(&own)),
+            (vec!["/v1/**".into()], vec!["POST".into()])
+        );
+        for bad in ["v1/**", "/a/../b", "/a?b", "/a b"] {
+            let mut s = any.clone();
+            s.paths = vec![bad.into()];
+            assert!(check("ocr", &s).is_err(), "{bad}");
+        }
+        let mut s = any.clone();
+        s.methods = vec!["GET POST".into()];
+        assert!(check("ocr", &s).is_err());
+        let model = server("http://localhost:8000", &["openai"], None);
+        assert_eq!(methods(&model), ["GET", "POST"]);
     }
 
     #[test]
@@ -1262,7 +1471,7 @@ mod tests {
     fn an_agent_gets_each_server_and_loses_what_it_no_longer_has() {
         let codex = luoto_shared::profiles::agent("codex").unwrap();
         let m = codex.model_server.unwrap();
-        let servers: BTreeMap<String, ModelServer> = [
+        let servers: BTreeMap<String, Server> = [
             (
                 "mtplx".to_string(),
                 server(
@@ -1311,7 +1520,7 @@ mod tests {
     fn an_entry_that_needs_a_model_waits_for_one() {
         let opencode = luoto_shared::profiles::agent("opencode").unwrap();
         let m = opencode.model_server.unwrap();
-        let servers: BTreeMap<String, ModelServer> = [(
+        let servers: BTreeMap<String, Server> = [(
             "box".to_string(),
             server("https://box.lan", &["openai"], None),
         )]
