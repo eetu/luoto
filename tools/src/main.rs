@@ -51,8 +51,14 @@ enum Cmd {
         /// Host (`docs.rs`) or URL (`https://docs.rs/serde`, `https://nexus.corp:8443/`, which the
         /// gate inspects on its port); `host:port` for an uninspected tunnel to a service the
         /// gate can't read (`db.example.com:5432`).
-        #[arg(required_unless_present_any = ["package", "tool", "preset", "var"])]
+        #[arg(required_unless_present_any = ["package", "tool", "preset", "var", "push"])]
         target: Option<String>,
+        /// Commits that the env's credential may not push (they change a workflow): the user
+        /// reviews them on the host, and luoto pushes the branch from there. The repository
+        /// is the one here; BRANCH is its current branch unless named, never a protected one.
+        #[arg(long, value_name = "BRANCH", num_args = 0..=1, default_missing_value = "",
+              conflicts_with_all = ["target", "package", "tool", "preset", "var", "write", "ws", "private", "paths"])]
+        push: Option<String>,
         /// A system package (apt, apk or dnf) the env should have; approved, it is installed
         /// now and again whenever the container is recreated.
         #[arg(long, conflicts_with_all = ["target", "tool", "write", "private", "paths"])]
@@ -162,6 +168,7 @@ fn main() -> ExitCode {
         Cmd::Check { url, method } => check(&url, &method),
         Cmd::Request {
             target,
+            push,
             package,
             tool,
             preset,
@@ -173,33 +180,36 @@ fn main() -> ExitCode {
             reason,
             wait,
             timeout,
-        } => {
-            let install = package
-                .map(|name| Install::Package { name })
-                .or_else(|| tool.as_deref().map(parse_tool))
-                .or_else(|| preset.map(|name| Install::Preset { name }))
-                .or_else(|| {
-                    var.map(|v| match v.split_once('=') {
-                        Some((name, value)) => Install::Var {
-                            name: name.to_string(),
-                            value: Some(value.to_string()),
-                        },
-                        None => Install::Var {
-                            name: v,
-                            value: None,
-                        },
-                    })
-                });
-            request(
-                target.as_deref(),
-                install,
-                (write, ws),
-                private,
-                paths,
-                &reason,
-                wait.then(|| Duration::from_secs(timeout)),
-            )
-        }
+        } => match push.map(|b| push_here(&b)).transpose() {
+            Err(e) => Err(e),
+            Ok(push) => {
+                let install = push
+                    .or_else(|| package.map(|name| Install::Package { name }))
+                    .or_else(|| tool.as_deref().map(parse_tool))
+                    .or_else(|| preset.map(|name| Install::Preset { name }))
+                    .or_else(|| {
+                        var.map(|v| match v.split_once('=') {
+                            Some((name, value)) => Install::Var {
+                                name: name.to_string(),
+                                value: Some(value.to_string()),
+                            },
+                            None => Install::Var {
+                                name: v,
+                                value: None,
+                            },
+                        })
+                    });
+                request(
+                    target.as_deref(),
+                    install,
+                    (write, ws),
+                    private,
+                    paths,
+                    &reason,
+                    wait.then(|| Duration::from_secs(timeout)),
+                )
+            }
+        },
         Cmd::Relay { port } => relay(port),
         Cmd::Mcp => mcp::serve(),
         Cmd::SshAgent { socket } => ssh_agent::serve(&socket).map(|()| ExitCode::SUCCESS),
@@ -372,7 +382,9 @@ where
          A system package or toolchain to keep: sandbox request --package <name> | --tool node@24 \
          --reason \"…\" --wait\n\
          A plain variable the code needs: sandbox request --var <NAME>[=<value>] --reason \"…\" \
-         --wait (a secret: ask the user to run luoto var set -e {} <NAME> on the host)\n",
+         --wait (a secret: ask the user to run luoto var set -e {} <NAME> on the host)\n\
+         Commits git here may not push (a change to a workflow): sandbox request --push \
+         [<branch>] --reason \"…\" --wait (the user reviews them and pushes from the host)\n",
         s.env, s.env
     ));
     out
@@ -426,7 +438,9 @@ fn what(r: &AccessRequest) -> String {
 
 fn asked_for(r: &AccessRequest) -> String {
     match &r.install {
-        Some(i @ (Install::Preset { .. } | Install::Var { .. })) => i.describe(),
+        Some(i @ (Install::Preset { .. } | Install::Var { .. } | Install::Push { .. })) => {
+            i.describe()
+        }
         Some(i) => format!("install {}", i.describe()),
         None if r.is_tunnel() => format!("a tunnel to {}", r.target()),
         None => format!(
@@ -659,6 +673,41 @@ pub fn describe(o: &Outcome) -> String {
         }
         (RequestStatus::Pending, None) => describe_filed(r),
     }
+}
+
+/// A push of `branch` (empty: the current one) of the repository the working directory is in,
+/// at the commit it is at now.
+fn push_here(branch: &str) -> Result<Install> {
+    let git = |args: &[&str]| -> Result<String> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .output()
+            .context("run git")?;
+        if !out.status.success() {
+            anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let dir = git(&["rev-parse", "--show-toplevel"]).context("not in a git repository")?;
+    let branch = if branch.is_empty() {
+        git(&["symbolic-ref", "--short", "HEAD"])
+            .context("not on a branch: name the one to push (`--push <branch>`)")?
+    } else {
+        branch.to_string()
+    };
+    let commit = git(&[
+        "rev-parse",
+        "--verify",
+        &format!("refs/heads/{branch}^{{commit}}"),
+    ])
+    .with_context(|| format!("no branch {branch} here"))?;
+    let push = Install::Push {
+        dir,
+        branch,
+        commit,
+    };
+    push.check().map_err(anyhow::Error::msg)?;
+    Ok(push)
 }
 
 fn request(

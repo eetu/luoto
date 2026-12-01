@@ -110,7 +110,12 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   repository's CI as any branch does, with code the sandbox wrote, and CI runs outside the
   sandbox: keep CI secrets in environments and protected branches, and give a token no
   `workflow` scope, which would let a push change the workflows (luoto can check that only
-  for an App; an App's `actions` permission only as `read`). Actions logs and artifacts are
+  for an App; an App's `actions` permission only as `read`). A workflow change leaves only
+  through the user: `sandbox request --push` asks, luoto brings the commits to the host (what
+  they build on fetched from GitHub, the bundle's objects checked), shows them and everything
+  they change under `.github/`, computed there, and on approval pushes exactly that commit with
+  the user's own git, to an unprotected branch, never forced. The env never holds a credential
+  that writes workflows; the commit is the sandbox's, so read it as one. Actions logs and artifacts are
   read through the API, and pull request diffs and issue attachments through github.com, whose
   answers redirect to a signed URL on GitHub's storage: that exact URL opens for GET and HEAD
   for ten minutes, as a feed's download does, and no rule opens those hosts. They bring back into the sandbox what a run could read, and artifacts are not

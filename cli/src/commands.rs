@@ -1531,6 +1531,7 @@ fn fmt_request(r: &AccessRequest) -> String {
             "{}, a plain value from you, readable by any code in the env",
             crate::text::display(&i.describe())
         ),
+        Some(i @ luoto_shared::api::Install::Push { .. }) => crate::text::display(&i.describe()),
         Some(i) => format!(
             "install {}, kept in the env's config",
             crate::text::display(&i.describe())
@@ -1718,16 +1719,25 @@ fn decide(
     Ok(Grant { private, force, at })
 }
 
+/// `luoto approve`; `install_hosts` are allowed for the env's installs before an install
+/// request installs.
 pub fn approve(
     name: &str,
     id: u64,
     ttl: Option<&str>,
     narrow: &Narrowing,
     how: Approval,
+    install_hosts: &[String],
 ) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let req = rules::request(&ctx, name, id)?;
     println!("request #{id}: {}", fmt_request(&req));
+    if !install_hosts.is_empty() && req.install.is_none() {
+        bail!(
+            "request #{id} asks for access, not an install: `luoto approve -e {name} {id}` \
+             approves it without `--install-host`"
+        );
+    }
     // Its value is the answer: where it is kept, asked here, and Esc there declines.
     if req
         .install
@@ -1742,6 +1752,19 @@ pub fn approve(
             bail!("not approved");
         }
         return Ok(ExitCode::SUCCESS);
+    }
+    if req
+        .install
+        .as_ref()
+        .is_some_and(luoto_shared::api::Install::is_push)
+    {
+        if !narrow.is_empty() || ttl.is_some() || how.private || !install_hosts.is_empty() {
+            bail!(
+                "request #{id} asks for a push: there is no access to narrow, widen or expire \
+                 (`luoto approve -e {name} {id}` reviews it)"
+            );
+        }
+        return approve_push(&ctx, name, &req, how.yes);
     }
     if !narrow.is_empty() {
         // Before asking: a narrowing that would widen the request is refused here.
@@ -1777,10 +1800,49 @@ pub fn approve(
             )),
         },
     )?;
-    match rules::accepting_risks(force, |force| {
-        rules::approve(&ctx, name, &req, ttl, narrow, private, force)
-    })? {
+    let approved = if req.install.is_some() {
+        rules::no_access_to_install(&req, narrow, private)?;
+        // On a terminal each host the gate denies the install is asked about; without one the
+        // request stays pending, for the command below.
+        let mut ask = crate::deps::ask_terminal(name, crate::deps::Answer::Later);
+        rules::approve_install(
+            &ctx,
+            name,
+            &req,
+            rules::Installing {
+                allow: install_hosts.to_vec(),
+                stop: false,
+                on_denied: &mut ask,
+            },
+        )?
+    } else {
+        rules::accepting_risks(force, |force| {
+            rules::approve(&ctx, name, &req, ttl, narrow, private, force)
+        })?
+    };
+    match approved {
         rules::Approved::Installed { installed } => out_text!("{installed}"),
+        rules::Approved::Denied {
+            install_denied,
+            failed,
+        } => {
+            let flags: Vec<String> = install_denied
+                .iter()
+                .map(|h| format!("--install-host {}", crate::text::sh_quote(h)))
+                .collect();
+            bail!(
+                "{}; the gate denied {}: `luoto approve -e {name} {id} {}` allows {} for \
+                 installs and retries",
+                crate::text::display(&failed),
+                crate::text::display(&install_denied.join(", ")),
+                flags.join(" "),
+                if install_denied.len() == 1 {
+                    "it"
+                } else {
+                    "them"
+                }
+            );
+        }
         rules::Approved::Rule(rule) => {
             head!(
                 "approved: {}{}{}",
@@ -1803,6 +1865,75 @@ pub fn approve(
                 );
             }
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `luoto approve` of a push request: what it pushes, read on this machine, then the push.
+/// The commits and the diff are shown whole, lines uncut: they are what is reviewed.
+fn approve_push(
+    ctx: &Ctx,
+    name: &str,
+    req: &luoto_shared::api::AccessRequest,
+    yes: bool,
+) -> Result<ExitCode> {
+    let r = crate::push::prepare(ctx, name, req)?;
+    let width = crate::text::columns();
+    let rows = [
+        ("remote", r.remote.clone()),
+        ("compared with", r.against.clone()),
+    ];
+    let title = format!("push {} to {} of {}", &r.commit[..12], r.branch, r.repo);
+    block!("{}", crate::prompt::rows(&title, &rows, width));
+    heading!("commits it adds ({})", r.commits.len());
+    for c in &r.commits {
+        println!("  {c}");
+    }
+    heading!("files it changes ({})", r.files.len());
+    for f in &r.files {
+        println!("  {f}");
+    }
+    if r.ci_diff.trim().is_empty() {
+        out!("nothing under .github/ changes");
+    } else {
+        heading!("what changes under .github/, which CI runs once it is pushed");
+        println!("{}", r.ci_diff.trim_end());
+    }
+    if r.more {
+        crate::progress::warn("more than is shown changes: read it in the env before pushing");
+    }
+    if !yes && !confirm("Push it from this machine, with your git?") {
+        return Err(crate::prompt::declined(
+            "pushed",
+            &format!("luoto approve -e {name} {} --yes", req.id),
+        ));
+    }
+    let said = crate::push::approve(ctx, name, req)?;
+    head!("{said}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `luoto installs`: what the env installs, whether it holds each, and how its last installs
+/// ended.
+pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let i = crate::progress::wait("reading what the env holds", || {
+        crate::installs::status(&ctx, name)
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&i)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for b in crate::installs::lines(name, &i, chrono::Utc::now(), crate::text::columns()) {
+        block!("{b}");
+    }
+    if !i.read {
+        out!("env `{name}` is not running, so what it holds is unknown: `luoto up -e {name}`");
+    } else if i.missing() {
+        out!("`luoto up -e {name}` installs what is missing");
+    }
+    if i.last.parts().any(|(_, e)| e.failed.is_some()) {
+        out!("`luoto logs installs -e {name}` has what the installs printed");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2639,6 +2770,21 @@ mod tests {
         );
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
         assert!(fmt_request(&req("nope")).contains("nothing: luoto has no such preset"));
+
+        let push = AccessRequest {
+            install: Some(luoto_shared::api::Install::Push {
+                dir: "/workspace".into(),
+                branch: "ci".into(),
+                commit: "a".repeat(40),
+            }),
+            ..req("npm")
+        };
+        assert!(
+            fmt_request(&push)
+                .starts_with("a push of ci at aaaaaaaaaaaa in /workspace, from the host\n"),
+            "{}",
+            fmt_request(&push)
+        );
     }
 
     fn fits(lines: &[String]) {

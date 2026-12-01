@@ -485,6 +485,34 @@ pub enum Approved {
     Rule(Rule),
     /// What an install request did, for people.
     Installed { installed: String },
+    /// An install the gate denied hosts in: the request stays pending until it is approved
+    /// again with them allowed for installs, or ended without them.
+    Denied {
+        install_denied: Vec<String>,
+        /// Why the install failed, as luoto said it.
+        failed: String,
+    },
+}
+
+/// How an install request's approval treats the hosts the gate denies its install.
+pub struct Installing<'a> {
+    /// Allowed for the env's installs before it runs (saved to `[deps] hosts`).
+    pub allow: Vec<String>,
+    /// End it without installing: the user allows none of the hosts its install was denied.
+    pub stop: bool,
+    /// Answers for each new host the gate denies it.
+    pub on_denied: &'a mut dyn FnMut(&[String]) -> crate::deps::Answer,
+}
+
+/// An install request asks for no access, so there is none to narrow or widen.
+pub fn no_access_to_install(req: &AccessRequest, narrow: &Narrowing, private: bool) -> Result<()> {
+    if !narrow.is_empty() || private {
+        bail!(
+            "request #{} asks for an install: there is no access to narrow or widen",
+            req.id
+        );
+    }
+    Ok(())
 }
 
 /// The rule an access request becomes under `policy`, narrowed by `narrow`, on the user's
@@ -530,8 +558,9 @@ pub fn approval_risks(
 /// Approve a pending request: an access request becomes a rule, narrowed by `narrow`,
 /// reaching the host on the user's network or VPN with `private` (the user's answer, whatever
 /// the request asked), and failing with [`Risks`] unless
-/// `force`; an install request installs. A request for a variable is refused: only a terminal
-/// asks for its value (`vars::approve`).
+/// `force`; an install request installs ([`approve_install`], hosts its install is denied left
+/// pending). A request for a variable is refused: only a terminal asks for its value
+/// (`vars::approve`).
 pub fn approve(
     ctx: &Ctx,
     name: &str,
@@ -545,13 +574,18 @@ pub fn approve(
         bail!(crate::vars::needs_terminal(name, req.id, var));
     }
     if req.install.is_some() {
-        if !narrow.is_empty() || private {
-            bail!(
-                "request #{} asks for an install: there is no access to narrow or widen",
-                req.id
-            );
-        }
-        return approve_install(ctx, name, req).map(|installed| Approved::Installed { installed });
+        no_access_to_install(req, narrow, private)?;
+        let mut later = |_: &[String]| crate::deps::Answer::Later;
+        return approve_install(
+            ctx,
+            name,
+            req,
+            Installing {
+                allow: Vec::new(),
+                stop: false,
+                on_denied: &mut later,
+            },
+        );
     }
     let policy = env::plan(ctx, name)?.compiled.policy;
     let mut rule = granted(&policy, req, narrow, private)?;
@@ -585,16 +619,46 @@ pub fn approve(
 }
 
 /// Grant a pending install request: the package or toolchain joins the env's config, so every
-/// recreated container gets it too, and is installed now. The request is approved either way;
-/// its note tells the sandbox whether the install worked. What happened, for people.
-fn approve_install(ctx: &Ctx, name: &str, req: &AccessRequest) -> Result<String> {
+/// recreated container gets it too, and is installed now (its part only: one failing tool
+/// holds no package back). Hosts the gate denies the install go to `how.on_denied`; left for
+/// later, the request stays pending ([`Approved::Denied`]). Otherwise it is approved, its note
+/// telling the sandbox whether the install worked.
+pub fn approve_install(
+    ctx: &Ctx,
+    name: &str,
+    req: &AccessRequest,
+    how: Installing,
+) -> Result<Approved> {
     if req.status != RequestStatus::Pending {
         bail!("request #{} is already {}", req.id, req.status);
     }
     let Some(install) = &req.install else {
         bail!("request #{} asks for access, not an install", req.id);
     };
+    if let Some(var) = install.variable() {
+        bail!(crate::vars::needs_terminal(name, req.id, var));
+    }
     install.check().map_err(anyhow::Error::msg)?;
+    let part = match install {
+        Install::Package { .. } => Some(crate::installs::Part::Packages),
+        Install::Tool { .. } => Some(crate::installs::Part::Tools),
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
+    };
+    if part.is_none() && (how.stop || !how.allow.is_empty()) {
+        bail!(
+            "request #{} installs nothing: it has no hosts to allow for installs",
+            req.id
+        );
+    }
+    if install.is_push() {
+        return crate::push::approve(ctx, name, req)
+            .map(|installed| Approved::Installed { installed });
+    }
+    for h in &how.allow {
+        if let Some(issue) = crate::deps::host_issue(h, RuleOrigin::Sandbox) {
+            bail!("{}: {issue}", crate::text::display(h));
+        }
+    }
     let mut f = EnvFile::load(&ctx.paths, name)?;
     let what = crate::text::display(&install.describe());
     if let Install::Preset { name: preset } = install {
@@ -614,21 +678,47 @@ fn approve_install(ctx: &Ctx, name: &str, req: &AccessRequest) -> Result<String>
                 note: Some(note.clone()),
             },
         )?;
-        return Ok(format!("approved: {what}: {note}"));
+        return Ok(Approved::Installed {
+            installed: format!("approved: {what}: {note}"),
+        });
     }
     match install {
         Install::Package { name } => f.add_system_package(name)?,
         Install::Tool { name, version } => f.set_in_table("tools", name, version)?,
-        Install::Preset { .. } | Install::Var { .. } => {}
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => {}
     }
-    let result = (|| {
-        let p = crate::env::plan(ctx, name)?;
-        let home = p
-            .state
-            .as_ref()
-            .map_or("/home/dev".to_string(), |s| s.home().to_string());
-        crate::deps::ensure(ctx, name, &p.cfg, &home)
-    })();
+    if !how.allow.is_empty() {
+        f.add_install_hosts(&how.allow)?;
+    }
+    let scope = match part {
+        Some(crate::installs::Part::Packages) => crate::deps::Scope::Packages,
+        _ => crate::deps::Scope::Tools,
+    };
+    let result = if how.stop {
+        let last = crate::installs::Last::load(&ctx.paths, name);
+        Err(anyhow::anyhow!(
+            "{}",
+            part.and_then(|p| last.why(p))
+                .unwrap_or_else(|| "the gate denied hosts it needs".into())
+        ))
+    } else {
+        (|| {
+            let p = crate::env::plan(ctx, name)?;
+            let home = p
+                .state
+                .as_ref()
+                .map_or("/home/dev".to_string(), |s| s.home().to_string());
+            crate::deps::ensure(ctx, name, &p.cfg, &home, scope, how.on_denied)
+        })()
+    };
+    if let Err(e) = &result
+        && let Some(u) = e.downcast_ref::<crate::deps::Unanswered>()
+    {
+        return Ok(Approved::Denied {
+            install_denied: u.hosts.clone(),
+            failed: u.error.clone(),
+        });
+    }
     let note = match &result {
         Ok(()) => "installed; the env's config keeps it".to_string(),
         Err(e) => format!("added to the env's config, but installing failed: {e:#}"),
@@ -642,12 +732,14 @@ fn approve_install(ctx: &Ctx, name: &str, req: &AccessRequest) -> Result<String>
             note: Some(note.clone()),
         },
     )?;
-    Ok(format!("approved: {what}: {note}"))
+    Ok(Approved::Installed {
+        installed: format!("approved: {what}: {note}"),
+    })
 }
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
     gate_running(ctx, name)?;
-    ctl::gate(
+    let req: AccessRequest = ctl::gate(
         &ctx.rt,
         name,
         &GateCtl::Resolve {
@@ -655,7 +747,10 @@ pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<Ac
             approved: false,
             note,
         },
-    )
+    )?;
+    // What a review brought here for it goes.
+    crate::push::forget(ctx, name, &req);
+    Ok(req)
 }
 
 #[cfg(test)]

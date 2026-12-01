@@ -7,8 +7,22 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- `luoto installs`, and an installs section in `luoto ui`'s env panel: each toolchain and
+  package the env installs, whether it holds it, and why its last install failed.
+- `sandbox request --push <branch>` for commits that change a workflow, which an env may not
+  push: you review them in `luoto approve` or `luoto ui`, and luoto pushes them with your git.
+
+### Changed
+
+- An install the gate denies hosts asks about each new one and retries, in `luoto ui` too,
+  which shows its output as it runs; `luoto approve --install-host <host>` allows one first.
+
 ### Fixed
 
+- An approved install request failed when another tool the env lacked failed to install; it
+  now installs only what it asks for.
 - On Apple's `container`, commands froze while its service waited on a network that doesn't
   start; they name the network, and `luoto setup` restarts the service.
 

@@ -4,6 +4,7 @@
   import { api, ApiError } from "$lib/api";
   import ChipSelect from "$lib/components/ChipSelect.svelte";
   import CopyCommand from "$lib/components/CopyCommand.svelte";
+  import PushReview from "$lib/components/PushReview.svelte";
   import Risks from "$lib/components/Risks.svelte";
   import Segmented from "$lib/components/Segmented.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -11,7 +12,9 @@
     act,
     ago,
     app,
+    deniedOf,
     installLabel,
+    installOutcome,
     isTunnel,
     requestTarget,
     say,
@@ -52,9 +55,15 @@
   const current = $derived(app.detail?.variables.find((v) => v.name === variable?.name) ?? null);
   let given = $state("");
   let givenField = $state<HTMLInputElement>();
+  // An install the gate denied hosts in: the request stays pending for the user's answer.
+  const denied = $derived(req ? deniedOf(req) : null);
+  // What an install prints while it runs, read from its log.
+  let installing = $state(false);
+  let output = $state<string[]>([]);
 
   $effect(() => {
     void id;
+    output = [];
     grant = "asked";
     paths = "";
     onlyHost = "";
@@ -104,6 +113,25 @@
     return () => clearTimeout(timer);
   });
 
+  $effect(() => {
+    const env = app.env;
+    if (!installing || !env) return;
+    let live = true;
+    const read = () =>
+      api.installLog(env).then(
+        (lines) => {
+          if (live) output = lines;
+        },
+        () => {},
+      );
+    void read();
+    const timer = setInterval(() => void read(), 1000);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  });
+
   const asksTunnel = $derived(!!req && isTunnel(req));
   const tunnel = $derived(asksTunnel && how === "tunnel");
   /** A wildcard or an address range: one host of it may be granted instead. */
@@ -137,6 +165,14 @@
     for (const p of n?.paths ?? []) args.push("--path", word(p));
     if (allowPrivate) args.push("--private");
     if (ttl) args.push("--for", forArg(ttl));
+    return args.join(" ");
+  });
+
+  /** Allowing the hosts the gate denied the install, as `luoto approve` does it. */
+  const retryCommand = $derived.by(() => {
+    if (!req || !app.env || !denied) return "";
+    const args = ["luoto approve -e", word(app.env), String(req.id)];
+    for (const h of denied.hosts) args.push("--install-host", word(h));
     return args.join(" ");
   });
 
@@ -179,15 +215,34 @@
     };
   }
 
+  /**
+   * Approve an install request: as asked, or after the gate denied its install hosts, with
+   * `hosts` allowed for the env's installs or `stop` to end it without them.
+   */
+  async function install(hosts: string[] = [], stop = false) {
+    const env = app.env;
+    const kind = req?.install?.kind;
+    if (!env || !req || !kind) return;
+    const shown = req;
+    installing = kind !== "preset" && !stop;
+    if (installing) output = [];
+    const label = kind === "preset" ? "approving…" : stop ? "ending…" : "installing…";
+    const done = await act(label, () =>
+      hosts.length || stop ? api.approveInstall(env, shown, hosts, stop) : api.approve(env, shown),
+    );
+    // Its last lines, which the last read may have missed.
+    if (installing) output = await api.installLog(env).catch(() => output);
+    installing = false;
+    if (!done || installOutcome(shown, done)) return;
+    if ("installed" in done) say(`#${id} ${done.installed}`);
+    onward();
+  }
+
   async function approve(force: boolean) {
     const env = app.env;
     if (!env || !req) return;
     if (req.install) {
-      const label = req.install.kind === "preset" ? "approving…" : "installing…";
-      const shown = req;
-      const done = await act(label, () => api.approve(env, shown));
-      if (done && "installed" in done) say(`#${id} ${done.installed}`);
-      if (done) onward();
+      await install();
       return;
     }
     const host = req.host;
@@ -216,7 +271,13 @@
 
 <div class="panel">
   <p class="label">
-    {variable ? "variable request" : req?.install ? "install request" : "access request"} #{id}
+    {variable
+      ? "variable request"
+      : req?.install?.kind === "push"
+        ? "push request"
+        : req?.install
+          ? "install request"
+          : "access request"} #{id}
   </p>
   {#if req && variable}
     <h2>{installLabel(variable)}</h2>
@@ -274,6 +335,8 @@
         <button class="btn" onclick={reject} disabled={!!app.busy}>Reject</button>
       </div>
     {/if}
+  {:else if req?.install?.kind === "push"}
+    <PushReview {req} ondone={onward} />
   {:else if req?.install}
     <h2>{installLabel(req.install)}</h2>
     <dl>
@@ -309,7 +372,38 @@
         ? "Approved, its hosts open now and the env's config keeps the preset."
         : "Approved, it is installed now and kept in the env's config, so a recreated container gets it too."}
     </p>
-    {#if req.status === "pending"}
+    {#if installing || output.length > 0}
+      <div class="untrusted" aria-live="polite">
+        <p class="label">
+          {installing ? "installing: " : ""}what it printed, written by code in the sandbox
+        </p>
+        <pre class="output">{output.join("\n") || "…"}</pre>
+      </div>
+    {/if}
+    {#if req.status === "pending" && denied}
+      <div class="denied" role="alert">
+        <p class="warn">The gate denied the install {denied.hosts.join(", ")}.</p>
+        <p class="muted small">{denied.failed}</p>
+        <p class="small">
+          Allow {denied.hosts.length === 1 ? "it" : "them"} for this env's installs and try again? Kept
+          in its file under [deps] hosts, and open, read-only, only while installs run.
+        </p>
+        <div class="actions">
+          <button
+            class="btn primary"
+            onclick={() => void install(denied?.hosts ?? [])}
+            disabled={!!app.busy}>Allow and retry</button
+          >
+          <button class="btn" onclick={() => void install([], true)} disabled={!!app.busy}
+            >Stop</button
+          >
+        </div>
+        <details class="as-command">
+          <summary>as a command</summary>
+          <div class="cmd"><CopyCommand cmd={retryCommand} /></div>
+        </details>
+      </div>
+    {:else if req.status === "pending"}
       {@render noteField()}
       <div class="actions">
         <button class="btn primary" onclick={() => void approve(false)} disabled={!!app.busy}
@@ -530,5 +624,24 @@
     word-break: break-word;
     font-family: ui-monospace, "SF Mono", Menlo, monospace;
     font-size: 12px;
+  }
+
+  .output {
+    max-height: 200px;
+    margin: 0;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    font-size: 11px;
+  }
+
+  .denied {
+    display: grid;
+    gap: 6px;
+  }
+
+  .denied p {
+    margin: 0;
   }
 </style>

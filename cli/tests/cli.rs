@@ -794,6 +794,7 @@ fn requests_of_a_stopped_env_name_the_command_that_starts_it() {
     for args in [
         &["approve", "-e", "web", "3"][..],
         &["approve", "-e", "web", "3", "--yes"],
+        &["approve", "-e", "web", "3", "--install-host", "dl.example"],
         &["reject", "-e", "web", "3"],
     ] {
         let out = h.run(args);
@@ -806,6 +807,82 @@ fn requests_of_a_stopped_env_name_the_command_that_starts_it() {
     }
     let none = h.run(&["approve", "-e", "nope", "3"]);
     assert!(none.stderr.contains("`luoto list`"), "{}", none.stderr);
+}
+
+/// An env asking for a toolchain and a package, whose last toolchain install the gate denied
+/// a host.
+fn denied_install_env(h: &Home) {
+    h.write_env(
+        "web",
+        &format!(
+            "{ENV}\n[tools]\nemsdk = \"6.0.2\"\n\n[deps]\nsystem = [\"libgbm1\"]\n\
+             hosts = [\"dl.example\"]\n"
+        ),
+    );
+    let state = h.dir.path().join("luoto/data/envs/web");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("installs.json"),
+        r#"{"tools": {"at": "2026-12-01T07:54:31Z", "failed": "mise install in /workspace failed",
+            "denied": ["storage.googleapis.com"]}}"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn installs_of_a_stopped_env_show_what_it_asks_for_and_how_its_last_install_ended() {
+    let h = Home::new();
+    denied_install_env(&h);
+    let out = h.ok(&["installs", "-e", "web"]);
+    let text = flat(&out.stdout);
+    for said in [
+        "emsdk 6.0.2 unknown, from this env",
+        "libgbm1 unknown, from this env",
+        "hosts dl.example",
+        "toolchains failed",
+        "mise install in /workspace failed; the gate denied storage.googleapis.com",
+        "env `web` is not running, so what it holds is unknown: `luoto up -e web`",
+        "`luoto logs installs -e web`",
+    ] {
+        assert!(text.contains(said), "{said}:\n{}", out.stdout);
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
+    assert_eq!(json["read"], false);
+    assert_eq!(json["tools"][0]["have"], "unknown");
+    assert_eq!(json["last"]["tools"]["denied"][0], "storage.googleapis.com");
+}
+
+#[test]
+fn the_ui_shows_what_an_env_installs_and_its_install_output() {
+    let h = Home::new();
+    denied_install_env(&h);
+    std::fs::write(
+        h.dir.path().join("luoto/data/envs/web/install.log"),
+        "== installing in `web`: emsdk\nfetch 10%\r100%\nError: 403\n",
+    )
+    .unwrap();
+    let ui = h.ui();
+    let (code, body) = ui.send("GET", "/api/envs/web/installs", true, "");
+    assert_eq!(code, 200, "{body}");
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["packages"][0]["name"], "libgbm1", "{v}");
+    assert_eq!(
+        v["last"]["tools"]["failed"],
+        "mise install in /workspace failed"
+    );
+    let (code, body) = ui.send("GET", "/api/envs/web/installs/log", true, "");
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Vec<String>>(&body).unwrap(),
+        ["== installing in `web`: emsdk", "100%", "Error: 403"]
+    );
+    // The name makes a path.
+    assert_eq!(
+        ui.send("GET", "/api/envs/..%2Fweb/installs/log", true, "")
+            .0,
+        400
+    );
 }
 
 #[test]

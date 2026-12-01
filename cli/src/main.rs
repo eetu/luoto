@@ -32,6 +32,7 @@ mod format;
 mod hostdial;
 mod idle;
 mod init;
+mod installs;
 mod liverelay;
 mod logs;
 mod machine;
@@ -46,6 +47,7 @@ mod progress;
 mod project;
 mod prompt;
 mod prune;
+mod push;
 mod release;
 mod report;
 mod repos;
@@ -304,6 +306,15 @@ enum Cmd {
         #[arg(long)]
         size: bool,
     },
+    /// Show the toolchains, packages and setup commands the env installs, whether it holds
+    /// each, and how its last installs ended.
+    Installs {
+        #[command(flatten)]
+        e: EnvArg,
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Open the env's config in $EDITOR, validate and apply it.
     Edit {
         #[command(flatten)]
@@ -558,6 +569,10 @@ enum Cmd {
         /// Accept the rule's risks without asking.
         #[arg(long)]
         force: bool,
+        /// An install request: let the env's installs reach this host too (repeatable; saved to
+        /// `[deps] hosts`), as when the gate denied the install it.
+        #[arg(long = "install-host", value_name = "HOST")]
+        install_hosts: Vec<String>,
     },
     /// Reject an access request.
     Reject {
@@ -1094,6 +1109,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             };
             c::status(&env(e.env)?, shape, size)
         }
+        Cmd::Installs { e, json } => c::installs(&env(e.env)?, json),
         Cmd::Edit { e } => c::edit(&env(e.env)?),
         Cmd::Project { e, action } => {
             let name = env(e.env)?;
@@ -1321,6 +1337,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             private,
             yes,
             force,
+            install_hosts,
         } => {
             let narrow = luoto_shared::api::Narrowing {
                 read,
@@ -1334,7 +1351,14 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 yes,
                 force,
             };
-            c::approve(&env(e.env)?, id, window.as_deref(), &narrow, how)
+            c::approve(
+                &env(e.env)?,
+                id,
+                window.as_deref(),
+                &narrow,
+                how,
+                &install_hosts,
+            )
         }
         Cmd::Reject { e, id, note } => c::reject(&env(e.env)?, id, note),
         Cmd::Egress {

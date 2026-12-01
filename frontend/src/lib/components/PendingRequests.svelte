@@ -8,6 +8,7 @@
     ago,
     app,
     installLabel,
+    installOutcome,
     isTunnel,
     requestTarget,
     say,
@@ -16,10 +17,11 @@
   import type { AccessRequest } from "$lib/types";
 
   // Requests ticked for one decision; ids no longer pending drop out. A variable request takes
-  // a value, given on its own panel, so it is never ticked.
+  // a value, and a push its review, each on its own panel, so neither is ever ticked.
   let picked = $state<number[]>([]);
   let ttl = $state(60);
-  const batchable = $derived(app.pending.filter((r) => r.install?.kind !== "var"));
+  const ownPanel = (r: AccessRequest) => r.install?.kind === "var" || r.install?.kind === "push";
+  const batchable = $derived(app.pending.filter((r) => !ownPanel(r)));
   const chosen = $derived(batchable.filter((r) => picked.includes(r.id)));
   const accessChosen = $derived(chosen.some((r) => !r.install));
 
@@ -27,8 +29,9 @@
     picked = on ? [...picked, id] : picked.filter((p) => p !== id);
   }
 
-  /** Approve or reject every ticked request in turn. One whose rule has risks, or that fails,
-   * stays ticked for review on its own: a batch never confirms risks. */
+  /** Approve or reject every ticked request in turn. One whose rule has risks, whose install
+   * the gate denied hosts, or that fails, stays ticked for review on its own: a batch never
+   * confirms risks or allows hosts. */
   async function decide(approve: boolean) {
     const env = app.env;
     if (!env || chosen.length === 0) return;
@@ -40,8 +43,11 @@
         const left: number[] = [];
         for (const r of reqs) {
           try {
-            if (approve) await api.approve(env, r, r.install || !ttl ? undefined : `${ttl}m`);
-            else await api.reject(env, r);
+            if (!approve) await api.reject(env, r);
+            else {
+              const done = await api.approve(env, r, r.install || !ttl ? undefined : `${ttl}m`);
+              if (r.install && installOutcome(r, done)) left.push(r.id);
+            }
           } catch {
             left.push(r.id);
           }
@@ -62,36 +68,47 @@
 
   const review = (r: AccessRequest) => (app.subject = { kind: "request", id: r.id });
 
-  /** Approve one request as asked, for an hour; one whose rule has risks opens for review. */
-  const approveOne = (r: AccessRequest) => {
+  /** Approve one request as asked, for an hour; one whose rule has risks, or whose install the
+   * gate denied hosts, opens for review. */
+  const approveOne = async (r: AccessRequest) => {
     const env = app.env;
     if (!env) return;
-    void act(
-      "approving…",
+    const done = await act(
+      r.install ? "installing…" : "approving…",
       () => api.approve(env, r, r.install ? undefined : "60m"),
-      `approved #${r.id}`,
+      undefined,
       () => {
         review(r);
         say(`#${r.id} has risks to confirm`, true);
       },
     );
+    if (!done) return;
+    if (r.install && installOutcome(r, done)) {
+      review(r);
+      say(`#${r.id}: the gate denied its install hosts, to allow or not`, true);
+      return;
+    }
+    say(`approved #${r.id}`);
   };
 
   function menu(e: MouseEvent, r: AccessRequest) {
     const takesValue = r.install?.kind === "var";
+    const takesReview = r.install?.kind === "push";
     const busy = !!app.busy;
     openMenu(e, `#${r.id} ${r.install ? installLabel(r.install) : requestTarget(r)}`, [
       {
         label: "Approve",
-        run: () => approveOne(r),
-        disabled: takesValue || busy,
+        run: () => void approveOne(r),
+        disabled: takesValue || takesReview || busy,
         hint: takesValue
           ? "needs a value"
-          : busy
-            ? "busy"
-            : r.install
-              ? undefined
-              : `${isTunnel(r) ? "tunnel" : r.access}${r.ws ? ", websockets" : ""}${r.private ? ", your network" : ""}, 1 h`,
+          : takesReview
+            ? "needs a review"
+            : busy
+              ? "busy"
+              : r.install
+                ? undefined
+                : `${isTunnel(r) ? "tunnel" : r.access}${r.ws ? ", websockets" : ""}${r.private ? ", your network" : ""}, 1 h`,
       },
       {
         label: "Reject",
@@ -147,13 +164,17 @@
         role="listitem"
       >
         {#if batchable.length > 1}
-          {@const takesValue = r.install?.kind === "var"}
+          {@const own = ownPanel(r)}
           <input
             type="checkbox"
             aria-label="select request #{r.id}"
-            title={takesValue ? "needs a value: open it to give one" : undefined}
-            disabled={takesValue}
-            checked={!takesValue && picked.includes(r.id)}
+            title={own
+              ? r.install?.kind === "push"
+                ? "needs a review: open it to see what it pushes"
+                : "needs a value: open it to give one"
+              : undefined}
+            disabled={own}
+            checked={!own && picked.includes(r.id)}
             onchange={(e) => pick(r.id, e.currentTarget.checked)}
           />
         {/if}

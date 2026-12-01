@@ -6,13 +6,15 @@
 //! Everything installs inside the sandbox, through the gate. Download hosts are granted only
 //! while the install runs: presets that serve the tools being installed, plus `[deps] hosts`.
 //! When an install is denied somewhere else, the user sees the hosts and may allow them for
-//! installs. Toolchains are checked offline on every `up` (a project may have moved to a new
-//! version); packages and commands rerun only when `[deps]` changes or the container is
-//! recreated (they live in its filesystem).
+//! installs, round after round while each retry is denied new ones. Toolchains are checked
+//! offline on every `up` (a project may have moved to a new version); packages and commands
+//! rerun only when `[deps]` changes or the container is recreated (they live in its
+//! filesystem). How each part's last install ended is kept for `luoto installs`
+//! ([`crate::installs`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use chrono::{TimeDelta, Utc};
 use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
 use luoto_shared::{presets, profiles};
@@ -23,6 +25,7 @@ use crate::config::{Deps, EnvConfig, EnvFile, extend_unique};
 use crate::connect::LOGIN;
 use crate::detect::{self, DEPTH, Detected, IDIOMATIC_TOOLS, SKIP_DIRS};
 use crate::env::{Ctx, UID};
+use crate::installs::{self, Have, Part};
 use crate::logs::InstallLog;
 use crate::prompt::confirm;
 use crate::runtime::{Exec, exec};
@@ -30,7 +33,7 @@ use crate::workspace::{self, Oversize};
 use crate::{events, names, sync};
 
 const MARKER: &str = "/var/lib/luoto/deps";
-const MISE_CONF: &str = "/etc/mise/conf.d/luoto.toml";
+pub const MISE_CONF: &str = "/etc/mise/conf.d/luoto.toml";
 /// Bump when the package/command steps change meaning, so every env reruns them.
 const VERSION: u32 = 2;
 
@@ -90,7 +93,7 @@ pub fn detect_in_env(ctx: &Ctx, env: &str) -> Result<Detected> {
     Ok(detect::detect_tree(&detect::Listed { files, texts }))
 }
 
-fn digest(d: &Deps) -> String {
+pub fn digest(d: &Deps) -> String {
     hex::encode(Sha256::digest(
         serde_json::to_vec(&(VERSION, &d.system, &d.run)).unwrap_or_default(),
     ))
@@ -112,7 +115,7 @@ pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
     Ok(())
 }
 
-fn host_issue(h: &str, origin: RuleOrigin) -> Option<String> {
+pub fn host_issue(h: &str, origin: RuleOrigin) -> Option<String> {
     rule_error(&Rule::read(h), origin).map(|i| i.message)
 }
 
@@ -188,6 +191,97 @@ if m=$(command -v mise); then word "$m"; else printf -- '-\n'; fi
 file "$0"
 file "$1"
 word "$(. /etc/os-release 2>/dev/null; echo "$ID")""#;
+
+/// What the env holds of what it installs, framed as [`PROBE`] frames: `mise ls --current` in
+/// each folder before `--` and `mise ls --installed` (empty where mise is missing), then the
+/// state of each package after `--`: `installed`, `missing`, or `unknown` without a package
+/// manager luoto knows. A package's `=version` is left off.
+const HELD: &str = r#"word() { printf '%s\n' "$(printf %s "$1" | wc -c)"; printf %s "$1"; }
+while [ "$#" -gt 0 ]; do
+  d=$1; shift
+  [ "$d" = -- ] && break
+  word "$(cd "$d" 2>/dev/null && MISE_OFFLINE=1 mise ls --current --json 2>/dev/null)"
+done
+word "$(MISE_OFFLINE=1 mise ls --installed --json 2>/dev/null)"
+for p in "$@"; do
+  n=${p%%=*}
+  if command -v dpkg-query >/dev/null 2>&1; then
+    s=$(dpkg-query -W -f '${db:Status-Status}' "$n" 2>/dev/null)
+    [ "$s" = installed ] || s=missing
+  elif command -v apk >/dev/null 2>&1; then
+    if apk info -e "$n" >/dev/null 2>&1; then s=installed; else s=missing; fi
+  elif command -v rpm >/dev/null 2>&1; then
+    if rpm -q "$n" >/dev/null 2>&1; then s=installed; else s=missing; fi
+  else
+    s=unknown
+  fi
+  word "$s"
+done"#;
+
+/// The most of one part of [`HELD`]'s output read.
+const HELD_CAP: usize = 1 << 20;
+
+/// What the env holds of what it installs ([`held`]).
+#[derive(Debug, Default)]
+pub struct Held {
+    /// `mise ls --current` in each folder that pins tools: what mise uses there and where each
+    /// is asked for.
+    pub current: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// `mise ls --installed`: every version of every tool mise holds.
+    pub installed: serde_json::Map<String, serde_json::Value>,
+    /// The state of each package asked about, in order.
+    pub packages: Vec<Have>,
+    /// The digest of the `[deps]` last installed (`MARKER`).
+    pub marker: Option<String>,
+}
+
+impl Held {
+    fn parse(out: &[u8], dirs: usize, packages: usize) -> Self {
+        let names: Vec<String> = (0..dirs)
+            .map(|i| format!("d{i}"))
+            .chain(["installed".to_string()])
+            .chain((0..packages).map(|i| format!("p{i}")))
+            .collect();
+        let mut found = workspace::framed(&names, out, HELD_CAP);
+        let mut json = |k: &str| {
+            found
+                .remove(k)
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default()
+        };
+        let current = (0..dirs).map(|i| json(&format!("d{i}"))).collect();
+        let installed = json("installed");
+        let packages = (0..packages)
+            .map(|i| match found.remove(&format!("p{i}")).as_deref() {
+                Some(b"installed") => Have::Installed,
+                Some(b"missing") => Have::Missing,
+                _ => Have::Unknown,
+            })
+            .collect();
+        Held {
+            current,
+            installed,
+            packages,
+            marker: None,
+        }
+    }
+}
+
+/// What the running env `env` holds of its toolchains and of `packages`: a few calls into it,
+/// so only when asked ([`crate::installs::status`]).
+pub fn held(ctx: &Ctx, env: &str, home: &str, packages: &[String]) -> Result<Held> {
+    let e = Env::new(ctx, env, home);
+    let marker = e.probe()?.marker;
+    let dirs = e.project_dirs();
+    let mut args = vec!["sh".to_string(), "-c".into(), HELD.into(), "held".into()];
+    args.extend(dirs.iter().cloned());
+    args.push("--".into());
+    args.extend(packages.iter().cloned());
+    let out = ctx.rt.run(e.exec_user("/workspace").argv(args))?;
+    let mut held = Held::parse(out.as_bytes(), dirs.len(), packages.len());
+    held.marker = marker;
+    Ok(held)
+}
 
 /// What the env holds of what `ensure` installs.
 struct Probe {
@@ -360,6 +454,21 @@ struct Job {
 }
 
 impl Job {
+    /// The parts still to run, in the order they run.
+    fn parts(&self) -> Vec<Part> {
+        let mut parts = Vec::new();
+        if self.system {
+            parts.push(Part::Packages);
+        }
+        if !self.tools.is_empty() {
+            parts.push(Part::Tools);
+        }
+        if self.run {
+            parts.push(Part::Commands);
+        }
+        parts
+    }
+
     fn tool_names(&self) -> BTreeSet<&str> {
         self.tools
             .iter()
@@ -476,14 +585,137 @@ fn candidates(mut evs: Vec<luoto_shared::events::Event>, mutes: &events::Mutes) 
         .collect()
 }
 
-/// Bring the env's packages and toolchains up to date with its config and its project; `home`
-/// is the dev user's.
-pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
+/// Which of the env's installs a run covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// All it lacks (`up`).
+    All,
+    /// System packages and setup commands (`[deps]`): an approved package.
+    Packages,
+    /// Toolchains: an approved tool.
+    Tools,
+}
+
+/// What becomes of hosts the gate denied an install.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Allowed for the env's installs (saved to `[deps] hosts`), and the install runs again.
+    Allow,
+    /// None allowed: the install fails.
+    Stop,
+    /// Left for the caller to ask about: the install ends with [`Unanswered`].
+    Later,
+}
+
+/// An install the gate denied `hosts`, ended for the caller to ask whether to allow them.
+#[derive(Debug)]
+pub struct Unanswered {
+    pub hosts: Vec<String>,
+    /// Why it failed, as luoto said it.
+    pub error: String,
+}
+
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}; the gate denied {}",
+            self.error,
+            crate::text::display(&self.hosts.join(", "))
+        )
+    }
+}
+
+impl std::error::Error for Unanswered {}
+
+/// Answers from the terminal: whether to allow the hosts for installs in `env`; `otherwise`
+/// where nothing can ask.
+pub fn ask_terminal(env: &str, otherwise: Answer) -> impl FnMut(&[String]) -> Answer + '_ {
+    move |_| {
+        if !crate::prompt::interactive() {
+            otherwise
+        } else if confirm(&format!(
+            "Allow them for installs in `{env}` (saved to [deps] hosts) and retry?"
+        )) {
+            Answer::Allow
+        } else {
+            Answer::Stop
+        }
+    }
+}
+
+/// A failed install attempt: why, and the hosts the gate denied it that installs may not
+/// reach yet.
+struct Attempt {
+    error: anyhow::Error,
+    denied: Vec<String>,
+}
+
+/// How [`rounds`] ended short of a working install.
+enum Short {
+    /// It failed, and no host it was denied is left to allow.
+    Failed(anyhow::Error),
+    /// It was denied `hosts`, and `answer` allowed none.
+    Denied {
+        error: anyhow::Error,
+        hosts: Vec<String>,
+        answer: Answer,
+    },
+}
+
+/// Install until an attempt works: after one the gate denied new hosts in, `on_denied` decides
+/// whether they join `allowed` (and `allow` keeps them) for another. Each round needs a host
+/// not yet allowed, so it ends.
+fn rounds(
+    allowed: &mut Vec<String>,
+    mut attempt: impl FnMut(&[String]) -> std::result::Result<(), Attempt>,
+    on_denied: &mut dyn FnMut(&[String]) -> Answer,
+    mut allow: impl FnMut(&[String]) -> Result<()>,
+) -> std::result::Result<(), Short> {
+    loop {
+        let Err(Attempt { error, denied }) = attempt(allowed) else {
+            return Ok(());
+        };
+        let denied: Vec<String> = denied
+            .into_iter()
+            .filter(|h| !allowed.contains(h))
+            .collect();
+        if denied.is_empty() {
+            return Err(Short::Failed(error));
+        }
+        match on_denied(&denied) {
+            Answer::Allow => {
+                allow(&denied).map_err(Short::Failed)?;
+                allowed.extend(denied);
+            }
+            answer => {
+                return Err(Short::Denied {
+                    error,
+                    hosts: denied,
+                    answer,
+                });
+            }
+        }
+    }
+}
+
+/// Bring the env's packages and toolchains (those `scope` covers) up to date with its config
+/// and its project; `home` is the dev user's. `on_denied` answers for hosts the gate denies the
+/// install.
+pub fn ensure(
+    ctx: &Ctx,
+    env: &str,
+    cfg: &EnvConfig,
+    home: &str,
+    scope: Scope,
+    on_denied: &mut dyn FnMut(&[String]) -> Answer,
+) -> Result<()> {
     let d = merged(&ctx.global.deps, &cfg.deps);
     check(&d, RuleOrigin::Host)?;
     let e = Env::new(ctx, env, home);
     let mutes = events::Mutes::new(&cfg.mute);
     let tools = tools_for(ctx, cfg);
+    let (with_packages, with_tools) = (scope != Scope::Tools, scope != Scope::Packages);
     let checking = crate::progress::waiting("checking the env's toolchains");
     let found = e.probe()?;
     let missing = if found.mise {
@@ -491,9 +723,13 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
         if found.conf.as_deref() != Some(conf.as_str()) {
             e.write_mise_conf(&conf)?;
         }
-        e.missing_tools(&tools.keys().cloned().collect::<Vec<_>>())?
+        if with_tools {
+            e.missing_tools(&tools.keys().cloned().collect::<Vec<_>>())?
+        } else {
+            Vec::new()
+        }
     } else {
-        if !tools.is_empty() {
+        if with_tools && !tools.is_empty() {
             crate::progress::note("the env's image has no mise, so [tools] are not installed");
         }
         Vec::new()
@@ -502,9 +738,9 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
     let marker = found.marker;
     let want = digest(&d);
     let packages = !(d.system.is_empty() && d.run.is_empty());
-    let due = packages && marker.as_deref() != Some(want.as_str());
+    let due = with_packages && packages && marker.as_deref() != Some(want.as_str());
     if !due && missing.is_empty() {
-        if !packages && marker.is_some() {
+        if with_packages && !packages && marker.is_some() {
             ctx.rt
                 .run(exec(&e.dev).user("0").argv(["rm", "-f", MARKER]))?;
         }
@@ -515,12 +751,12 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
         tools: missing,
         run: due && !d.run.is_empty(),
     };
+    let parts = job.parts();
 
     let granted = install_grants(&found.os, &job, &cfg.presets);
-    let mut hosts = d.hosts.clone();
-    let mut asked = false;
-    loop {
-        let rules = install_rules(&granted, &hosts);
+    let mut allowed = d.hosts.clone();
+    let attempt = |hosts: &[String]| {
+        let rules = install_rules(&granted, hosts);
         let access: Vec<&str> = granted
             .iter()
             .chain(hosts.iter())
@@ -546,30 +782,64 @@ pub fn ensure(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str) -> Result<()> {
                 "installing deps (auto-revoked)",
                 || run_job(&e, &d, &mut job),
             )
-        })?;
-        let Err(err) = res else { break };
+        });
+        let Err(error) = res.and_then(|r| r) else {
+            return Ok(());
+        };
         let denied: Vec<String> = denied_since(ctx, env, since, &mutes)
             .into_iter()
             .filter(|h| !hosts.contains(h))
             .collect();
-        if denied.is_empty() {
-            return Err(err);
+        if !denied.is_empty() {
+            let note = format!(
+                "the install was denied: {}",
+                crate::text::display(&denied.join(", "))
+            );
+            out_text!("{note}");
+            e.log.note(&note);
         }
-        let shown = crate::text::display(&denied.join(", "));
-        let note = format!("the install was denied: {shown}");
-        out_text!("{note}");
-        e.log.note(&note);
-        if asked
-            || !confirm(&format!(
-                "Allow them for installs in `{env}` (saved to [deps] hosts) and retry?"
-            ))
-        {
-            bail!("{err:#}; the gate denied {shown} (`[deps] hosts` allows hosts for installs)");
-        }
-        asked = true;
-        EnvFile::load(&ctx.paths, env)?.add_install_hosts(&denied)?;
-        hosts.extend(denied);
+        Err(Attempt { error, denied })
+    };
+    let ended = rounds(&mut allowed, attempt, on_denied, |hosts| {
+        EnvFile::load(&ctx.paths, env)?.add_install_hosts(hosts)
+    });
+    if let Err(short) = ended {
+        // The part it stopped at failed; those before it worked.
+        let left = job.parts();
+        let worked: Vec<Part> = parts
+            .iter()
+            .copied()
+            .filter(|p| !left.contains(p))
+            .collect();
+        let (error, denied, answer) = match short {
+            Short::Failed(e) => (e, Vec::new(), None),
+            Short::Denied {
+                error,
+                hosts,
+                answer,
+            } => (error, hosts, Some(answer)),
+        };
+        let why = crate::text::display(&format!("{error:#}"));
+        installs::record(
+            &ctx.paths,
+            env,
+            &worked,
+            left.first().map(|p| (*p, why.as_str(), denied.as_slice())),
+        );
+        return Err(match answer {
+            None => error,
+            Some(Answer::Later) => Unanswered {
+                hosts: denied,
+                error: why,
+            }
+            .into(),
+            Some(_) => anyhow!(
+                "{why}; the gate denied {} (`[deps] hosts` allows hosts for installs)",
+                crate::text::display(&denied.join(", "))
+            ),
+        });
     }
+    installs::record(&ctx.paths, env, &parts, None);
     if due {
         ctx.rt.run(
             exec(&e.dev)
@@ -743,6 +1013,101 @@ mod tests {
         assert_eq!(
             v["settings"]["trusted_config_paths"][0].as_str(),
             Some("/workspace")
+        );
+    }
+
+    fn denied(hosts: &[&str]) -> std::result::Result<(), Attempt> {
+        Err(Attempt {
+            error: anyhow!("mise install in /workspace failed"),
+            denied: hosts.iter().map(|h| h.to_string()).collect(),
+        })
+    }
+
+    #[test]
+    fn an_install_asks_about_each_new_host_it_is_denied_until_it_works() {
+        let mut allowed = vec!["a.example".to_string()];
+        let mut asked: Vec<Vec<String>> = Vec::new();
+        let mut saved: Vec<String> = Vec::new();
+        // Each try gets further: denied b, then b again and c, then it works.
+        let attempt = |hosts: &[String]| match hosts.len() {
+            1 => denied(&["b.example"]),
+            2 => denied(&["b.example", "c.example"]),
+            _ => Ok(()),
+        };
+        let ended = rounds(
+            &mut allowed,
+            attempt,
+            &mut |h: &[String]| {
+                asked.push(h.to_vec());
+                Answer::Allow
+            },
+            |h| {
+                saved.extend(h.iter().cloned());
+                Ok(())
+            },
+        );
+        assert!(ended.is_ok());
+        assert_eq!(asked, [vec!["b.example"], vec!["c.example"]]);
+        assert_eq!(saved, ["b.example", "c.example"]);
+        assert_eq!(allowed, ["a.example", "b.example", "c.example"]);
+    }
+
+    #[test]
+    fn a_no_or_a_later_ends_the_install_with_the_hosts_it_was_denied() {
+        for answer in [Answer::Stop, Answer::Later] {
+            let mut allowed = Vec::new();
+            let ended = rounds(
+                &mut allowed,
+                |_| denied(&["b.example"]),
+                &mut |_: &[String]| answer,
+                |_| panic!("nothing is allowed"),
+            );
+            let Err(Short::Denied {
+                hosts, answer: a, ..
+            }) = ended
+            else {
+                panic!("{answer:?} didn't end it denied");
+            };
+            assert_eq!(
+                (hosts.as_slice(), a),
+                (&["b.example".to_string()][..], answer)
+            );
+            assert!(allowed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_failure_with_no_new_host_ends_without_a_question() {
+        let mut allowed = vec!["a.example".to_string()];
+        let ended = rounds(
+            &mut allowed,
+            |_| denied(&["a.example"]),
+            &mut |_: &[String]| -> Answer { panic!("nothing to ask") },
+            |_| Ok(()),
+        );
+        assert!(matches!(ended, Err(Short::Failed(_))));
+    }
+
+    #[test]
+    fn what_the_env_holds_is_read_from_its_frames() {
+        let frame = |s: &str| format!("{}\n{s}", s.len());
+        let out = [
+            frame(r#"{"node":[{"version":"24.1.0","installed":true}]}"#),
+            // A folder mise couldn't list.
+            frame(""),
+            frame(r#"{"rust":[{"version":"1.91.0"}]}"#),
+            frame("installed"),
+            frame("missing"),
+            frame("unknown"),
+        ]
+        .concat();
+        let held = Held::parse(out.as_bytes(), 2, 3);
+        assert!(held.current[0].contains_key("node"));
+        assert!(held.current[1].is_empty());
+        assert!(held.installed.contains_key("rust"));
+        assert_eq!(
+            held.packages,
+            [Have::Installed, Have::Missing, Have::Unknown]
         );
     }
 }

@@ -80,6 +80,9 @@ pub fn routes() -> Router<Ui> {
         .route("/envs/{name}/requests/{id}/approve", post(approve))
         .route("/envs/{name}/requests/{id}/risks", post(approval_risks))
         .route("/envs/{name}/requests/{id}/reject", post(reject))
+        .route("/envs/{name}/requests/{id}/push", post(push_review))
+        .route("/envs/{name}/installs", get(installs))
+        .route("/envs/{name}/installs/log", get(install_log))
         .route("/envs/{name}/rules", post(add_rule))
         .route(
             "/envs/{name}/rules/{id}",
@@ -636,6 +639,13 @@ struct Decision {
     /// A variable request's answer: its plain value.
     #[serde(default)]
     var: Option<String>,
+    /// An install request: hosts its install may reach too, saved to the env's `[deps] hosts`
+    /// (those the gate denied it, as the user allowed them).
+    #[serde(default)]
+    install_hosts: Vec<String>,
+    /// An install request the gate denied hosts: end it without them, uninstalled.
+    #[serde(default)]
+    stop: bool,
 }
 
 /// The request with `id`, if it is the one filed at `created`.
@@ -667,6 +677,21 @@ async fn approve(
             let installed = crate::vars::approve_with(&ctx, &name, &req, value)?;
             return Ok(rules::Approved::Installed { installed });
         }
+        if req.install.is_some() && (d.stop || !d.install_hosts.is_empty()) {
+            rules::no_access_to_install(&req, &d.narrow, d.private)?;
+            // Hosts denied again are the panel's to ask about: the request stays pending.
+            let mut later = |_: &[String]| crate::deps::Answer::Later;
+            return rules::approve_install(
+                &ctx,
+                &name,
+                &req,
+                rules::Installing {
+                    allow: d.install_hosts,
+                    stop: d.stop,
+                    on_denied: &mut later,
+                },
+            );
+        }
         rules::approve(
             &ctx,
             &name,
@@ -681,8 +706,47 @@ async fn approve(
     .map(Json)
 }
 
-/// What approving a request as `d` would ask to confirm (its `ttl`, `force` and `var` play no
-/// part); an error says why it would be refused.
+/// What approving push request `id` pushes, brought to this machine and read here: a fetch from
+/// GitHub and the env's commits, so only when the panel asks (its `created` alone plays a part).
+async fn push_review(
+    Path((name, id)): Path<(String, u64)>,
+    Json(d): Json<Decision>,
+) -> ApiResult<crate::push::Review> {
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        let req = shown(&ctx, &name, id, d.created)?;
+        crate::push::prepare(&ctx, &name, &req)
+    })
+    .await
+    .map(Json)
+}
+
+/// What the env installs, whether it holds each (read from it, so only when the panel asks)
+/// and how its last installs ended: what `luoto installs` shows.
+async fn installs(Path(name): Path<String>) -> ApiResult<crate::installs::Installs> {
+    blocking(move || crate::installs::status(&Ctx::load()?, &name))
+        .await
+        .map(Json)
+}
+
+/// The last lines the env's installs printed, as they come: what the request panel shows
+/// while an install runs.
+async fn install_log(Path(name): Path<String>) -> ApiResult<Vec<String>> {
+    blocking(move || {
+        // The name makes a path.
+        config::validate_name(&name)?;
+        let paths = crate::paths::Paths::get()?;
+        Ok(crate::logs::install_tail(&paths, &name, INSTALL_TAIL))
+    })
+    .await
+    .map(Json)
+}
+
+/// The lines of install output the request panel shows.
+const INSTALL_TAIL: usize = 12;
+
+/// What approving a request as `d` would ask to confirm (its `ttl`, `force`, `var`,
+/// `install_hosts` and `stop` play no part); an error says why it would be refused.
 async fn approval_risks(
     Path((name, id)): Path<(String, u64)>,
     Json(d): Json<Decision>,

@@ -10,6 +10,7 @@ import type {
   EnvDetail,
   EnvDisk,
   HostSummary,
+  Installs,
   LuotoEvent,
   Meta,
   Narrowing,
@@ -22,6 +23,7 @@ import type {
   PullApply,
   Pulled,
   PullPlans,
+  PushReview,
   Rejection,
   Reloaded,
   Resolved,
@@ -146,6 +148,25 @@ export const api = {
       narrow,
       private: allowPrivate || undefined,
     }),
+  /**
+   * Approve install request `req` again, after the gate denied its install hosts: with
+   * `hosts` allowed for the env's installs, or `stop` to end it without them.
+   */
+  approveInstall: (name: string, req: AccessRequest, hosts: string[], stop = false) =>
+    request<Approved, Decision>("POST", `${env(name)}/requests/${req.id}/approve`, {
+      created: req.created,
+      install_hosts: hosts.length ? hosts : undefined,
+      stop: stop || undefined,
+    }),
+  /** What push request `req` pushes, brought to this machine and read here: on demand. */
+  pushReview: (name: string, req: AccessRequest) =>
+    request<PushReview, Decision>("POST", `${env(name)}/requests/${req.id}/push`, {
+      created: req.created,
+    }),
+  /** What the env installs and holds: read in the env, so on demand, never polled. */
+  installs: (name: string) => request<Installs>("GET", `${env(name)}/installs`),
+  /** The last lines its installs printed. */
+  installLog: (name: string) => request<string[]>("GET", `${env(name)}/installs/log`),
   approveVar: (name: string, req: AccessRequest, value: string) =>
     request<Approved, Decision>("POST", `${env(name)}/requests/${req.id}/approve`, {
       created: req.created,

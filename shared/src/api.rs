@@ -137,7 +137,9 @@ impl std::fmt::Display for RequestStatus {
 /// variable with a plain value. Approved, it joins the env's config (`[deps] system`,
 /// `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
 /// never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
-/// chooses which of theirs it gets.
+/// chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
+/// credential may not push (a workflow change), which the user reviews and luoto pushes from
+/// the host.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Install {
@@ -154,6 +156,15 @@ pub enum Install {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<String>,
     },
+    /// Commits of a repository in the env, for the host to push to its remote: the user
+    /// reviews them there, and luoto pushes exactly `commit` to `branch` with the user's git.
+    Push {
+        /// The repository's folder: `/workspace` or `/workspace/<repo>`.
+        dir: String,
+        branch: String,
+        /// What `branch` is to point at, as the env's git named it.
+        commit: String,
+    },
 }
 
 impl Install {
@@ -164,6 +175,26 @@ impl Install {
             _ => None,
         }
     }
+
+    /// Whether it asks for a push from the host rather than something in the env.
+    pub fn is_push(&self) -> bool {
+        matches!(self, Install::Push { .. })
+    }
+}
+
+/// A branch name a push may name: what git takes as one, without anything a command line or a
+/// terminal would read otherwise.
+pub fn branch_ok(b: &str) -> bool {
+    !b.is_empty()
+        && b.len() <= 200
+        && b.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._/+-".contains(&c))
+        && !b.starts_with(['-', '/', '.'])
+        && !b.ends_with(['/', '.'])
+        && !b.contains("..")
+        && !b.contains("//")
+        && !b.contains("/.")
+        && !b.ends_with(".lock")
 }
 
 /// Characters that reorder or hide text where it is shown: a suggested value can't carry them.
@@ -213,6 +244,32 @@ impl Install {
                     _ => Ok(()),
                 },
             },
+            Install::Push {
+                dir,
+                branch,
+                commit,
+            } => {
+                let repo = dir.strip_prefix("/workspace/");
+                let dir_ok = dir == "/workspace"
+                    || repo.is_some_and(|r| {
+                        plain(r, b"._-", 100) && r != "luoto.toml" && !r.contains("..")
+                    });
+                if !dir_ok {
+                    Err(format!(
+                        "`{dir}` is not a repository's folder: `/workspace` or `/workspace/<repo>`"
+                    ))
+                } else if !branch_ok(branch) {
+                    Err(format!("`{branch}` is not a branch name"))
+                } else if !matches!(commit.len(), 40 | 64)
+                    || !commit
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                {
+                    Err(format!("`{commit}` is not a commit's full id"))
+                } else {
+                    Ok(())
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -235,6 +292,14 @@ impl Install {
                 name,
                 value: Some(v),
             } => format!("the variable {name}={v} (a plain value it suggests)"),
+            Install::Push {
+                dir,
+                branch,
+                commit,
+            } => format!(
+                "a push of {branch} at {} in {dir}, from the host",
+                &commit[..commit.len().min(12)]
+            ),
         }
     }
 }

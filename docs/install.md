@@ -47,8 +47,9 @@ repository names stay, so read it before you share it.
 
 luoto itself contacts only GitHub, for `luoto upgrade` (also with `--check`) and the install
 script; `ghcr.io`, for its images (`luoto setup`, the first `up` after an update); the [model
-servers](guides/model-servers.md) you add; and, with `luoto doctor --network`, `1.1.1.1` and
-`example.com`, from a container. `luoto doctor` has each running env's gate look up a host its
+servers](guides/model-servers.md) you add; the GitHub repository of a push you approve
+(`sandbox request --push`), through your own git; and, with `luoto doctor --network`,
+`1.1.1.1` and `example.com`, from a container. `luoto doctor` has each running env's gate look up a host its
 rules already allow. All other traffic is your envs', as their policy allows.
 
 A source build runs as `luoto-dev`, beside a release in the same VM: its config is in

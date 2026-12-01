@@ -160,6 +160,7 @@ An env cloned from a remote has no folder here, so it always takes `-e`.
 | the env back after a reboot or an idle stop (unlocks the vault if needed)                            | `luoto up` (`--all`: every env)<br>`luoto vault unlock`                                                                            |
 | a secret you rotated in your secret store, in use                                                    | `luoto vault reload` (`-e <env>` for one env's)                                                                                    |
 | the gate's log, the background watcher's, or what the env's installs printed                         | `luoto logs`<br>`luoto logs watcher`<br>`luoto logs installs -f`                                                                   |
+| what the env installs, whether it holds each, and why an install failed                              | `luoto installs`                                                                                                                   |
 | what installs and clones print as they come, instead of a spinner                                    | `o` while one runs<br>`-v` on any command (`luoto up -v`)                                                                          |
 | what each env takes on disk, and how full the disk that holds them is                                | `luoto status --size`<br>`luoto list --size`<br>`luoto doctor`                                                                     |
 | the space luoto's superseded images take, back on this machine (volumes stay)                        | `luoto prune`                                                                                                                      |
@@ -173,7 +174,9 @@ asks you for access (`--write` for more than reads; a URL on another port, inspe
 `<host>:<port>` for a tunnel; `--ws` for websockets; `--private` for a host on your network or
 VPN; `--preset npm` for a registry's hosts at once;
 `--package <name>` or `--tool <tool>@<version>` for software to keep;
-`--var <NAME>=<value>` for a plain variable); only you can approve, on the host. A new
+`--var <NAME>=<value>` for a plain variable; `--push <branch>` for commits that change a
+workflow, which you review and luoto pushes from your machine); only you can approve, on the
+host. A new
 request gets a desktop notification, as does the first denial at each host
 ([notifications](docs/configuration.md#notifications)); where they are off, or on Windows, the
 bell in `luoto ui` gives browser notifications for requests.
