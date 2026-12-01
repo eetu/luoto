@@ -303,7 +303,9 @@ export type HostSummary = {
  * variable with a plain value. Approved, it joins the env's config (`[deps] system`,
  * `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
  * never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
- * chooses which of theirs it gets.
+ * chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
+ * credential may not push (a workflow change), which the user reviews and luoto pushes from
+ * the host.
  */
 export type Install =
   /** A package of the image's package manager (apt, apk or dnf). */
@@ -313,7 +315,12 @@ export type Install =
   /** One of luoto's presets (`npm`, `pypi`, …): the hosts a registry or service needs. */
   | { kind: "preset"; name: string }
   /** An environment variable with a plain value (`[env]`), which the user gives or accepts. */
-  | { kind: "var"; name: string; value?: string };
+  | { kind: "var"; name: string; value?: string }
+  /**
+   * Commits of a repository in the env, for the host to push to its remote: the user
+   * reviews them there, and luoto pushes exactly `commit` to `branch` with the user's git.
+   */
+  | { kind: "push"; dir: string; branch: string; commit: string };
 
 /** What an env installs, what it holds of it, and how its last installs ended. */
 export type Installs = {
@@ -583,6 +590,31 @@ export type Pulled = {
   conflicts: number;
   /** Files that couldn't be written, and why. */
   failed: [string, string][];
+};
+
+/** What a push request would push, read on this machine, for the user to review. */
+export type PushReview = {
+  /** `owner/repo` on GitHub. */
+  repo: string;
+  /** The remote luoto pushes to. */
+  remote: string;
+  branch: string;
+  commit: string;
+  /** Where the branch is on the remote now; none for a new branch. */
+  from: string | null;
+  /**
+   * What the files are compared with: the branch on the remote, or its default branch for
+   * a new one.
+   */
+  against: string;
+  /** The commits the env made, newest first: `abc1234 subject`. */
+  commits: string[];
+  /** Every file they change, with git's status letter: `M .github/workflows/ci.yml`. */
+  files: string[];
+  /** What they change under `.github/`, as a diff: what CI runs once it is pushed. */
+  ci_diff: string;
+  /** Commits or files beyond those listed, or a diff cut short. */
+  more: boolean;
 };
 
 export type Rejection = {

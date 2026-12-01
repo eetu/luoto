@@ -23,6 +23,7 @@ import type {
   PullApply,
   Pulled,
   PullPlans,
+  PushReview,
   Rejection,
   Reloaded,
   Resolved,
@@ -156,6 +157,11 @@ export const api = {
       created: req.created,
       install_hosts: hosts.length ? hosts : undefined,
       stop: stop || undefined,
+    }),
+  /** What push request `req` pushes, brought to this machine and read here: on demand. */
+  pushReview: (name: string, req: AccessRequest) =>
+    request<PushReview, Decision>("POST", `${env(name)}/requests/${req.id}/push`, {
+      created: req.created,
     }),
   /** What the env installs and holds: read in the env, so on demand, never polled. */
   installs: (name: string) => request<Installs>("GET", `${env(name)}/installs`),

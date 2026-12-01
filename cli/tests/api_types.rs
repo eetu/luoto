@@ -40,6 +40,7 @@ const RENAME: &[(&str, &str)] = &[
     ("luoto::disk::Part", "DiskPart"),
     ("luoto::disk::Space", "DiskSpace"),
     ("luoto::autopull::Summary", "PullSummary"),
+    ("luoto::push::Review", "PushReview"),
 ];
 
 /// The line width of the frontend's code (`.editorconfig`), within which a union stays on

@@ -174,7 +174,9 @@ asks you for access (`--write` for more than reads; a URL on another port, inspe
 `<host>:<port>` for a tunnel; `--ws` for websockets; `--private` for a host on your network or
 VPN; `--preset npm` for a registry's hosts at once;
 `--package <name>` or `--tool <tool>@<version>` for software to keep;
-`--var <NAME>=<value>` for a plain variable); only you can approve, on the host. A new
+`--var <NAME>=<value>` for a plain variable; `--push <branch>` for commits that change a
+workflow, which you review and luoto pushes from your machine); only you can approve, on the
+host. A new
 request gets a desktop notification, as does the first denial at each host
 ([notifications](docs/configuration.md#notifications)); where they are off, or on Windows, the
 bell in `luoto ui` gives browser notifications for requests.

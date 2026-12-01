@@ -1752,6 +1752,19 @@ pub fn approve(
         }
         return Ok(ExitCode::SUCCESS);
     }
+    if req
+        .install
+        .as_ref()
+        .is_some_and(luoto_shared::api::Install::is_push)
+    {
+        if !narrow.is_empty() || ttl.is_some() || how.private || !install_hosts.is_empty() {
+            bail!(
+                "request #{id} asks for a push: there is no access to narrow, widen or expire \
+                 (`luoto approve -e {name} {id}` reviews it)"
+            );
+        }
+        return approve_push(&ctx, name, &req, how.yes);
+    }
     if !narrow.is_empty() {
         // Before asking: a narrowing that would widen the request is refused here.
         let rule = rules::grant(&req, narrow)?;
@@ -1852,6 +1865,50 @@ pub fn approve(
             }
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `luoto approve` of a push request: what it pushes, read on this machine, then the push.
+/// The commits and the diff are shown whole, lines uncut: they are what is reviewed.
+fn approve_push(
+    ctx: &Ctx,
+    name: &str,
+    req: &luoto_shared::api::AccessRequest,
+    yes: bool,
+) -> Result<ExitCode> {
+    let r = crate::push::prepare(ctx, name, req)?;
+    let width = crate::text::columns();
+    let rows = [
+        ("remote", r.remote.clone()),
+        ("compared with", r.against.clone()),
+    ];
+    let title = format!("push {} to {} of {}", &r.commit[..12], r.branch, r.repo);
+    block!("{}", crate::prompt::rows(&title, &rows, width));
+    heading!("commits it adds ({})", r.commits.len());
+    for c in &r.commits {
+        println!("  {c}");
+    }
+    heading!("files it changes ({})", r.files.len());
+    for f in &r.files {
+        println!("  {f}");
+    }
+    if r.ci_diff.trim().is_empty() {
+        out!("nothing under .github/ changes");
+    } else {
+        heading!("what changes under .github/, which CI runs once it is pushed");
+        println!("{}", r.ci_diff.trim_end());
+    }
+    if r.more {
+        crate::progress::warn("more than is shown changes: read it in the env before pushing");
+    }
+    if !yes && !confirm("Push it from this machine, with your git?") {
+        return Err(crate::prompt::declined(
+            "pushed",
+            &format!("luoto approve -e {name} {} --yes", req.id),
+        ));
+    }
+    let said = crate::push::approve(ctx, name, req)?;
+    head!("{said}");
     Ok(ExitCode::SUCCESS)
 }
 

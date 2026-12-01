@@ -47,6 +47,7 @@ mod progress;
 mod project;
 mod prompt;
 mod prune;
+mod push;
 mod release;
 mod report;
 mod repos;

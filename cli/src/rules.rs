@@ -642,13 +642,17 @@ pub fn approve_install(
     let part = match install {
         Install::Package { .. } => Some(crate::installs::Part::Packages),
         Install::Tool { .. } => Some(crate::installs::Part::Tools),
-        Install::Preset { .. } | Install::Var { .. } => None,
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
     };
     if part.is_none() && (how.stop || !how.allow.is_empty()) {
         bail!(
             "request #{} installs nothing: it has no hosts to allow for installs",
             req.id
         );
+    }
+    if install.is_push() {
+        return crate::push::approve(ctx, name, req)
+            .map(|installed| Approved::Installed { installed });
     }
     for h in &how.allow {
         if let Some(issue) = crate::deps::host_issue(h, RuleOrigin::Sandbox) {
@@ -681,7 +685,7 @@ pub fn approve_install(
     match install {
         Install::Package { name } => f.add_system_package(name)?,
         Install::Tool { name, version } => f.set_in_table("tools", name, version)?,
-        Install::Preset { .. } | Install::Var { .. } => {}
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => {}
     }
     if !how.allow.is_empty() {
         f.add_install_hosts(&how.allow)?;
@@ -735,7 +739,7 @@ pub fn approve_install(
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
     gate_running(ctx, name)?;
-    ctl::gate(
+    let req: AccessRequest = ctl::gate(
         &ctx.rt,
         name,
         &GateCtl::Resolve {
@@ -743,7 +747,10 @@ pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<Ac
             approved: false,
             note,
         },
-    )
+    )?;
+    // What a review brought here for it goes.
+    crate::push::forget(ctx, name, &req);
+    Ok(req)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 
-import type { Pulled, PullPlans, Reloaded, SelftestReport } from "../src/lib/types";
+import type { Pulled, PullPlans, PushReview, Reloaded, SelftestReport } from "../src/lib/types";
 import { command, known } from "./commands";
 import egressHosts from "./fixtures/egress";
 import { fixture, mockApi } from "./mock";
@@ -854,6 +854,80 @@ test("an install the gate denied a host ends without it on Stop", async ({ page 
   expect(sent[1]).toMatchObject({ stop: true });
   expect((sent[1] as { install_hosts?: string[] }).install_hosts).toBeUndefined();
   await expect(page.getByText(/#7 approved: .*installing failed/)).toBeVisible();
+});
+
+test("a push request shows what it pushes before it can be pushed", async ({ page }) => {
+  await mockApi(page);
+  const created = new Date().toISOString();
+  const commit = "41abf0d9894b39c51831e280365087a23a09e698";
+  const requests = [
+    { id: 3, host: "a.example", access: "read", reason: "docs", status: "pending", created },
+    { id: 4, host: "b.example", access: "read", reason: "docs", status: "pending", created },
+    {
+      id: 8,
+      host: "",
+      access: "read",
+      reason: "run CI on pull requests too",
+      status: "pending",
+      created,
+      install: { kind: "push", dir: "/workspace", branch: "ci-widen", commit },
+    },
+  ];
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests",
+    (route) => route.fulfill({ json: requests }),
+  );
+  const review = {
+    repo: "acme/web",
+    remote: "https://github.com/acme/web.git",
+    branch: "ci-widen",
+    commit,
+    from: null,
+    against: "main on the remote (a new branch)",
+    commits: ["41abf0d widen ci"],
+    files: ["M .github/workflows/ci.yml", "A app.txt"],
+    ci_diff:
+      "--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n-on: push\n+on: [push, pull_request]\n",
+    more: false,
+  } satisfies PushReview;
+  let answer: (() => void) | null = null;
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests/8/push",
+    // Held until the test lets it through: Push stays off while the review is on its way.
+    (route) =>
+      new Promise<void>((done) => {
+        answer = () => void route.fulfill({ json: review }).then(done);
+      }),
+  );
+  const sent: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests/8/approve",
+    (route, req) => {
+      sent.push(req.postDataJSON());
+      return route.fulfill({ json: { installed: "pushed 41abf0d9894b to ci-widen of acme/web" } });
+    },
+  );
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  // A push takes its review: no batch ticks it, its menu never pushes it.
+  await expect(page.getByRole("checkbox", { name: "select request #8" })).toBeDisabled();
+
+  await page.getByRole("button", { name: /push ci-widen/ }).click();
+  const pushIt = page.getByRole("button", { name: "Push from this machine" });
+  await expect(page.getByText("bringing its commits here to review…")).toBeVisible();
+  await expect(pushIt).toBeDisabled();
+  await expect.poll(() => answer !== null).toBe(true);
+  answer!();
+  await expect(page.getByText("+on: [push, pull_request]")).toBeVisible();
+  await expect(page.getByText("M .github/workflows/ci.yml")).toBeVisible();
+  await expect(page.getByText("main on the remote (a new branch)")).toBeVisible();
+  await page.getByText("as a command").click();
+  await expect(page.getByText(command("luoto approve -e web 8"), { exact: true })).toBeVisible();
+  await pushIt.click();
+
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0]).toMatchObject({ created });
+  await expect(page.getByText(/#8 pushed 41abf0d9894b to ci-widen of acme\/web/)).toBeVisible();
 });
 
 test("the env panel lists what the env installs and why an install failed", async ({ page }) => {

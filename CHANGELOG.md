@@ -11,6 +11,8 @@ release may break.
 
 - `luoto installs`, and an installs section in `luoto ui`'s env panel: each toolchain and
   package the env installs, whether it holds it, and why its last install failed.
+- `sandbox request --push <branch>` for commits that change a workflow, which an env may not
+  push: you review them in `luoto approve` or `luoto ui`, and luoto pushes them with your git.
 
 ### Changed
 

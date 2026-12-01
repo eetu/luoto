@@ -25,3 +25,4 @@ luoto project needs -e web
 luoto approve -e web 7 --install-host storage.googleapis.com
 luoto up -e web
 luoto logs installs -e web
+luoto approve -e web 8

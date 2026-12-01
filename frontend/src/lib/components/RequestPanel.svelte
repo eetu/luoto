@@ -4,6 +4,7 @@
   import { api, ApiError } from "$lib/api";
   import ChipSelect from "$lib/components/ChipSelect.svelte";
   import CopyCommand from "$lib/components/CopyCommand.svelte";
+  import PushReview from "$lib/components/PushReview.svelte";
   import Risks from "$lib/components/Risks.svelte";
   import Segmented from "$lib/components/Segmented.svelte";
   import Switch from "$lib/components/Switch.svelte";
@@ -270,7 +271,13 @@
 
 <div class="panel">
   <p class="label">
-    {variable ? "variable request" : req?.install ? "install request" : "access request"} #{id}
+    {variable
+      ? "variable request"
+      : req?.install?.kind === "push"
+        ? "push request"
+        : req?.install
+          ? "install request"
+          : "access request"} #{id}
   </p>
   {#if req && variable}
     <h2>{installLabel(variable)}</h2>
@@ -328,6 +335,8 @@
         <button class="btn" onclick={reject} disabled={!!app.busy}>Reject</button>
       </div>
     {/if}
+  {:else if req?.install?.kind === "push"}
+    <PushReview {req} ondone={onward} />
   {:else if req?.install}
     <h2>{installLabel(req.install)}</h2>
     <dl>

@@ -80,6 +80,7 @@ pub fn routes() -> Router<Ui> {
         .route("/envs/{name}/requests/{id}/approve", post(approve))
         .route("/envs/{name}/requests/{id}/risks", post(approval_risks))
         .route("/envs/{name}/requests/{id}/reject", post(reject))
+        .route("/envs/{name}/requests/{id}/push", post(push_review))
         .route("/envs/{name}/installs", get(installs))
         .route("/envs/{name}/installs/log", get(install_log))
         .route("/envs/{name}/rules", post(add_rule))
@@ -700,6 +701,21 @@ async fn approve(
             d.private,
             d.force,
         )
+    })
+    .await
+    .map(Json)
+}
+
+/// What approving push request `id` pushes, brought to this machine and read here: a fetch from
+/// GitHub and the env's commits, so only when the panel asks (its `created` alone plays a part).
+async fn push_review(
+    Path((name, id)): Path<(String, u64)>,
+    Json(d): Json<Decision>,
+) -> ApiResult<crate::push::Review> {
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        let req = shown(&ctx, &name, id, d.created)?;
+        crate::push::prepare(&ctx, &name, &req)
     })
     .await
     .map(Json)

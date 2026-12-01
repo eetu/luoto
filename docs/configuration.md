@@ -210,9 +210,12 @@ inside it. Only the env's own file names one; `luoto import` leaves an archive's
 
 A GitHub App for luoto needs only repository permissions such as Contents and Pull requests;
 luoto refuses Workflows, Actions, Secrets and Administration
-([why](../SECURITY.md#what-holds-the-line)), but for `actions = "read"` in `permissions`,
-which lets the env read runs, their logs and artifacts (`gh run view --log`); a token reads
-them as it is. A token or App installation reaches one owner's
+([why](../SECURITY.md#what-holds-the-line)). A branch whose commits change a workflow reaches
+GitHub only through you: in the env `sandbox request --push <branch>` asks,
+`luoto approve <id>` (or the request in `luoto ui`) shows its commits and what they change
+under `.github/`, and luoto pushes exactly that commit with your own git. Of those permissions
+only `actions = "read"` in `permissions` is taken, which lets the env read runs, their logs and
+artifacts (`gh run view --log`); a token reads them as it is. A token or App installation reaches one owner's
 repos; for another owner's, write `[[credentials.github]]` once per owner instead of
 `[credentials.github]`. Each repo's requests get the credential that lists it, and GraphQL
 (`gh pr create`) the first one that may write, so the others open pull requests over REST

@@ -17,10 +17,11 @@
   import type { AccessRequest } from "$lib/types";
 
   // Requests ticked for one decision; ids no longer pending drop out. A variable request takes
-  // a value, given on its own panel, so it is never ticked.
+  // a value, and a push its review, each on its own panel, so neither is ever ticked.
   let picked = $state<number[]>([]);
   let ttl = $state(60);
-  const batchable = $derived(app.pending.filter((r) => r.install?.kind !== "var"));
+  const ownPanel = (r: AccessRequest) => r.install?.kind === "var" || r.install?.kind === "push";
+  const batchable = $derived(app.pending.filter((r) => !ownPanel(r)));
   const chosen = $derived(batchable.filter((r) => picked.includes(r.id)));
   const accessChosen = $derived(chosen.some((r) => !r.install));
 
@@ -92,19 +93,22 @@
 
   function menu(e: MouseEvent, r: AccessRequest) {
     const takesValue = r.install?.kind === "var";
+    const takesReview = r.install?.kind === "push";
     const busy = !!app.busy;
     openMenu(e, `#${r.id} ${r.install ? installLabel(r.install) : requestTarget(r)}`, [
       {
         label: "Approve",
         run: () => void approveOne(r),
-        disabled: takesValue || busy,
+        disabled: takesValue || takesReview || busy,
         hint: takesValue
           ? "needs a value"
-          : busy
-            ? "busy"
-            : r.install
-              ? undefined
-              : `${isTunnel(r) ? "tunnel" : r.access}${r.ws ? ", websockets" : ""}${r.private ? ", your network" : ""}, 1 h`,
+          : takesReview
+            ? "needs a review"
+            : busy
+              ? "busy"
+              : r.install
+                ? undefined
+                : `${isTunnel(r) ? "tunnel" : r.access}${r.ws ? ", websockets" : ""}${r.private ? ", your network" : ""}, 1 h`,
       },
       {
         label: "Reject",
@@ -160,13 +164,17 @@
         role="listitem"
       >
         {#if batchable.length > 1}
-          {@const takesValue = r.install?.kind === "var"}
+          {@const own = ownPanel(r)}
           <input
             type="checkbox"
             aria-label="select request #{r.id}"
-            title={takesValue ? "needs a value: open it to give one" : undefined}
-            disabled={takesValue}
-            checked={!takesValue && picked.includes(r.id)}
+            title={own
+              ? r.install?.kind === "push"
+                ? "needs a review: open it to see what it pushes"
+                : "needs a value: open it to give one"
+              : undefined}
+            disabled={own}
+            checked={!own && picked.includes(r.id)}
             onchange={(e) => pick(r.id, e.currentTarget.checked)}
           />
         {/if}

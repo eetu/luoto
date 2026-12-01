@@ -379,4 +379,46 @@ mod tests {
             assert!(r.create(ask(bad)).is_err());
         }
     }
+
+    #[test]
+    fn a_push_request_names_a_repo_folder_a_branch_and_a_full_commit() {
+        let mut r = Requests::default();
+        let ask = |dir: &str, branch: &str, commit: &str| NewAccessRequest {
+            host: String::new(),
+            port: None,
+            mode: None,
+            access: AccessLevel::Read,
+            paths: vec![],
+            private: false,
+            ws: false,
+            reason: "widen ci to pull requests".into(),
+            install: Some(Install::Push {
+                dir: dir.into(),
+                branch: branch.into(),
+                commit: commit.into(),
+            }),
+        };
+        let sha = "41abf0d9894b39c51831e280365087a23a09e698";
+        let a = r.create(ask("/workspace", "ci/widen", sha)).unwrap();
+        assert_eq!(
+            r.create(ask("/workspace", "ci/widen", sha)).unwrap().id,
+            a.id
+        );
+        assert!(r.create(ask("/workspace/api", "wf", sha)).is_ok());
+        for (dir, branch, commit) in [
+            ("/home/dev/x", "wf", sha),
+            ("/workspace/../etc", "wf", sha),
+            ("/workspace/a/b", "wf", sha),
+            ("/workspace", "-f", sha),
+            ("/workspace", "a..b", sha),
+            ("/workspace", "wf\u{1b}[2J", sha),
+            ("/workspace", "wf", "41abf0d"),
+            ("/workspace", "wf", "HEAD"),
+        ] {
+            assert!(
+                r.create(ask(dir, branch, commit)).is_err(),
+                "{dir} {branch} {commit}"
+            );
+        }
+    }
 }
