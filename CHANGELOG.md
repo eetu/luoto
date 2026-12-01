@@ -23,6 +23,8 @@ release may break.
 
 - An approved install request failed when another tool the env lacked failed to install; it
   now installs only what it asks for.
+- On Apple's `container`, commands froze while its service waited on a network that doesn't
+  start; they name the network, and `luoto setup` restarts the service.
 
 ## [0.8.1] - 2026-11-29
 

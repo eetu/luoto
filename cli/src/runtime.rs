@@ -134,8 +134,21 @@ impl States {
 /// Run `cmd` with its stdin closed, giving `each` what it prints as it comes (`true` for
 /// stderr); `each` returning false kills it.
 pub fn stream_command(
+    cmd: Command,
+    each: &(dyn Fn(bool, &[u8]) -> bool + Sync),
+) -> Result<ExitStatus> {
+    stream_watched_command(cmd, each, None)
+}
+
+/// What kills a command that may hang without a word: asked every `.0` on a thread of its
+/// own, the function answering true.
+pub type Watch<'a> = (std::time::Duration, &'a (dyn Fn() -> bool + Sync));
+
+/// [`stream_command`], also killed when `watch` says so.
+fn stream_watched_command(
     mut cmd: Command,
     each: &(dyn Fn(bool, &[u8]) -> bool + Sync),
+    watch: Option<Watch>,
 ) -> Result<ExitStatus> {
     let mut child = cmd
         .stdin(Stdio::null())
@@ -166,9 +179,23 @@ pub fn stream_command(
             }
         }
     }
+    let (done, ended) = std::sync::mpsc::channel::<()>();
     std::thread::scope(|s| {
+        if let Some((tick, stop)) = watch {
+            let child = &child;
+            s.spawn(move || {
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(tick)
+                {
+                    if stop() {
+                        let _ = child.lock().map(|mut c| c.kill());
+                        return;
+                    }
+                }
+            });
+        }
         s.spawn(|| pump(err, true, each, &child));
         pump(out, false, each, &child);
+        drop(done);
     });
     let mut child = child
         .into_inner()
@@ -200,6 +227,21 @@ fn traced<T>(args: &[std::ffi::OsString], f: impl FnOnce() -> T) -> T {
     );
     out
 }
+
+/// A call [`Runtime::run_limited`] gave up on at its time limit.
+#[derive(Debug)]
+pub struct NoAnswer {
+    runtime: &'static str,
+    secs: u64,
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} gave no answer within {} s", self.runtime, self.secs)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
 
 fn which(bin: &str) -> bool {
     Command::new(bin)
@@ -477,11 +519,11 @@ impl Runtime {
                     let _ = child.wait();
                     // Something it started may hold the pipes: their threads end with it.
                     if late {
-                        bail!(
-                            "{} gave no answer within {} s",
-                            self.name(),
-                            limit.as_secs()
-                        );
+                        return Err(NoAnswer {
+                            runtime: self.name(),
+                            secs: limit.as_secs(),
+                        }
+                        .into());
                     }
                     bail!("{} wrote more than {cap} bytes", self.name());
                 }
@@ -514,12 +556,40 @@ impl Runtime {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
+        self.stream_with(args, each, None)
+    }
+
+    /// [`stream`](Self::stream) for a command that may hang without a word, killed when
+    /// `watch` says so.
+    pub fn stream_watched<I, S>(
+        &self,
+        args: I,
+        each: &(dyn Fn(bool, &[u8]) -> bool + Sync),
+        watch: Watch,
+    ) -> Result<ExitStatus>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.stream_with(args, each, Some(watch))
+    }
+
+    fn stream_with<I, S>(
+        &self,
+        args: I,
+        each: &(dyn Fn(bool, &[u8]) -> bool + Sync),
+        watch: Option<Watch>,
+    ) -> Result<ExitStatus>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
         let args: Vec<std::ffi::OsString> =
             args.into_iter().map(|a| a.as_ref().to_owned()).collect();
         traced(&args, || {
             let mut cmd = self.command();
             cmd.args(&args);
-            stream_command(cmd, each)
+            stream_watched_command(cmd, each, watch)
         })
     }
 

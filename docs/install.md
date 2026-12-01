@@ -30,6 +30,8 @@ so do `--yes` and a run without a terminal, which keep the current runtime or ta
 in the list. With none, or one too old or not running, setup says what it found and stops.
 For Apple's it starts the service (`container system start --enable-kernel-install`, whose
 first start downloads its kernel) and pulls the release's images with `container image pull`.
+A service that doesn't answer, as when one of its networks doesn't start, ends every command
+with the network named; setup restarts it, after asking, since that stops its containers.
 What differs between them: [Platforms](how-it-works.md#platforms).
 
 `luoto uninstall` lists what it removes and asks once: every env's containers and volumes,

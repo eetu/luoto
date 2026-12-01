@@ -898,6 +898,87 @@ fn an_env_removed_with_yes_is_gone_from_the_list() {
     assert!(list.lines().any(|l| l.starts_with("api ")), "{list}");
 }
 
+/// launchd's jobs while Apple's service waited on a network vmnet refused to create.
+const STUCK_JOBS: &str = r#"#!/bin/sh
+[ "$1" = list ] && printf 'PID\tStatus\tLabel\n79134\t0\tcom.apple.container.apiserver\n-\t1\tcom.apple.container.container-network-vmnet.luoto-dev-vault-out\n'
+exit 0
+"#;
+
+impl Home {
+    /// The runtime as Apple's `container` running `script`, and `launchctl` as
+    /// [`STUCK_JOBS`]: the `PATH` that finds that one.
+    fn apple_stub(&self, script: &str) -> String {
+        let bin = self.dir.path().join("bin");
+        for (name, text) in [("container", script), ("launchctl", STUCK_JOBS)] {
+            std::fs::write(bin.join(name), text).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        std::fs::write(
+            self.dir.path().join("luoto/config/config.toml"),
+            format!(
+                "version = 2\nruntime = \"{}\"\n",
+                bin.join("container").display()
+            ),
+        )
+        .unwrap();
+        format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        )
+    }
+}
+
+/// `luoto prune --yes` (whose first step is the runtime's service) on Apple's service as
+/// `script`: it ends within `secs` with what it printed. A script hangs with `exec`, so the
+/// kill reaches what holds the pipes, for a minute, which bounds a test whose kill never comes.
+fn prune_on_apple(script: &str, secs: u64) -> Out {
+    let h = Home::new();
+    let path = h.apple_stub(script);
+    let start = std::time::Instant::now();
+    let out = h.run_with(&["prune", "--yes"], &[("PATH", &path)]);
+    assert!(
+        start.elapsed() < Duration::from_secs(secs),
+        "took {:?}: {}",
+        start.elapsed(),
+        out.all()
+    );
+    assert_eq!(out.code, 1, "{}", out.all());
+    out
+}
+
+#[test]
+fn a_service_that_gives_no_answer_ends_the_command_naming_its_network() {
+    let out = prune_on_apple(
+        "#!/bin/sh\n[ \"$1 $2\" = 'system status' ] && exec sleep 60\nexit 0\n",
+        30,
+    );
+    let error = flat(&out.stderr);
+    assert!(
+        error.contains("stuck on network `luoto-dev-vault-out`")
+            && error.contains("`luoto setup` restarts the service"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn a_start_that_waits_on_a_network_ends_naming_it() {
+    let out = prune_on_apple(
+        "#!/bin/sh\ncase \"$1 $2\" in\n  'system status') exit 1 ;;\n  \
+         'system start') echo 'Testing access to container-apiserver...'; exec sleep 60 ;;\n\
+         esac\nexit 0\n",
+        30,
+    );
+    let error = flat(&out.stderr);
+    assert!(
+        error.contains("stuck on network `luoto-dev-vault-out`"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// What `path` holds, for a failing assertion.
 fn show(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
