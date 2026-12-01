@@ -195,6 +195,7 @@ pub fn quoted(names: &[String]) -> String {
 }
 
 /// The labels of Apple's container service among launchd's jobs.
+#[cfg(any(unix, test))]
 const APPLE_JOBS: &str = "com.apple.container.";
 /// A network's job: `<this><plugin>.<network>`.
 const APPLE_NETWORK_JOBS: &str = "com.apple.container.container-network-";
@@ -231,6 +232,7 @@ fn parse_failed_networks(list: &str) -> Vec<String> {
 }
 
 /// The labels of every launchd job of Apple's service in `list`.
+#[cfg(any(unix, test))]
 fn parse_apple_jobs(list: &str) -> Vec<String> {
     list.lines()
         .filter_map(|l| l.split_whitespace().nth(2))
