@@ -26,6 +26,11 @@ release may break.
 - On Apple's `container`, commands froze while its service waited on a network that doesn't
   start; they name the network, and `luoto setup` restarts the service.
 
+### Security
+
+- The dev container holds podman's default capabilities on Docker too, without raw sockets
+  (`ping`) or device nodes, after `luoto up --recreate`.
+
 ## [0.8.1] - 2026-11-29
 
 ### Fixed

@@ -299,9 +299,11 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   boundary. With Docker, dev containers are plain containers, in Docker's VM on macOS and
   Windows (which shares your folders) and on the host on Linux, unless you register gVisor
   with Docker and set `oci_runtime = "runsc"` under the env's `[resources]`; root in the
-  sandbox is root in a container of Docker's, with no ID range of its own. On Apple's
-  `container` every container is a VM of its own: the dev VM has no network card, only a
-  tun link to its gate that the background watcher carries on your Mac, so it reaches
+  sandbox is root in a container of Docker's, with no ID range of its own. On every runtime,
+  root in the dev container holds podman's default capabilities only, whatever the runtime's
+  config adds (no raw sockets or device nodes), and on Apple the one its tun device needs.
+  On Apple's `container` every container is a VM of its own: the dev VM has no network card,
+  only a tun link to its gate that the background watcher carries on your Mac, so it reaches
   neither your Mac nor your network but through the gate. A gate is on its env's NAT
   network only, and the vault on its own; a gate's connections to private addresses are
   opened by the watcher (above).

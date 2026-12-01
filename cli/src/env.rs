@@ -1332,8 +1332,33 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         },
         id_map: dev_id_map(rt, state.octet),
         log_mb: Some(DEV_LOG_MB),
+        cap_drop_all: true,
+        cap_add: dev_caps(rt.flavor),
         ..base
     })
+}
+
+/// The dev container's capabilities, every other one dropped: podman's default set, which is
+/// what init.sh, sudo and sshd need, whatever the runtime's own config would add (Docker's adds
+/// AUDIT_WRITE, MKNOD and NET_RAW), and NET_ADMIN on Apple for the tun device.
+fn dev_caps(flavor: Flavor) -> Vec<String> {
+    [
+        "CHOWN",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "FSETID",
+        "KILL",
+        "NET_BIND_SERVICE",
+        "SETFCAP",
+        "SETGID",
+        "SETPCAP",
+        "SETUID",
+        "SYS_CHROOT",
+    ]
+    .into_iter()
+    .chain((flavor == Flavor::Apple).then_some("NET_ADMIN"))
+    .map(String::from)
+    .collect()
 }
 
 /// The dev container on Apple: a VM of its own, which is the isolation `isolation = "gvisor"`
@@ -1355,25 +1380,9 @@ fn apple_dev_spec(ctx: &Ctx, env: &str, cfg: &EnvConfig, base: RunSpec) -> RunSp
         // The VM's console is logged uncapped on the host: the kernel writes to it only what
         // stops it, and keeps no audit trail (with none, sudo stays quiet without AUDIT_WRITE).
         kernel_args: vec!["loglevel=1".into(), "audit=0".into()],
-        // Podman's default set, without MKNOD (init.sh removes the VM's console nodes) and with
-        // NET_ADMIN for the tun device.
+        // Without MKNOD: init.sh removes the VM's console nodes.
         cap_drop_all: true,
-        cap_add: [
-            "CHOWN",
-            "DAC_OVERRIDE",
-            "FOWNER",
-            "FSETID",
-            "KILL",
-            "NET_BIND_SERVICE",
-            "SETFCAP",
-            "SETGID",
-            "SETPCAP",
-            "SETUID",
-            "SYS_CHROOT",
-            "NET_ADMIN",
-        ]
-        .map(String::from)
-        .to_vec(),
+        cap_add: dev_caps(Flavor::Apple),
         memory: Some(
             cfg.resources
                 .memory
@@ -1671,6 +1680,21 @@ pub fn forget(ctx: &Ctx, env: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_container_keeps_podmans_default_capabilities_on_every_runtime() {
+        for flavor in [Flavor::Podman, Flavor::Docker, Flavor::Apple] {
+            let caps = dev_caps(flavor);
+            for need in ["CHOWN", "SETUID", "SETGID", "SYS_CHROOT"] {
+                assert!(caps.iter().any(|c| c == need), "{flavor:?} lacks {need}");
+            }
+            for extra in ["MKNOD", "NET_RAW", "AUDIT_WRITE", "SYS_ADMIN", "SYS_PTRACE"] {
+                assert!(!caps.iter().any(|c| c == extra), "{flavor:?} has {extra}");
+            }
+            let tun = caps.iter().any(|c| c == "NET_ADMIN");
+            assert_eq!(tun, flavor == Flavor::Apple, "{flavor:?}");
+        }
+    }
 
     #[test]
     fn the_install_question_outlives_an_up_that_didnt_answer_it() {
