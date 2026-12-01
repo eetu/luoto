@@ -6,7 +6,8 @@ User-facing docs: README.md (the overview and getting started), docs/ (the refer
 guides). Threat model: SECURITY.md. A user-visible change gets a CHANGELOG.md entry
 ([Changelog](#changelog)); ROADMAP.md holds only what isn't done.
 main is protected: it changes only by squash-merged pull request, from a branch named for the
-release (`packaging/README.md`). CI runs on pull requests (path-filtered) and weekly on main.
+release (`packaging/README.md`). CI runs on pull requests (path-filtered) and weekly on main,
+and merges, tags and releases a release pull request once it is ready and green.
 
 ## Layout
 
