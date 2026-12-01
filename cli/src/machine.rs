@@ -6,8 +6,10 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use crate::runtime::Runtime;
@@ -80,31 +82,190 @@ fn macos_major(version: &str) -> Option<u32> {
     version.split('.').next()?.trim().parse().ok()
 }
 
-/// Apple's `container` needs its system service, not a VM: started here when it isn't
-/// running.
+/// Apple's `container` needs its system service, not a VM: started here when it is stopped.
 pub fn ensure_apple_service(rt: &Runtime) -> Result<()> {
-    if apple_running(rt) {
-        return Ok(());
+    match apple_service(rt) {
+        AppleService::Running => Ok(()),
+        AppleService::Stopped => start_apple_service(rt),
+        AppleService::Stuck(networks) => Err(apple_stuck(&networks)),
     }
-    start_apple_service(rt)
 }
 
-/// Whether Apple's container service runs.
-pub fn apple_running(rt: &Runtime) -> bool {
-    rt.run(["system", "status"])
-        .is_ok_and(|s| apple_service_running(&s))
+/// How long `container system status` gets: it answers at once unless the service is stuck.
+const APPLE_STATUS_LIMIT: Duration = Duration::from_secs(10);
+/// How often a start of the service looks for a network it waits on in vain.
+const APPLE_START_TICK: Duration = Duration::from_secs(3);
+
+/// Apple's container service as `container system status` finds it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AppleService {
+    Running,
+    Stopped,
+    /// It gives no answer, as when it waits on a network that doesn't start: the ones
+    /// launchd shows failing, maybe none.
+    Stuck(Vec<String>),
+}
+
+/// The service as it answers: a wait named on the spinner while it is slow.
+pub fn apple_service(rt: &Runtime) -> AppleService {
+    crate::progress::wait("asking Apple's container service", || {
+        apple_service_quietly(rt)
+    })
+}
+
+/// [`apple_service`] printing nothing, for setup's look under its splash.
+pub fn apple_service_quietly(rt: &Runtime) -> AppleService {
+    match rt.run_limited(["system", "status"], APPLE_STATUS_LIMIT, 64 * 1024) {
+        Ok(s) if apple_service_running(&s) => AppleService::Running,
+        Err(e) if e.is::<crate::runtime::NoAnswer>() => AppleService::Stuck(failed_networks()),
+        _ => AppleService::Stopped,
+    }
 }
 
 /// Start the service; its first start downloads the kernel every container boots, which
-/// `container` would otherwise ask about.
+/// `container` would otherwise ask about. The service starts every network it has before it
+/// answers, and waits without end on one that doesn't start: one launchd shows failing on
+/// two looks in a row ends the start.
 pub fn start_apple_service(rt: &Runtime) -> Result<()> {
+    let seen = Mutex::new(Vec::<String>::new());
+    let stuck = Mutex::new(Vec::<String>::new());
+    let stop = || {
+        let now = failed_networks();
+        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let again: Vec<String> = now.iter().filter(|n| seen.contains(n)).cloned().collect();
+        *seen = now;
+        if again.is_empty() {
+            return false;
+        }
+        *stuck.lock().unwrap_or_else(PoisonError::into_inner) = again;
+        true
+    };
     let status = crate::progress::step("starting the container service", || {
-        crate::progress::tool(rt, ["system", "start", "--enable-kernel-install"], &|_| {})
+        crate::progress::tool_watched(
+            rt,
+            ["system", "start", "--enable-kernel-install"],
+            (APPLE_START_TICK, &stop),
+        )
     })?;
+    let stuck = stuck.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if !stuck.is_empty() {
+        return Err(apple_stuck(&stuck));
+    }
     if !status.success() {
         bail!("`container system start --enable-kernel-install` failed");
     }
     Ok(())
+}
+
+/// Restart a service that doesn't answer. `container system stop` asks the service first,
+/// so it hangs too: this unloads every launchd job of the service, as that command ends, and
+/// starts it again. The containers it runs stop: `yes`, or a yes on the terminal, allows it.
+pub fn restart_apple_service(rt: &Runtime, yes: bool) -> Result<()> {
+    let ok = yes
+        || crate::prompt::confirm(
+            "Apple's container service isn't answering. Restart it? The containers it runs stop",
+        );
+    if !ok {
+        return Err(crate::prompt::declined("restarted", "luoto setup --yes"));
+    }
+    crate::progress::step("stopping the container service", unload_apple_jobs)?;
+    start_apple_service(rt)
+}
+
+/// What a command says of a service that doesn't answer: the networks it waits on, and how
+/// to restart it.
+pub fn apple_stuck(networks: &[String]) -> anyhow::Error {
+    if networks.is_empty() {
+        return anyhow!("Apple's container service isn't answering; `luoto setup` restarts it");
+    }
+    anyhow!(
+        "Apple's container service is stuck on network {}, which doesn't start; \
+         `luoto setup` restarts the service",
+        quoted(networks)
+    )
+}
+
+/// `names` each in backticks, joined by commas.
+pub fn quoted(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("`{n}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The labels of Apple's container service among launchd's jobs.
+#[cfg(any(unix, test))]
+const APPLE_JOBS: &str = "com.apple.container.";
+/// A network's job: `<this><plugin>.<network>`.
+const APPLE_NETWORK_JOBS: &str = "com.apple.container.container-network-";
+
+/// What `launchctl list` prints: a job a line, its PID (`-` when not running), its last exit
+/// status and its label. Empty where it can't run.
+fn launchd_jobs() -> String {
+    Command::new("launchctl")
+        .arg("list")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+}
+
+/// The networks of Apple's service whose job launchd shows failing: not running, its last
+/// exit an error.
+fn failed_networks() -> Vec<String> {
+    parse_failed_networks(&launchd_jobs())
+}
+
+fn parse_failed_networks(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (pid, status, label) = (f.next()?, f.next()?, f.next()?);
+            let (_plugin, network) = label.strip_prefix(APPLE_NETWORK_JOBS)?.split_once('.')?;
+            (pid == "-" && status != "0" && !network.is_empty()).then(|| network.to_string())
+        })
+        .collect()
+}
+
+/// The labels of every launchd job of Apple's service in `list`.
+#[cfg(any(unix, test))]
+fn parse_apple_jobs(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|l| l.split_whitespace().nth(2))
+        .filter(|label| label.starts_with(APPLE_JOBS))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Unload every launchd job of Apple's service, in this user's GUI domain where `container`
+/// registers them.
+#[cfg(unix)]
+fn unload_apple_jobs() -> Result<()> {
+    // SAFETY: getuid has no preconditions.
+    let uid = unsafe { libc::getuid() };
+    for label in parse_apple_jobs(&launchd_jobs()) {
+        // One that ended between the listing and here is gone already.
+        let _ = Command::new("launchctl")
+            .args(["bootout", &format!("gui/{uid}/{label}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let left = parse_apple_jobs(&launchd_jobs());
+    if !left.is_empty() {
+        bail!("launchd kept {}", quoted(&left));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn unload_apple_jobs() -> Result<()> {
+    bail!("Apple's container runs only on macOS")
 }
 
 /// Whether `container system status` says the service runs.
@@ -503,6 +664,48 @@ mod tests {
         let status = "FIELD   VALUE\nstatus  running\nclient.version  1.7.1\n";
         assert!(super::apple_service_running(status));
         assert!(!super::apple_service_running("status  stopped\n"));
+    }
+
+    /// `launchctl list` while Apple's service waited on a network vmnet refused to create.
+    const STUCK_JOBS: &str = "PID\tStatus\tLabel\n\
+        79146\t0\tcom.apple.container.container-network-vmnet.default\n\
+        -\t0\tcom.apple.container.container-core-images\n\
+        79134\t0\tcom.apple.container.apiserver\n\
+        687\t0\tcom.apple.containermanagerd\n\
+        -\t1\tcom.apple.container.container-network-vmnet.luoto-dev-vault-out\n\
+        -\t0\tcom.apple.ContainerMigrationService\n";
+
+    #[test]
+    fn a_network_launchd_shows_failing_is_the_one_the_service_waits_on() {
+        assert_eq!(
+            super::parse_failed_networks(STUCK_JOBS),
+            ["luoto-dev-vault-out"]
+        );
+        // Respawned, or exited cleanly: not failing.
+        let running = STUCK_JOBS.replace("-\t1\t", "80510\t1\t");
+        assert!(super::parse_failed_networks(&running).is_empty());
+        let clean = STUCK_JOBS.replace("-\t1\t", "-\t0\t");
+        assert!(super::parse_failed_networks(&clean).is_empty());
+        // Killed by a signal.
+        let killed = STUCK_JOBS.replace("-\t1\t", "-\t-9\t");
+        assert_eq!(
+            super::parse_failed_networks(&killed),
+            ["luoto-dev-vault-out"]
+        );
+        assert!(super::parse_failed_networks("").is_empty());
+    }
+
+    #[test]
+    fn a_restart_unloads_only_the_services_own_jobs() {
+        assert_eq!(
+            super::parse_apple_jobs(STUCK_JOBS),
+            [
+                "com.apple.container.container-network-vmnet.default",
+                "com.apple.container.container-core-images",
+                "com.apple.container.apiserver",
+                "com.apple.container.container-network-vmnet.luoto-dev-vault-out",
+            ]
+        );
     }
 
     #[test]
