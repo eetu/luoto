@@ -678,8 +678,15 @@ pub fn describe(o: &Outcome) -> String {
 /// A push of `branch` (empty: the current one) of the repository the working directory is in,
 /// at the commit it is at now.
 fn push_here(branch: &str) -> Result<Install> {
+    push_from(std::path::Path::new("."), branch)
+}
+
+/// [`push_here`] for the repository `at` is in.
+fn push_from(at: &std::path::Path, branch: &str) -> Result<Install> {
     let git = |args: &[&str]| -> Result<String> {
         let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
             .args(args)
             .output()
             .context("run git")?;
@@ -791,6 +798,72 @@ mod tests {
         assert_eq!((state.as_str(), app.as_deref()), ("done", Some("codex")));
         assert_eq!(rest, [event]);
         assert!(Cli::try_parse_from(["sandbox", "state", "working", "--app", "x"]).is_ok());
+    }
+
+    #[test]
+    fn a_push_request_names_its_branch_or_none_and_nothing_else() {
+        let push = |args: &[&str]| {
+            let argv = ["sandbox", "request"].iter().chain(args).copied();
+            match Cli::try_parse_from(argv).map(|c| c.cmd) {
+                Ok(Cmd::Request { push, wait, .. }) => Ok((push, wait)),
+                Ok(_) => panic!("not a request"),
+                Err(e) => Err(e.kind()),
+            }
+        };
+        assert_eq!(
+            push(&["--push", "--reason", "x"]),
+            Ok((Some(String::new()), false))
+        );
+        assert_eq!(
+            push(&["--push", "ci", "--reason", "x"]),
+            Ok((Some("ci".into()), false))
+        );
+        // A flag after it is no branch.
+        assert_eq!(
+            push(&["--push", "--wait", "--reason", "x"]),
+            Ok((Some(String::new()), true))
+        );
+        for with in [
+            &["--package", "jq"][..],
+            &["--write"],
+            &["--path", "/x"],
+            &["example.com"],
+        ] {
+            let args: Vec<&str> = ["--push", "--reason", "x"]
+                .iter()
+                .chain(with)
+                .copied()
+                .collect();
+            assert!(push(&args).is_err(), "{with:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_push_is_of_a_branch_here_inside_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        };
+        git(&["init", "-q", "-b", "ci"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        let e = push_from(dir.path(), "wf").unwrap_err().to_string();
+        assert!(e.contains("no branch wf here"), "{e}");
+        // A repository outside /workspace is none the host pushes from.
+        let e = push_from(dir.path(), "").unwrap_err().to_string();
+        assert!(e.contains("/workspace"), "{e}");
+        git(&["checkout", "-q", "--detach"]);
+        let e = push_from(dir.path(), "").unwrap_err().to_string();
+        assert!(e.contains("not on a branch"), "{e}");
     }
 
     #[test]

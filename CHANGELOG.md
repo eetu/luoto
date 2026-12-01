@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-01
+
 ### Added
 
 - `luoto installs`, and an installs section in `luoto ui`'s env panel: each toolchain and
@@ -21,10 +23,15 @@ release may break.
 
 ### Fixed
 
-- An approved install request failed when another tool the env lacked failed to install; it
-  now installs only what it asks for.
+- An approved package request failed when a toolchain the env lacked didn't install, and a
+  toolchain request when a package didn't.
 - On Apple's `container`, commands froze while its service waited on a network that doesn't
   start; they name the network, and `luoto setup` restarts the service.
+
+### Security
+
+- On Docker the dev container can no longer open raw sockets or make device nodes, as on
+  podman; an env takes it at `luoto up --recreate`.
 
 ## [0.8.1] - 2026-11-29
 
@@ -795,7 +802,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.2...HEAD
+[0.8.2]: https://github.com/eetu/luoto/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/eetu/luoto/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/eetu/luoto/compare/v0.7.6...v0.8.0
 [0.7.6]: https://github.com/eetu/luoto/compare/v0.7.5...v0.7.6

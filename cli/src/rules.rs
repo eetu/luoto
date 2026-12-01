@@ -621,43 +621,18 @@ pub fn approve(
 /// Grant a pending install request: the package or toolchain joins the env's config, so every
 /// recreated container gets it too, and is installed now (its part only: one failing tool
 /// holds no package back). Hosts the gate denies the install go to `how.on_denied`; left for
-/// later, the request stays pending ([`Approved::Denied`]). Otherwise it is approved, its note
-/// telling the sandbox whether the install worked.
+/// later, the request stays pending ([`Approved::Denied`]) and the config keeps only the hosts
+/// allowed. Otherwise it is approved, its note telling the sandbox whether the install worked.
 pub fn approve_install(
     ctx: &Ctx,
     name: &str,
     req: &AccessRequest,
     how: Installing,
 ) -> Result<Approved> {
-    if req.status != RequestStatus::Pending {
-        bail!("request #{} is already {}", req.id, req.status);
-    }
-    let Some(install) = &req.install else {
-        bail!("request #{} asks for access, not an install", req.id);
-    };
-    if let Some(var) = install.variable() {
-        bail!(crate::vars::needs_terminal(name, req.id, var));
-    }
-    install.check().map_err(anyhow::Error::msg)?;
-    let part = match install {
-        Install::Package { .. } => Some(crate::installs::Part::Packages),
-        Install::Tool { .. } => Some(crate::installs::Part::Tools),
-        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
-    };
-    if part.is_none() && (how.stop || !how.allow.is_empty()) {
-        bail!(
-            "request #{} installs nothing: it has no hosts to allow for installs",
-            req.id
-        );
-    }
+    let (install, part) = install_checked(name, req, &how.allow, how.stop)?;
     if install.is_push() {
         return crate::push::approve(ctx, name, req)
             .map(|installed| Approved::Installed { installed });
-    }
-    for h in &how.allow {
-        if let Some(issue) = crate::deps::host_issue(h, RuleOrigin::Sandbox) {
-            bail!("{}: {issue}", crate::text::display(h));
-        }
     }
     let mut f = EnvFile::load(&ctx.paths, name)?;
     let what = crate::text::display(&install.describe());
@@ -682,11 +657,7 @@ pub fn approve_install(
             installed: format!("approved: {what}: {note}"),
         });
     }
-    match install {
-        Install::Package { name } => f.add_system_package(name)?,
-        Install::Tool { name, version } => f.set_in_table("tools", name, version)?,
-        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => {}
-    }
+    let written = write_install(&mut f, install)?;
     if !how.allow.is_empty() {
         f.add_install_hosts(&how.allow)?;
     }
@@ -714,6 +685,10 @@ pub fn approve_install(
     if let Err(e) = &result
         && let Some(u) = e.downcast_ref::<crate::deps::Unanswered>()
     {
+        // Still pending, so the env's config keeps none of it but the hosts allowed.
+        if let Some(w) = &written {
+            take_back(&ctx.paths, name, w)?;
+        }
         return Ok(Approved::Denied {
             install_denied: u.hosts.clone(),
             failed: u.error.clone(),
@@ -735,6 +710,115 @@ pub fn approve_install(
     Ok(Approved::Installed {
         installed: format!("approved: {what}: {note}"),
     })
+}
+
+/// What approving install request `req` installs, its part (none for a preset or a push), or
+/// why it can't, before anything is written or run: `allow` (hosts for installs) and `stop`
+/// only go with a package or a toolchain.
+fn install_checked<'r>(
+    name: &str,
+    req: &'r AccessRequest,
+    allow: &[String],
+    stop: bool,
+) -> Result<(&'r Install, Option<crate::installs::Part>)> {
+    if req.status != RequestStatus::Pending {
+        bail!("request #{} is already {}", req.id, req.status);
+    }
+    let Some(install) = &req.install else {
+        bail!("request #{} asks for access, not an install", req.id);
+    };
+    if let Some(var) = install.variable() {
+        bail!(crate::vars::needs_terminal(name, req.id, var));
+    }
+    install.check().map_err(anyhow::Error::msg)?;
+    let part = match install {
+        Install::Package { .. } => Some(crate::installs::Part::Packages),
+        Install::Tool { .. } => Some(crate::installs::Part::Tools),
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
+    };
+    if part.is_none() && (stop || !allow.is_empty()) {
+        bail!(
+            "request #{} installs nothing: it has no hosts to allow for installs",
+            req.id
+        );
+    }
+    for h in allow {
+        if let Some(issue) = crate::deps::host_issue(h, RuleOrigin::Sandbox) {
+            bail!("{}: {issue}", crate::text::display(h));
+        }
+    }
+    Ok((install, part))
+}
+
+/// Why `luoto approve --install-host` can't go with `req` in env `name`, before anything is
+/// asked: only a package or a toolchain request installs (a push says so with its own).
+pub fn install_hosts_refused(name: &str, req: &AccessRequest) -> Option<String> {
+    let asks = match &req.install {
+        None => "access",
+        Some(Install::Preset { .. }) => "a preset",
+        Some(Install::Var { .. }) => "a variable",
+        Some(Install::Package { .. } | Install::Tool { .. } | Install::Push { .. }) => return None,
+    };
+    Some(format!(
+        "request #{id} asks for {asks}, not an install: `luoto approve -e {name} {id}` approves \
+         it without `--install-host`",
+        id = req.id
+    ))
+}
+
+/// What approving an install wrote to the env file: a package it added, or a tool with the
+/// entry it had before (none: it had none).
+enum Written {
+    Package(String),
+    Tool(String, Option<toml_edit::Item>),
+}
+
+/// Write `install`'s package or toolchain to `f`; what changed, none for a package already
+/// there.
+fn write_install(f: &mut EnvFile, install: &Install) -> Result<Option<Written>> {
+    Ok(match install {
+        Install::Package { name } => {
+            let new = !f.cfg.deps.system.contains(name);
+            f.add_system_package(name)?;
+            new.then(|| Written::Package(name.clone()))
+        }
+        Install::Tool { name, version } => {
+            let before = f.doc.get("tools").and_then(|t| t.get(name)).cloned();
+            f.set_in_table("tools", name, version)?;
+            Some(Written::Tool(name.clone(), before))
+        }
+        Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
+    })
+}
+
+/// Take back what [`write_install`] wrote to env `env`'s file, read anew: what else changed
+/// since (hosts allowed for installs) stays.
+fn take_back(paths: &crate::paths::Paths, env: &str, w: &Written) -> Result<()> {
+    let mut f = EnvFile::load(paths, env)?;
+    match w {
+        Written::Package(p) => {
+            let Some(deps) = f.doc.get_mut("deps").and_then(|d| d.as_table_like_mut()) else {
+                return Ok(());
+            };
+            if let Some(system) = deps.get_mut("system").and_then(|s| s.as_array_mut()) {
+                system.retain(|v| v.as_str() != Some(p.as_str()));
+                if system.is_empty() {
+                    deps.remove("system");
+                }
+            }
+            if deps.is_empty() {
+                f.doc.remove("deps");
+            }
+            f.save()
+        }
+        Written::Tool(t, Some(before)) => {
+            if let Some(tools) = f.doc.get_mut("tools").and_then(|d| d.as_table_like_mut()) {
+                tools.insert(t, before.clone());
+            }
+            f.save()
+        }
+        Written::Tool(t, None) => f.remove_from_table("tools", t).map(drop),
+    }
 }
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
@@ -1031,5 +1115,117 @@ mod tests {
             false,
         )
         .unwrap();
+    }
+
+    fn asking(install: Install) -> AccessRequest {
+        AccessRequest {
+            install: Some(install),
+            ..pending("", false)
+        }
+    }
+
+    fn package(name: &str) -> Install {
+        Install::Package { name: name.into() }
+    }
+
+    fn tool(name: &str, version: &str) -> Install {
+        Install::Tool {
+            name: name.into(),
+            version: version.into(),
+        }
+    }
+
+    #[test]
+    fn hosts_for_installs_go_only_with_a_package_or_a_toolchain() {
+        use crate::installs::Part;
+        let host = |h: &str| vec![h.to_string()];
+        let check = |req: &AccessRequest, allow: &[String], stop: bool| {
+            install_checked("web", req, allow, stop)
+                .map(|(_, part)| part)
+                .map_err(|e| e.to_string())
+        };
+        let libgbm1 = asking(package("libgbm1"));
+        assert_eq!(
+            check(&libgbm1, &host("dl.example"), false),
+            Ok(Some(Part::Packages))
+        );
+        assert_eq!(
+            check(&asking(tool("node", "24")), &[], true),
+            Ok(Some(Part::Tools))
+        );
+        // What a project's `[deps] hosts` couldn't name never reaches the env's.
+        let e = check(&libgbm1, &host("*.com"), false).unwrap_err();
+        assert!(e.contains("*.com"), "{e}");
+        let preset = asking(Install::Preset { name: "npm".into() });
+        assert_eq!(check(&preset, &[], false), Ok(None));
+        let push = asking(Install::Push {
+            dir: "/workspace".into(),
+            branch: "ci".into(),
+            commit: "a".repeat(40),
+        });
+        for (req, allow, stop) in [(&preset, host("dl.example"), false), (&push, vec![], true)] {
+            let e = check(req, &allow, stop).unwrap_err();
+            assert!(e.contains("installs nothing"), "{e}");
+        }
+        let e = check(&pending("api.example", false), &[], false).unwrap_err();
+        assert!(e.contains("asks for access"), "{e}");
+        let var = asking(Install::Var {
+            name: "REGION".into(),
+            value: None,
+        });
+        let e = check(&var, &[], false).unwrap_err();
+        assert!(e.contains("`luoto approve -e web 3`"), "{e}");
+        let done = AccessRequest {
+            status: RequestStatus::Approved,
+            ..libgbm1.clone()
+        };
+        assert!(check(&done, &[], false).is_err());
+
+        // `luoto approve --install-host` says so before it asks anything.
+        for req in [pending("api.example", false), preset, var] {
+            let why = install_hosts_refused("web", &req).unwrap();
+            assert!(
+                why.contains("`luoto approve -e web 3` approves it without `--install-host`"),
+                "{why}"
+            );
+        }
+        for req in [asking(package("jq")), asking(tool("go", "1")), push] {
+            assert!(install_hosts_refused("web", &req).is_none());
+        }
+    }
+
+    #[test]
+    fn an_install_left_pending_takes_back_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        let file = paths.config.join("envs/web.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        for text in [
+            "version = 2\n\n[deps]\nsystem = [\"git\"]\n\n[tools]\nnode = \"22\"\n",
+            "version = 2\n",
+        ] {
+            std::fs::write(&file, text).unwrap();
+            for install in [package("libgbm1"), tool("node", "24"), tool("go", "1.23")] {
+                let mut f = EnvFile::load(&paths, "web").unwrap();
+                let w = write_install(&mut f, &install).unwrap().unwrap();
+                assert_ne!(read(), text, "{install:?}");
+                take_back(&paths, "web", &w).unwrap();
+                assert_eq!(read(), text, "{install:?}");
+            }
+        }
+        // Hosts allowed while it ran stay; a package the config had before stays too.
+        std::fs::write(&file, "version = 2\n\n[deps]\nsystem = [\"git\"]\n").unwrap();
+        let mut f = EnvFile::load(&paths, "web").unwrap();
+        assert!(write_install(&mut f, &package("git")).unwrap().is_none());
+        let w = write_install(&mut f, &package("libgbm1")).unwrap().unwrap();
+        f.add_install_hosts(&["dl.example".into()]).unwrap();
+        take_back(&paths, "web", &w).unwrap();
+        let cfg = EnvFile::load(&paths, "web").unwrap().cfg;
+        assert_eq!(cfg.deps.system, ["git"]);
+        assert_eq!(cfg.deps.hosts, ["dl.example"]);
     }
 }

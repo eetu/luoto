@@ -86,7 +86,7 @@ fn macos_major(version: &str) -> Option<u32> {
 pub fn ensure_apple_service(rt: &Runtime) -> Result<()> {
     match apple_service(rt) {
         AppleService::Running => Ok(()),
-        AppleService::Stopped => start_apple_service(rt),
+        AppleService::Stopped => start_apple_service(rt, false),
         AppleService::Stuck(networks) => Err(apple_stuck(&networks)),
     }
 }
@@ -125,8 +125,9 @@ pub fn apple_service_quietly(rt: &Runtime) -> AppleService {
 /// Start the service; its first start downloads the kernel every container boots, which
 /// `container` would otherwise ask about. The service starts every network it has before it
 /// answers, and waits without end on one that doesn't start: one launchd shows failing on
-/// two looks in a row ends the start.
-pub fn start_apple_service(rt: &Runtime) -> Result<()> {
+/// two looks in a row ends the start. In `luoto setup`, which restarts such a service, the error
+/// can't send the user to setup again.
+pub fn start_apple_service(rt: &Runtime, in_setup: bool) -> Result<()> {
     let seen = Mutex::new(Vec::<String>::new());
     let stuck = Mutex::new(Vec::<String>::new());
     let stop = || {
@@ -149,7 +150,15 @@ pub fn start_apple_service(rt: &Runtime) -> Result<()> {
     })?;
     let stuck = stuck.into_inner().unwrap_or_else(PoisonError::into_inner);
     if !stuck.is_empty() {
-        return Err(apple_stuck(&stuck));
+        return Err(if in_setup {
+            anyhow!(
+                "Apple's container service is stuck on network {}, which doesn't start when \
+                 the service does; `luoto doctor --report` writes a report for an issue",
+                quoted(&stuck)
+            )
+        } else {
+            apple_stuck(&stuck)
+        });
     }
     if !status.success() {
         bail!("`container system start --enable-kernel-install` failed");
@@ -169,7 +178,7 @@ pub fn restart_apple_service(rt: &Runtime, yes: bool) -> Result<()> {
         return Err(crate::prompt::declined("restarted", "luoto setup --yes"));
     }
     crate::progress::step("stopping the container service", unload_apple_jobs)?;
-    start_apple_service(rt)
+    start_apple_service(rt, true)
 }
 
 /// What a command says of a service that doesn't answer: the networks it waits on, and how

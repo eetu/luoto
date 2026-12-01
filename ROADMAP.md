@@ -9,10 +9,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   tokens, whose reach luoto can't check. Needs a guided App setup (the manifest flow) first.
 - **Install windows bound to the installer:** a per-run proxy credential, so other processes
   can't use the window.
-- **Container hardening:** `--cap-drop ALL` for the dev container on podman and Docker (the
-  gate, the vault and Apple's dev VM have it), `nosuid,nodev` mounts, user namespaces on
-  Docker; tunnel rules check the SNI inside the tunnel; client credentials stripped on every
-  host.
+- **Container hardening:** `nosuid,nodev` mounts, user namespaces on Docker; tunnel rules
+  check the SNI inside the tunnel; client credentials stripped on every host.
 - **gVisor on Linux** set up by `luoto setup`.
 - **The process behind a request,** named from outside by gVisor's runtime monitoring.
 - **Malicious and brand-new package versions** refused at registry hosts (OSV `MAL-*`, a

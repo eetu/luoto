@@ -305,6 +305,19 @@ mod tests {
                 pending.pull && pending.dirty && pending.attempts == 1,
                 "{at}"
             );
+
+            // How its installs last ended (0.8.2 on): one that worked, one the gate denied.
+            if paths.env_state("web").join("installs.json").exists() {
+                use crate::installs::{Last, Part};
+                let last = Last::load(&paths, "web");
+                assert!(last.why(Part::Packages).is_none(), "{at}");
+                assert!(last.get(Part::Packages).is_some(), "{at}");
+                let why = last
+                    .why(Part::Tools)
+                    .unwrap_or_else(|| panic!("{at}: tools"));
+                assert!(why.ends_with("the gate denied nodejs.org"), "{at}: {why}");
+                assert!(last.get(Part::Commands).is_none(), "{at}");
+            }
         }
         assert!(seen >= 1, "only {seen} fixtures");
     }

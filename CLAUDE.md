@@ -6,7 +6,8 @@ User-facing docs: README.md (the overview and getting started), docs/ (the refer
 guides). Threat model: SECURITY.md. A user-visible change gets a CHANGELOG.md entry
 ([Changelog](#changelog)); ROADMAP.md holds only what isn't done.
 main is protected: it changes only by squash-merged pull request, from a branch named for the
-release (`packaging/README.md`). CI runs on pull requests (path-filtered) and weekly on main.
+release (`packaging/README.md`). CI runs on pull requests (path-filtered) and weekly on main,
+and merges, tags and releases a release pull request once it is ready and green.
 
 ## Layout
 
@@ -55,7 +56,8 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   repos (maybe none), is never pulled and has no luoto.toml (`project::source`). A first repo
   for a workspace that is itself a git repository (not a launchpad) is refused with the
   `--virtual` way (`repos::nested_in_repo`), unless `--inside`. Of a
-  clone, nothing reaches the host but `read_files` text and luoto.toml, and nothing it wrote
+  clone, nothing reaches the host but `read_files` text, luoto.toml and the bundle of a push
+  request (`push.rs`), and nothing it wrote
   runs, installs or is granted before the user's yes to its luoto.toml (`project::review`)
   and to its installs (`env::ask_installs`). `workspace.rs` owns env-from-cwd resolution and
   push/pull (tar over exec, so no VM file sharing needed). Anything that brings
@@ -83,6 +85,17 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   same files inside it (`deps::detect_in_env`: size-capped, printed through
   `text::display`) and adds presets only after the user confirms; `up` offers the same after
   it clones repos.
+- An install runs by part (`deps::Scope`: an approved package runs `[deps]`, a tool the
+  toolchains), and a host the gate denies it is the user's to answer (`deps::Answer`: allow
+  into `[deps] hosts` and retry, stop, or later, which leaves a request pending); the terminal,
+  `luoto approve --install-host` and the UI answer alike. `installs.rs` keeps how each part
+  last ended (`installs.json` in the env's state) and reads what the env holds only when asked.
+- `push.rs` owns a push the gate's guard refuses (a workflow change): the sandbox asks
+  (`sandbox request --push`), luoto streams a bundle of the commits from the env, size-capped,
+  into `<data>/pushes/<env>` (gone with the env), takes no ref but the branch asked for,
+  fetches it fsck'd with no tags or hooks, shows the review computed here, and on a yes pushes
+  with the user's git to the remote in the env's config: never forced, never tags, never to a
+  branch the guard protects or the remote's default.
 - Git hosts read repo paths in any case and a remote keeps the case it was cloned with, so
   their rules and injections set `ignore_case`. Remote rewrites are one file,
   `Compiled::git_config`, written to `/run/luoto/gitconfig` at `up`.
@@ -320,7 +333,8 @@ to one of these changes the test named for it, on purpose, and this list with it
 
 - **What it may ask:** anything a rule of the user's may be (`RuleOrigin::Request`): a URL on
   another port asks for that port inspected, `host:port` a tunnel on any port, `--ws`
-  websockets, wildcards and ranges. Never a CA, never private access it didn't ask for. A
+  websockets, wildcards and ranges; and a push the guard refuses, reviewed as commits, never
+  as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
   `luoto.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
 - **Risk is decided once:** `validate_rule` and `Policy::credentials_reached`, through

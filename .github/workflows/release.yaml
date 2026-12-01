@@ -1,8 +1,11 @@
 name: Release
 
+# A pushed `v*` tag, or CI's Ship job, which tags a merged release pull request and starts this
+# on the tag (a tag its token pushes starts no workflow).
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,6 +28,7 @@ jobs:
       - id: v
         name: Tag must match the workspace version and have changelog notes
         run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "run on a v* tag, not $GITHUB_REF"; exit 1 ;; esac
           version="${GITHUB_REF_NAME#v}"
           crate=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
           test "$version" = "$crate" || { echo "tag $version != Cargo.toml $crate"; exit 1; }

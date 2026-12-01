@@ -2,10 +2,13 @@ name: CI
 
 # main changes only through squash-merged pull requests that are up to date with it, so a pull
 # request's run has checked main's next tree. The weekly run checks everything on main, keeps
-# the caches every pull request reads from main alive, and catches toolchain drift.
+# the caches every pull request reads from main alive, and catches toolchain drift. A release
+# pull request (from `X.Y.Z` or `release/X.Y.Z`) ships itself once ready and green: Ship.
 on:
   pull_request:
     branches: [main]
+    # ready_for_review: a draft marked ready ships.
+    types: [opened, synchronize, reopened, ready_for_review]
   schedule:
     - cron: "17 4 * * 1"
   workflow_dispatch:
@@ -352,15 +355,77 @@ jobs:
           $rt network inspect luoto-dev-ci-out || true
           $rt info 2>/dev/null | grep -i -E 'networkbackend|pasta|slirp|rootless' || true
 
+  # A branch named for a version is a release: what its tag's release reads agrees with it.
+  release:
+    name: Release check
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        name: Version, changelog and tag agree
+        env:
+          BRANCH: ${{ github.head_ref }}
+        run: |
+          version=$(printf '%s' "$BRANCH" |
+            sed -nE 's#^(release/)?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$#\2#p')
+          if [ -z "$version" ]; then echo "not a release branch"; exit 0; fi
+          crate=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
+          test "$version" = "$crate" || { echo "branch $version != Cargo.toml $crate"; exit 1; }
+          base="${version%%-*}"
+          awk -v v="[$base]" '$1 == "##" && $2 == v && $3 == "-" && $4 ~ /^[0-9-]+$/ {f = 1}
+            END {exit !f}' CHANGELOG.md ||
+            { echo "CHANGELOG.md has no '## [$base] - YYYY-MM-DD'"; exit 1; }
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "v$version is tagged already"; exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
   # The one check to require: skipped jobs never report, and a skipped required check would
   # hold a pull request forever.
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, frontend, rust, rust-macos, integration, e2e]
+    needs: [changes, frontend, rust, rust-macos, integration, e2e, release]
     runs-on: ubuntu-latest
     steps:
       - name: Every job that ran passed
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1
       - run: echo "every job that ran passed"
+
+  # A release pull request, ready and green, from this repository: squash-merged at the commit
+  # CI checked, tagged, and released. A draft waits; a fork never ships.
+  ship:
+    name: Ship
+    needs: [release, ci-gate]
+    if: >-
+      needs.release.outputs.version != ''
+      && needs.ci-gate.result == 'success'
+      && !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+      TAG: v${{ needs.release.outputs.version }}
+    steps:
+      - name: Merge
+        run: gh pr merge "$PR" --squash --match-head-commit "$SHA"
+      - name: Tag
+        run: |
+          merged=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged"
+      # What the token merges and tags starts no workflow: these start them.
+      - name: Release
+        run: |
+          gh workflow run release.yaml --ref "$TAG"
+          gh workflow run pages.yaml --ref main

@@ -16,20 +16,23 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
 
 ## Cutting a release
 
-1. Work for a release collects on a branch named for it (`0.2.0`), whose pull request is
-   squash-merged: main has one commit per release. Before the bump, run the release review
-   (the `release-review` workflow in `.claude/workflows/`) and add what this version writes
-   under `cli/tests/fixtures/upgrade/X.Y.Z/`: env files (the reference example of
-   `docs/configuration.md`, one `luoto init` makes, one per config area that changed),
+1. Work for a release collects on a branch named for it (`0.2.0` or `release/0.2.0`), whose
+   pull request is squash-merged: main has one commit per release. Before the bump, run the
+   release review (the `release-review` workflow in `.claude/workflows/`) and add what this
+   version writes under `cli/tests/fixtures/upgrade/X.Y.Z/`: env files (the reference example
+   of `docs/configuration.md`, one `luoto init` makes, one per config area that changed),
    `global/config.toml` as `luoto setup` writes it, an export's `archive/` head, and `data/`
    (an env's state, base and pending pull) when their shape changed; every later version must
    load them. On that branch, bump `version` in the root
    `Cargo.toml`, and in `CHANGELOG.md` rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`,
    add `[X.Y.Z]: https://github.com/eetu/luoto/compare/vPREV...vX.Y.Z` to the links at the end
-   and move `[Unreleased]`'s base to `vX.Y.Z`. After the merge, `git tag vX.Y.Z` on main and `git push --tags`. The first job fails if the
-   tag and `Cargo.toml` disagree or `CHANGELOG.md` has no section for the version; that
-   section becomes the release notes. A tag with a `-` suffix (`v0.2.0-beta.1`) becomes a
-   GitHub prerelease, with its base version's notes, and isn't published to the tap or bucket.
+   and move `[Unreleased]`'s base to `vX.Y.Z`. CI's Release check holds the branch name,
+   `Cargo.toml` and `CHANGELOG.md` to one version not yet tagged. Once the pull request is
+   ready for review (a draft waits) and CI passes, CI's Ship job squash-merges it, tags
+   `vX.Y.Z` and starts the release (and Pages). If Ship fails after the merge, `git tag vX.Y.Z`
+   on main and `git push --tags` starts the release as well; the changelog section becomes its
+   notes. A tag with a `-` suffix (`v0.2.0-beta.1`) becomes a GitHub prerelease, with its base
+   version's notes, and isn't published to the tap or bucket.
 2. The workflow builds the UI, five binaries, four multi-arch images (native arm64 runner),
    and creates the release with archives, `SHA256SUMS` and `images.json`.
 3. Check:

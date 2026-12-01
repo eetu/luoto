@@ -16,10 +16,12 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result, bail};
 use luoto_shared::api::{AccessRequest, Install};
 use luoto_shared::ctl::GateCtl;
+use luoto_shared::policy::GithubGuard;
 use serde::Serialize;
 
 use crate::config::EnvConfig;
 use crate::env::{Ctx, UID};
+use crate::paths::Paths;
 use crate::runtime::exec;
 use crate::text::{display, lines};
 use crate::{ctl, names, repos};
@@ -70,8 +72,9 @@ pub struct Remote {
 }
 
 /// The GitHub remote of `dir` (`/workspace` or `/workspace/<repo>`) in the env's config: a
-/// clone's URL, or the `origin` of the folder it was copied from. Never read from the env.
-pub fn remote_of(cfg: &EnvConfig, dir: &str) -> Result<Remote> {
+/// clone's URL, or the `origin` of the folder it was copied from. Never read from the env. Its
+/// protected branches are those of `guard`, the gate's push guard; main and master without one.
+pub fn remote_of(cfg: &EnvConfig, guard: Option<&GithubGuard>, dir: &str) -> Result<Remote> {
     let (url, folder) = match dir.strip_prefix("/workspace/") {
         None => (cfg.workspace.url.clone(), cfg.workspace.dir.clone()),
         Some(name) => match cfg.workspace.repos.get(name) {
@@ -90,16 +93,10 @@ pub fn remote_of(cfg: &EnvConfig, dir: &str) -> Result<Remote> {
             display(&url)
         );
     };
-    let protected = cfg
-        .credentials
-        .github
-        .0
-        .iter()
-        .find(|c| c.repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)))
-        .map_or_else(
-            || vec!["main".to_string(), "master".to_string()],
-            |c| c.protected_branches.clone(),
-        );
+    let protected = guard.map_or_else(
+        || vec!["main".to_string(), "master".to_string()],
+        |g| g.protected_branches.clone(),
+    );
     Ok(Remote {
         url,
         repo,
@@ -254,6 +251,8 @@ enum Stale {
     Moved,
     /// The remote's branch has commits the env's lacks.
     Behind,
+    /// The env's bundle holds refs besides the branch (a tag would be pushed with it).
+    Extra,
 }
 
 impl std::fmt::Display for Stale {
@@ -261,6 +260,7 @@ impl std::fmt::Display for Stale {
         f.write_str(match self {
             Stale::Moved => "the branch moved on in the env",
             Stale::Behind => "the remote's branch has commits the env's lacks",
+            Stale::Extra => "the env's bundle holds refs besides the branch",
         })
     }
 }
@@ -290,6 +290,9 @@ fn assemble(
             let n = std::io::Read::read(&mut std::fs::File::open(b)?, &mut head)?;
             let header = read_header(&head[..n])?;
             let want = format!("refs/heads/{branch}");
+            if header.heads.iter().any(|(_, r)| *r != want) {
+                return Err(Stale::Extra.into());
+            }
             if !header
                 .heads
                 .iter()
@@ -305,7 +308,9 @@ fn assemble(
     wanted.dedup();
     if !wanted.is_empty() {
         let mut fetch = git_remote(repo);
-        fetch.args(["fetch", "-q", "--depth=1", url]).args(&wanted);
+        fetch
+            .args(["fetch", "-q", "--no-tags", "--depth=1", url])
+            .args(&wanted);
         run(fetch).context("fetch from the remote what the commits build on")?;
     }
     if let Some(b) = bundle {
@@ -313,7 +318,13 @@ fn assemble(
         // git reads a bundle over its `file` transport; this one is luoto's own file.
         fetch
             .env("GIT_ALLOW_PROTOCOL", "file")
-            .args(["-c", "transfer.fsckObjects=true", "fetch", "-q"])
+            .args([
+                "-c",
+                "transfer.fsckObjects=true",
+                "fetch",
+                "-q",
+                "--no-tags",
+            ])
             .arg(b)
             .arg(format!("refs/heads/{branch}:refs/luoto/push"));
         run(fetch).context("read the env's commits")?;
@@ -326,6 +337,11 @@ fn assemble(
     at.args(["rev-parse", "--verify", "refs/luoto/push^{commit}"]);
     if run(at)?.trim() != commit {
         bail!("the env's commits aren't the commit asked for");
+    }
+    let mut refs = git(repo);
+    refs.args(["for-each-ref", "--format=%(refname)"]);
+    if run(refs)?.lines().ne(["refs/luoto/push"]) {
+        return Err(Stale::Extra.into());
     }
     Ok(())
 }
@@ -397,35 +413,70 @@ fn review_in(repo: &Path, commit: &str, against: Option<&str>) -> Result<Read> {
     })
 }
 
-/// Push `commit` from `repo` to `branch` at `url`: that ref only, never forced.
+/// Push `commit` from `repo` to `branch` at `url`: that ref only (no tag follows, whatever the
+/// user's git says), never forced.
 fn push_from(repo: &Path, url: &str, commit: &str, branch: &str) -> Result<()> {
     let mut push = git_remote(repo);
-    push.args(["push", "-q", url, &format!("{commit}:refs/heads/{branch}")]);
+    push.args([
+        "-c",
+        "push.followTags=false",
+        "push",
+        "-q",
+        "--no-follow-tags",
+    ])
+    .args([url, &format!("{commit}:refs/heads/{branch}")]);
     run(push).map(|_| ())
 }
 
 /// Why a push failed, for people: what to do about it, then what git said.
-fn push_failure(error: &str) -> String {
+#[derive(Debug, PartialEq)]
+enum Failed {
+    /// The branch moved on the remote: the env has to rebase and ask again.
+    Moved(String),
+    /// Anything else, which another try may get past.
+    Other(String),
+}
+
+fn push_failure(error: &str) -> Failed {
     let e = error.to_ascii_lowercase();
     if e.contains("non-fast-forward") || e.contains("fetch first") || e.contains("[rejected]") {
-        "the branch moved on the remote: rebase it there in the env, then ask again".into()
+        Failed::Moved(
+            "the branch moved on the remote: rebase it there in the env, then ask again".into(),
+        )
     } else if e.contains("workflow") {
-        format!(
+        Failed::Other(format!(
             "your git's credential for GitHub may not change workflows (a token needs the \
              `workflow` scope; SSH pushes aren't limited so): {error}"
-        )
+        ))
     } else {
-        error.to_string()
+        Failed::Other(error.to_string())
     }
+}
+
+/// Where env `env`'s push requests keep their commits on this machine.
+fn pushes(paths: &Paths, env: &str) -> PathBuf {
+    paths.data.join("pushes").join(env)
 }
 
 /// Where a push request's commits are kept on this machine until it is resolved.
 fn kept(ctx: &Ctx, env: &str, req: &AccessRequest, commit: &str) -> PathBuf {
-    ctx.paths
-        .data
-        .join("pushes")
-        .join(env)
-        .join(format!("{}-{}", req.id, &commit[..12]))
+    pushes(&ctx.paths, env).join(format!("{}-{}", req.id, &commit[..12]))
+}
+
+/// Forget every push env `env` asked for: it is removed.
+pub fn forget_env(paths: &Paths, env: &str) {
+    let _ = std::fs::remove_dir_all(pushes(paths, env));
+}
+
+/// Where the remote's branches are, from what `ls-remote` listed, or why `branch` isn't pushed
+/// from here.
+fn heads_for(listed: &str, branch: &str, protected: &[String]) -> Result<Heads, String> {
+    let heads = read_heads(listed, branch);
+    let default = heads.default.as_ref().map(|d| d.0.as_str());
+    match refused(branch, protected, default) {
+        Some(why) => Err(why),
+        None => Ok(heads),
+    }
 }
 
 /// The push request's folder, branch and commit.
@@ -450,24 +501,23 @@ pub fn prepare(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<Review> {
 fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote, PathBuf)> {
     let (dir, branch, commit) = asked(req)?;
     let p = crate::env::plan(ctx, env)?;
-    let remote = remote_of(&p.cfg, dir)?;
+    let remote = remote_of(&p.cfg, p.compiled.policy.github.as_ref(), dir)?;
     let repo = kept(ctx, env, req, commit);
-    let pushes = ctx.paths.data.join("pushes").join(env);
+    let pushes = pushes(&ctx.paths, env);
     std::fs::create_dir_all(&pushes)?;
     forget_old(&pushes);
     let mut ls = git_remote(&pushes);
     ls.args(["ls-remote", "--symref", &remote.url, "HEAD"])
         .arg(format!("refs/heads/{branch}"));
     let listed = crate::progress::wait("asking GitHub where the branch is", || run(ls))?;
-    let heads = read_heads(&listed, branch);
-    let default = heads.default.as_ref().map(|d| d.0.as_str());
-    if let Some(why) = refused(branch, &remote.protected, default) {
-        bail!(
+    let heads = match heads_for(&listed, branch, &remote.protected) {
+        Ok(heads) => heads,
+        Err(why) => bail!(
             "{why}, never pushed from here: tell the env with \
              `luoto reject -e {env} {} --note \"use another branch\"`",
             req.id
-        );
-    }
+        ),
+    };
     let against = heads
         .branch
         .clone()
@@ -512,6 +562,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
                     "on the remote has commits the env's lacks",
                     "rebase, then ask again",
                 ),
+                Stale::Extra => ("came from the env with other refs beside it", "ask again"),
             };
             bail!(
                 "{branch} {why}: tell the env with \
@@ -619,18 +670,13 @@ pub fn approve(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<String> {
     let short = &commit[..12];
     let what = format!("pushing {short} to {branch} of {}", review.repo);
     let pushed = crate::progress::step(&what, || push_from(&repo, &remote.url, commit, branch));
-    let note = match pushed {
+    let note = match pushed.map_err(|e| push_failure(&format!("{e:#}"))) {
         Ok(()) => format!("pushed {short} to {branch} of {}", review.repo),
-        Err(e) => {
-            let why = push_failure(&format!("{e:#}"));
-            if !why.starts_with("the branch moved") {
-                bail!(
-                    "not pushed: {why}; `luoto approve -e {env} {}` tries again",
-                    req.id
-                );
-            }
-            format!("not pushed: {why}")
-        }
+        Err(Failed::Moved(why)) => format!("not pushed: {why}"),
+        Err(Failed::Other(why)) => bail!(
+            "not pushed: {why}; `luoto approve -e {env} {}` tries again",
+            req.id
+        ),
     };
     let _ = std::fs::remove_dir_all(&repo);
     ctl::gate::<AccessRequest>(
@@ -703,7 +749,7 @@ mod tests {
     fn the_remote_comes_from_the_envs_config_and_must_be_on_github() {
         let mut cfg = EnvConfig::default();
         cfg.workspace.url = Some("acme/web".into());
-        let r = remote_of(&cfg, "/workspace").unwrap();
+        let r = remote_of(&cfg, None, "/workspace").unwrap();
         assert_eq!(r.repo, "acme/web");
         assert_eq!(r.url, "https://github.com/acme/web.git");
         assert_eq!(r.protected, ["main", "master"]);
@@ -714,19 +760,97 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert!(remote_of(&cfg, "/workspace/api").is_err());
-        assert!(remote_of(&cfg, "/workspace/none").is_err());
+        assert!(remote_of(&cfg, None, "/workspace/api").is_err());
+        assert!(remote_of(&cfg, None, "/workspace/none").is_err());
+    }
+
+    /// The branches the gate's guard protects, from every GitHub credential however it names
+    /// its repos, are the ones a push from here keeps off.
+    #[test]
+    fn a_push_keeps_off_what_the_gates_guard_protects() {
+        let cfg: EnvConfig = toml::from_str(
+            r#"
+[workspace]
+url = "acme/api"
+
+[[credentials.github]]
+token = "op://v/a/token"
+repos = ["https://github.com/acme/api"]
+protected_branches = ["main"]
+
+[[credentials.github]]
+token = "op://v/b/token"
+read_repos = ["acme/lib.git"]
+protected_branches = ["main", "release"]
+"#,
+        )
+        .unwrap();
+        let compiled = crate::compile::compile("t", &cfg, None, &[]).unwrap();
+        let guard = compiled.policy.github.as_ref().unwrap();
+        let r = remote_of(&cfg, Some(guard), "/workspace").unwrap();
+        assert_eq!(r.protected, guard.protected_branches);
+        assert!(refused("release", &r.protected, None).is_some());
+        assert!(refused("ci", &r.protected, None).is_none());
+    }
+
+    #[test]
+    fn the_remotes_default_branch_is_never_pushed() {
+        let listed = "ref: refs/heads/trunk\tHEAD\n\
+                      1111111111111111111111111111111111111111\tHEAD\n";
+        let protected = ["main".to_string()];
+        let why = heads_for(listed, "trunk", &protected).unwrap_err();
+        assert!(why.contains("default branch"), "{why}");
+        assert!(heads_for(listed, "main", &protected).is_err());
+        let heads = heads_for(listed, "ci", &protected).unwrap();
+        assert_eq!(heads.default.unwrap().0, "trunk");
     }
 
     #[test]
     fn a_failed_push_says_what_to_do() {
-        assert!(
-            push_failure("! [rejected] x -> wf (non-fast-forward)").starts_with("the branch moved")
-        );
-        assert!(
+        assert!(matches!(
+            push_failure("! [rejected] x -> wf (non-fast-forward)"),
+            Failed::Moved(_)
+        ));
+        let Failed::Other(why) =
             push_failure("refusing to allow an OAuth App to create or update workflow")
-                .contains("`workflow` scope")
-        );
+        else {
+            panic!("a workflow refusal is another try's to get past");
+        };
+        assert!(why.contains("`workflow` scope"), "{why}");
+    }
+
+    #[test]
+    fn a_removed_envs_pushes_go_with_it() {
+        let t = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: t.path().join("config"),
+            data: t.path().join("data"),
+        };
+        std::fs::create_dir_all(pushes(&paths, "web").join("3-abc")).unwrap();
+        std::fs::create_dir_all(pushes(&paths, "api")).unwrap();
+        forget_env(&paths, "web");
+        assert!(!pushes(&paths, "web").exists());
+        assert!(pushes(&paths, "api").exists());
+    }
+
+    /// git here reaches a remote over HTTPS or SSH only, never a local or `ext::` transport.
+    #[cfg(unix)]
+    #[test]
+    fn host_git_reaches_remotes_over_https_and_ssh_only() {
+        let t = tempfile::tempdir().unwrap();
+        let w = t.path();
+        sh(w, "git init -q --bare r.git");
+        let ran = w.join("ran");
+        for url in [
+            format!("file://{}/r.git", w.display()),
+            format!("ext::sh -c touch% {}", ran.display()),
+        ] {
+            let mut ls = git(w);
+            ls.args(["ls-remote", &url]);
+            let e = run(ls).unwrap_err();
+            assert!(format!("{e:#}").contains("not allowed"), "{url}: {e:#}");
+        }
+        assert!(!ran.exists());
     }
 
     /// git, as a test runs it: no system or user config.
@@ -785,6 +909,24 @@ mod tests {
         );
         let commit = sh(&w.join("env"), "git rev-parse HEAD");
         let main = sh(w, "git -C remote.git rev-parse main");
+
+        // A bundle that holds a tag beside the branch is refused: the tag would be pushed too.
+        sh(
+            &w.join("env"),
+            "git tag -a v9.9.9 -m t && \
+             git bundle create -q ../tagged.bundle refs/heads/wf refs/tags/v9.9.9 --not --remotes",
+        );
+        let e = assemble(
+            &w.join("tagged.git"),
+            &url,
+            Some(&w.join("tagged.bundle")),
+            "wf",
+            &commit,
+            &[&main],
+        )
+        .unwrap_err();
+        assert!(matches!(e.downcast_ref(), Some(Stale::Extra)), "{e:#}");
+
         let repo = w.join("host.git");
         assemble(
             &repo,
@@ -822,8 +964,29 @@ mod tests {
             .is_err()
         );
 
+        // Neither a hook nor `push.followTags` of the user's git acts on the push: a tag on the
+        // commit stays here, and a pre-push hook that would refuse it never runs.
+        let hooks = w.join("hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let hook = hooks.join("pre-push");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n",
+        )
+        .unwrap();
+        sh(w, "chmod 755 hooks/pre-push");
+        sh(
+            &repo,
+            &format!(
+                "git config core.hooksPath {} && git config push.followTags true && \
+                 git tag -a v1 -m t {commit}",
+                hooks.display()
+            ),
+        );
         push_from(&repo, &url, &commit, "wf").unwrap();
         assert_eq!(sh(w, "git -C remote.git rev-parse wf"), commit);
+        assert_eq!(sh(w, "git -C remote.git tag -l"), "");
+        assert!(!hooks.join("ran").exists());
 
         // The env's next commit, bundled less the remote's tip (its own push, which it never
         // fetched): the review lists that commit alone.
@@ -862,7 +1025,7 @@ mod tests {
         assert_eq!(in_history(&sh(w, "git -C remote.git rev-parse wf")), "no");
         let e = push_from(&repo, &url, &commit, "wf").unwrap_err();
         assert!(
-            push_failure(&format!("{e:#}")).starts_with("the branch moved"),
+            matches!(push_failure(&format!("{e:#}")), Failed::Moved(_)),
             "{e:#}"
         );
     }
