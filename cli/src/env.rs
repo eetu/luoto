@@ -749,7 +749,14 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         }
     }
     if install {
-        if let Err(e) = deps::ensure(ctx, env, &p.cfg, state.home()) {
+        if let Err(e) = deps::ensure(
+            ctx,
+            env,
+            &p.cfg,
+            state.home(),
+            deps::Scope::All,
+            &mut deps::ask_terminal(env, deps::Answer::Stop),
+        ) {
             crate::progress::warn(&format!(
                 "deps not installed ({e:#}); {}; `luoto up -e {env}` retries",
                 crate::logs::InstallLog::hint(env)

@@ -5,6 +5,7 @@
 import { api, ApiError, followEvents, risksOf } from "$lib/api";
 import type {
   AccessRequest,
+  Approved,
   EnvDetail,
   EnvDisk,
   HostSummary,
@@ -77,6 +78,8 @@ class AppState {
   envDisk = $state<Record<string, EnvDisk> | null>(null);
   envDiskBusy = $state(false);
   envDiskError = $state<string | null>(null);
+  /** Install requests the gate denied hosts in, by id: pending, for the user to answer. */
+  installDenied = $state<Record<number, InstallDenied>>({});
 
   pending = $derived(this.requests.filter((r) => r.status === "pending"));
   visibleEgress = $derived(
@@ -89,6 +92,29 @@ class AppState {
 }
 
 export const app = new AppState();
+
+/** An install the gate denied `hosts`: `created` names the request, as ids start over. */
+export type InstallDenied = { created: string; hosts: string[]; failed: string };
+
+/** The denial waiting on request `r` for an answer, if any. */
+export const deniedOf = (r: AccessRequest): InstallDenied | null => {
+  const d = app.installDenied[r.id];
+  return d?.created === r.created ? d : null;
+};
+
+/**
+ * Keep what approving install request `r` came to: a denial waits for the user's answer,
+ * anything else ends it. Whether the gate denied it hosts.
+ */
+export function installOutcome(r: AccessRequest, done: Approved): boolean {
+  const rest = { ...app.installDenied };
+  delete rest[r.id];
+  if ("install_denied" in done) {
+    rest[r.id] = { created: r.created, hosts: done.install_denied, failed: done.failed };
+  }
+  app.installDenied = rest;
+  return "install_denied" in done;
+}
 
 export function say(text: string, error = false): void {
   app.status = { text, error };

@@ -785,6 +785,93 @@ test("a variable request takes a value, the one it suggests filled in", async ({
   expect(sent[1]).toEqual({ id: "6", body: { created, var: "debug" } });
 });
 
+/** A pending request for emsdk, whose install the gate denies `storage.googleapis.com` until
+ * the user allows it. Returns the approvals sent. */
+async function deniedInstall(page: Page): Promise<unknown[]> {
+  await mockApi(page);
+  const request = {
+    id: 7,
+    host: "",
+    access: "read",
+    reason: "builds libopenmpt",
+    status: "pending",
+    created: new Date().toISOString(),
+    install: { kind: "tool", name: "emsdk", version: "6.0.2" },
+  };
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests",
+    (route) => route.fulfill({ json: [request] }),
+  );
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/installs/log",
+    (route) => route.fulfill({ json: ["Error: Downloading URL: HTTP Error 403"] }),
+  );
+  const sent: unknown[] = [];
+  await page.route(
+    (url) => url.pathname === "/api/envs/web/requests/7/approve",
+    (route, req) => {
+      const body = req.postDataJSON() as { install_hosts?: string[]; stop?: boolean };
+      sent.push(body);
+      return route.fulfill({
+        json: body.stop
+          ? { installed: "approved: emsdk 6.0.2: added to the env's config, but installing failed" }
+          : body.install_hosts
+            ? { installed: "approved: emsdk 6.0.2: installed; the env's config keeps it" }
+            : {
+                install_denied: ["storage.googleapis.com"],
+                failed: "mise install in /workspace failed",
+              },
+      });
+    },
+  );
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await page.getByRole("button", { name: /emsdk 6\.0\.2/ }).click();
+  await page.getByRole("button", { name: "Approve and install" }).click();
+  await expect(page.getByText("The gate denied the install storage.googleapis.com.")).toBeVisible();
+  await expect(page.getByText("Error: Downloading URL: HTTP Error 403")).toBeVisible();
+  return sent;
+}
+
+test("an install the gate denied a host retries with the host allowed", async ({ page }) => {
+  const sent = await deniedInstall(page);
+  await page.getByText("as a command").click();
+  await expect(
+    page.getByText(command("luoto approve -e web 7 --install-host storage.googleapis.com")),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Allow and retry" }).click();
+
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ install_hosts: ["storage.googleapis.com"] });
+  await expect(page.getByText(/#7 approved: emsdk 6\.0\.2: installed/)).toBeVisible();
+});
+
+test("an install the gate denied a host ends without it on Stop", async ({ page }) => {
+  const sent = await deniedInstall(page);
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+
+  await expect.poll(() => sent.length).toBe(2);
+  expect(sent[1]).toMatchObject({ stop: true });
+  expect((sent[1] as { install_hosts?: string[] }).install_hosts).toBeUndefined();
+  await expect(page.getByText(/#7 approved: .*installing failed/)).toBeVisible();
+});
+
+test("the env panel lists what the env installs and why an install failed", async ({ page }) => {
+  await mockApi(page);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+
+  await expect(page.getByText("emsdk 6.0.2", { exact: true })).toBeVisible();
+  await expect(page.getByText("installed 24.11.1")).toBeVisible();
+  await expect(
+    page.getByText(/toolchains failed .*: mise install in \/workspace failed; the gate denied/),
+  ).toBeVisible();
+  await expect(page.getByText(command("luoto up -e web"), { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(command("luoto logs installs -e web"), { exact: true }),
+  ).toBeVisible();
+});
+
 test("the env panel lists its variables, a secret by where it is kept", async ({ page }) => {
   await mockApi(page);
   await open(page);
@@ -914,9 +1001,7 @@ test("an env without shares shows the command that adds one", async ({ page }) =
   await expect(page.getByText(command("luoto share add -e web <folder or env>"))).toBeVisible();
 });
 
-test("an env's shares show as luoto status says them, with the sync command", async ({
-  page,
-}) => {
+test("an env's shares show as luoto status says them, with the sync command", async ({ page }) => {
   await mockApi(page);
   await page.route(
     (url) => url.pathname === "/api/envs/web",

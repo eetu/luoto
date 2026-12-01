@@ -5,6 +5,7 @@ import disk from "./fixtures/disk";
 import egress from "./fixtures/egress";
 import env from "./fixtures/env";
 import envDisk from "./fixtures/envDisk";
+import installs from "./fixtures/installs";
 import meta from "./fixtures/meta";
 import overview from "./fixtures/overview";
 import project from "./fixtures/project";
@@ -21,6 +22,7 @@ const fixtures = {
   egress,
   env,
   envDisk,
+  installs,
   meta,
   overview,
   project,
@@ -64,6 +66,8 @@ const routes: Route[] = [
   { method: "GET", path: /^\/api\/envs\/web\/egress$/, body: () => fixture("egress") },
   { method: "GET", path: /^\/api\/envs\/web\/requests$/, body: () => fixture("requests") },
   { method: "GET", path: /^\/api\/envs\/web\/project$/, body: () => fixture("project") },
+  { method: "GET", path: /^\/api\/envs\/web\/installs$/, body: () => fixture("installs") },
+  { method: "GET", path: /^\/api\/envs\/web\/installs\/log$/, body: () => [] },
   // A public name, unless a test says otherwise.
   { method: "GET", path: /^\/api\/resolve$/, body: () => ({ private: [], never: false }) },
   // Nothing to confirm, unless a test says otherwise.

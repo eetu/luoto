@@ -330,6 +330,41 @@ fn older(log: &Path) -> PathBuf {
     log.with_extension("log.1")
 }
 
+/// The bytes from the end of an install log that [`install_tail`] reads.
+const TAIL_BYTES: u64 = 16 * 1024;
+/// The longest line [`install_tail`] gives, in characters.
+const TAIL_LINE: usize = 300;
+
+/// The last `n` lines the env's installs printed, as a terminal ends up showing each (what
+/// follows its last carriage return: progress redraws its line), escaped and cut to
+/// [`TAIL_LINE`]. Empty without a log.
+pub fn install_tail(paths: &Paths, env: &str, n: usize) -> Vec<String> {
+    use std::io::SeekFrom;
+    let Ok(mut f) = File::open(paths.install_log(env)) else {
+        return Vec::new();
+    };
+    let from = f
+        .metadata()
+        .map_or(0, |m| m.len().saturating_sub(TAIL_BYTES));
+    let mut buf = Vec::new();
+    if f.seek(SeekFrom::Start(from)).is_err() || f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    tail_lines(&String::from_utf8_lossy(&buf), from > 0, n)
+}
+
+/// [`install_tail`] of `text`, whose first line is cut when `partial`.
+fn tail_lines(text: &str, partial: bool, n: usize) -> Vec<String> {
+    let mut lines: Vec<String> = text
+        .split('\n')
+        .skip(usize::from(partial))
+        .filter_map(|l| l.rsplit('\r').find(|s| !s.trim().is_empty()))
+        .map(|l| crate::text::display(&l.trim_end().chars().take(TAIL_LINE).collect::<String>()))
+        .collect();
+    lines.drain(..lines.len().saturating_sub(n));
+    lines
+}
+
 /// What an env's installs print, kept in its state dir for `luoto logs installs`; the terminal
 /// gets it with `--verbose`, or its last lines when an install fails ([`progress::tool`]). Newest last; at [`CAP`] the file becomes `install.log.1`,
 /// replacing the older one. Writing it never fails an install.
@@ -436,6 +471,17 @@ impl InstallLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_install_tail_shows_each_line_as_its_progress_left_it() {
+        let text = "a cut line\n== installing\nfetch 10%\r20%\r100%\r\nError: 403\u{1b}[31m\n\n";
+        assert_eq!(
+            tail_lines(text, true, 3),
+            ["== installing", "100%", "Error: 403\\u{1b}[31m"]
+        );
+        assert_eq!(tail_lines(text, true, 1), ["Error: 403\\u{1b}[31m"]);
+        assert_eq!(tail_lines("first\nsecond", false, 5), ["first", "second"]);
+    }
 
     #[test]
     fn tail_keeps_the_last_lines() {

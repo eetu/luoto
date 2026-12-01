@@ -307,8 +307,16 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
   ([the list](../shared/presets/go.toml)). Another host's modules are denied by path; allowing
   one takes `luoto allow proxy.golang.org --path '/<host>/**'` and
   `luoto allow sum.golang.org --path '/lookup/<host>/**'`.
-- When an install is denied a host the presets don't know, `up` lists it and offers to allow
-  it for installs (saved to `[deps] hosts`).
+- When an install is denied hosts the presets don't know, luoto names them and asks whether to
+  allow them for installs (saved to `[deps] hosts`), then installs again, as long as each retry
+  is denied new ones: `up` and `luoto approve` on a terminal, the request's panel in `luoto ui`
+  (which shows the install's output as it runs). Without a terminal, `luoto approve` leaves the
+  request pending and names `luoto approve <id> --install-host <host>`, which allows the host
+  before installing. An approved package or tool installs only its own part, so a tool that
+  fails holds no package back.
+- `luoto installs` (and the installs section of an env in `luoto ui`) lists each toolchain and
+  package the env installs, where it is asked for, whether the running env holds it, and why
+  its last install failed; `luoto logs installs` has what the installs printed.
 
 No runtime is baked into luoto-base. `npm i -g` and `pipx` install into `~/.local/bin`, which
 persists with the home volume, as do mise's toolchains.

@@ -7,6 +7,21 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- `luoto installs`, and an installs section in `luoto ui`'s env panel: each toolchain and
+  package the env installs, whether it holds it, and why its last install failed.
+
+### Changed
+
+- An install the gate denies hosts asks about each new one and retries, in `luoto ui` too,
+  which shows its output as it runs; `luoto approve --install-host <host>` allows one first.
+
+### Fixed
+
+- An approved install request failed when another tool the env lacked failed to install; it
+  now installs only what it asks for.
+
 ## [0.8.1] - 2026-11-29
 
 ### Fixed

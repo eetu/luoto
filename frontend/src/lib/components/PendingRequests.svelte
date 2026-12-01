@@ -8,6 +8,7 @@
     ago,
     app,
     installLabel,
+    installOutcome,
     isTunnel,
     requestTarget,
     say,
@@ -27,8 +28,9 @@
     picked = on ? [...picked, id] : picked.filter((p) => p !== id);
   }
 
-  /** Approve or reject every ticked request in turn. One whose rule has risks, or that fails,
-   * stays ticked for review on its own: a batch never confirms risks. */
+  /** Approve or reject every ticked request in turn. One whose rule has risks, whose install
+   * the gate denied hosts, or that fails, stays ticked for review on its own: a batch never
+   * confirms risks or allows hosts. */
   async function decide(approve: boolean) {
     const env = app.env;
     if (!env || chosen.length === 0) return;
@@ -40,8 +42,11 @@
         const left: number[] = [];
         for (const r of reqs) {
           try {
-            if (approve) await api.approve(env, r, r.install || !ttl ? undefined : `${ttl}m`);
-            else await api.reject(env, r);
+            if (!approve) await api.reject(env, r);
+            else {
+              const done = await api.approve(env, r, r.install || !ttl ? undefined : `${ttl}m`);
+              if (r.install && installOutcome(r, done)) left.push(r.id);
+            }
           } catch {
             left.push(r.id);
           }
@@ -62,19 +67,27 @@
 
   const review = (r: AccessRequest) => (app.subject = { kind: "request", id: r.id });
 
-  /** Approve one request as asked, for an hour; one whose rule has risks opens for review. */
-  const approveOne = (r: AccessRequest) => {
+  /** Approve one request as asked, for an hour; one whose rule has risks, or whose install the
+   * gate denied hosts, opens for review. */
+  const approveOne = async (r: AccessRequest) => {
     const env = app.env;
     if (!env) return;
-    void act(
-      "approving…",
+    const done = await act(
+      r.install ? "installing…" : "approving…",
       () => api.approve(env, r, r.install ? undefined : "60m"),
-      `approved #${r.id}`,
+      undefined,
       () => {
         review(r);
         say(`#${r.id} has risks to confirm`, true);
       },
     );
+    if (!done) return;
+    if (r.install && installOutcome(r, done)) {
+      review(r);
+      say(`#${r.id}: the gate denied its install hosts, to allow or not`, true);
+      return;
+    }
+    say(`approved #${r.id}`);
   };
 
   function menu(e: MouseEvent, r: AccessRequest) {
@@ -83,7 +96,7 @@
     openMenu(e, `#${r.id} ${r.install ? installLabel(r.install) : requestTarget(r)}`, [
       {
         label: "Approve",
-        run: () => approveOne(r),
+        run: () => void approveOne(r),
         disabled: takesValue || busy,
         hint: takesValue
           ? "needs a value"

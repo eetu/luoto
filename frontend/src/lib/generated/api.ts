@@ -41,7 +41,12 @@ export type Approved =
   /** The rule an access request became. */
   | Rule
   /** What an install request did, for people. */
-  | { installed: string };
+  | { installed: string }
+  /**
+   * An install the gate denied hosts in: the request stays pending until it is approved
+   * again with them allowed for installs, or ended without them.
+   */
+  | { install_denied: string[]; failed: string };
 
 /** A preset or agent a new env can start with. */
 export type Choice = {
@@ -102,6 +107,13 @@ export type Decision = {
   force?: boolean;
   /** A variable request's answer: its plain value. */
   var?: string | null;
+  /**
+   * An install request: hosts its install may reach too, saved to the env's `[deps] hosts`
+   * (those the gate denied it, as the user allowed them).
+   */
+  install_hosts?: string[];
+  /** An install request the gate denied hosts: end it without them, uninstalled. */
+  stop?: boolean;
 };
 
 export type Detection = {
@@ -129,6 +141,15 @@ export type DiskSpace = {
 export type Downed = {
   /** The unattended pull before it, for an env whose own file says to pull at every stop. */
   pull: PullSummary | null;
+};
+
+/** How a part's last install ended. */
+export type Ended = {
+  at: string;
+  /** Why it failed, as luoto said it; none when it worked. */
+  failed: string | null;
+  /** Hosts the gate denied it that installs may not reach. */
+  denied: string[];
 };
 
 export type EnvDetail = {
@@ -242,6 +263,13 @@ export type GateStatus = {
   pending_requests: number;
 };
 
+/** Whether the env holds something it installs. */
+export type Have =
+  | "installed"
+  | "missing"
+  /** Not read: the env isn't running, or has no package manager luoto knows. */
+  | "unknown";
+
 export type HostSummary = {
   host: string;
   allowed: number;
@@ -287,7 +315,35 @@ export type Install =
   /** An environment variable with a plain value (`[env]`), which the user gives or accepts. */
   | { kind: "var"; name: string; value?: string };
 
+/** What an env installs, what it holds of it, and how its last installs ended. */
+export type Installs = {
+  /**
+   * What the env holds was read: it runs. Otherwise every `have` is unknown, and the
+   * toolchains are only those luoto asks for (the project's pins are read in the env).
+   */
+  read: boolean;
+  tools: Tool[];
+  packages: Package[];
+  /** `[deps] run`: setup commands, run after the packages. */
+  commands: string[];
+  /**
+   * The packages and setup commands installed are those `[deps]` asks for now; none when
+   * not read or `[deps]` asks for none.
+   */
+  deps_current: boolean | null;
+  /** `[deps] hosts`: what installs may reach besides the presets. */
+  hosts: string[];
+  last: Last;
+};
+
 export type Intake = "proxy" | "transparent" | "dns";
+
+/** How each part's last install ended; none for a part no install has run. */
+export type Last = {
+  packages: Ended | null;
+  tools: Ended | null;
+  commands: Ended | null;
+};
 
 export type LuotoEvent = {
   seq: number;
@@ -372,6 +428,14 @@ export type Overview = {
   runtime: string;
   envs: EnvRow[];
   vault: VaultStatus | null;
+};
+
+/** A system package the env asks for. */
+export type Package = {
+  name: string;
+  /** `this env`, `luoto.toml` or `config.toml`. */
+  from: string;
+  have: Have;
 };
 
 export type PlanEntry = {
@@ -661,6 +725,21 @@ export type SetupInfo = {
 };
 
 export type Source = "gate" | "vault";
+
+/** A toolchain the env asks mise for. */
+export type Tool = {
+  name: string;
+  /** The version asked for: `24`, `latest`. */
+  wanted: string;
+  /**
+   * Where it is asked for: `this env`, `luoto.toml`, `config.toml`, `agent <name>`, or a
+   * file mise reads (`.tool-versions`, `~/.config/mise/config.toml`).
+   */
+  from: string;
+  have: Have;
+  /** The version installed. */
+  version: string | null;
+};
 
 export type ToolPin = {
   tool: string;

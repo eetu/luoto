@@ -1718,16 +1718,25 @@ fn decide(
     Ok(Grant { private, force, at })
 }
 
+/// `luoto approve`; `install_hosts` are allowed for the env's installs before an install
+/// request installs.
 pub fn approve(
     name: &str,
     id: u64,
     ttl: Option<&str>,
     narrow: &Narrowing,
     how: Approval,
+    install_hosts: &[String],
 ) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let req = rules::request(&ctx, name, id)?;
     println!("request #{id}: {}", fmt_request(&req));
+    if !install_hosts.is_empty() && req.install.is_none() {
+        bail!(
+            "request #{id} asks for access, not an install: `luoto approve -e {name} {id}` \
+             approves it without `--install-host`"
+        );
+    }
     // Its value is the answer: where it is kept, asked here, and Esc there declines.
     if req
         .install
@@ -1777,10 +1786,49 @@ pub fn approve(
             )),
         },
     )?;
-    match rules::accepting_risks(force, |force| {
-        rules::approve(&ctx, name, &req, ttl, narrow, private, force)
-    })? {
+    let approved = if req.install.is_some() {
+        rules::no_access_to_install(&req, narrow, private)?;
+        // On a terminal each host the gate denies the install is asked about; without one the
+        // request stays pending, for the command below.
+        let mut ask = crate::deps::ask_terminal(name, crate::deps::Answer::Later);
+        rules::approve_install(
+            &ctx,
+            name,
+            &req,
+            rules::Installing {
+                allow: install_hosts.to_vec(),
+                stop: false,
+                on_denied: &mut ask,
+            },
+        )?
+    } else {
+        rules::accepting_risks(force, |force| {
+            rules::approve(&ctx, name, &req, ttl, narrow, private, force)
+        })?
+    };
+    match approved {
         rules::Approved::Installed { installed } => out_text!("{installed}"),
+        rules::Approved::Denied {
+            install_denied,
+            failed,
+        } => {
+            let flags: Vec<String> = install_denied
+                .iter()
+                .map(|h| format!("--install-host {}", crate::text::sh_quote(h)))
+                .collect();
+            bail!(
+                "{}; the gate denied {}: `luoto approve -e {name} {id} {}` allows {} for \
+                 installs and retries",
+                crate::text::display(&failed),
+                crate::text::display(&install_denied.join(", ")),
+                flags.join(" "),
+                if install_denied.len() == 1 {
+                    "it"
+                } else {
+                    "them"
+                }
+            );
+        }
         rules::Approved::Rule(rule) => {
             head!(
                 "approved: {}{}{}",
@@ -1803,6 +1851,31 @@ pub fn approve(
                 );
             }
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `luoto installs`: what the env installs, whether it holds each, and how its last installs
+/// ended.
+pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let i = crate::progress::wait("reading what the env holds", || {
+        crate::installs::status(&ctx, name)
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&i)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for b in crate::installs::lines(name, &i, chrono::Utc::now(), crate::text::columns()) {
+        block!("{b}");
+    }
+    if !i.read {
+        out!("env `{name}` is not running, so what it holds is unknown: `luoto up -e {name}`");
+    } else if i.missing() {
+        out!("`luoto up -e {name}` installs what is missing");
+    }
+    if i.last.parts().any(|(_, e)| e.failed.is_some()) {
+        out!("`luoto logs installs -e {name}` has what the installs printed");
     }
     Ok(ExitCode::SUCCESS)
 }
