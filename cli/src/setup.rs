@@ -456,7 +456,7 @@ fn apple_start(yes: bool) -> Result<()> {
     };
     match machine::apple_service(&rt) {
         AppleService::Running => Ok(()),
-        AppleService::Stopped => machine::start_apple_service(&rt),
+        AppleService::Stopped => machine::start_apple_service(&rt, true),
         AppleService::Stuck(_) => machine::restart_apple_service(&rt, yes),
     }
 }

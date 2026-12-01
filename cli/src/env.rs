@@ -1340,7 +1340,8 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
 
 /// The dev container's capabilities, every other one dropped: podman's default set, which is
 /// what init.sh, sudo and sshd need, whatever the runtime's own config would add (Docker's adds
-/// AUDIT_WRITE, MKNOD and NET_RAW), and NET_ADMIN on Apple for the tun device.
+/// MKNOD and NET_RAW). AUDIT_WRITE on Docker, where root is the kernel's and sudo warns on every
+/// command without it; NET_ADMIN on Apple for the tun device.
 fn dev_caps(flavor: Flavor) -> Vec<String> {
     [
         "CHOWN",
@@ -1356,6 +1357,7 @@ fn dev_caps(flavor: Flavor) -> Vec<String> {
         "SYS_CHROOT",
     ]
     .into_iter()
+    .chain((flavor == Flavor::Docker).then_some("AUDIT_WRITE"))
     .chain((flavor == Flavor::Apple).then_some("NET_ADMIN"))
     .map(String::from)
     .collect()
@@ -1674,6 +1676,7 @@ pub fn forget(ctx: &Ctx, env: &str) -> Result<()> {
     }
     crate::shares::forget(env);
     crate::autopull::forget(&ctx.paths, env);
+    crate::push::forget_env(&ctx.paths, env);
     Ok(())
 }
 
@@ -1688,11 +1691,14 @@ mod tests {
             for need in ["CHOWN", "SETUID", "SETGID", "SYS_CHROOT"] {
                 assert!(caps.iter().any(|c| c == need), "{flavor:?} lacks {need}");
             }
-            for extra in ["MKNOD", "NET_RAW", "AUDIT_WRITE", "SYS_ADMIN", "SYS_PTRACE"] {
+            for extra in ["MKNOD", "NET_RAW", "SYS_ADMIN", "SYS_PTRACE"] {
                 assert!(!caps.iter().any(|c| c == extra), "{flavor:?} has {extra}");
             }
             let tun = caps.iter().any(|c| c == "NET_ADMIN");
             assert_eq!(tun, flavor == Flavor::Apple, "{flavor:?}");
+            // sudo's audit record: only Docker's root is the kernel's.
+            let audit = caps.iter().any(|c| c == "AUDIT_WRITE");
+            assert_eq!(audit, flavor == Flavor::Docker, "{flavor:?}");
         }
     }
 

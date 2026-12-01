@@ -596,6 +596,49 @@ pub enum Scope {
     Tools,
 }
 
+impl Scope {
+    /// Whether it covers `[deps]`: system packages and setup commands.
+    fn packages(self) -> bool {
+        self != Scope::Tools
+    }
+
+    fn tools(self) -> bool {
+        self != Scope::Packages
+    }
+}
+
+/// What a run covering `scope` has to do: `[deps]` (`d`) when the env's `marker` isn't its
+/// digest, and the toolchains `missing`; none when nothing is.
+fn job_for(
+    scope: Scope,
+    d: &Deps,
+    marker: Option<&str>,
+    missing: Vec<(String, Vec<String>)>,
+) -> Option<Job> {
+    let packages = !(d.system.is_empty() && d.run.is_empty());
+    let due = scope.packages() && packages && marker != Some(digest(d).as_str());
+    let tools = if scope.tools() { missing } else { Vec::new() };
+    if !due && tools.is_empty() {
+        return None;
+    }
+    Some(Job {
+        system: due && !d.system.is_empty(),
+        tools,
+        run: due && !d.run.is_empty(),
+    })
+}
+
+/// Of the parts a job set out to run, those that worked and the one it failed at, by the
+/// parts `left` of it ([`run_job`] clears each as it ends).
+fn ended(parts: &[Part], left: &[Part]) -> (Vec<Part>, Option<Part>) {
+    let worked = parts
+        .iter()
+        .copied()
+        .filter(|p| !left.contains(p))
+        .collect();
+    (worked, left.first().copied())
+}
+
 /// What becomes of hosts the gate denied an install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -715,7 +758,6 @@ pub fn ensure(
     let e = Env::new(ctx, env, home);
     let mutes = events::Mutes::new(&cfg.mute);
     let tools = tools_for(ctx, cfg);
-    let (with_packages, with_tools) = (scope != Scope::Tools, scope != Scope::Packages);
     let checking = crate::progress::waiting("checking the env's toolchains");
     let found = e.probe()?;
     let missing = if found.mise {
@@ -723,13 +765,14 @@ pub fn ensure(
         if found.conf.as_deref() != Some(conf.as_str()) {
             e.write_mise_conf(&conf)?;
         }
-        if with_tools {
+        // `job_for` decides; reading what is missing costs a call into the env.
+        if scope.tools() {
             e.missing_tools(&tools.keys().cloned().collect::<Vec<_>>())?
         } else {
             Vec::new()
         }
     } else {
-        if with_tools && !tools.is_empty() {
+        if scope.tools() && !tools.is_empty() {
             crate::progress::note("the env's image has no mise, so [tools] are not installed");
         }
         Vec::new()
@@ -737,20 +780,14 @@ pub fn ensure(
     drop(checking);
     let marker = found.marker;
     let want = digest(&d);
-    let packages = !(d.system.is_empty() && d.run.is_empty());
-    let due = with_packages && packages && marker.as_deref() != Some(want.as_str());
-    if !due && missing.is_empty() {
-        if with_packages && !packages && marker.is_some() {
+    let Some(mut job) = job_for(scope, &d, marker.as_deref(), missing) else {
+        if scope.packages() && d.system.is_empty() && d.run.is_empty() && marker.is_some() {
             ctx.rt
                 .run(exec(&e.dev).user("0").argv(["rm", "-f", MARKER]))?;
         }
         return Ok(());
-    }
-    let mut job = Job {
-        system: due && !d.system.is_empty(),
-        tools: missing,
-        run: due && !d.run.is_empty(),
     };
+    let due = job.system || job.run;
     let parts = job.parts();
 
     let granted = install_grants(&found.os, &job, &cfg.presets);
@@ -800,17 +837,11 @@ pub fn ensure(
         }
         Err(Attempt { error, denied })
     };
-    let ended = rounds(&mut allowed, attempt, on_denied, |hosts| {
+    let ended_at = rounds(&mut allowed, attempt, on_denied, |hosts| {
         EnvFile::load(&ctx.paths, env)?.add_install_hosts(hosts)
     });
-    if let Err(short) = ended {
-        // The part it stopped at failed; those before it worked.
-        let left = job.parts();
-        let worked: Vec<Part> = parts
-            .iter()
-            .copied()
-            .filter(|p| !left.contains(p))
-            .collect();
+    if let Err(short) = ended_at {
+        let (worked, failed) = ended(&parts, &job.parts());
         let (error, denied, answer) = match short {
             Short::Failed(e) => (e, Vec::new(), None),
             Short::Denied {
@@ -824,7 +855,7 @@ pub fn ensure(
             &ctx.paths,
             env,
             &worked,
-            left.first().map(|p| (*p, why.as_str(), denied.as_slice())),
+            failed.map(|p| (p, why.as_str(), denied.as_slice())),
         );
         return Err(match answer {
             None => error,
@@ -855,6 +886,58 @@ pub fn ensure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_runs_only_the_parts_its_scope_covers() {
+        let d = Deps {
+            system: vec!["libgbm1".into()],
+            run: vec!["make setup".into()],
+            ..Default::default()
+        };
+        let missing = || vec![("/workspace".to_string(), vec!["emsdk".to_string()])];
+        let parts = |scope, marker: Option<&str>| {
+            job_for(scope, &d, marker, missing()).map_or_else(Vec::new, |j| j.parts())
+        };
+        let all = [Part::Packages, Part::Tools, Part::Commands];
+        assert_eq!(parts(Scope::All, None), all);
+        // An approved package: a toolchain that can't install holds it back no more.
+        assert_eq!(
+            parts(Scope::Packages, None),
+            [Part::Packages, Part::Commands]
+        );
+        // An approved tool: stale `[deps]` neither runs nor loses its marker.
+        assert_eq!(parts(Scope::Tools, None), [Part::Tools]);
+        let current = digest(&d);
+        assert_eq!(parts(Scope::All, Some(&current)), [Part::Tools]);
+        assert!(job_for(Scope::Packages, &d, Some(&current), missing()).is_none());
+        assert!(job_for(Scope::Tools, &d, None, Vec::new()).is_none());
+        let only_run = Deps {
+            run: vec!["make setup".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            job_for(Scope::Packages, &only_run, None, Vec::new()).map(|j| j.parts()),
+            Some(vec![Part::Commands])
+        );
+    }
+
+    #[test]
+    fn a_failed_install_is_recorded_at_the_part_it_stopped() {
+        let all = [Part::Packages, Part::Tools, Part::Commands];
+        assert_eq!(
+            ended(&all, &[Part::Tools, Part::Commands]),
+            (vec![Part::Packages], Some(Part::Tools))
+        );
+        assert_eq!(ended(&all, &all), (vec![], Some(Part::Packages)));
+        assert_eq!(
+            ended(&all, &[Part::Commands]),
+            (vec![Part::Packages, Part::Tools], Some(Part::Commands))
+        );
+        assert_eq!(
+            ended(&[Part::Tools], &[Part::Tools]),
+            (vec![], Some(Part::Tools))
+        );
+    }
 
     #[test]
     fn merge_appends_without_duplicates() {

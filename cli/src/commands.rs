@@ -1732,11 +1732,10 @@ pub fn approve(
     let ctx = Ctx::load()?;
     let req = rules::request(&ctx, name, id)?;
     println!("request #{id}: {}", fmt_request(&req));
-    if !install_hosts.is_empty() && req.install.is_none() {
-        bail!(
-            "request #{id} asks for access, not an install: `luoto approve -e {name} {id}` \
-             approves it without `--install-host`"
-        );
+    if !install_hosts.is_empty()
+        && let Some(why) = rules::install_hosts_refused(name, &req)
+    {
+        bail!(why);
     }
     // Its value is the answer: where it is kept, asked here, and Esc there declines.
     if req
@@ -1825,24 +1824,7 @@ pub fn approve(
         rules::Approved::Denied {
             install_denied,
             failed,
-        } => {
-            let flags: Vec<String> = install_denied
-                .iter()
-                .map(|h| format!("--install-host {}", crate::text::sh_quote(h)))
-                .collect();
-            bail!(
-                "{}; the gate denied {}: `luoto approve -e {name} {id} {}` allows {} for \
-                 installs and retries",
-                crate::text::display(&failed),
-                crate::text::display(&install_denied.join(", ")),
-                flags.join(" "),
-                if install_denied.len() == 1 {
-                    "it"
-                } else {
-                    "them"
-                }
-            );
-        }
+        } => bail!(install_denied_text(name, id, &failed, &install_denied)),
         rules::Approved::Rule(rule) => {
             head!(
                 "approved: {}{}{}",
@@ -1867,6 +1849,23 @@ pub fn approve(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Why install request `id` of env `name` stays pending: its install `failed` and the gate
+/// denied it `hosts`, which the command it names allows for installs.
+fn install_denied_text(name: &str, id: u64, failed: &str, hosts: &[String]) -> String {
+    let flags: Vec<String> = hosts
+        .iter()
+        .map(|h| format!("--install-host {}", crate::text::sh_quote(h)))
+        .collect();
+    format!(
+        "{}; the gate denied {}: `luoto approve -e {name} {id} {}` allows {} for installs and \
+         retries",
+        crate::text::display(failed),
+        crate::text::display(&hosts.join(", ")),
+        flags.join(" "),
+        if hosts.len() == 1 { "it" } else { "them" }
+    )
 }
 
 /// `luoto approve` of a push request: what it pushes, read on this machine, then the push.
@@ -2563,6 +2562,26 @@ pub fn lock() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_install_left_pending_names_the_approve_that_allows_its_hosts() {
+        let one = install_denied_text("web", 3, "apt-get failed", &["dl.example".into()]);
+        assert!(
+            one.ends_with(
+                "the gate denied dl.example: `luoto approve -e web 3 --install-host \
+                 dl.example` allows it for installs and retries"
+            ),
+            "{one}"
+        );
+        let two = install_denied_text("web", 3, "x", &["a.example".into(), "b.example".into()]);
+        assert!(
+            two.contains(
+                "`luoto approve -e web 3 --install-host a.example --install-host b.example` \
+                 allows them"
+            ),
+            "{two}"
+        );
+    }
 
     fn request(private: bool) -> AccessRequest {
         serde_json::from_value(serde_json::json!({
