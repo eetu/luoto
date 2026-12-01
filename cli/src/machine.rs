@@ -179,8 +179,8 @@ pub fn apple_stuck(networks: &[String]) -> anyhow::Error {
         return anyhow!("Apple's container service isn't answering; `luoto setup` restarts it");
     }
     anyhow!(
-        "Apple's container service is stuck on network {}, which doesn't start; a VM \
-         another app runs can cause that: stop it, then `luoto setup` restarts the service",
+        "Apple's container service is stuck on network {}, which doesn't start; \
+         `luoto setup` restarts the service",
         quoted(networks)
     )
 }
