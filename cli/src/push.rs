@@ -123,17 +123,39 @@ fn git(repo: &Path) -> Command {
     c.arg("-C")
         .arg(repo)
         .args(["-c", "core.hooksPath=/dev/null"])
-        .env(
-            "GIT_ALLOW_PROTOCOL",
-            if cfg!(test) {
-                "https:ssh:file"
-            } else {
-                "https:ssh"
-            },
-        )
+        .env("GIT_ALLOW_PROTOCOL", "https:ssh")
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null());
     c
+}
+
+/// [`git`] for a call that reaches the remote, which is a folder in tests.
+fn git_remote(repo: &Path) -> Command {
+    let mut c = git(repo);
+    if cfg!(test) {
+        c.env("GIT_ALLOW_PROTOCOL", "https:ssh:file");
+    }
+    c
+}
+
+/// Says `yes` when commit `$1` is in the history of ref `$2`, else `no`.
+const IN_HISTORY: &str =
+    "git merge-base --is-ancestor \"$1\" \"$2\" 2>/dev/null && echo yes || echo no";
+
+/// git's arguments for a bundle of `head` less what the remotes have, and less `tip`.
+fn bundle_args<'a>(head: &'a str, tip: Option<&'a str>) -> Vec<&'a str> {
+    let mut argv = vec![
+        "git",
+        "bundle",
+        "create",
+        "-q",
+        "-",
+        head,
+        "--not",
+        "--remotes",
+    ];
+    argv.extend(tip);
+    argv
 }
 
 /// `cmd`'s output, or its error output in the error.
@@ -225,6 +247,26 @@ fn read_header(bundle: &[u8]) -> Result<Header> {
     Ok(h)
 }
 
+/// Why a request's commit can't go as asked, whatever the user answers.
+#[derive(Debug)]
+enum Stale {
+    /// The env's branch is no longer at the commit the request names.
+    Moved,
+    /// The remote's branch has commits the env's lacks.
+    Behind,
+}
+
+impl std::fmt::Display for Stale {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Stale::Moved => "the branch moved on in the env",
+            Stale::Behind => "the remote's branch has commits the env's lacks",
+        })
+    }
+}
+
+impl std::error::Error for Stale {}
+
 /// Bring `commit` into `repo` (a new bare repository here): from `bundle` (the env's commits,
 /// read with every object checked) after what it builds on, fetched shallow from `url` with
 /// `also` (what the review compares with); or, with no bundle (the env made no commit the
@@ -253,7 +295,7 @@ fn assemble(
                 .iter()
                 .any(|(id, r)| *r == want && id == commit)
             {
-                bail!("{branch} in the env is no longer at the commit asked for: ask again");
+                return Err(Stale::Moved.into());
             }
             wanted.extend(header.prereqs);
         }
@@ -262,13 +304,15 @@ fn assemble(
     wanted.sort();
     wanted.dedup();
     if !wanted.is_empty() {
-        let mut fetch = git(repo);
+        let mut fetch = git_remote(repo);
         fetch.args(["fetch", "-q", "--depth=1", url]).args(&wanted);
         run(fetch).context("fetch from the remote what the commits build on")?;
     }
     if let Some(b) = bundle {
         let mut fetch = git(repo);
+        // git reads a bundle over its `file` transport; this one is luoto's own file.
         fetch
+            .env("GIT_ALLOW_PROTOCOL", "file")
             .args(["-c", "transfer.fsckObjects=true", "fetch", "-q"])
             .arg(b)
             .arg(format!("refs/heads/{branch}:refs/luoto/push"));
@@ -355,7 +399,7 @@ fn review_in(repo: &Path, commit: &str, against: Option<&str>) -> Result<Read> {
 
 /// Push `commit` from `repo` to `branch` at `url`: that ref only, never forced.
 fn push_from(repo: &Path, url: &str, commit: &str, branch: &str) -> Result<()> {
-    let mut push = git(repo);
+    let mut push = git_remote(repo);
     push.args(["push", "-q", url, &format!("{commit}:refs/heads/{branch}")]);
     run(push).map(|_| ())
 }
@@ -411,14 +455,18 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
     let pushes = ctx.paths.data.join("pushes").join(env);
     std::fs::create_dir_all(&pushes)?;
     forget_old(&pushes);
-    let mut ls = git(&pushes);
+    let mut ls = git_remote(&pushes);
     ls.args(["ls-remote", "--symref", &remote.url, "HEAD"])
         .arg(format!("refs/heads/{branch}"));
     let listed = crate::progress::wait("asking GitHub where the branch is", || run(ls))?;
     let heads = read_heads(&listed, branch);
     let default = heads.default.as_ref().map(|d| d.0.as_str());
     if let Some(why) = refused(branch, &remote.protected, default) {
-        bail!("{why}: luoto pushes only to another branch, as the env does");
+        bail!(
+            "{why}, never pushed from here: tell the env with \
+             `luoto reject -e {env} {} --note \"use another branch\"`",
+            req.id
+        );
     }
     let against = heads
         .branch
@@ -439,7 +487,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
         std::fs::create_dir_all(&repo)?;
         let bundle = repo.with_extension("bundle");
         let got = crate::progress::step("bringing the env's commits to this machine", || {
-            from_env(ctx, env, dir, branch, &bundle)
+            from_env(ctx, env, dir, branch, heads.branch.as_deref(), &bundle)
         });
         let res = got.and_then(|made| {
             let also: Vec<&str> = against.iter().map(String::as_str).collect();
@@ -455,7 +503,21 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
         let _ = std::fs::remove_file(&bundle);
         if let Err(e) = res {
             let _ = std::fs::remove_dir_all(&repo);
-            return Err(e);
+            let Some(stale) = e.downcast_ref::<Stale>() else {
+                return Err(e);
+            };
+            let (why, note) = match stale {
+                Stale::Moved => ("in the env moved on from the commit asked for", "ask again"),
+                Stale::Behind => (
+                    "on the remote has commits the env's lacks",
+                    "rebase, then ask again",
+                ),
+            };
+            bail!(
+                "{branch} {why}: tell the env with \
+                 `luoto reject -e {env} {} --note \"{note}\"`",
+                req.id
+            );
         }
     }
     let read = review_in(&repo, commit, against.as_deref())?;
@@ -476,23 +538,32 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
 
 /// `refs/heads/<branch>` of the repository at `dir` in the env, less what its remotes have,
 /// as a bundle at `to`; false when there is nothing to bundle (the remote has every commit).
-fn from_env(ctx: &Ctx, env: &str, dir: &str, branch: &str, to: &Path) -> Result<bool> {
+fn from_env(
+    ctx: &Ctx,
+    env: &str,
+    dir: &str,
+    branch: &str,
+    tip: Option<&str>,
+    to: &Path,
+) -> Result<bool> {
     let home = crate::state::EnvState::load(&ctx.paths, env)?
         .map_or("/home/dev".to_string(), |s| s.home().to_string());
-    let args = exec(&names::dev(env))
-        .user(UID)
-        .cwd(dir)
-        .env(&format!("HOME={home}"))
-        .argv([
-            "git",
-            "bundle",
-            "create",
-            "-q",
-            "-",
-            &format!("refs/heads/{branch}"),
-            "--not",
-            "--remotes",
-        ]);
+    let in_env = || {
+        exec(&names::dev(env))
+            .user(UID)
+            .cwd(dir)
+            .env(&format!("HOME={home}"))
+    };
+    let head = format!("refs/heads/{branch}");
+    // The env's clone is whole, so a remote tip outside its history is one it must rebase onto.
+    // What it answers only stops this early: GitHub refuses a push that isn't a fast-forward.
+    if let Some(tip) = tip {
+        let check = in_env().argv(["sh", "-c", IN_HISTORY, "sh", tip, head.as_str()]);
+        if ctx.rt.run(&check)?.trim() != "yes" {
+            return Err(Stale::Behind.into());
+        }
+    }
+    let args = in_env().argv(bundle_args(&head, tip));
     let file = Mutex::new((std::fs::File::create(to)?, 0u64));
     let err = Mutex::new(Vec::new());
     let status = ctx.rt.stream(&args, &|is_err, bytes| {
@@ -753,11 +824,42 @@ mod tests {
 
         push_from(&repo, &url, &commit, "wf").unwrap();
         assert_eq!(sh(w, "git -C remote.git rev-parse wf"), commit);
+
+        // The env's next commit, bundled less the remote's tip (its own push, which it never
+        // fetched): the review lists that commit alone.
+        let env = w.join("env");
+        let in_history = |tip: &str| {
+            let out = Command::new("sh")
+                .args(["-c", IN_HISTORY, "sh", tip, "refs/heads/wf"])
+                .current_dir(&env)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(in_history(&commit), "yes");
+        sh(&env, "echo more >>app && git commit -qam more");
+        let next = sh(&env, "git rev-parse HEAD");
+        let argv = bundle_args("refs/heads/wf", Some(&commit));
+        let bundled = Command::new(argv[0])
+            .args(&argv[1..])
+            .current_dir(&env)
+            .output()
+            .unwrap();
+        assert!(bundled.status.success());
+        std::fs::write(w.join("next.bundle"), &bundled.stdout).unwrap();
+        let again = w.join("again.git");
+        let bundle = w.join("next.bundle");
+        assemble(&again, &url, Some(&bundle), "wf", &next, &[&commit]).unwrap();
+        let read = review_in(&again, &next, Some(&commit)).unwrap();
+        assert_eq!(read.commits.len(), 1, "{:?}", read.commits);
+        assert!(read.commits[0].ends_with(" more"), "{:?}", read.commits);
+
         // Pushed again over a branch that moved: refused, never forced.
         sh(
             w,
             "cd seed && git switch -qc wf2 && echo 2 >f && git commit -qam two && git push -q ../remote.git wf2:wf --force",
         );
+        assert_eq!(in_history(&sh(w, "git -C remote.git rev-parse wf")), "no");
         let e = push_from(&repo, &url, &commit, "wf").unwrap_err();
         assert!(
             push_failure(&format!("{e:#}")).starts_with("the branch moved"),

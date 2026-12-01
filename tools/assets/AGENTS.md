@@ -49,8 +49,9 @@ env's name and its current rules.
   push options (`git push -o`), merging a pull request, releases, workflow files and starting,
   rerunning or cancelling a GitHub Actions run are off-limits: a pull request you open waits
   for the user. A branch whose commits change a workflow is pushed by the user from the host:
-  commit it, then `sandbox request --push <branch> --reason "<why>" --wait`; they review it and
-  luoto pushes exactly that commit. Runs, their logs and artifacts are readable (`gh run view --log`,
+  commit it on top of the remote's branch, if it has one (fetch first), then
+  `sandbox request --push <branch> --reason "<why>" --wait`; they review it and luoto pushes
+  exactly that commit, never forced. Runs, their logs and artifacts are readable (`gh run view --log`,
   `gh run download`); a 403 there under a GitHub App means its credential lacks
   `actions = "read"`, which the user adds. GitHub's GraphQL takes only the mutations the user
   allowed, so a refused `gh` command (`gh issue close --comment`) can go over REST:

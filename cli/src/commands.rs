@@ -1531,6 +1531,7 @@ fn fmt_request(r: &AccessRequest) -> String {
             "{}, a plain value from you, readable by any code in the env",
             crate::text::display(&i.describe())
         ),
+        Some(i @ luoto_shared::api::Install::Push { .. }) => crate::text::display(&i.describe()),
         Some(i) => format!(
             "install {}, kept in the env's config",
             crate::text::display(&i.describe())
@@ -2769,6 +2770,21 @@ mod tests {
         );
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
         assert!(fmt_request(&req("nope")).contains("nothing: luoto has no such preset"));
+
+        let push = AccessRequest {
+            install: Some(luoto_shared::api::Install::Push {
+                dir: "/workspace".into(),
+                branch: "ci".into(),
+                commit: "a".repeat(40),
+            }),
+            ..req("npm")
+        };
+        assert!(
+            fmt_request(&push)
+                .starts_with("a push of ci at aaaaaaaaaaaa in /workspace, from the host\n"),
+            "{}",
+            fmt_request(&push)
+        );
     }
 
     fn fits(lines: &[String]) {
