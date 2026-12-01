@@ -614,6 +614,19 @@ where
     })
 }
 
+/// [`tool`] for a command that may hang without a word, killed when `watch` says so.
+pub fn tool_watched<I, S>(rt: &Runtime, args: I, watch: crate::runtime::Watch) -> Result<ExitStatus>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    tool_with(
+        |each| rt.stream_watched(args, each, watch),
+        &|_| {},
+        &|out| last_lines(out, TAIL_LINES),
+    )
+}
+
 /// [`tool`] for a command on this machine (`podman machine`).
 pub fn host(cmd: std::process::Command) -> Result<ExitStatus> {
     tool_with(

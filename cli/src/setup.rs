@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::config;
 use crate::env::{self, Ctx};
-use crate::machine;
+use crate::machine::{self, AppleService};
 use crate::names;
 use crate::paths::Paths;
 use crate::release;
@@ -102,10 +102,14 @@ fn probe_runtime(flavor: Flavor, min: (u32, u32, u32)) -> Option<RuntimeInfo> {
                 "docker CLI installed but the engine is not running".into(),
             ),
         },
-        Flavor::Apple if machine::apple_running(&rt) => {
-            (true, "Apple's container, service running".to_string())
-        }
-        Flavor::Apple => (false, "Apple's container, service stopped".to_string()),
+        Flavor::Apple => match machine::apple_service_quietly(&rt) {
+            AppleService::Running => (true, "Apple's container, service running".to_string()),
+            AppleService::Stopped => (false, "Apple's container, service stopped".to_string()),
+            AppleService::Stuck(_) => (
+                false,
+                "Apple's container, service not answering".to_string(),
+            ),
+        },
     };
     Some(RuntimeInfo {
         name: rt.bin,
@@ -441,18 +445,20 @@ fn docker_note(os: &str) -> String {
     )
 }
 
-/// Starts the service of Apple's `container` where it isn't running.
-fn apple_start() -> Result<()> {
+/// Starts the service of Apple's `container` where it is stopped, and restarts one that
+/// doesn't answer (`yes` allows that without the question).
+fn apple_start(yes: bool) -> Result<()> {
     let rt = Runtime {
         bin: "container".into(),
         flavor: Flavor::Apple,
         connection: None,
         api: None,
     };
-    if !machine::apple_running(&rt) {
-        machine::start_apple_service(&rt)?;
+    match machine::apple_service(&rt) {
+        AppleService::Running => Ok(()),
+        AppleService::Stopped => machine::start_apple_service(&rt),
+        AppleService::Stuck(_) => machine::restart_apple_service(&rt, yes),
     }
-    Ok(())
 }
 
 fn source_root() -> Option<PathBuf> {
@@ -562,7 +568,7 @@ pub fn setup(o: SetupOpts) -> Result<ExitCode> {
         global.gvisor = None;
     }
     match choice {
-        RuntimeChoice::Container => apple_start()?,
+        RuntimeChoice::Container => apple_start(o.yes)?,
         RuntimeChoice::Podman => podman_ready(&o, &d, &paths, &mut global)?,
         RuntimeChoice::Docker => crate::progress::note(&docker_note(&d.os)),
     }
@@ -1071,9 +1077,22 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             }
             Some((x, y, z)) => out.say(format!("runtime: Apple's container {x}.{y}.{z}")),
         }
-        if !machine::apple_running(&ctx.rt) {
-            out.say("runtime: its service is stopped; `container system start`".into());
-            return Ok(ok);
+        match machine::apple_service(&ctx.rt) {
+            AppleService::Running => {}
+            AppleService::Stopped => {
+                out.say("runtime: its service is stopped; `container system start`".into());
+                return Ok(ok);
+            }
+            AppleService::Stuck(networks) => {
+                out.say("runtime: its service isn't answering; `luoto setup` restarts it".into());
+                if !networks.is_empty() {
+                    out.say(format!(
+                        "runtime: it waits on network {}, which doesn't start",
+                        machine::quoted(&networks)
+                    ));
+                }
+                return Ok(false);
+            }
         }
         out.say("isolation: every container is a VM of its own".into());
     } else {

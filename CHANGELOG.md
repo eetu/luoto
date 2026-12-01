@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Fixed
+
+- On Apple's `container`, commands froze while its service waited on a network that doesn't
+  start; they name the network, and `luoto setup` restarts the service.
+
 ## [0.8.1] - 2026-11-29
 
 ### Fixed
