@@ -7,8 +7,8 @@ use chrono::Utc;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use luoto_shared::api::{
-    API_PREFIX, AgentMessage, CheckQuery, CheckResult, Install, MAX_AGENT_MESSAGE,
-    NewAccessRequest, OpenEgress, RuleSummary, SSH_AGENT_PATH, SandboxStatus,
+    API_PREFIX, AgentMessage, AgentReport, CheckQuery, CheckResult, Install, MAX_AGENT_MESSAGE,
+    NewAccessRequest, OpenEgress, RuleSummary, SSH_AGENT_PATH, STATE_PATH, SandboxStatus,
 };
 use luoto_shared::creds::{CredentialError, SSH_BINDING};
 use luoto_shared::events::{Event, EventKind};
@@ -33,6 +33,7 @@ const HELP: &str = "luoto sandbox gate. Endpoints:\n\
   GET  /_sandbox/requests/<id>   request status\n\
   GET  /_sandbox/ca.pem          the env CA certificate\n\
   POST /_sandbox/ssh-agent       one ssh-agent message for the vault (`sandbox ssh-agent`)\n\
+  POST /_sandbox/state           {\"state\":\"done\",\"app\":\"claude-code\"} (`sandbox state`)\n\
 Use the `sandbox` command instead of calling these by hand.\n";
 
 pub async fn handle(state: Arc<State>, req: Request<Incoming>) -> Response<Body> {
@@ -113,11 +114,36 @@ pub async fn handle(state: Arc<State>, req: Request<Incoming>) -> Response<Body>
             },
             Err(e) => plain(StatusCode::BAD_REQUEST, e),
         },
+        // An agent's state, for the host's notifications and UI: an event, nothing more.
+        (Method::POST, p) if p == STATE_PATH => match read::<AgentReport>(req).await {
+            Ok(r) => match r.check() {
+                Ok(()) => {
+                    state.events.emit(agent_event(&r));
+                    json(StatusCode::ACCEPTED, &r)
+                }
+                Err(e) => plain(StatusCode::UNPROCESSABLE_ENTITY, format!("{e}\n")),
+            },
+            Err(e) => plain(StatusCode::BAD_REQUEST, e),
+        },
         (Method::GET, "/ca.pem") => match state.ca() {
             Some(ca) => plain(StatusCode::OK, ca.cert_pem.clone()),
             None => plain(StatusCode::NOT_FOUND, "no CA installed\n"),
         },
         _ => plain(StatusCode::NOT_FOUND, HELP),
+    }
+}
+
+/// The event of a checked report: the state as its code, and `claude-code: done` for the log.
+fn agent_event(r: &AgentReport) -> Event {
+    Event {
+        kind: Some(EventKind::Agent),
+        agent: r.app.clone(),
+        reason: Some(r.state.clone()),
+        message: Some(match &r.app {
+            Some(app) => format!("{app}: {}", r.state),
+            None => r.state.clone(),
+        }),
+        ..Default::default()
     }
 }
 
@@ -209,5 +235,23 @@ fn check(state: &State, q: &CheckQuery) -> CheckResult {
             message: r.message(&host),
             reason: Some(r.code().into()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_report_is_an_agent_event_with_its_state_as_code() {
+        let e = agent_event(&AgentReport {
+            state: "blocked".into(),
+            app: Some("claude-code".into()),
+        });
+        assert_eq!(e.kind, Some(EventKind::Agent));
+        assert_eq!(e.agent.as_deref(), Some("claude-code"));
+        assert_eq!(e.reason.as_deref(), Some("blocked"));
+        assert_eq!(e.message.as_deref(), Some("claude-code: blocked"));
+        assert!(e.host.is_none() && e.verdict.is_none());
     }
 }

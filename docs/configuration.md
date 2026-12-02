@@ -390,7 +390,9 @@ language servers would run project code outside the sandbox.
 ## Notifications
 
 The background watcher shows a desktop notification for each new access request and the first
-denial at each host, when the disk that holds envs runs low, and when an idle env's stop, or
+denial at each host, when an agent in an env is done with its turn, waits on you or stops on an
+error (those whose hooks report it: [agents](agents.md)), at most every ten seconds an env,
+when the disk that holds envs runs low, and when an idle env's stop, or
 the stop of one luoto didn't see stop, pulled its files (`dangerously_pull_on_stop`: how
 many, into which folder, how many were held back). macOS asks once to allow
 them; Linux needs `notify-send`. Where they are off (`notifications = false` in

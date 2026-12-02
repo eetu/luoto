@@ -116,6 +116,8 @@ struct EnvRow {
     denied_recent: usize,
     /// Its egress is open (`luoto egress open`).
     open: Option<OpenEgress>,
+    /// What its agents last reported, while it runs.
+    agents: Vec<crate::ui::ingest::AgentNow>,
     error: Option<String>,
 }
 
@@ -162,6 +164,11 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
                 Ok(r) => (r, error),
                 Err(e) => (Vec::new(), error.or(Some(format!("{e:#}")))),
             };
+            let agents = if dev == "running" {
+                store.agents(&name, Utc::now() - TimeDelta::days(1))
+            } else {
+                Vec::new()
+            };
             envs.push(EnvRow {
                 name,
                 dev,
@@ -173,6 +180,7 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
                 pending,
                 denied_recent,
                 open: open.map(|until| OpenEgress { until }),
+                agents,
                 error,
             });
         }

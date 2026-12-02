@@ -11,6 +11,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use luoto_shared::events::{Event, SELFTEST_DOMAIN};
 use rusqlite::{Connection, params};
+use serde::Serialize;
 use tokio::sync::broadcast;
 
 use crate::env::Ctx;
@@ -25,6 +26,19 @@ pub struct Store {
 
 /// History kept per env.
 const RETAIN_DAYS: i64 = 7;
+
+/// Agents listed per env: code in the sandbox can report as any.
+const MAX_AGENTS: usize = 8;
+
+/// What an agent in an env last reported (`sandbox state`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct AgentNow {
+    /// Its name as its hooks give it (`claude-code`); none when they give none.
+    pub agent: Option<String>,
+    /// `working`, `done`, `blocked` or `error`.
+    pub state: String,
+    pub at: DateTime<Utc>,
+}
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -142,6 +156,38 @@ impl Store {
         })
     }
 
+    /// Each agent's last report in `env` since `since`, by name; one last reporting `idle` is
+    /// left out.
+    pub fn agents(&self, env: &str, since: DateTime<Utc>) -> Vec<AgentNow> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
+               AND json_extract(json, '$.kind') = 'agent'
+             ORDER BY ts DESC, seq DESC LIMIT 500",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![env, since.to_rfc3339()], |r| r.get::<_, String>(0));
+        let mut seen = HashSet::new();
+        let mut out: Vec<AgentNow> = rows
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|json| serde_json::from_str::<Event>(&json).ok())
+            .filter(|e| seen.insert(e.agent.clone()))
+            .filter_map(|e| {
+                Some(AgentNow {
+                    state: e.reason.filter(|s| s != "idle")?,
+                    at: e.ts?,
+                    agent: e.agent,
+                })
+            })
+            .take(MAX_AGENTS)
+            .collect();
+        out.sort_by(|a, b| a.agent.cmp(&b.agent));
+        out
+    }
+
     fn prune(&self) {
         let cutoff = (Utc::now() - chrono::TimeDelta::days(RETAIN_DAYS)).to_rfc3339();
         let _ = self
@@ -249,5 +295,44 @@ mod tests {
             ..Default::default()
         }]);
         assert_eq!(store.denied_since("e", since, &mutes), 3);
+    }
+
+    #[test]
+    fn an_agent_shows_its_last_report_and_an_idle_one_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("events.db")).unwrap();
+        let now = Utc::now();
+        let ev = |seq, agent: Option<&str>, state: &str, minutes_ago| Event {
+            seq,
+            run: "r".into(),
+            env: "e".into(),
+            ts: Some(now - TimeDelta::minutes(minutes_ago)),
+            kind: Some(luoto_shared::events::EventKind::Agent),
+            agent: agent.map(str::to_string),
+            reason: Some(state.into()),
+            ..Default::default()
+        };
+        for e in [
+            ev(1, Some("codex"), "done", 90),
+            ev(2, Some("claude-code"), "working", 3),
+            ev(3, Some("claude-code"), "blocked", 2),
+            ev(4, Some("opencode"), "done", 2),
+            ev(5, Some("opencode"), "idle", 1),
+            ev(6, None, "done", 1),
+        ] {
+            assert!(store.insert(&e));
+        }
+        let shown: Vec<(Option<String>, String)> = store
+            .agents("e", now - TimeDelta::minutes(60))
+            .into_iter()
+            .map(|a| (a.agent, a.state))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (None, "done".to_string()),
+                (Some("claude-code".to_string()), "blocked".to_string())
+            ]
+        );
     }
 }

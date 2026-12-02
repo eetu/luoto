@@ -21,6 +21,42 @@ pub const SSH_AGENT_PATH: &str = "/ssh-agent";
 /// body that carries one in base64 from this.
 pub const MAX_AGENT_MESSAGE: usize = 8 * 1024;
 
+/// Where `sandbox state` reports an agent's state (under [`API_PREFIX`]).
+pub const STATE_PATH: &str = "/state";
+
+/// The states an agent's hooks report (OSC 7501's).
+pub const AGENT_STATES: [&str; 5] = ["idle", "working", "done", "blocked", "error"];
+
+/// An agent's state as its hooks report it (`sandbox state`), for the terminal and the host.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AgentReport {
+    /// One of [`AGENT_STATES`].
+    pub state: String,
+    /// The agent, a plain word (`claude-code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+impl AgentReport {
+    /// Why the host can't take it: anything but a known state and a plain word reaches neither
+    /// a terminal nor a notification.
+    pub fn check(&self) -> Result<(), String> {
+        if !AGENT_STATES.contains(&self.state.as_str()) {
+            return Err(format!("state is one of {}", AGENT_STATES.join(", ")));
+        }
+        if let Some(app) = &self.app
+            && (app.is_empty()
+                || app.len() > 40
+                || !app
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        {
+            return Err("app is a word of letters, digits, `-` and `_`, at most 40".into());
+        }
+        Ok(())
+    }
+}
+
 /// One ssh-agent protocol message, or the reply to it: without its length prefix, base64.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct AgentMessage {
@@ -564,6 +600,20 @@ impl AccessRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_reports_a_known_state_under_a_plain_name() {
+        let report = |state: &str, app: Option<&str>| AgentReport {
+            state: state.into(),
+            app: app.map(Into::into),
+        };
+        assert!(report("done", Some("claude-code")).check().is_ok());
+        assert!(report("blocked", None).check().is_ok());
+        assert!(report("finished", Some("codex")).check().is_err());
+        for app in ["", "a b", "x\u{1b}]0;t", "é", &"a".repeat(41)] {
+            assert!(report("done", Some(app)).check().is_err(), "{app:?}");
+        }
+    }
 
     fn asked(host: &str, port: Option<u16>, access: AccessLevel, paths: &[&str]) -> AccessRequest {
         AccessRequest {

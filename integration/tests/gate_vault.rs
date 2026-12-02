@@ -1307,6 +1307,31 @@ async fn paths_and_methods_are_canonical_for_rules_and_check_alike() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
+async fn an_agents_state_is_taken_only_as_a_known_state_under_a_plain_name() {
+    let env = Env::start(&[]);
+    let report = |body: &str| {
+        env.request(
+            "POST",
+            "http://gate/_sandbox/state",
+            &[("content-type", "application/json")],
+            body.as_bytes(),
+        )
+    };
+    let r = report(r#"{"state":"done","app":"claude-code"}"#);
+    assert_eq!(r.status, 202, "{}", r.body);
+    assert_eq!(report(r#"{"state":"blocked"}"#).status, 202);
+    for bad in [
+        r#"{"state":"finished","app":"codex"}"#,
+        r#"{"state":"done","app":"x\u001b]0;pwned"}"#,
+        r#"{"state":"done","app":""}"#,
+    ] {
+        assert_eq!(report(bad).status, 422, "{bad}");
+    }
+    assert_eq!(report("not json").status, 400);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spawns binaries; run with `just it`"]
 async fn the_destination_and_framing_are_unambiguous() {
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))

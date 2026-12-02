@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- A desktop notification when an agent in an env is done or waits on you (Claude Code; Codex
+  when done), and its state in `luoto ui`'s env list.
+
 ## [0.8.2] - 2026-12-01
 
 ### Added

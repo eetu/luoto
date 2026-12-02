@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
+use luoto_shared::api::{API_PREFIX, AgentReport, STATE_PATH};
 use serde_json::{Value, json};
 
 const BRIEFING: &str = "/opt/luoto/AGENTS.md";
@@ -275,35 +276,36 @@ struct JsonSet {
     if_absent: bool,
 }
 
-/// The OSC 7501 report of `state` (idle, working, done, blocked, error), for `app`; none for
-/// another state or an app name that isn't a plain word.
-fn status_report(state: &str, app: Option<&str>) -> Option<String> {
-    if !["idle", "working", "done", "blocked", "error"].contains(&state) {
-        return None;
-    }
-    let mut fields = format!("state={state}");
-    if let Some(app) = app {
-        if app.is_empty()
-            || app.len() > 40
-            || !app
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-        {
-            return None;
-        }
+/// The OSC 7501 report of `r`; none for a state OSC 7501 lacks or an app name that isn't a
+/// plain word.
+fn status_report(r: &AgentReport) -> Option<String> {
+    r.check().ok()?;
+    let mut fields = format!("state={}", r.state);
+    if let Some(app) = &r.app {
         fields.push_str(&format!(":app={app}"));
     }
     Some(format!("\x1b]7501;{fields}\x1b\\"))
 }
 
-/// Write the report to the controlling terminal (a hook's own output goes to the agent, not
-/// the screen), which shows it if it knows OSC 7501 and ignores it otherwise; nothing without
-/// one (a headless run). Never fails the hook.
+/// Report an agent's state: to the controlling terminal (a hook's own output goes to the agent,
+/// not the screen), which shows it if it knows OSC 7501 and ignores it otherwise, nothing
+/// without one (a headless run); and to the gate, for the host's notifications. Never fails
+/// the hook, and holds it up a second at most.
 pub fn report_status(state: &str, app: Option<&str>) {
-    if let Some(report) = status_report(state, app)
-        && let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty")
-    {
-        let _ = std::io::Write::write_all(&mut tty, report.as_bytes());
+    let r = AgentReport {
+        state: state.to_string(),
+        app: app.map(str::to_string),
+    };
+    let Some(osc) = status_report(&r) else {
+        return;
+    };
+    if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
+        let _ = std::io::Write::write_all(&mut tty, osc.as_bytes());
+    }
+    if let Ok(body) = serde_json::to_string(&r) {
+        let wait = std::time::Duration::from_millis(500);
+        let path = format!("{API_PREFIX}{STATE_PATH}");
+        let _ = crate::gate::request_within("POST", &path, Some(&body), wait, wait);
     }
 }
 
@@ -440,12 +442,18 @@ mod tests {
 
     #[test]
     fn a_status_report_is_osc_7501_of_a_known_state() {
+        let report = |state: &str, app: Option<&str>| {
+            status_report(&AgentReport {
+                state: state.into(),
+                app: app.map(Into::into),
+            })
+        };
         assert_eq!(
-            status_report("done", Some("claude-code")).unwrap(),
+            report("done", Some("claude-code")).unwrap(),
             "\x1b]7501;state=done:app=claude-code\x1b\\"
         );
-        assert!(status_report("rm -rf", None).is_none());
-        assert!(status_report("done", Some("a;b")).is_none());
+        assert!(report("rm -rf", None).is_none());
+        assert!(report("done", Some("a;b")).is_none());
     }
 
     #[test]

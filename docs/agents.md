@@ -25,9 +25,12 @@ them. Then luoto:
 - registers the sandbox MCP server (`sandbox mcp`), so it can read the policy and file access
   requests;
 - sets the variables that turn off its auto-update and telemetry where it has them;
-- adds hooks, beside your own, that report its state to the terminal as OSC 7501 (the Program
-  Status Protocol, which terminals and agent managers that show agents' status read and
-  others ignore): Claude Code reports working, blocked on you and done; Codex, done.
+- adds hooks, beside your own, that report its state: Claude Code reports working, blocked on
+  you and done; Codex, done. Each report goes to the terminal as OSC 7501 (the Program Status
+  Protocol, which terminals and agent managers that show agents' status read and others
+  ignore), and to luoto, which shows a desktop notification when the agent is done or waits
+  on you ([notifications](configuration.md#notifications)) and the state in `luoto ui`'s env
+  list.
 
 Model and effort, credentials without the prompt and your own settings in every env:
 [guides/agent-settings.md](guides/agent-settings.md).
