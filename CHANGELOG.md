@@ -12,6 +12,11 @@ release may break.
 - A terminal in `luoto ui`: shells in the env shown, in a dock under its egress (⌘J, or
   Ctrl+` off macOS); a shell ends with its browser tab.
 
+### Fixed
+
+- On Apple's `container`, an env's volumes kept the Mac's disk space of files deleted in the
+  env; they free it as files go, after a trim at the env's next `up` while stopped.
+
 ## [0.8.3] - 2026-12-02
 
 ### Added

@@ -396,19 +396,19 @@ pub fn plan(ctx: &Ctx, env: &str) -> Result<Plan> {
 
 /// Fill the tools volume from the tools image (`tools_id`), with `ca_pem`, unless it holds them
 /// already: the env's CA (`env/ca.crt`), then the CAs the env trusts, one file each
-/// (`env/cas/`), which init.sh installs.
+/// (`env/cas/`), which init.sh installs. True when the volume was created.
 fn populate_tools(
     ctx: &Ctx,
     env: &str,
     state: &EnvState,
     tools_id: &str,
     ca_pem: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let vol = names::volume(env, "tools");
     let created = ctx.rt.create_volume(&vol, &labels(env, "tools"))?;
     let stamp = hex::encode(Sha256::digest(format!("{tools_id}\u{1f}{ca_pem}")));
     if !created && state.tools.as_deref() == Some(stamp.as_str()) {
-        return Ok(());
+        return Ok(false);
     }
     let mount = if ctx.rt.flavor == Flavor::Apple {
         // A volume is attached to one running container at a time there: the dev container
@@ -439,7 +439,86 @@ fn populate_tools(
         ],
         ca_pem.as_bytes(),
     )?;
-    EnvState::update(&ctx.paths, env, |s| s.tools = Some(stamp))
+    EnvState::update(&ctx.paths, env, |s| s.tools = Some(stamp))?;
+    Ok(created)
+}
+
+/// Each volume mounted under `/v`: discarding set in its filesystem (on the block device under
+/// the mount), which every later mount takes, then a trim of what went before.
+const DISCARD: &str = "set -e; for m in /v/*; do \
+     tune2fs -o discard \"$(awk -v m=\"$m\" '$2 == m { print $1 }' /proc/mounts)\" >/dev/null; \
+     fstrim \"$m\"; done";
+
+/// On Apple a volume is a sparse disk image that keeps every block a file ever used, unless
+/// its filesystem discards what files free: set once per volume. That needs `SYS_ADMIN` and
+/// the volume attached to no other container, so a container of its own does it while the env
+/// is stopped. `volumes` are the env's, each with whether this `up` created it; one not done
+/// waits for the next `up`.
+fn discard_volumes(ctx: &Ctx, env: &str, state: &EnvState, volumes: &[(&str, bool)]) -> Result<()> {
+    if ctx.rt.flavor != Flavor::Apple {
+        return Ok(());
+    }
+    let todo = to_discard(volumes, &state.discard);
+    if todo.is_empty() {
+        return Ok(());
+    }
+    let stopped = ![names::dev(env), names::gate(env)]
+        .iter()
+        .any(|c| ctx.rt.is_running(c));
+    let done = stopped
+        && crate::progress::wait("trimming the env's volumes", || {
+            let mut args: Vec<String> = [
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--cap-add",
+                "SYS_ADMIN",
+            ]
+            .map(String::from)
+            .to_vec();
+            for v in &todo {
+                args.push("--mount".into());
+                args.push(format!(
+                    "type=volume,source={},target=/v/{v}",
+                    names::volume(env, v)
+                ));
+            }
+            args.extend([ctx.image("tools"), "sh".into(), "-c".into(), DISCARD.into()]);
+            ctx.rt.run(args)
+        })
+        .inspect_err(|e| {
+            crate::progress::warn(&format!(
+                "the env's volumes keep deleted files' space on this Mac ({e:#}); the next \
+                 `{} up -e {env}` of the stopped env tries again",
+                names::instance()
+            ))
+        })
+        .is_ok();
+    if done || todo.iter().any(|v| state.discard.contains(*v)) {
+        EnvState::update(&ctx.paths, env, |s| {
+            for v in &todo {
+                if done {
+                    s.discard.insert(v.to_string());
+                } else {
+                    s.discard.remove(*v);
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+/// What of `volumes` (each with whether this `up` created it) isn't set to discard: one created
+/// now is not, whatever `done` says of the volume of that name before it.
+fn to_discard<'a>(volumes: &[(&'a str, bool)], done: &BTreeSet<String>) -> Vec<&'a str> {
+    volumes
+        .iter()
+        .filter(|(v, created)| *created || !done.contains(*v))
+        .map(|(v, _)| *v)
+        .collect()
 }
 
 #[derive(Default)]
@@ -578,16 +657,19 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     // The workspace is filled once per volume: the host remembers that it did, but a volume
     // created now (a new VM, a removed volume) starts empty whatever the host remembers.
     let fresh_work = create_volume(ctx, env, "work")?;
+    let mut volumes = vec![("work", fresh_work)];
     for v in ["home", "gate"] {
-        create_volume(ctx, env, v)?;
+        volumes.push((v, create_volume(ctx, env, v)?));
     }
     // Only an env that receives a share has one: an env without keeps its spec.
     if !p.cfg.shares.is_empty() {
-        create_volume(ctx, env, "shares")?;
+        volumes.push(("shares", create_volume(ctx, env, "shares")?));
     }
-    crate::progress::wait("copying luoto's tools into the env", || {
+    let fresh_tools = crate::progress::wait("copying luoto's tools into the env", || {
         populate_tools(ctx, env, &state, &ids.tools, &trust)
     })?;
+    volumes.push(("tools", fresh_tools));
+    discard_volumes(ctx, env, &state, &volumes)?;
 
     let gate = start_gate(ctx, env, &p, &state, &env_ca, &ids.gate)?;
     // On Apple the dev container keeps its tun device when the gate restarts: the host link
@@ -1700,6 +1782,14 @@ mod tests {
             let audit = caps.iter().any(|c| c == "AUDIT_WRITE");
             assert_eq!(audit, flavor == Flavor::Docker, "{flavor:?}");
         }
+    }
+
+    #[test]
+    fn a_volume_made_again_is_set_to_discard_again() {
+        let done: BTreeSet<String> = ["work", "home"].map(String::from).into();
+        // `home` was reset, `gate` predates discarding.
+        let volumes = [("work", false), ("home", true), ("gate", false)];
+        assert_eq!(to_discard(&volumes, &done), ["home", "gate"]);
     }
 
     #[test]

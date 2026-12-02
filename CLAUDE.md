@@ -233,6 +233,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   gate then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
   (`LUOTO_EVENTS_FILE`), which luoto reads through `luoto-gate events` (`events::in_file`),
   and init.sh closes the dev container's output once ready (`LUOTO_OUTPUT=startup`).
+  A volume is a sparse disk image that keeps what deleted files used unless its filesystem
+  discards: `up` sets that once per volume, while the env is stopped (`env::discard_volumes`,
+  a tools container with `SYS_ADMIN` and no network).
   A VM's vsock device (its published sockets, `exec` streams, its agent) stalls whole, with a
   vCPU, while one write waits for a reader on the Mac, and only killing the VM ends that.
   Between two VMs luoto never waits on one to take what the other sent (`tunlink.rs`: past a

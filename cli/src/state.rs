@@ -44,6 +44,10 @@ pub struct EnvState {
     /// the container's trust stores at each start.
     #[serde(default)]
     pub dev_ca: Option<String>,
+    /// The volumes (`work`, `home`, …) that give this Mac's disk back as files in them go, on
+    /// Apple's runtime (`env::discard_volumes`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub discard: BTreeSet<String>,
     /// What luoto has written of the model servers into each agent's config, by agent: what it
     /// removes when a server goes (`agents::configure`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -145,6 +149,7 @@ impl EnvState {
             user: None,
             tools: None,
             dev_ca: None,
+            discard: BTreeSet::new(),
             agent_servers: BTreeMap::new(),
             agent_sets: BTreeMap::new(),
         }

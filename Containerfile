@@ -1,8 +1,9 @@
 # luoto runtime images, built from one Rust build stage:
 #   luoto-gate   alpine + iptables (transparent redirects), static gate binary
 #   luoto-vault  scratch + static vault binary
-#   luoto-tools  busybox (to populate env tool volumes): sandbox helper, init.sh, briefing,
-#                Mozilla CA bundle for images without a system store
+#   luoto-tools  alpine (to populate env tool volumes; tune2fs sets an Apple volume to
+#                discard): sandbox helper, init.sh, briefing, Mozilla CA bundle for images
+#                without a system store
 # Build one with: podman build --target gate -t localhost/luoto-gate:dev .
 
 # cargo-chef: the dependencies compile in a layer of their own, keyed by the manifests and the
@@ -61,7 +62,8 @@ USER 65534:65534
 ENTRYPOINT ["/luoto-vault"]
 CMD ["run"]
 
-FROM docker.io/library/busybox:1.36 AS tools
+FROM docker.io/library/alpine:3.23 AS tools
+RUN apk add --no-cache e2fsprogs-extra
 COPY --from=build /out/sandbox /dist/bin/sandbox
 COPY --chmod=755 tools/assets/init.sh /dist/init.sh
 COPY tools/assets/AGENTS.md /dist/AGENTS.md
