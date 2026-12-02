@@ -75,6 +75,18 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 syn = { version = "2", features = ["full"] }
 wiremock = "0.6"
 
+# Backtraces keep file:line; dependencies carry no debug info. A debugger session:
+# `cargo build --profile debugging`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.debugging]
+inherits = "dev"
+debug = true
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
