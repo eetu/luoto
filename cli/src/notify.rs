@@ -1,9 +1,10 @@
 //! Desktop notifications from the watcher, so an access request doesn't wait unseen: one for
-//! new requests, and one for the first denial at each host. The watcher follows each running
-//! gate's events; the text shown came from the sandbox, so it is cleaned and capped, and
-//! reaches the OS's notifier as an argument, never inside a script.
+//! new requests, one for the first denial at each host, and one when an agent is done or
+//! waits on you. The watcher follows each running gate's events; the text shown came from the
+//! sandbox, so it is cleaned and capped, and reaches the OS's notifier as an argument, never
+//! inside a script.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -25,6 +26,10 @@ const HOSTS_EVERY: Duration = Duration::from_secs(30);
 const NAMED: usize = 3;
 /// Longest text from the sandbox shown, in characters.
 const MAX_TEXT: usize = 100;
+/// Agents' news is told at most this often per env: code in the sandbox can report as any.
+const AGENTS_EVERY: Duration = Duration::from_secs(10);
+/// Agents held for one notification; reports for others wait for the next.
+const MAX_AGENTS: usize = 8;
 
 /// A notification.
 #[derive(Debug, PartialEq, Eq)]
@@ -85,6 +90,9 @@ struct EnvNews {
     requests: Batch,
     hosts: Batch,
     hosts_told: Option<Instant>,
+    /// Each agent's state not yet told (done, blocked, error), by name ("" for one without).
+    agents: BTreeMap<String, String>,
+    agents_told: Option<Instant>,
 }
 
 impl EnvNews {
@@ -112,6 +120,20 @@ impl EnvNews {
         if ev.kind == Some(EventKind::Request) {
             if announce {
                 self.requests.push(describe_request(ev));
+            }
+        } else if ev.kind == Some(EventKind::Agent) {
+            let agent = ev.agent.as_deref().map(clean).unwrap_or_default();
+            match ev.reason.as_deref() {
+                Some(state @ ("done" | "blocked" | "error"))
+                    if announce
+                        && (self.agents.len() < MAX_AGENTS || self.agents.contains_key(&agent)) =>
+                {
+                    self.agents.insert(agent, state.to_string());
+                }
+                // At work again: what it reported before is no longer news.
+                _ => {
+                    self.agents.remove(&agent);
+                }
             }
         } else if ev.verdict == Some(Verdict::Deny)
             && let Some(host) = ev.host.as_deref().map(str::to_ascii_lowercase)
@@ -152,6 +174,14 @@ impl EnvNews {
         {
             self.hosts_told = Some(now);
             out.push(hosts_note(env, &std::mem::take(&mut self.hosts)));
+        }
+        if !self.agents.is_empty()
+            && self
+                .agents_told
+                .is_none_or(|t| now.duration_since(t) >= AGENTS_EVERY)
+        {
+            self.agents_told = Some(now);
+            out.push(agents_note(env, &std::mem::take(&mut self.agents)));
         }
         out
     }
@@ -228,6 +258,40 @@ fn hosts_note(env: &str, hosts: &Batch) -> Note {
     Note {
         title: format!("{}: blocked in {env}", names::instance()),
         body,
+    }
+}
+
+/// What an agent's state asks of you.
+fn agent_news(state: &str) -> &'static str {
+    match state {
+        "blocked" => "waiting on you",
+        "error" => "stopped on an error",
+        _ => "done with its turn",
+    }
+}
+
+/// `luoto: claude-code in web` / `done with its turn`; for several, one line each.
+fn agents_note(env: &str, agents: &BTreeMap<String, String>) -> Note {
+    let name = |agent: &str| {
+        if agent.is_empty() {
+            "an agent".to_string()
+        } else {
+            agent.to_string()
+        }
+    };
+    if let [(agent, state)] = agents.iter().collect::<Vec<_>>()[..] {
+        return Note {
+            title: format!("{}: {} in {env}", names::instance(), name(agent)),
+            body: agent_news(state).to_string(),
+        };
+    }
+    Note {
+        title: format!("{}: agents in {env}", names::instance()),
+        body: agents
+            .iter()
+            .map(|(agent, state)| format!("{}: {}", name(agent), agent_news(state)))
+            .collect::<Vec<_>>()
+            .join("\n"),
     }
 }
 
@@ -536,6 +600,52 @@ mod tests {
             held[0].body,
             "first requests to b.example, c.example, d.example and 2 more were denied"
         );
+    }
+
+    fn agent(seq: u64, name: Option<&str>, state: &str) -> Event {
+        Event {
+            agent: name.map(Into::into),
+            reason: Some(state.into()),
+            ..ev(seq, EventKind::Agent, None, "")
+        }
+    }
+
+    #[test]
+    fn an_agent_done_or_waiting_is_told_and_one_at_work_again_is_not() {
+        let mut n = EnvNews::default();
+        let t0 = Instant::now();
+        n.take(&agent(1, Some("claude-code"), "done"), false);
+        n.take(&agent(2, Some("claude-code"), "blocked"), true);
+        let first = n.due("web", t0);
+        assert_eq!(first.len(), 1, "history is not news");
+        assert!(first[0].title.ends_with(": claude-code in web"));
+        assert_eq!(first[0].body, "waiting on you");
+        // Done, then at work again before the next note may go: nothing to tell.
+        n.take(&agent(3, Some("claude-code"), "done"), true);
+        n.take(&agent(4, Some("claude-code"), "working"), true);
+        assert!(n.due("web", t0 + AGENTS_EVERY).is_empty());
+        n.take(&agent(5, Some("codex"), "done"), true);
+        n.take(&agent(6, None, "error"), true);
+        let both = n.due("web", t0 + AGENTS_EVERY);
+        assert!(both[0].title.ends_with(": agents in web"));
+        assert_eq!(
+            both[0].body,
+            "an agent: stopped on an error\ncodex: done with its turn"
+        );
+    }
+
+    #[test]
+    fn agents_are_told_at_most_every_ten_seconds_and_few_at_once() {
+        let mut n = EnvNews::default();
+        let t0 = Instant::now();
+        n.take(&agent(1, Some("a"), "done"), true);
+        assert_eq!(n.due("web", t0).len(), 1);
+        for i in 0..50 {
+            n.take(&agent(2 + i, Some(&format!("a{i}")), "done"), true);
+        }
+        assert!(n.due("web", t0 + Duration::from_secs(5)).is_empty());
+        let held = n.due("web", t0 + AGENTS_EVERY);
+        assert_eq!(held[0].body.lines().count(), MAX_AGENTS);
     }
 
     #[test]

@@ -66,6 +66,33 @@ test("a blocked host is allowed from the egress view", async ({ page }) => {
   ).toBeUndefined();
 });
 
+test("an env's agents show as one pill, the one waiting on you first", async ({ page }) => {
+  await mockApi(page);
+  const overview = fixture("overview");
+  const at = new Date().toISOString();
+  let agents = [
+    { agent: "codex", state: "done", at },
+    { agent: "claude-code", state: "blocked", at },
+  ];
+  await page.route(
+    (url) => url.pathname === "/api/overview",
+    (route) =>
+      route.fulfill({ json: { ...overview, envs: overview.envs.map((e) => ({ ...e, agents })) } }),
+  );
+  await open(page);
+  const pill = page.getByRole("button", { name: /^web/ }).locator(".pill.agents");
+  await expect(pill).toHaveText("waiting");
+  await expect(pill).toHaveClass(/accent/);
+  await expect(pill).toHaveAttribute(
+    "title",
+    "codex: done with its turn\nclaude-code: waiting on you",
+  );
+
+  agents = [{ agent: "codex", state: "working", at }];
+  await expect(pill).toHaveText("working", { timeout: 10_000 });
+  await expect(pill).not.toHaveClass(/accent/);
+});
+
 test("open egress shows on the env and its hosts, kept until revoked", async ({ page }) => {
   const writes = await mockApi(page);
   const overview = fixture("overview");

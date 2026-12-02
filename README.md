@@ -177,8 +177,9 @@ VPN; `--preset npm` for a registry's hosts at once;
 `--var <NAME>=<value>` for a plain variable; `--push <branch>` for commits that change a
 workflow, which you review and luoto pushes from your machine); only you can approve, on the
 host. A new
-request gets a desktop notification, as does the first denial at each host
-([notifications](docs/configuration.md#notifications)); where they are off, or on Windows, the
+request gets a desktop notification, as do the first denial at each host and an agent that is
+done or waits on you ([notifications](docs/configuration.md#notifications)); where they are
+off, or on Windows, the
 bell in `luoto ui` gives browser notifications for requests.
 
 ## Agents

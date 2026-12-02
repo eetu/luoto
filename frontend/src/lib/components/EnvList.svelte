@@ -17,9 +17,28 @@
     stopEnv,
     vaultAction,
   } from "$lib/stores/app.svelte";
-  import type { EnvRow } from "$lib/types";
+  import type { AgentNow, EnvRow } from "$lib/types";
 
   let { onNew }: { onNew: () => void } = $props();
+
+  const NEWS: Record<string, string> = {
+    working: "working",
+    done: "done with its turn",
+    blocked: "waiting on you",
+    error: "stopped on an error",
+  };
+
+  /** One pill for an env's agents, the one that needs you first; each agent in its title. */
+  function agentsPill(agents: AgentNow[]) {
+    if (agents.length === 0) return null;
+    const waiting = agents.some((a) => a.state === "blocked");
+    const done = agents.some((a) => a.state === "done" || a.state === "error");
+    return {
+      text: waiting ? "waiting" : done ? "done" : "working",
+      accent: waiting,
+      title: agents.map((a) => `${a.agent ?? "an agent"}: ${NEWS[a.state] ?? a.state}`).join("\n"),
+    };
+  }
 
   const vault = $derived(app.overview?.vault ?? null);
   // Secrets the envs' credentials need and the vault lacks: an unlock reads them.
@@ -104,6 +123,7 @@
 <nav class="nav">
   <p class="label">envs</p>
   {#each app.overview?.envs ?? [] as env (env.name)}
+    {@const agents = agentsPill(env.agents)}
     <button
       class="row"
       class:selected={app.view === "env" && app.env === env.name}
@@ -118,6 +138,11 @@
           class="pill open"
           title="egress is open: any HTTP(S) host no rule allows, but those with your credentials and muted ones"
           >{["open", openLeft(env.open)].filter(Boolean).join(", ")}</span
+        >
+      {/if}
+      {#if agents}
+        <span class="pill agents" class:accent={agents.accent} title={agents.title}
+          >{agents.text}</span
         >
       {/if}
       {#if env.pending > 0}
@@ -240,6 +265,10 @@
     border: 1px solid var(--halo-accent);
     background: transparent;
     color: var(--halo-accent);
+    white-space: nowrap;
+  }
+
+  .pill.agents {
     white-space: nowrap;
   }
 

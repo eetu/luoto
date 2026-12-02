@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-fn addr() -> String {
+/// The gate's API: `LUOTO_GATE`, or the gate's name and proxy port.
+pub fn addr() -> String {
     std::env::var("LUOTO_GATE")
         .unwrap_or_else(|_| format!("{}:{}", luoto_shared::GATE_HOST, luoto_shared::PROXY_PORT))
 }
@@ -20,15 +21,35 @@ pub struct Reply {
 }
 
 pub fn request(method: &str, path: &str, body: Option<&str>) -> Result<Reply> {
-    let addr = addr();
+    request_at(
+        &addr(),
+        method,
+        path,
+        body,
+        Duration::from_secs(5),
+        Duration::from_secs(30),
+    )
+}
+
+/// [`request`] to the gate at `addr`, connected within `connect` and each read or write done
+/// within `answer`.
+pub fn request_at(
+    addr: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    connect: Duration,
+    answer: Duration,
+) -> Result<Reply> {
     let sock = addr
         .to_socket_addrs()
         .with_context(|| format!("resolve gate {addr} (are you inside a luoto sandbox?)"))?
         .next()
         .context("gate has no address")?;
-    let mut stream = TcpStream::connect_timeout(&sock, Duration::from_secs(5))
+    let mut stream = TcpStream::connect_timeout(&sock, connect)
         .with_context(|| format!("connect to gate {addr}"))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_read_timeout(Some(answer))?;
+    stream.set_write_timeout(Some(answer))?;
     let body = body.unwrap_or("");
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",

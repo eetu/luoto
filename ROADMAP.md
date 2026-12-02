@@ -26,7 +26,11 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   marker every command finishes or refuses on, refused while stopped once seeded, dotfiles
   and a planted symlink at the target handled, the accepted luoto.toml dropped, sessions
   told to restart. Until then: recreate it with `luoto init --virtual`.
-- **Agent status for OpenCode,** as Claude Code and Codex report it (OSC 7501).
+- **Agent status for OpenCode,** as Claude Code and Codex report it (OSC 7501 and luoto's
+  notifications): a plugin, on hooks OpenCode still marks experimental.
+- **A terminal in `luoto ui`:** an env's shell or `luoto agent run` in a browser tab (xterm.js
+  over a WebSocket opened with a one-time ticket, the env's `exec` under a pty here), the
+  agent's state on its tab.
 - **An env as a machine for agent managers** that reach machines over SSH: through luoto's SSH,
   helpers they start run inside the env, behind its gate.
 - **Repo access, one question per account:** one token question per GitHub owner or Azure

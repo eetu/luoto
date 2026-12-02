@@ -332,6 +332,12 @@ const crowded: Scenario = {
           pending: i % 4 === 0 ? 50 - i : 0,
           denied_recent: (i * 37) % 140,
           open: i % 9 === 4 ? { until: at(52) } : null,
+          agents:
+            i % 5 === 1
+              ? [{ agent: "claude-code", state: "blocked", at: at(-2) }]
+              : i % 5 === 3
+                ? [{ agent: "codex", state: "done", at: at(-1) }]
+                : [],
         }),
       ),
       vault: vaultStatus({
@@ -414,7 +420,13 @@ const hostile: Scenario = {
   routes: [
     overview({
       envs: [
-        row({ name: LONG_ENV, dir: LONG_PATH, pending: 12_345, denied_recent: 98_765 }),
+        row({
+          name: LONG_ENV,
+          dir: LONG_PATH,
+          pending: 12_345,
+          denied_recent: 98_765,
+          agents: [{ agent: "a".repeat(40), state: "blocked", at: at(-1) }],
+        }),
         row({ name: "日本語-👩‍👩‍👧‍👦-env", dir: null, remote: `acme/${UNBROKEN}`, branch: BIDI }),
         row({ name: "broken", dev: "stopped", gate: "stopped", error: `${MARKUP} ${ESCAPES}` }),
       ],

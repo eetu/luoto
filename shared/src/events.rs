@@ -33,6 +33,9 @@ pub enum EventKind {
     Creds,
     /// Start, policy reload, lock/unlock.
     Lifecycle,
+    /// An agent in the sandbox reported its state (`sandbox state`): `agent`, and the state
+    /// as `reason`.
+    Agent,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -90,6 +93,9 @@ pub struct Event {
     pub request_id: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
+    /// The agent an [`EventKind::Agent`] event is of (`claude-code`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 
 /// Reserved name used by `sandbox selftest`; its events are hidden from egress views.

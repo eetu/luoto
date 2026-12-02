@@ -368,10 +368,13 @@ jobs:
         name: Version, changelog and tag agree
         env:
           BRANCH: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           version=$(printf '%s' "$BRANCH" |
             sed -nE 's#^(release/)?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$#\2#p')
           if [ -z "$version" ]; then echo "not a release branch"; exit 0; fi
+          # A release's work collects in a draft, before the bump: checked once it is ready.
+          if [ "$DRAFT" = true ]; then echo "::notice::a draft: checked when ready"; exit 0; fi
           crate=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
           test "$version" = "$crate" || { echo "branch $version != Cargo.toml $crate"; exit 1; }
           base="${version%%-*}"
@@ -418,14 +421,23 @@ jobs:
       SHA: ${{ github.event.pull_request.head.sha }}
       TAG: v${{ needs.release.outputs.version }}
     steps:
+      # A pull request made a draft since this run began is held, not shipped.
       - name: Merge
-        run: gh pr merge "$PR" --squash --match-head-commit "$SHA"
+        id: merge
+        run: |
+          if [ "$(gh pr view "$PR" --json isDraft --jq .isDraft)" = true ]; then
+            echo "::notice::a draft now: not shipped"; exit 0
+          fi
+          gh pr merge "$PR" --squash --match-head-commit "$SHA"
+          echo "merged=true" >>"$GITHUB_OUTPUT"
       - name: Tag
+        if: steps.merge.outputs.merged == 'true'
         run: |
           merged=$(gh pr view "$PR" --json mergeCommit --jq .mergeCommit.oid)
           gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$merged"
       # What the token merges and tags starts no workflow: these start them.
       - name: Release
+        if: steps.merge.outputs.merged == 'true'
         run: |
           gh workflow run release.yaml --ref "$TAG"
           gh workflow run pages.yaml --ref main

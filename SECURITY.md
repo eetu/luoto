@@ -423,8 +423,10 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Notifications.** A desktop notification shows the host and reason of a request, and a
   denied host, as the sandbox wrote them: control and format characters become spaces, the
   text is capped, and it reaches the notifier as an argument, never as script. Denials notify
-  at most twice a minute per env. An unattended pull's notification carries counts and your
-  folder's path, never a file's name. The UI's browser notifications carry no sandbox text.
+  at most twice a minute per env. Code in the sandbox can report an agent's state as any
+  agent: luoto's own text around a plain word for its name, at most once in ten seconds per
+  env. An unattended pull's notification carries counts and your folder's path, never a
+  file's name. The UI's browser notifications carry no sandbox text.
 - **IDE attachment.** VS Code's host-side client talks to the server in the container; UI
   extensions run on the host. Keep host-side extensions minimal.
 - **SSH logins relayed out.** The vault checks that a session is bound to a pinned host key,

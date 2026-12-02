@@ -3,6 +3,7 @@ import type { Overview } from "../../src/lib/types";
 export default {
   envs: [
     {
+      agents: [],
       denied_recent: 1,
       dev: "running",
       dir: "/home/me/dev/web",

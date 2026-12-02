@@ -36,6 +36,15 @@ export type AccessRequest = {
   install?: Install;
 };
 
+/** What an agent in an env last reported (`sandbox state`). */
+export type AgentNow = {
+  /** Its name as its hooks give it (`claude-code`); none when they give none. */
+  agent: string | null;
+  /** `working`, `done`, `blocked` or `error`. */
+  state: string;
+  at: string;
+};
+
 /** What approving a request did. */
 export type Approved =
   /** The rule an access request became. */
@@ -220,6 +229,8 @@ export type EnvRow = {
   denied_recent: number;
   /** Its egress is open (`luoto egress open`). */
   open: OpenEgress | null;
+  /** What its agents last reported, while it runs. */
+  agents: AgentNow[];
   error: string | null;
 };
 
@@ -249,7 +260,12 @@ export type EventKind =
   /** The vault issued (or refused) a credential. */
   | "creds"
   /** Start, policy reload, lock/unlock. */
-  | "lifecycle";
+  | "lifecycle"
+  /**
+   * An agent in the sandbox reported its state (`sandbox state`): `agent`, and the state
+   * as `reason`.
+   */
+  | "agent";
 
 export type GateStatus = {
   rules: number;
@@ -376,6 +392,8 @@ export type LuotoEvent = {
   ms?: number;
   request_id?: number;
   binding?: string;
+  /** The agent an [`EventKind::Agent`] event is of (`claude-code`). */
+  agent?: string;
 };
 
 export type Meta = {
