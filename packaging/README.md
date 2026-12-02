@@ -26,10 +26,10 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
    load them. On that branch, bump `version` in the root
    `Cargo.toml`, and in `CHANGELOG.md` rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`,
    add `[X.Y.Z]: https://github.com/eetu/luoto/compare/vPREV...vX.Y.Z` to the links at the end
-   and move `[Unreleased]`'s base to `vX.Y.Z`. CI's Release check holds the branch name,
-   `Cargo.toml` and `CHANGELOG.md` to one version not yet tagged. Once the pull request is
-   ready for review (a draft waits) and CI passes, CI's Ship job squash-merges it, tags
-   `vX.Y.Z` and starts the release (and Pages). If Ship fails after the merge, `git tag vX.Y.Z`
+   and move `[Unreleased]`'s base to `vX.Y.Z`. Once the pull request is ready for review (a
+   draft is neither checked nor shipped), CI's Release check holds the branch name,
+   `Cargo.toml` and `CHANGELOG.md` to one version not yet tagged, and once CI passes, its Ship
+   job squash-merges the pull request, tags `vX.Y.Z` and starts the release (and Pages). If Ship fails after the merge, `git tag vX.Y.Z`
    on main and `git push --tags` starts the release as well; the changelog section becomes its
    notes. A tag with a `-` suffix (`v0.2.0-beta.1`) becomes a GitHub prerelease, with its base
    version's notes, and isn't published to the tap or bucket.

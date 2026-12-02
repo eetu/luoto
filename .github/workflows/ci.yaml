@@ -368,10 +368,13 @@ jobs:
         name: Version, changelog and tag agree
         env:
           BRANCH: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           version=$(printf '%s' "$BRANCH" |
             sed -nE 's#^(release/)?([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$#\2#p')
           if [ -z "$version" ]; then echo "not a release branch"; exit 0; fi
+          # A release's work collects in a draft, before the bump: checked once it is ready.
+          if [ "$DRAFT" = true ]; then echo "::notice::a draft: checked when ready"; exit 0; fi
           crate=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
           test "$version" = "$crate" || { echo "branch $version != Cargo.toml $crate"; exit 1; }
           base="${version%%-*}"
