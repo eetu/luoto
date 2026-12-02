@@ -156,13 +156,15 @@ impl Store {
         })
     }
 
-    /// Each agent's last report in `env` since `since`, by name; one last reporting `idle` is
-    /// left out.
+    /// Each agent's last report in `env` since `since`, by name, from the env's gate as it runs
+    /// now: a stop ends what its agents reported. One last reporting `idle` is left out.
     pub fn agents(&self, env: &str, since: DateTime<Utc>) -> Vec<AgentNow> {
         let conn = self.lock();
         let Ok(mut stmt) = conn.prepare(
             "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
                AND json_extract(json, '$.kind') = 'agent'
+               AND run = (SELECT run FROM events WHERE env = ?1 AND source = 'gate'
+                          ORDER BY ts DESC LIMIT 1)
              ORDER BY ts DESC, seq DESC LIMIT 500",
         ) else {
             return Vec::new();
@@ -302,37 +304,56 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("events.db")).unwrap();
         let now = Utc::now();
-        let ev = |seq, agent: Option<&str>, state: &str, minutes_ago| Event {
+        let ev = |run: &str, seq, agent: Option<&str>, state: &str, minutes_ago| Event {
             seq,
-            run: "r".into(),
+            run: run.into(),
             env: "e".into(),
             ts: Some(now - TimeDelta::minutes(minutes_ago)),
+            source: Some(luoto_shared::events::Source::Gate),
             kind: Some(luoto_shared::events::EventKind::Agent),
             agent: agent.map(str::to_string),
             reason: Some(state.into()),
             ..Default::default()
         };
         for e in [
-            ev(1, Some("codex"), "done", 90),
-            ev(2, Some("claude-code"), "working", 3),
-            ev(3, Some("claude-code"), "blocked", 2),
-            ev(4, Some("opencode"), "done", 2),
-            ev(5, Some("opencode"), "idle", 1),
-            ev(6, None, "done", 1),
+            ev("r", 1, Some("codex"), "done", 90),
+            ev("r", 2, Some("claude-code"), "working", 3),
+            ev("r", 3, Some("claude-code"), "blocked", 2),
+            ev("r", 4, Some("opencode"), "done", 2),
+            ev("r", 5, Some("opencode"), "idle", 1),
+            ev("r", 6, None, "done", 1),
         ] {
             assert!(store.insert(&e));
         }
-        let shown: Vec<(Option<String>, String)> = store
-            .agents("e", now - TimeDelta::minutes(60))
-            .into_iter()
-            .map(|a| (a.agent, a.state))
-            .collect();
+        let shown = |store: &Store| -> Vec<(Option<String>, String)> {
+            store
+                .agents("e", now - TimeDelta::minutes(60))
+                .into_iter()
+                .map(|a| (a.agent, a.state))
+                .collect()
+        };
         assert_eq!(
-            shown,
+            shown(&store),
             [
                 (None, "done".to_string()),
                 (Some("claude-code".to_string()), "blocked".to_string())
             ]
         );
+
+        // The env started again: its gate's new run ends what was reported before.
+        let started = Event {
+            kind: Some(luoto_shared::events::EventKind::Lifecycle),
+            reason: None,
+            agent: None,
+            ..ev("r2", 1, None, "", 0)
+        };
+        assert!(store.insert(&started));
+        assert!(shown(&store).is_empty());
+
+        // Code in the sandbox can report as any agent: the list stays short.
+        for i in 0..12 {
+            assert!(store.insert(&ev("r2", 2 + i, Some(&format!("a{i:02}")), "done", 0)));
+        }
+        assert_eq!(shown(&store).len(), MAX_AGENTS);
     }
 }

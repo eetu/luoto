@@ -94,8 +94,17 @@ fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     Ok(())
 }
 
+/// The `sandbox state` command a hook entry runs, when it is one of luoto's status hooks.
+fn state_command(entry: &Value) -> Option<&str> {
+    entry.get("hooks")?.as_array()?.iter().find_map(|h| {
+        h.get("command")?
+            .as_str()
+            .filter(|c| c.starts_with("/opt/luoto/bin/sandbox state "))
+    })
+}
+
 /// Add `value` to the list at `keys` in the JSON file at `path` unless it holds it already;
-/// the user's own entries stay.
+/// the user's own entries stay, and an earlier form of the same status hook goes.
 fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(t) if !t.trim().is_empty() => {
@@ -123,6 +132,9 @@ fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
         .with_context(|| format!("{} has an unexpected shape", path.display()))?;
     if list.contains(&value) {
         return Ok(());
+    }
+    if let Some(cmd) = state_command(&value).map(str::to_string) {
+        list.retain(|e| state_command(e) != Some(&cmd));
     }
     list.push(value);
     if let Some(parent) = path.parent() {
@@ -302,11 +314,16 @@ pub fn report_status(state: &str, app: Option<&str>) {
     if let Ok(mut tty) = std::fs::OpenOptions::new().write(true).open("/dev/tty") {
         let _ = std::io::Write::write_all(&mut tty, osc.as_bytes());
     }
-    if let Ok(body) = serde_json::to_string(&r) {
-        let wait = std::time::Duration::from_millis(500);
-        let path = format!("{API_PREFIX}{STATE_PATH}");
-        let _ = crate::gate::request_within("POST", &path, Some(&body), wait, wait);
-    }
+    let _ = post_report(&crate::gate::addr(), &r);
+}
+
+/// Post `r` to the gate at `addr`, given half a second to connect and as long to answer.
+fn post_report(addr: &str, r: &AgentReport) -> Result<u16> {
+    let wait = std::time::Duration::from_millis(500);
+    let path = format!("{API_PREFIX}{STATE_PATH}");
+    let body = serde_json::to_string(r)?;
+    let reply = crate::gate::request_at(addr, "POST", &path, Some(&body), wait, wait)?;
+    Ok(reply.status)
 }
 
 pub fn run(mcp: Option<&str>, briefing: &[String], set: &[String]) -> Result<ExitCode> {
@@ -491,6 +508,65 @@ mod tests {
         assert_eq!(doc["model"].as_str(), Some("gpt-5.5"));
         assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
         assert!(text.starts_with("# mine") && text.contains("[mcp_servers.luoto-sandbox]"));
+    }
+
+    #[test]
+    fn a_report_reaches_the_gate_and_a_silent_gate_holds_the_hook_a_second_at_most() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let gate = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !String::from_utf8_lossy(&got).contains("}") {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        let r = AgentReport {
+            state: "blocked".into(),
+            app: Some("claude-code".into()),
+        };
+        assert_eq!(post_report(&addr, &r).unwrap(), 202);
+        let request = gate.join().unwrap();
+        assert!(
+            request.starts_with("POST /_sandbox/state HTTP/1.1\r\n"),
+            "{request}"
+        );
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        let sent: AgentReport = serde_json::from_str(body).unwrap();
+        assert_eq!(sent, r);
+        assert!(sent.check().is_ok());
+
+        // A gate that takes the connection and never answers.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = silent.local_addr().unwrap().to_string();
+        let started = std::time::Instant::now();
+        assert!(post_report(&addr, &r).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn a_status_hook_takes_the_place_of_its_earlier_form_and_the_users_stay() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("settings.json");
+        let command = "/opt/luoto/bin/sandbox state blocked --app claude-code";
+        let hook = json!({ "type": "command", "command": command });
+        let users = json!({ "hooks": [{ "type": "command", "command": "say done" }] });
+        std::fs::write(
+            &path,
+            json!({ "hooks": { "Notification": [{ "hooks": [hook] }, users] } }).to_string(),
+        )
+        .unwrap();
+        let ours = json!({ "matcher": "permission_prompt", "hooks": [hook] });
+        append_json(&path, &["hooks", "Notification"], ours.clone()).unwrap();
+        append_json(&path, &["hooks", "Notification"], ours.clone()).unwrap();
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["hooks"]["Notification"], json!([users, ours]));
     }
 
     #[test]

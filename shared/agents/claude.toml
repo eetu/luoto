@@ -40,8 +40,10 @@ path = ["skipDangerousModePermissionPrompt"]
 value = true
 
 # Its state for its terminal (OSC 7501, which terminals that show agents' status read and
-# others ignore): working once a prompt is in, blocked on a question or a permission, done at
-# the end of a turn. Beside the user's own hooks.
+# others ignore) and luoto's notifications: working once a prompt is in and after each tool (so
+# an answered permission ends blocked), blocked on a permission or an MCP form (not the
+# reminder a minute after a turn), done at the end of a turn, idle once the session ends.
+# Beside the user's own hooks.
 [[status]]
 file = "~/.claude/settings.json"
 path = ["hooks", "UserPromptSubmit"]
@@ -50,15 +52,27 @@ value = { hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state w
 
 [[status]]
 file = "~/.claude/settings.json"
+path = ["hooks", "PostToolUse"]
+append = true
+value = { hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state working --app claude-code" }] }
+
+[[status]]
+file = "~/.claude/settings.json"
 path = ["hooks", "Notification"]
 append = true
-value = { hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state blocked --app claude-code" }] }
+value = { matcher = "permission_prompt|elicitation_dialog|elicitation_url_dialog", hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state blocked --app claude-code" }] }
 
 [[status]]
 file = "~/.claude/settings.json"
 path = ["hooks", "Stop"]
 append = true
 value = { hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state done --app claude-code" }] }
+
+[[status]]
+file = "~/.claude/settings.json"
+path = ["hooks", "SessionEnd"]
+append = true
+value = { hooks = [{ type = "command", command = "/opt/luoto/bin/sandbox state idle --app claude-code" }] }
 
 # What `[agents.claude]` sets in an env (`model`, `effort`): Claude's user settings, under a
 # `/model` or `/effort` chosen in a session.
