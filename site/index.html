@@ -147,23 +147,24 @@
           install's hosts only while it runs.
         </p>
 
-        <h2 id="blocked">A blocked request</h2>
+        <h2 id="request">A request, approved</h2>
         <figure>
           <div class="halo-card shot">
             <picture>
-              <source media="(prefers-color-scheme: dark)" srcset="egress-blocked-dark.png" />
+              <source media="(prefers-color-scheme: dark)" srcset="install-request-dark.webp" />
               <img
-                src="egress-blocked-light.png"
+                src="install-request-light.webp"
                 width="2360"
                 height="1440"
                 loading="lazy"
-                alt="luoto ui: example.com blocked, with the allow form open"
+                alt="luoto ui: a shell in the env lacks toilet and asks for it with sandbox request; the request is approved in the UI, the install prints in the panel's output, and back in the terminal toilet prints luoto in large letters"
               />
             </picture>
           </div>
           <figcaption>
-            Something in an env tried to reach <code>example.com</code>. The gate blocked it, and
-            <code>luoto ui</code> shows the attempt with a scoped allow next to it.
+            A shell in the env lacks a tool and asks for it with <code>sandbox request</code>, as
+            an agent would. You approve it in <code>luoto ui</code> and watch it install; the env's
+            config keeps it for every container after.
           </figcaption>
         </figure>
 

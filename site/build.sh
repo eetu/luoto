@@ -7,5 +7,5 @@ out="${1:-target/site}"
 mkdir -p "$out"
 cp -R site/index.html site/style.css site/og.png site/fonts "$out/"
 cp docs/casts/hello.gif \
-  docs/screenshots/egress-blocked-light.png docs/screenshots/egress-blocked-dark.png \
+  docs/screenshots/install-request-light.webp docs/screenshots/install-request-dark.webp \
   frontend/static/favicon.svg "$out/"

@@ -43,12 +43,13 @@ luoto gives each project a sandbox where that doesn't work:
 You keep working as usual: your editor attaches over SSH, agents run with their prompts off
 because the sandbox is the boundary, and work leaves as a pull request.
 
-Something in an env tried to reach `example.com`. The gate blocked it, and `luoto ui` shows
-the attempt with a scoped allow next to it:
+A shell in the env lacks a tool and asks for it with `sandbox request`, as an agent would. You
+approve it in `luoto ui` and watch it install; the env's config keeps it for every container
+after:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/egress-blocked-dark.png">
-  <img alt="luoto ui: example.com blocked, with the allow form open" src="docs/screenshots/egress-blocked-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/install-request-dark.webp">
+  <img alt="luoto ui: a shell in the env lacks toilet and asks for it with sandbox request; the request is approved in the UI, the install prints in the panel's output, and back in the terminal toilet prints luoto in large letters" src="docs/screenshots/install-request-light.webp">
 </picture>
 
 > luoto is a personal hobby project in beta, maintained on a best-effort basis.

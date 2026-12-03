@@ -8,7 +8,7 @@ on:
     paths:
       - site/**
       - docs/casts/hello.gif
-      - docs/screenshots/egress-blocked-*.png
+      - docs/screenshots/install-request-*.webp
       - frontend/static/favicon.svg
       - .github/workflows/pages.yaml
   workflow_dispatch:

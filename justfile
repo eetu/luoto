@@ -172,12 +172,13 @@ casts:
     trap 'exit 130' INT TERM
     for tape in docs/casts/*.tape; do vhs "$tape"; done
 
-# README screenshots from a real env and `luoto ui` (needs the runtime; leaves nothing behind).
+# The docs' screenshots and the README's animation from a real env and `luoto ui` (needs the
+# runtime and img2webp; leaves nothing behind). Arguments go to Playwright: `just shots -g tool`.
 # The env is `demo` in a throwaway LUOTO_HOME, run by the debug build (the `luoto-dev` instance);
 # it refuses to run if luoto-dev has an env `demo`, so its cleanup can't touch an env of yours. The
 # dev vault is shared with your other dev envs: the vault shot is skipped unless it holds only
 # the demo's dummy credential, which stays in its memory until `luoto-dev vault lock`.
-shots: ui-build
+shots *args: ui-build
     #!/usr/bin/env bash
     set -euo pipefail
     cargo build -p luoto
@@ -211,4 +212,4 @@ shots: ui-build
     export LUOTO_UI_URL="$(grep -o 'http://[^ ]*#token=[0-9a-f]*' "$LUOTO_HOME/ui.log" | head -1)"
     export LUOTO_BIN="$luoto" LUOTO_SHOT_ENV=demo
     mkdir -p docs/screenshots
-    cd frontend && {{yarn}} shots
+    cd frontend && {{yarn}} shots {{args}}
