@@ -311,7 +311,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Control plane.** Policy, CA and credentials reach the gate and vault through the
   runtime's `exec` into a unix socket — there is no admin port. The local UI binds
   127.0.0.1, requires a per-run token, checks Host (DNS rebinding) and, on writes, Origin,
-  and sets a CSP that takes scripts only from the UI itself (inline ones by hash). The token
+  and sets a CSP that takes scripts only from the UI itself (inline ones by hash) and loads
+  nothing from off this machine, its fonts included. The token
   also opens a shell in any running env, as its dev user (the UI's terminal): that WebSocket
   carries the token in a header, never the URL, and needs the UI's own Origin.
 - **Project settings.** A repository's `luoto.toml` is untrusted input: it applies only in the

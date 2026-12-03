@@ -90,6 +90,24 @@ test.afterAll(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
+test("the page fetches nothing off this machine, its fonts included", async ({ page }) => {
+  const own = new URL(url).origin;
+  const off: string[] = [];
+  page.on("request", (r) => {
+    const at = new URL(r.url());
+    if (at.protocol !== "data:" && at.origin !== own) off.push(r.url());
+  });
+  await page.goto(url);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        [...document.fonts].some((f) => f.family.includes("Inter") && f.status === "loaded"),
+      ),
+    )
+    .toBe(true);
+  expect(off).toEqual([]);
+});
+
 test("a terminal opens in a real luoto ui, its bytes crossing both ways", async ({ page }) => {
   // Script errors, and what the CSP or the socket refused; the stub's runtime fails the env
   // panel's own calls, which say so as failed requests.

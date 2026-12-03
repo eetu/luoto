@@ -9,9 +9,10 @@
  * Prefix: --halo-* is canonical (halo is the family origin). Some older repos
  * still carry a legacy --hcc-* prefix (hcc = halo's former name) in production
  * code — migrate them to --halo-* when next touched. New apps: use --halo-*.
+ *
+ * Fonts: this file names the families and loads none. Each app bundles them or
+ * fetches them from Google, as SKILL.md's "Fonts" says; the tokens take either.
  * -------------------------------------------------------------------- */
-
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap");
 
 :root {
   /* Colors — light theme */
@@ -35,8 +36,10 @@
   --halo-disconnected: #f44336;
 
   /* Typography */
-  --halo-font-body: "Inter", system-ui, sans-serif;
-  --halo-font-heading: "Space Grotesk", "Inter", sans-serif;
+  /* "… Variable": the bundled @fontsource-variable faces; the plain names: Google's. */
+  --halo-font-body: "Inter Variable", "Inter", system-ui, sans-serif;
+  --halo-font-heading:
+    "Space Grotesk Variable", "Space Grotesk", "Inter Variable", "Inter", sans-serif;
 
   /* Geometry */
   --halo-radius: 6px;

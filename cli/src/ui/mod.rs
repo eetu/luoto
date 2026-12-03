@@ -240,8 +240,8 @@ fn csp_layer() -> SetResponseHeaderLayer<HeaderValue> {
         .map(|body| format!(" '{}'", sha256_b64(body)))
         .collect();
     let csp = format!(
-        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-         font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; \
+        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; \
+         font-src 'self' data:; img-src 'self' data:; connect-src 'self'; \
          frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
     );
     SetResponseHeaderLayer::if_not_present(
@@ -668,6 +668,19 @@ mod tests {
             ] {
                 assert!(csp.contains(directive), "{}: {csp}", r.status);
             }
+        }
+    }
+
+    /// What the terminal and the egress view show never reaches another server through the
+    /// page: its CSP admits no source off this machine, fonts included.
+    #[tokio::test]
+    async fn the_page_loads_nothing_from_off_this_machine() {
+        let csp = get("/", &[(header::HOST, HOST)]).await.csp().to_string();
+        for source in csp.split(';').flat_map(str::split_whitespace) {
+            assert!(
+                !source.contains("://") && !source.contains('*') && !source.starts_with("http"),
+                "{source} in {csp}"
+            );
         }
     }
 

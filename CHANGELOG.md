@@ -17,6 +17,11 @@ release may break.
 - On Apple's `container`, an env's volumes kept the Mac's disk space of files deleted in the
   env; they free it as files go, after a trim at the env's next `up` while stopped.
 
+### Security
+
+- `luoto ui` serves its own fonts: opening it no longer fetches them from a font service off
+  this machine.
+
 ## [0.8.3] - 2026-12-02
 
 ### Added
