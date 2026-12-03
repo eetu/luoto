@@ -5,6 +5,8 @@
 import { MAC } from "$lib/platform";
 
 export type Command = {
+  /** Its name for the recently used, which a label that changes (maximise, restore) isn't. */
+  id: string;
   label: string;
   /** Its key, shown beside it. */
   key?: string;
@@ -47,10 +49,47 @@ export function rank(label: string, query: string): number | null {
   return 1000 + from;
 }
 
-/** `commands` that `query` names, best first, each kept in its place among equals. */
-export const matching = (commands: Command[], query: string): Command[] =>
-  commands
+/**
+ * `commands` that `query` names, best first; among equals the most recently run (`recent`,
+ * newest first), then each in its place.
+ */
+export const matching = (commands: Command[], query: string, recent: string[] = []): Command[] => {
+  const used = (c: Command) => {
+    const at = recent.indexOf(c.id);
+    return at < 0 ? recent.length : at;
+  };
+  return commands
     .map((c, i) => ({ c, i, r: rank(c.label, query) }))
     .filter((m): m is { c: Command; i: number; r: number } => m.r !== null)
-    .sort((a, b) => a.r - b.r || a.i - b.i)
+    .sort((a, b) => a.r - b.r || used(a.c) - used(b.c) || a.i - b.i)
     .map((m) => m.c);
+};
+
+/** The commands run lately, newest first, kept in this browser: the palette lists them first. */
+const RECENT_KEY = "luoto:recent-commands";
+const RECENT = 5;
+
+const stored = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+
+class Recent {
+  ids = $state<string[]>(typeof localStorage === "undefined" ? [] : stored());
+}
+
+const ran = new Recent();
+
+export const recent = (): string[] => ran.ids;
+
+export function ranRecently(id: string): void {
+  ran.ids = [id, ...ran.ids.filter((r) => r !== id)].slice(0, RECENT);
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(ran.ids));
+  } catch {
+    /* storage unavailable: the order lasts until a reload */
+  }
+}

@@ -45,8 +45,15 @@
     const stopped = pick ?? (up ? null : `env ${env} is not running`);
     const shell = env ? dock.sessions.find((s) => s.key === dock.active[env]) : undefined;
     return [
-      { label: "Terminal: toggle panel", key: DOCK_KEY, run: toggleDock, why: pick },
       {
+        id: "terminal.toggle",
+        label: "Terminal: toggle panel",
+        key: DOCK_KEY,
+        run: toggleDock,
+        why: pick,
+      },
+      {
+        id: "terminal.new",
         label: "Terminal: new shell",
         run: () => {
           if (!env) return;
@@ -56,11 +63,13 @@
         why: stopped,
       },
       {
+        id: "terminal.close",
         label: "Terminal: close shell",
         run: () => shell && void requestClose(shell.key),
         why: pick ?? (shell ? null : "no shell shown"),
       },
       {
+        id: "terminal.maximise",
         label: dock.maximised ? "Terminal: restore panel" : "Terminal: maximise panel",
         run: () => {
           dock.maximised = !dock.maximised;
@@ -69,6 +78,7 @@
         why: pick,
       },
       {
+        id: "go.egress",
         label: "Go to egress",
         run: () => {
           app.view = "env";
@@ -77,6 +87,7 @@
         why: hasEnvs ? null : "no env yet",
       },
       {
+        id: "go.rules",
         label: "Go to rules",
         run: () => {
           app.view = "env";
@@ -84,14 +95,15 @@
         },
         why: hasEnvs ? null : "no env yet",
       },
-      { label: "Go to vault", run: () => openVault() },
+      { id: "go.vault", label: "Go to vault", run: () => openVault() },
       {
+        id: "env.start",
         label: "Env: start",
         run: () => env && void act("starting…", () => api.action(env, "up"), `${env} is up`),
-        why: pick ?? (up ? `env ${env} runs` : null),
+        why: pick ?? (up ? `${env} is already running` : null),
       },
-      { label: "Env: stop", run: () => env && void stopEnv(env), why: stopped },
-      { label: "New env…", run: () => (showNew = true) },
+      { id: "env.stop", label: "Env: stop", run: () => env && void stopEnv(env), why: stopped },
+      { id: "env.new", label: "Env: new…", run: () => (showNew = true) },
     ];
   });
 

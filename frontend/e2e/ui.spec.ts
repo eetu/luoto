@@ -2530,13 +2530,22 @@ test("the command palette runs a command by name and says why one can't run", as
   await page.keyboard.press("Enter");
   await expect(palette).toBeHidden();
   await expect.poll(() => s.routes.length).toBe(1);
-  // F1 opens it from inside a terminal too; a command that can't run says why.
+  // F1 opens it from inside a terminal too, the command run last first.
+  const shell = dockRegion(page).locator(".xterm-helper-textarea");
+  await expect(shell).toBeFocused();
   await page.keyboard.press("F1");
   await expect(palette).toBeVisible();
+  await expect(palette.getByRole("option").first()).toContainText("Terminal: new shell");
+  // A command that can't run is picked like any, says why, and Enter leaves it showing.
   await page.keyboard.type("env: start");
   const start = palette.getByRole("option", { name: /Env: start/ });
   await expect(start).toHaveAttribute("aria-disabled", "true");
-  await expect(start).toContainText("env web runs");
+  await expect(start).toHaveAttribute("aria-selected", "true");
+  await expect(start).toContainText("web is already running");
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeVisible();
+  // Escape closes it, and the terminal has the keys again.
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
+  await expect(shell).toBeFocused();
 });
