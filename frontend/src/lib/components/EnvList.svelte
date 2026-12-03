@@ -1,7 +1,9 @@
 <script lang="ts">
+  import Bot from "@lucide/svelte/icons/bot";
   import Lock from "@lucide/svelte/icons/lock";
   import LockOpen from "@lucide/svelte/icons/lock-open";
   import Plus from "@lucide/svelte/icons/plus";
+  import X from "@lucide/svelte/icons/x";
 
   import { api } from "$lib/api";
   import VmDiskStatus from "$lib/components/VmDiskStatus.svelte";
@@ -17,9 +19,22 @@
     stopEnv,
     vaultAction,
   } from "$lib/stores/app.svelte";
+  import { DOCK_KEY, openDock, showView } from "$lib/terminals.svelte";
   import type { AgentNow, EnvRow } from "$lib/types";
 
-  let { onNew }: { onNew: () => void } = $props();
+  let {
+    onNew,
+    onPick,
+    onHide,
+    hideTitle = "hide",
+  }: {
+    onNew: () => void;
+    /** An env, the vault or New env was picked: a drawer holding the list closes. */
+    onPick?: () => void;
+    /** Hide the list, as its X does; `hideTitle` says how else. */
+    onHide?: () => void;
+    hideTitle?: string;
+  } = $props();
 
   const NEWS: Record<string, string> = {
     working: "working",
@@ -72,6 +87,13 @@
     ]);
   }
 
+  /** The env's terminal: shown, with a shell when it has none. */
+  async function terminal(name: string) {
+    await selectEnv(name);
+    showView("terminal", false);
+    openDock();
+  }
+
   function menu(e: MouseEvent, env: EnvRow) {
     const running = env.dev === "running";
     openMenu(e, env.name, [
@@ -86,6 +108,12 @@
         run: () => void stopEnv(env.name),
         disabled: !running,
         hint: running ? undefined : "stopped",
+      },
+      {
+        label: "Open terminal",
+        run: () => void terminal(env.name),
+        disabled: !running,
+        hint: running ? DOCK_KEY : "stopped",
       },
       {
         label: "Rebuild dev container",
@@ -121,13 +149,23 @@
 </script>
 
 <nav class="nav">
-  <p class="label">envs</p>
+  <div class="head">
+    <p class="label">envs</p>
+    {#if onHide}
+      <button class="hide" aria-label="hide the env list" title={hideTitle} onclick={onHide}
+        ><X size={14} /></button
+      >
+    {/if}
+  </div>
   {#each app.overview?.envs ?? [] as env (env.name)}
     {@const agents = agentsPill(env.agents)}
     <button
       class="row"
       class:selected={app.view === "env" && app.env === env.name}
-      onclick={() => void selectEnv(env.name)}
+      onclick={() => {
+        onPick?.();
+        void selectEnv(env.name);
+      }}
       oncontextmenu={(e) => menu(e, env)}
       title={env.error ?? `${env.name}: dev ${env.dev}, gate ${env.gate}`}
     >
@@ -142,7 +180,7 @@
       {/if}
       {#if agents}
         <span class="pill agents" class:accent={agents.accent} title={agents.title}
-          >{agents.text}</span
+          ><Bot size={11} aria-hidden="true" />{agents.text}</span
         >
       {/if}
       {#if env.pending > 0}
@@ -156,13 +194,22 @@
   {:else}
     <p class="muted empty">no envs yet</p>
   {/each}
-  <button class="btn new" onclick={onNew}><Plus size={14} /> New env</button>
+  <button
+    class="btn new"
+    onclick={() => {
+      onPick?.();
+      onNew();
+    }}><Plus size={14} /> New env</button
+  >
 
   <p class="label vault-label">vault</p>
   <button
     class="row"
     class:selected={app.view === "vault"}
-    onclick={() => openVault()}
+    onclick={() => {
+      onPick?.();
+      openVault();
+    }}
     oncontextmenu={vaultMenu}
   >
     {#if !vault}
@@ -268,7 +315,11 @@
     white-space: nowrap;
   }
 
+  /* Whose state it is, before the word: an agent's. */
   .pill.agents {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
     white-space: nowrap;
   }
 
@@ -280,6 +331,37 @@
   .empty {
     margin: 4px 8px;
     font-size: 13px;
+  }
+
+  /* Sticky, so the list's X stays in reach as it scrolls; flush with the list's top, whose
+     padding it covers (a sticky inset counts from inside the padding). */
+  .head {
+    position: sticky;
+    z-index: 1;
+    top: -14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: -14px -10px 4px;
+    padding: 10px 10px 4px;
+    background: var(--halo-bg-main);
+  }
+
+  .head .label {
+    margin: 0;
+  }
+
+  .hide {
+    display: inline-flex;
+    padding: 5px;
+    border: none;
+    border-radius: var(--halo-radius);
+    background: none;
+    color: var(--halo-text-muted);
+  }
+
+  .hide:hover {
+    color: var(--halo-text-main);
   }
 
   .vault-label {

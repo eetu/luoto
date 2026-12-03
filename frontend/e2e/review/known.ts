@@ -69,13 +69,8 @@ export const KNOWN: Known[] = [
 
   // Keyboard and names
   {
-    probe: "focus-trap",
-    target: "dialog",
-    reason: "the Modal doesn't keep Tab inside: focus walks into the page behind the veil",
-  },
-  {
     probe: "axe:scrollable-region-focusable",
-    target: /^(main div\.table-wrap(\.cards)?|subject pre\.needs)$/,
+    target: /^(main div\.table-wrap(\.cards)?|subject pre\.needs|subject)$/,
     reason: "a scrolling box with nothing focusable in it can't be scrolled from the keyboard",
   },
   {
@@ -106,7 +101,33 @@ export const KNOWN: Known[] = [
     reason: "dark's muted text on a selected row's accent fill: 3.9:1",
   },
 
+  // What lies on another on purpose
+  {
+    probe: "overlap",
+    target: /(^| × )(nav button\.hide|subject button\.icon\.hide)( × |$)/,
+    reason:
+      "a side panel's X stays in its top corner as the panel scrolls, over what passes beneath",
+  },
+  {
+    probe: "overlap",
+    target: "div.splitter.x[role=separator] × textarea.xterm-helper-textarea",
+    where: /^[a-z]+\/terminal\//,
+    reason:
+      "xterm's input is an invisible textarea at the cursor, which can meet a split's divider",
+  },
+
   // Targets under 24px with a neighbour inside 24px
+  {
+    probe: "tap",
+    target: /(^| )div\.splitter\.[xy]\[role=separator\]$/,
+    reason:
+      "the edges that resize regions are 7px, as an editor's: arrows and a double-click reach them too",
+  },
+  {
+    probe: "tap",
+    target: /(^| )textarea\.xterm-helper-textarea$/,
+    reason: "xterm's input is an invisible textarea at the cursor: the terminal takes the click",
+  },
   {
     probe: "tap",
     target: /^main button\.icon(\.revoke)?$/,

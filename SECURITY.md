@@ -311,7 +311,10 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Control plane.** Policy, CA and credentials reach the gate and vault through the
   runtime's `exec` into a unix socket — there is no admin port. The local UI binds
   127.0.0.1, requires a per-run token, checks Host (DNS rebinding) and, on writes, Origin,
-  and sets a CSP that takes scripts only from the UI itself (inline ones by hash).
+  and sets a CSP that takes scripts only from the UI itself (inline ones by hash) and loads
+  nothing from off this machine, its fonts included. The token
+  also opens a shell in any running env, as its dev user (the UI's terminal): that WebSocket
+  carries the token in a header, never the URL, and needs the UI's own Origin.
 - **Project settings.** A repository's `luoto.toml` is untrusted input: it applies only in the
   exact version the user accepted, never carries credentials or secret refs, and its rules
   pass the sandbox's own request checks. Its denies only tighten; it can't mute denials,
@@ -415,7 +418,17 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   server on localhost. `auto_forward = false` turns this off.
 - **Terminal sessions.** In `luoto shell` and `luoto agent run` the sandbox writes to your
   terminal directly, escape sequences included: it can set the title or the clipboard where
-  your terminal allows it. Only what luoto itself prints is escaped.
+  your terminal allows it. Only what luoto itself prints is escaped. In `luoto ui`'s terminal
+  it writes into a terminal emulator in the UI's own page, which sets neither the clipboard
+  nor the title and opens none of its links; a flaw in that emulator would sit beside the
+  UI's approval controls. Its shell lives on in the env past a reload, a dropped connection
+  or a restart of `luoto ui`, running with what the env is granted while no tab shows it,
+  until you close its tab, it exits, the env stops, or nobody has viewed it for 30 minutes
+  and nothing runs in it. The env keeps its screen (libghostty-vt) to show a tab that comes
+  back, so the sandbox's output is parsed there, and what a tab gets back is as much the
+  sandbox's as the output. luoto attaches only to sessions it started; code in the env, as
+  the dev user, can reach a session there, as it could reach its terminal anyway. An attach
+  ends within 30 seconds of hearing nothing from this machine.
 - **Agents.** luoto accepts an agent's first-run and workspace-trust prompts for it, and
   `--yolo` turns its permission prompts off. An agent does what the text it reads tells it
   (a file, a web page, an issue), with everything the env is granted: pushes, pull requests

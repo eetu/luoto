@@ -7,6 +7,41 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-03
+
+### Added
+
+- A terminal in `luoto ui`: shells in the env shown, in a panel under its egress (⌘J, or
+  Ctrl+` off macOS), side by side when split (⌘\\). The env holds a shell past a reload, a
+  dropped connection or a restart of `luoto ui`, and gives it back with its screen.
+- `luoto ui`'s panel has an output: what the env's installs printed, as `luoto logs installs`;
+  an install approved in the UI opens it, and it stays once the install ends.
+- `luoto ui`'s env list, side panel and panel resize by their edges and hide by their X or
+  their toggles in the status bar (⌘B, ⌘J, ⌥⌘B), kept per browser; on a phone's width the env
+  list is a drawer behind the header's menu.
+- `luoto ui` has settings (the gear in its header): its theme, auto (the system's), light or
+  dark.
+- A command palette in `luoto ui` (⇧⌘P or F1, Ctrl+Shift+P off macOS): its actions by name,
+  with their keys.
+- `luoto open zed` names the editor, as `--with zed` does.
+
+### Fixed
+
+- On Apple's `container`, an env's volumes kept the Mac's disk space of files deleted in the
+  env; they free it as files go, after a trim at the env's next `up` while stopped.
+- `luoto open --with code` (or `cursor`) timed out connecting to an env whose shell is fish:
+  what a tool sends over SSH runs in bash, as `luoto shell -- <cmd>` does; your shell takes a
+  terminal.
+- VS Code's server still downloaded in the env, where the gate refused it: the one-time setting
+  `luoto open --with code` shows turns `remote.SSH.useExecServer` off (a setup made before is
+  asked for that line once), and on a terminal `luoto open` waits until the editor's setting is
+  in before it opens the editor.
+
+### Security
+
+- `luoto ui` serves its own fonts: opening it no longer fetches them from a font service off
+  this machine.
+
 ## [0.8.3] - 2026-12-02
 
 ### Added
@@ -809,7 +844,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/eetu/luoto/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/eetu/luoto/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/eetu/luoto/compare/v0.8.0...v0.8.1

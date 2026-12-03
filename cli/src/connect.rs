@@ -63,19 +63,81 @@ pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
     Ok(code)
 }
 
-fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+/// Where a session's terminal is: this one (`-t`, with its `TERM`), none (a pipe), or session
+/// `id` that `sandbox pty` holds in the env (`luoto ui`), started at `cols` by `rows`.
+pub enum Terminal {
+    Here(String),
+    None,
+    Pty { id: String, cols: u16, rows: u16 },
+}
+
+/// The `sandbox` helper in every env's tools volume.
+const HELPER: &str = "/opt/luoto/bin/sandbox";
+
+/// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
+/// `/workspace`.
+pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String> {
     let mut e = exec(&names::dev(name)).stdin();
-    if tty {
+    if matches!(terminal, Terminal::Here(_)) {
         e = e.tty();
     }
     e = e.user(UID).cwd("/workspace");
-    if tty {
-        for var in terminal_env(&crate::terminfo::term_for(ctx, name, UID)) {
-            e = e.env(&var);
+    match terminal {
+        Terminal::Here(term) => {
+            for var in terminal_env(term) {
+                e = e.env(&var);
+            }
         }
+        // What xterm.js is.
+        Terminal::Pty { .. } => e = e.env("TERM=xterm-256color").env("COLORTERM=truecolor"),
+        Terminal::None => {}
     }
-    let args = e.argv(["sh", "-c", LOGIN, inner]);
+    let login = ["sh", "-c", LOGIN, inner].map(str::to_string);
+    match terminal {
+        Terminal::Pty { id, cols, rows } => e.argv(
+            [
+                HELPER,
+                "pty",
+                "start",
+                "--id",
+                id,
+                "--cols",
+                &cols.to_string(),
+                "--rows",
+                &rows.to_string(),
+                "--",
+            ]
+            .map(str::to_string)
+            .into_iter()
+            .chain(login),
+        ),
+        _ => e.argv(login),
+    }
+}
+
+/// `sandbox pty <args>` as the dev user in `name`, stdin attached: `attach`, `list`, `close`,
+/// or `check`, which prints the session protocol the env's helper speaks (an env started by
+/// an older luoto has another until its next `up`).
+pub fn pty_argv(name: &str, args: &[&str]) -> Vec<String> {
+    exec(&names::dev(name))
+        .stdin()
+        .user(UID)
+        .argv([HELPER, "pty"].into_iter().chain(args.iter().copied()))
+}
+
+/// The dev user's own login shell (fish in luoto-base), as the `inner` of a session.
+pub fn login_shell() -> String {
+    format!(r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#)
+}
+
+fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let terminal = if tty {
+        Terminal::Here(crate::terminfo::term_for(ctx, name, UID))
+    } else {
+        Terminal::None
+    };
+    let args = session_argv(name, inner, &terminal);
     let status = ctx.rt.interactive(&args)?;
     // A session (a shell, an agent) is where builds fill the disk.
     if tty {
@@ -89,11 +151,7 @@ fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
 pub fn shell(name: &str, cmd: &[String]) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if cmd.is_empty() {
-        // The dev user's own login shell (fish in luoto-base).
-        let inner = format!(
-            r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#
-        );
-        return session(&ctx, name, &inner);
+        return session(&ctx, name, &login_shell());
     }
     let inner = format!(
         "exec {}",
@@ -363,18 +421,42 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     };
     if let Some(setting) = &editor.setting
         && let Some(file) = settings_file(setting)
-        && !std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&fill(&setting.contains)))
     {
-        let snippet: Vec<String> = fill(&setting.snippet)
-            .lines()
-            .map(|l| format!("    {l}"))
-            .collect();
-        println!(
-            "One-time setup: add this to {} {}.\n\n{}\n",
-            ssh::tilde(&file),
-            setting.why,
-            snippet.join("\n")
-        );
+        // However the file is spaced: `"…": false` as `"…":false`.
+        let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let want = bare(&fill(&setting.contains));
+        let has = || std::fs::read_to_string(&file).is_ok_and(|t| bare(&t).contains(&want));
+        if !has() {
+            let snippet: Vec<String> = fill(&setting.snippet)
+                .lines()
+                .map(|l| format!("    {l}"))
+                .collect();
+            println!(
+                "One-time setup: add this to {} {}.\n\n{}\n",
+                ssh::tilde(&file),
+                setting.why,
+                snippet.join("\n")
+            );
+            // The editor's window would come up in front of this, and fail there without it.
+            if crate::prompt::interactive() {
+                let shown = editor.description.split(',').next().unwrap_or(&editor.name);
+                loop {
+                    match crate::wizard::editor_setting(shown)? {
+                        Some(true) if has() => break,
+                        Some(true) => crate::progress::warn(&format!(
+                            "{} doesn't have it yet",
+                            ssh::tilde(&file)
+                        )),
+                        Some(false) => break,
+                        None => bail!(
+                            "nothing opened: once the setting is in, `luoto open -e {name} --with {}` \
+                             opens {shown}",
+                            editor.name
+                        ),
+                    }
+                }
+            }
+        }
     }
     // What attaches a terminal over SSH sends its name along.
     let term = (editor.launch.is_empty() || editor.in_env())
@@ -425,6 +507,16 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     }
 }
 
+/// What an SSH session runs, as sshd's `ForceCommand`, by the rule [`LOGIN`] keeps for `exec`:
+/// what a tool sends, a command (a subsystem's too, sftp) or a script on stdin, runs in a
+/// POSIX login shell (bash, else sh), whatever the dev user's shell is; that shell is for a
+/// terminal only. Tools write POSIX for the remote side (VS Code and Cursor send their setup
+/// to the login shell), and fish, the env's shell when it is this machine's, can't read it.
+/// An image whose sshd serves sftp in-process (`internal-sftp`) gets its `sftp-server` program
+/// instead, which a shell can run. sshd runs this through the user's shell, so it is one
+/// single-quoted word, the same in fish and sh, and needs no file in the env.
+pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sftp*) for s in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do [ -x $s ] && exec $s; done ;; esac; if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
+
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
 /// sandbox) is refused server-side; agent and X11 forwarding are off.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
@@ -450,6 +542,8 @@ pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
             "PasswordAuthentication=no",
             "-o",
             "KbdInteractiveAuthentication=no",
+            "-o",
+            &format!("ForceCommand={SSH_SESSION}"),
         ]))
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -583,5 +677,52 @@ mod tests {
             "claude-squad needs /workspace to be one git repository; this env's isn't one: \
              `luoto open -e web --with herdr` (or zellij, tmux) opens without one"
         );
+    }
+
+    /// What a session runs, by what it asked for: `fish` stands in for the dev user's shell.
+    #[cfg(unix)]
+    #[test]
+    fn an_ssh_session_runs_what_tools_send_in_bash_and_the_users_shell_on_a_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho {name} \"$@\"\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let shell = fake("fish");
+        fake("bash");
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh")).unwrap();
+        let run = |vars: &[(&str, &str)]| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", SSH_SESSION])
+                .env_clear()
+                .env("PATH", dir.path())
+                .env("SHELL", &shell);
+            for (k, v) in vars {
+                c.env(k, v);
+            }
+            String::from_utf8(c.output().unwrap().stdout)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(
+            run(&[("SSH_ORIGINAL_COMMAND", "uname -a")]),
+            "bash -lc uname -a"
+        );
+        assert_eq!(run(&[("SSH_TTY", "/dev/pts/0")]), "fish -l");
+        // VS Code's way: no command, no terminal, a script on stdin.
+        assert_eq!(run(&[]), "bash -l");
+        // sftp served in-process by the image's sshd: its program instead, which a shell runs.
+        assert!(SSH_SESSION.contains("internal-sftp*) for s in /usr/lib/openssh/sftp-server"));
+        // One word to sshd and to the user's shell: nothing fish reads differently in quotes.
+        let inner = SSH_SESSION
+            .strip_prefix("sh -c '")
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap();
+        assert!(!inner.contains(['\'', '\\']), "{inner}");
     }
 }

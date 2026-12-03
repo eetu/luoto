@@ -25,7 +25,8 @@ const LINGERING: &[&str] = &[
 pub const PROBE: &str = "LUOTO_PROBE=1";
 
 /// Lists the dev container's processes besides init (PID 1), what init keeps running (its
-/// `sleep`, luoto's `sandbox` for the env's network link and ssh-agent), and what luoto runs
+/// `sleep`, luoto's `sandbox` for the env's network link, ssh-agent and `luoto ui`'s terminal
+/// sessions, and each session's shell, whose jobs count but not it), and what luoto runs
 /// there itself: this check and its probes ([`PROBE`]), with what they started. A process is
 /// luoto's by the one it descends from that came from outside the container (an `exec`: its
 /// parent is 0, which nothing inside can be given), never by its own environment, which code
@@ -48,6 +49,8 @@ for p in $all; do
   eval "pp=\$pp_$p c=\$c_$p"
   [ -z "$c" ] && continue
   [ "$pp" = 1 ] && { [ "$c" = sleep ] || [ "$c" = sandbox ]; } && continue
+  eval "gp=\${pp_$pp-} gc=\${c_$pp-}"
+  [ "$gp" = 1 ] && [ "$gc" = sandbox ] && continue
   r=$p n=0
   while :; do
     eval "q=\${pp_$r-}"
@@ -160,6 +163,13 @@ mod tests {
             (40, 1, "vite", &[]),
         ]);
         assert_eq!(listed(&used), ["node", "vite", "zsh"]);
+        // A terminal session of `luoto ui` held with nobody viewing: its shell is no work,
+        // what runs in it is.
+        let mut held = init.to_vec();
+        held.extend([(50, 1, "sandbox", &[][..]), (51, 50, "fish", &[])]);
+        assert!(listed(&held).is_empty());
+        held.push((52, 51, "claude", &[]));
+        assert_eq!(listed(&held), ["claude"]);
     }
 
     #[cfg(unix)]

@@ -1,5 +1,7 @@
 <script lang="ts">
   import "$lib/styles/halo.css";
+  import "$lib/styles/fonts.css";
+  import "$lib/theme.svelte";
 
   import type { Snippet } from "svelte";
 

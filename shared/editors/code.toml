@@ -5,8 +5,11 @@ hint = "Install extensions in the remote window: they run in the sandbox. Keep h
 
 [setting]
 file = "{config}/Code/User/settings.json"
-contains = "localServerDownload"
+# Without `useExecServer` off, VS Code copies over only its CLI, which then downloads the
+# server inside the env, where the gate refuses it (Remote - SSH 0.128).
+contains = "\"remote.SSH.useExecServer\": false"
 why = "so VS Code installs its server and extensions from your machine instead of the sandbox downloading them"
 snippet = """
 "remote.SSH.localServerDownload": "always",
+"remote.SSH.useExecServer": false,
 "remote.downloadExtensionsLocally": true"""

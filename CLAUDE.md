@@ -17,7 +17,7 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state, net, live-watch and live-apply) + init.sh + AGENTS.md
+             agent-setup, state, net, pty, live-watch and live-apply) + init.sh + AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -201,7 +201,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the
   host; secrets, the CA and the vault token never go in.
-- `ssh.rs` owns `<config>/ssh_config`; never edit the user's `~/.ssh/config`.
+- `ssh.rs` owns `<config>/ssh_config`; never edit the user's `~/.ssh/config`. A connection's
+  sshd runs what a tool sends (a command, a script on stdin) in bash as a login shell and the
+  user's own shell only on a terminal (`connect::SSH_SESSION`), as `exec` sessions do
+  (`connect::LOGIN`): tools write POSIX, and the user's shell may be fish.
 - Secret values never touch disk or argv: host resolves refs into a zeroizing batch
   (`secrets::ResolvedBatch`) and pipes them over `exec -i` stdin to the vault as
   `ctl::to_json` (sized exactly: a growing buffer leaves unwiped copies when it moves);
@@ -233,6 +236,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   gate then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
   (`LUOTO_EVENTS_FILE`), which luoto reads through `luoto-gate events` (`events::in_file`),
   and init.sh closes the dev container's output once ready (`LUOTO_OUTPUT=startup`).
+  A volume is a sparse disk image that keeps what deleted files used unless its filesystem
+  discards: `up` sets that once per volume, while the env is stopped (`env::discard_volumes`,
+  a tools container with `SYS_ADMIN` and no network).
   A VM's vsock device (its published sockets, `exec` streams, its agent) stalls whole, with a
   vCPU, while one write waits for a reader on the Mac, and only killing the VM ends that.
   Between two VMs luoto never waits on one to take what the other sent (`tunlink.rs`: past a
@@ -264,6 +270,19 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   volume (`names::vault_sockets`), made by the vault's `Bind` (so `start_gate` binds before
   the gate starts), and the gate mounts only that folder, read-only.
 - The UI API requires the per-run token; keep Host/Origin checks on any new route.
+- `terminal.rs` owns `luoto ui`'s terminal: a login shell that `sandbox pty` holds in the env
+  past any one viewer (`tools/src/pty.rs`: a holder per session, forked from the `exec` that
+  starts it, keeping its screen in libghostty-vt, `tools/src/vt.rs`). luoto attaches only to
+  the sessions it recorded (`terminals.json` in the env's state), through `exec -i … sandbox
+  pty attach` per WebSocket, never `-t`; an attach ends after
+  `luoto_shared::pty::HANGUP_AFTER` without a frame from this side, the session doesn't. A
+  viewer gets the screen, then the output within the credit the browser returns, and the
+  screen again once it fell behind; a second viewer takes over. This side reads every byte as
+  it comes, stderr too, and ends an attach whose env ignores credit. A session ends when its
+  tab closes it, its shell exits (how is kept a while for a viewer), the env stops (`down`
+  hangs sessions up first), or nobody viewed it for 30 minutes with no job in it; its shell
+  alone keeps no env from its idle stop (`idle.rs`). The WebSocket's upgrade carries the token
+  in its `bearer.` subprotocol and needs the UI's own Origin.
 - `ui/api.rs` holds no policy logic: its routes call the core the CLI uses (`rules.rs`,
   `init.rs`, `project.rs`, `sync.rs`, `credentials.rs`), so the two can't drift.
   `credentials.rs` lists an env's credentials as people see them (what for, the ref through
@@ -358,6 +377,9 @@ to one of these changes the test named for it, on purpose, and this list with it
   keychain service and UI port, in the same VM as an installed release, whose envs it never
   touches. `just link-dev` links
   `~/.local/bin/luoto-dev` to the debug build.
+- The sandbox helper links libghostty-vt on Linux (`tools/libghostty.sh`: its release tarballs
+  and Zig, pinned and checked): `just libghostty` builds it into `target/libghostty-vt` (or set
+  `LIBGHOSTTY_VT_DIR`); the images build their own, and a macOS build needs none.
 - `just images` builds images (tag `dev`); `luoto-dev setup --build` does the same. On Apple's
   `container`, `LUOTO_RUNTIME=container just images`: both size its builder VM (every CPU, half
   the RAM; its default 2 GB is too small for the workspace).
@@ -370,8 +392,11 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
-  on this machine and an older config format, against a runtime: envs made and removed in the `luoto-dev` instance), `just test-ui`
-  (Playwright), `just lint`, `just format`, `just shots` (README screenshots; needs a runtime).
+  on this machine, an older config format and the UI's terminal, against a runtime: envs made
+  and removed in the `luoto-dev` instance), `just test-ui`
+  (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
+  CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (README
+  screenshots; needs a runtime).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);

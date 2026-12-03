@@ -12,6 +12,11 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Container hardening:** `nosuid,nodev` mounts, user namespaces on Docker; tunnel rules
   check the SNI inside the tunnel; client credentials stripped on every host.
 - **gVisor on Linux** set up by `luoto setup`.
+- **The UI's terminal in an origin of its own:** xterm.js in a sandboxed iframe the page
+  passes bytes to, so a flaw in the emulator can't reach the approval controls.
+- **Nothing on the UI's page for the browser to pass on:** the terminal drawn by WebGL, not
+  as page text, no translation offered, no DNS prefetching, and a test that the browser
+  resolves no name while a terminal shows hosts and URLs.
 - **The process behind a request,** named from outside by gVisor's runtime monitoring.
 - **Malicious and brand-new package versions** refused at registry hosts (OSV `MAL-*`, a
   minimum release age).
@@ -28,9 +33,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   told to restart. Until then: recreate it with `luoto init --virtual`.
 - **Agent status for OpenCode,** as Claude Code and Codex report it (OSC 7501 and luoto's
   notifications): a plugin, on hooks OpenCode still marks experimental.
-- **A terminal in `luoto ui`:** an env's shell or `luoto agent run` in a browser tab (xterm.js
-  over a WebSocket opened with a one-time ticket, the env's `exec` under a pty here), the
-  agent's state on its tab.
+- **The UI's terminal, further:** its sessions' count on the env; `luoto agent run` in a tab,
+  its state on the tab.
 - **An env as a machine for agent managers** that reach machines over SSH: through luoto's SSH,
   helpers they start run inside the env, behind its gate.
 - **Repo access, one question per account:** one token question per GitHub owner or Azure

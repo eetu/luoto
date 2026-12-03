@@ -1,9 +1,10 @@
 //! `luoto ui`: the local web UI. One process, bound to 127.0.0.1, serving the embedded SPA
 //! and a JSON API over the same core functions as the CLI.
 //!
-//! The UI can grant network access, so it is guarded like a credential: a per-run random
-//! token (delivered in the URL fragment, never sent in a request line) on every API call, a
-//! Host check against DNS rebinding, an Origin check on writes, and a strict CSP.
+//! The UI can grant network access and open a shell in an env, so it is guarded like a
+//! credential: a per-run random token (delivered in the URL fragment, never sent in a request
+//! line) on every API call, a Host check against DNS rebinding, an Origin check on writes and
+//! on a terminal's WebSocket, and a strict CSP.
 
 mod api;
 mod ingest;
@@ -34,6 +35,7 @@ pub struct Ui {
     token: Arc<String>,
     port: u16,
     pub store: ingest::Store,
+    pub terminals: crate::terminal::Terminals,
 }
 
 pub fn serve(port: u16, open_browser: bool) -> Result<ExitCode> {
@@ -43,8 +45,27 @@ pub fn serve(port: u16, open_browser: bool) -> Result<ExitCode> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    rt.block_on(run(port, open_browser))?;
+    let done = rt.block_on(run(port, open_browser));
+    // A call into the runtime still under way (an `up`) isn't waited for.
+    rt.shutdown_background();
+    done?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Ctrl-C, or SIGTERM where there is one.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 async fn run(port: u16, open_browser: bool) -> Result<()> {
@@ -55,6 +76,7 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
         token: Arc::new(hex::encode(rand::random::<[u8; 24]>())),
         port,
         store,
+        terminals: crate::terminal::Terminals::new(Paths::get()?),
     };
     if Spa::get("index.html").is_none() {
         crate::progress::note(
@@ -71,7 +93,12 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
     if open_browser {
         let _ = open::that_detached(&url);
     }
-    axum::serve(listener, app(ui)).await?;
+    let terminals = ui.terminals.clone();
+    tokio::select! {
+        served = axum::serve(listener, app(ui)) => served?,
+        // Each terminal's attach ends in its env; the shells live on for the next luoto ui.
+        () = stopped() => terminals.detach_all(std::time::Duration::from_secs(2)).await,
+    }
     Ok(())
 }
 
@@ -84,7 +111,32 @@ fn app(ui: Ui) -> Router {
         .with_state(ui)
 }
 
-/// Host check on everything, bearer token on /api, same-origin on writes.
+/// A terminal's WebSocket: a GET upgrading `/api/envs/{name}/terminals/{id}`.
+fn terminal_upgrade(req: &Request) -> bool {
+    let path: Vec<&str> = req.uri().path().split('/').collect();
+    req.method() == Method::GET
+        && matches!(path[..], ["", "api", "envs", env, "terminals", id] if !env.is_empty() && !id.is_empty())
+        && req
+            .headers()
+            .get(header::UPGRADE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+}
+
+/// The token a browser's WebSocket carries: it can't set `Authorization`, so it offers the
+/// protocol `bearer.<token>` beside `luoto`, which is the one the server answers.
+fn protocol_token(req: &Request) -> &str {
+    req.headers()
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .find_map(|p| p.trim().strip_prefix("bearer."))
+        .unwrap_or("")
+}
+
+/// Host check on everything, bearer token on /api, same-origin on writes and on a terminal's
+/// WebSocket.
 async fn guard(State(ui): State<Ui>, req: Request, next: Next) -> Response {
     let allowed_hosts = [
         format!("127.0.0.1:{}", ui.port),
@@ -99,18 +151,33 @@ async fn guard(State(ui): State<Ui>, req: Request, next: Next) -> Response {
         return (StatusCode::MISDIRECTED_REQUEST, "unexpected Host").into_response();
     }
     if req.uri().path().starts_with("/api") {
-        let token = req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .unwrap_or("");
+        let upgrade = terminal_upgrade(&req);
+        let token = if upgrade {
+            protocol_token(&req)
+        } else {
+            req.headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .unwrap_or("")
+        };
         if !bool::from(token.as_bytes().ct_eq(ui.token.as_bytes())) {
             return (
                 StatusCode::UNAUTHORIZED,
                 "missing or wrong token — open the link printed by `luoto ui`",
             )
                 .into_response();
+        }
+        // A page anywhere can open a WebSocket here: only the UI's own may, and must say so.
+        if upgrade {
+            let own = req
+                .headers()
+                .get(header::ORIGIN)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|o| allowed_hosts.iter().any(|h| o == format!("http://{h}")));
+            if !own {
+                return (StatusCode::FORBIDDEN, "cross-origin request refused").into_response();
+            }
         }
         if req.method() != Method::GET {
             if let Some(origin) = req
@@ -173,8 +240,8 @@ fn csp_layer() -> SetResponseHeaderLayer<HeaderValue> {
         .map(|body| format!(" '{}'", sha256_b64(body)))
         .collect();
     let csp = format!(
-        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-         font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; \
+        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; \
+         font-src 'self' data:; img-src 'self' data:; connect-src 'self'; \
          frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'"
     );
     SetResponseHeaderLayer::if_not_present(
@@ -246,13 +313,21 @@ mod tests {
         }
     }
 
-    async fn respond(method: Method, path: &str, headers: &[(HeaderName, &str)]) -> Response {
-        let dir = tempfile::tempdir().unwrap();
-        let ui = Ui {
+    fn test_ui(dir: &tempfile::TempDir) -> Ui {
+        Ui {
             token: Arc::new(BEARER.trim_start_matches("Bearer ").into()),
             port: PORT,
             store: ingest::Store::open(&dir.path().join("events.db")).unwrap(),
-        };
+            terminals: crate::terminal::Terminals::new(Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            }),
+        }
+    }
+
+    async fn respond(method: Method, path: &str, headers: &[(HeaderName, &str)]) -> Response {
+        let dir = tempfile::tempdir().unwrap();
+        let ui = test_ui(&dir);
         let mut req = axum::http::Request::builder().method(method).uri(path);
         for (name, value) in headers {
             req = req.header(name, *value);
@@ -449,6 +524,123 @@ mod tests {
         }
     }
 
+    const TERMINAL: &str = "/api/envs/e/terminals/0123?cols=80&rows=24";
+
+    /// A browser's WebSocket upgrade to `path`, offering `protocols`, from `origin`.
+    async fn upgrade(path: &str, protocols: Option<&str>, origin: Option<&str>) -> StatusCode {
+        let mut headers = vec![
+            (header::HOST, HOST),
+            (header::UPGRADE, "websocket"),
+            (header::CONNECTION, "upgrade"),
+            (header::SEC_WEBSOCKET_VERSION, "13"),
+            (header::SEC_WEBSOCKET_KEY, "dGhlIHNhbXBsZSBub25jZQ=="),
+        ];
+        headers.extend(protocols.map(|p| (header::SEC_WEBSOCKET_PROTOCOL, p)));
+        headers.extend(origin.map(|o| (header::ORIGIN, o)));
+        respond(Method::GET, path, &headers).await.status()
+    }
+
+    #[tokio::test]
+    async fn a_terminals_websocket_carries_its_token_as_a_protocol_from_the_uis_own_origin() {
+        let token = BEARER.trim_start_matches("Bearer ");
+        let ours = format!("luoto, bearer.{token}");
+        // Past the guard, an upgrade without a connection to upgrade stops at the extractor.
+        let passed = StatusCode::UPGRADE_REQUIRED;
+        assert_eq!(upgrade(TERMINAL, Some(&ours), Some(ORIGIN)).await, passed);
+        assert_eq!(
+            upgrade(TERMINAL, Some(&ours), Some("http://localhost:7878")).await,
+            passed
+        );
+        for wrong in [
+            None,
+            Some("luoto".to_string()),
+            Some("luoto, bearer.0123456789abcdee".to_string()),
+            Some(format!("luoto, {token}")),
+        ] {
+            let s = upgrade(TERMINAL, wrong.as_deref(), Some(ORIGIN)).await;
+            assert_eq!(s, StatusCode::UNAUTHORIZED, "{wrong:?}");
+        }
+        for origin in [None, Some("http://evil.example"), Some("null")] {
+            let s = upgrade(TERMINAL, Some(&ours), origin).await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{origin:?}");
+        }
+        // The protocol is a token only for a terminal's upgrade.
+        let r = get(
+            "/api/meta",
+            &[
+                (header::HOST, HOST),
+                (header::SEC_WEBSOCKET_PROTOCOL, ours.as_str()),
+            ],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            upgrade("/api/stream", Some(&ours), Some(ORIGIN)).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // An `Authorization` header doesn't open a terminal's socket.
+        let r = get(
+            TERMINAL,
+            &[
+                (header::HOST, HOST),
+                (header::AUTHORIZATION, BEARER),
+                (header::ORIGIN, ORIGIN),
+                (header::UPGRADE, "websocket"),
+            ],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        let s = respond(
+            Method::GET,
+            TERMINAL,
+            &[
+                (header::HOST, "evil.example:7878"),
+                (header::SEC_WEBSOCKET_PROTOCOL, ours.as_str()),
+                (header::ORIGIN, ORIGIN),
+                (header::UPGRADE, "websocket"),
+            ],
+        )
+        .await
+        .status();
+        assert_eq!(s, StatusCode::MISDIRECTED_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn a_terminals_socket_answers_the_protocol_luoto_and_never_the_token() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let ui = Ui {
+            port,
+            ..test_ui(&dir)
+        };
+        let id = ui.terminals.admit("e").unwrap().id;
+        tokio::spawn(async move { axum::serve(listener, app(ui)).await });
+
+        let token = BEARER.trim_start_matches("Bearer ");
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .unwrap();
+        let req = format!(
+            "GET /api/envs/e/terminals/{id}?cols=80&rows=24 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+             Origin: http://127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Protocol: luoto, bearer.{token}\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            assert_eq!(s.read(&mut byte).await.unwrap(), 1, "{head:?}");
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 101"), "{head}");
+        assert!(head.contains("sec-websocket-protocol: luoto\r\n"), "{head}");
+        assert!(!head.contains(token), "{head}");
+    }
+
     #[tokio::test]
     async fn every_response_carries_the_csp() {
         let replies = [
@@ -473,6 +665,19 @@ mod tests {
             ] {
                 assert!(csp.contains(directive), "{}: {csp}", r.status);
             }
+        }
+    }
+
+    /// What the terminal and the egress view show never reaches another server through the
+    /// page: its CSP admits no source off this machine, fonts included.
+    #[tokio::test]
+    async fn the_page_loads_nothing_from_off_this_machine() {
+        let csp = get("/", &[(header::HOST, HOST)]).await.csp().to_string();
+        for source in csp.split(';').flat_map(str::split_whitespace) {
+            assert!(
+                !source.contains("://") && !source.contains('*') && !source.starts_with("http"),
+                "{source} in {csp}"
+            );
         }
     }
 

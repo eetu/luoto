@@ -1,9 +1,18 @@
 # luoto runtime images, built from one Rust build stage:
 #   luoto-gate   alpine + iptables (transparent redirects), static gate binary
 #   luoto-vault  scratch + static vault binary
-#   luoto-tools  busybox (to populate env tool volumes): sandbox helper, init.sh, briefing,
-#                Mozilla CA bundle for images without a system store
+#   luoto-tools  alpine (to populate env tool volumes; tune2fs sets an Apple volume to
+#                discard): sandbox helper, init.sh, briefing, Mozilla CA bundle for images
+#                without a system store
 # Build one with: podman build --target gate -t localhost/luoto-gate:dev .
+
+# libghostty-vt, the terminal emulator `sandbox pty` keeps a `luoto ui` session's screen in:
+# from its release tarballs, their checksums and Zig's pinned in libghostty.sh, for musl.
+FROM docker.io/library/alpine:3.23 AS vt
+LABEL luoto.build=cache
+RUN apk add --no-cache curl xz
+COPY tools/libghostty.sh /libghostty.sh
+RUN sh /libghostty.sh /vt "$(uname -m)-linux-musl"
 
 # cargo-chef: the dependencies compile in a layer of their own, keyed by the manifests and the
 # lockfile, so a change to luoto's own code recompiles only its crates. CI keeps that layer
@@ -27,6 +36,8 @@ COPY integration integration
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
+COPY --from=vt /vt /opt/libghostty-vt
+ENV LIBGHOSTTY_VT_DIR=/opt/libghostty-vt
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json -p luoto-gate -p luoto-vault -p luoto-tools
 COPY Cargo.toml Cargo.lock ./
@@ -61,7 +72,8 @@ USER 65534:65534
 ENTRYPOINT ["/luoto-vault"]
 CMD ["run"]
 
-FROM docker.io/library/busybox:1.36 AS tools
+FROM docker.io/library/alpine:3.23 AS tools
+RUN apk add --no-cache e2fsprogs-extra
 COPY --from=build /out/sandbox /dist/bin/sandbox
 COPY --chmod=755 tools/assets/init.sh /dist/init.sh
 COPY tools/assets/AGENTS.md /dist/AGENTS.md

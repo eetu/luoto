@@ -409,6 +409,25 @@ impl Runtime {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
+    /// Start with stdin, stdout and stderr piped (a terminal of `luoto ui`), in a process group
+    /// of its own so a Ctrl-C to its parent reaches it only as its stdin closing; killed when
+    /// dropped. Its caller reads stdout and stderr as they come.
+    pub fn spawn_piped<I, S>(&self, args: I) -> std::io::Result<tokio::process::Child>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let mut c = tokio::process::Command::from(self.command());
+        c.args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        c.process_group(0);
+        c.spawn()
+    }
+
     /// Run attached to the terminal.
     pub fn interactive<I, S>(&self, args: I) -> Result<ExitStatus>
     where

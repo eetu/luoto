@@ -183,6 +183,18 @@ jobs:
           toolchain: stable
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The sandbox helper links libghostty-vt: built from the tarballs and Zig pinned in
+      # libghostty.sh, kept by its hash, outside target/ (which rust-cache trims).
+      - if: runner.os == 'Linux'
+        id: vt
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .libghostty-vt
+          key: libghostty-${{ runner.arch }}-${{ hashFiles('tools/libghostty.sh') }}
+      - if: runner.os == 'Linux' && steps.vt.outputs.cache-hit != 'true'
+        run: tools/libghostty.sh "$GITHUB_WORKSPACE/.libghostty-vt"
+      - if: runner.os == 'Linux'
+        run: echo "LIBGHOSTTY_VT_DIR=$GITHUB_WORKSPACE/.libghostty-vt" >> "$GITHUB_ENV"
       # The gate, vault and sandbox helper are Linux container binaries; on macOS and
       # Windows only the host CLI and the shared crate are built and tested.
       - if: runner.os == 'Linux'
@@ -339,6 +351,9 @@ jobs:
       # runner with a CA of its own.
       - name: gRPC from inside
         run: cargo test -p luoto --test grpc -- --ignored --nocapture
+      # The UI's terminal in a real env: no shell outlives its socket or its `luoto ui`.
+      - name: Terminal from the UI
+        run: cargo test -p luoto --test terminal -- --ignored --nocapture
       - name: Remember the pass
         if: github.event_name == 'pull_request'
         run: mkdir -p .passed && echo ok >.passed/ok

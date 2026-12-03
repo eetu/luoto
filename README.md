@@ -83,7 +83,7 @@ luoto init                      # an env for this folder, from the toolchains it
 luoto agent add claude          # installs Claude Code; asks for its credential
 luoto agent run claude --yolo   # it works inside; the sandbox is the boundary
 luoto open                      # your editor over SSH (or `luoto shell`)
-luoto ui                        # what the env reached and what the gate blocked
+luoto ui                        # what it reached and what was blocked; a shell in it
 luoto pull                      # bring files back when you need them here
 luoto down                      # stop it; `luoto up` brings it back
 ```

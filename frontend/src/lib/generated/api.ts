@@ -440,6 +440,12 @@ export type NewRule = {
   force?: boolean;
 };
 
+/** A terminal to open: its size. */
+export type NewTerminal = {
+  cols: number;
+  rows: number;
+};
+
 /** An env's open egress (`luoto egress open`). */
 export type OpenEgress = {
   /** When it closes; none: when the user closes it (`open = true`). */
@@ -775,6 +781,24 @@ export type SetupInfo = {
 };
 
 export type Source = "gate" | "vault";
+
+/** A terminal opened: its id, and its number among the env's for its tab. */
+export type TerminalCreated = {
+  id: string;
+  n: number;
+};
+
+/** A session of an env, as the dock lists it. */
+export type TerminalInfo = {
+  id: string;
+  n: number;
+  /** A job runs in it (an agent, a build), which closing it ends too. */
+  busy: boolean;
+  /** A tab shows it. */
+  viewed: boolean;
+  /** How its shell exited, once it has. */
+  exited: number | null;
+};
 
 /** A toolchain the env asks mise for. */
 export type Tool = {

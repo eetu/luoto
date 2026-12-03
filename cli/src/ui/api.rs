@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -93,6 +94,14 @@ pub fn routes() -> Router<Ui> {
             get(project_status).post(project_action),
         )
         .route("/envs/{name}/pull", get(pull_plan).post(pull_apply))
+        .route(
+            "/envs/{name}/terminals",
+            get(terminal_list).post(terminal_create),
+        )
+        .route(
+            "/envs/{name}/terminals/{id}",
+            get(terminal_attach).delete(terminal_end),
+        )
         .route("/envs/{name}/down", post(env_down))
         .route("/envs/{name}/{action}", post(env_action))
         .route("/vault", get(vault_view))
@@ -620,6 +629,62 @@ async fn env_events(
     .map(Json)
 }
 
+/// The env's terminals that live, which a reload shows again.
+async fn terminal_list(
+    State(ui): State<Ui>,
+    Path(name): Path<String>,
+) -> ApiResult<Vec<crate::terminal::TerminalInfo>> {
+    blocking(move || ui.terminals.list(&Ctx::load()?, &name))
+        .await
+        .map(Json)
+}
+
+/// Open a terminal in the env, for a WebSocket to attach to.
+async fn terminal_create(
+    State(ui): State<Ui>,
+    Path(name): Path<String>,
+    Json(t): Json<crate::terminal::NewTerminal>,
+) -> ApiResult<crate::terminal::TerminalCreated> {
+    blocking(move || ui.terminals.create(&Ctx::load()?, &name, t))
+        .await
+        .map(Json)
+}
+
+/// A terminal's session on a WebSocket at the browser's size: the first starts it, and any
+/// later one attaches again.
+async fn terminal_attach(
+    State(ui): State<Ui>,
+    Path((name, id)): Path<(String, String)>,
+    Query(size): Query<crate::terminal::Size>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !ui.terminals.known(&name, &id) {
+        return ApiError(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "no such terminal: open another" }),
+        )
+        .into_response();
+    }
+    let max = crate::terminal::MAX_MESSAGE;
+    ws.protocols(["luoto"])
+        .max_message_size(max)
+        .max_frame_size(max)
+        .on_upgrade(move |socket| ui.terminals.clone().run(socket, name, id, size))
+}
+
+/// End a terminal: its shell is hung up in the env.
+async fn terminal_end(
+    State(ui): State<Ui>,
+    Path((name, id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let closed = blocking(move || ui.terminals.close(&Ctx::load()?, &name, &id)).await?;
+    Ok(if closed {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    })
+}
+
 async fn requests(Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {
     blocking(move || {
         let ctx = Ctx::load()?;
@@ -737,21 +802,20 @@ async fn installs(Path(name): Path<String>) -> ApiResult<crate::installs::Instal
         .map(Json)
 }
 
-/// The last lines the env's installs printed, as they come: what the request panel shows
-/// while an install runs.
+/// The last lines the env's installs printed, as they come: the panel's output.
 async fn install_log(Path(name): Path<String>) -> ApiResult<Vec<String>> {
     blocking(move || {
         // The name makes a path.
         config::validate_name(&name)?;
         let paths = crate::paths::Paths::get()?;
-        Ok(crate::logs::install_tail(&paths, &name, INSTALL_TAIL))
+        Ok(crate::logs::install_tail(&paths, &name, OUTPUT_LINES))
     })
     .await
     .map(Json)
 }
 
-/// The lines of install output the request panel shows.
-const INSTALL_TAIL: usize = 12;
+/// The lines of install output the panel shows.
+const OUTPUT_LINES: usize = 1000;
 
 /// What approving a request as `d` would ask to confirm (its `ttl`, `force`, `var`,
 /// `install_hosts` and `stop` play no part); an error says why it would be refused.

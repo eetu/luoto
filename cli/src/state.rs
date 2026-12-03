@@ -44,6 +44,10 @@ pub struct EnvState {
     /// the container's trust stores at each start.
     #[serde(default)]
     pub dev_ca: Option<String>,
+    /// The volumes (`work`, `home`, …) that give this Mac's disk back as files in them go, on
+    /// Apple's runtime (`env::discard_volumes`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub discard: BTreeSet<String>,
     /// What luoto has written of the model servers into each agent's config, by agent: what it
     /// removes when a server goes (`agents::configure`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -145,6 +149,7 @@ impl EnvState {
             user: None,
             tools: None,
             dev_ca: None,
+            discard: BTreeSet::new(),
             agent_servers: BTreeMap::new(),
             agent_sets: BTreeMap::new(),
         }
@@ -317,6 +322,13 @@ mod tests {
                     .unwrap_or_else(|| panic!("{at}: tools"));
                 assert!(why.ends_with("the gate denied nodejs.org"), "{at}: {why}");
                 assert!(last.get(Part::Commands).is_none(), "{at}");
+            }
+
+            // The shells `luoto ui` made (0.8.4 on): one started in the env, one not yet.
+            if paths.env_state("web").join("terminals.json").exists() {
+                let shells = crate::terminal::recorded(&paths, "web");
+                assert_eq!(shells.len(), 2, "{at}");
+                assert_eq!(shells[1].1, 2, "{at}");
             }
         }
         assert!(seen >= 1, "only {seen} fixtures");

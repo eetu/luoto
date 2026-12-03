@@ -7,8 +7,11 @@ mod gate;
 mod live;
 mod mcp;
 mod net;
+mod pty;
 mod selftest;
 mod ssh_agent;
+#[cfg(target_os = "linux")]
+mod vt;
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -151,6 +154,12 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+    /// `luoto ui`'s terminal sessions, held here past any one viewer.
+    #[command(hide = true)]
+    Pty {
+        #[command(subcommand)]
+        cmd: pty::PtyCmd,
+    },
     /// Verify isolation from inside (run by `luoto up` and `luoto doctor`).
     Selftest {
         #[arg(long)]
@@ -225,6 +234,7 @@ fn main() -> ExitCode {
             agent_setup::report_status(&state, app.as_deref());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Pty { cmd } => pty::run(cmd),
         Cmd::Selftest { json, probe } => return selftest::run(json, probe.as_deref()),
     };
     match result {
@@ -798,6 +808,51 @@ mod tests {
         assert_eq!((state.as_str(), app.as_deref()), ("done", Some("codex")));
         assert_eq!(rest, [event]);
         assert!(Cli::try_parse_from(["sandbox", "state", "working", "--app", "x"]).is_ok());
+    }
+
+    #[test]
+    fn a_pty_session_starts_with_its_size_and_the_command_after_the_dashes() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let cli = Cli::try_parse_from([
+            "sandbox",
+            "pty",
+            "start",
+            "--id",
+            id,
+            "--cols",
+            "120",
+            "--rows",
+            "40",
+            "--",
+            "sh",
+            "-c",
+            "exec fish -l",
+        ])
+        .unwrap();
+        let Cmd::Pty {
+            cmd:
+                pty::PtyCmd::Start {
+                    id: got,
+                    cols,
+                    rows,
+                    command,
+                },
+        } = cli.cmd
+        else {
+            panic!("not pty start")
+        };
+        assert_eq!((got.as_str(), cols, rows), (id, 120, 40));
+        assert_eq!(command, ["sh", "-c", "exec fish -l"]);
+        let parses =
+            |args: &[&str]| Cli::try_parse_from(["sandbox", "pty"].iter().chain(args)).is_ok();
+        assert!(parses(&["check"]));
+        assert!(parses(&["list"]));
+        assert!(parses(&["attach", "--id", id]));
+        assert!(parses(&["close", "--id", id]));
+        assert!(parses(&["close", "--all"]));
+        assert!(!parses(&["close"]), "close names a session or all");
+        assert!(!parses(&["close", "--id", id, "--all"]));
+        assert!(!parses(&["start", "--id", id]), "start needs a command");
     }
 
     #[test]

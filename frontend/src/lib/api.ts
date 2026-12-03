@@ -16,6 +16,7 @@ import type {
   Narrowing,
   NewEnv,
   NewRule,
+  NewTerminal,
   Overview,
   ProjectAction,
   ProjectStatus,
@@ -30,6 +31,8 @@ import type {
   Rule,
   SelftestReport,
   SetupInfo,
+  TerminalCreated,
+  TerminalInfo,
   VaultView,
   VmDisk,
 } from "./types";
@@ -198,7 +201,29 @@ export const api = {
   vault: (action: "unlock" | "lock") => request<unknown>("POST", `/vault/${action}`, {}),
   reloadVault: () => request<Reloaded>("POST", "/vault/reload", {}),
   vaultView: () => request<VaultView>("GET", "/vault"),
+  /** The env's terminals that live, to show again after a reload. */
+  terminals: (name: string) => request<TerminalInfo[]>("GET", `${env(name)}/terminals`),
+  /** Open a terminal in the env; its first `terminalSocket` starts it. */
+  openTerminal: (name: string, size: NewTerminal) =>
+    request<TerminalCreated, NewTerminal>("POST", `${env(name)}/terminals`, size),
+  /** End a terminal: its shell is hung up in the env. */
+  endTerminal: (name: string, id: string) =>
+    request<null>("DELETE", `${env(name)}/terminals/${encodeURIComponent(id)}`),
 };
+
+/**
+ * Terminal `id`'s socket, at the terminal's size. A browser can't set `Authorization` on a
+ * WebSocket: the token goes as a subprotocol, so still in a header, never in the URL.
+ */
+export function terminalSocket(name: string, id: string, cols: number, rows: number): WebSocket {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(
+    `${scheme}://${location.host}/api${env(name)}/terminals/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}`,
+    ["luoto", `bearer.${token()}`],
+  );
+  ws.binaryType = "arraybuffer";
+  return ws;
+}
 
 /** Follow the live event stream (fetch-based SSE, so the token can travel in a header). */
 export async function followEvents(

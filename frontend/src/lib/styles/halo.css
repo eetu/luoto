@@ -9,11 +9,14 @@
  * Prefix: --halo-* is canonical (halo is the family origin). Some older repos
  * still carry a legacy --hcc-* prefix (hcc = halo's former name) in production
  * code — migrate them to --halo-* when next touched. New apps: use --halo-*.
+ *
+ * Fonts: this file names the families and loads none. Each app bundles them or
+ * fetches them from Google, as SKILL.md's "Fonts" says; the tokens take either.
  * -------------------------------------------------------------------- */
 
-@import url("https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap");
-
 :root {
+  color-scheme: light;
+
   /* Colors — light theme */
   --halo-body: #f0f0f0;
   --halo-bg-main: #ffffff;
@@ -35,8 +38,10 @@
   --halo-disconnected: #f44336;
 
   /* Typography */
-  --halo-font-body: "Inter", system-ui, sans-serif;
-  --halo-font-heading: "Space Grotesk", "Inter", sans-serif;
+  /* "… Variable": the bundled @fontsource-variable faces; the plain names: Google's. */
+  --halo-font-body: "Inter Variable", "Inter", system-ui, sans-serif;
+  --halo-font-heading:
+    "Space Grotesk Variable", "Space Grotesk", "Inter Variable", "Inter", sans-serif;
 
   /* Geometry */
   --halo-radius: 6px;
@@ -51,8 +56,11 @@
   --halo-d-med: 0.5s;
 }
 
+/* Dark: the system's, unless a theme setting shows light. A setting writes the theme it
+   shows, `light` or `dark`, to `<html data-theme>`; without one the system decides. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --halo-body: #0f0f0f;
     --halo-bg-main: #252525;
     --halo-bg-light: #1c1c1c;
@@ -71,6 +79,23 @@
     --halo-error: #ff8a8a;
     --halo-shadow: none;
   }
+}
+
+/* A setting's dark, whatever the system's: the same tokens as the block above. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --halo-body: #0f0f0f;
+  --halo-bg-main: #252525;
+  --halo-bg-light: #1c1c1c;
+  --halo-text-main: #ededed;
+  --halo-text-muted: #9c9c9c;
+  --halo-text-light: #6f6f6f;
+  --halo-border: #3a3a3a;
+  --halo-accent-bg: rgba(247, 143, 8, 0.2);
+  --halo-accent-soft: rgba(247, 143, 8, 0.2);
+  --halo-off-bg: #4a4a4a;
+  --halo-error: #ff8a8a;
+  --halo-shadow: none;
 }
 
 /* ----------------------------------------------------------------------

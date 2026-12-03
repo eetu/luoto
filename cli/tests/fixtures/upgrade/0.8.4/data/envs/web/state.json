@@ -1,0 +1,23 @@
+{
+  "octet": 7,
+  "home": "/home/ubuntu",
+  "vault_token": "9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d9c1d",
+  "seeded": true,
+  "repos": [
+    "api"
+  ],
+  "user": "ubuntu",
+  "tools": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "dev_ca": "a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7",
+  "agent_servers": {
+    "claude": {
+      "each": [
+        "local"
+      ],
+      "default": "local"
+    }
+  },
+  "agent_sets": {
+    "claude": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+  }
+}
