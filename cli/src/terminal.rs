@@ -195,11 +195,13 @@ impl Credit {
     }
 
     fn acked(&self, n: u64) {
-        let _ = self
-            .0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |u| {
-                Some(u.saturating_sub(n))
-            });
+        let mut u = self.0.load(Ordering::SeqCst);
+        while let Err(now) =
+            self.0
+                .compare_exchange_weak(u, u.saturating_sub(n), Ordering::SeqCst, Ordering::SeqCst)
+        {
+            u = now;
+        }
     }
 }
 
