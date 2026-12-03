@@ -422,8 +422,10 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     if let Some(setting) = &editor.setting
         && let Some(file) = settings_file(setting)
     {
-        let has =
-            || std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&fill(&setting.contains)));
+        // However the file is spaced: `"…": false` as `"…":false`.
+        let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        let want = bare(&fill(&setting.contains));
+        let has = || std::fs::read_to_string(&file).is_ok_and(|t| bare(&t).contains(&want));
         if !has() {
             let snippet: Vec<String> = fill(&setting.snippet)
                 .lines()
@@ -510,9 +512,10 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
 /// POSIX login shell (bash, else sh), whatever the dev user's shell is; that shell is for a
 /// terminal only. Tools write POSIX for the remote side (VS Code and Cursor send their setup
 /// to the login shell), and fish, the env's shell when it is this machine's, can't read it.
-/// sshd runs this through the user's shell, so it is one single-quoted word, the same in fish
-/// and sh, and needs no file in the env.
-pub const SSH_SESSION: &str = "sh -c 'if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
+/// An image whose sshd serves sftp in-process (`internal-sftp`) gets its `sftp-server` program
+/// instead, which a shell can run. sshd runs this through the user's shell, so it is one
+/// single-quoted word, the same in fish and sh, and needs no file in the env.
+pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sftp*) for s in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do [ -x $s ] && exec $s; done ;; esac; if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
 
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
 /// sandbox) is refused server-side; agent and X11 forwarding are off.
@@ -712,6 +715,8 @@ mod tests {
         assert_eq!(run(&[("SSH_TTY", "/dev/pts/0")]), "fish -l");
         // VS Code's way: no command, no terminal, a script on stdin.
         assert_eq!(run(&[]), "bash -l");
+        // sftp served in-process by the image's sshd: its program instead, which a shell runs.
+        assert!(SSH_SESSION.contains("internal-sftp*) for s in /usr/lib/openssh/sftp-server"));
         // One word to sshd and to the user's shell: nothing fish reads differently in quotes.
         let inner = SSH_SESSION
             .strip_prefix("sh -c '")

@@ -24,11 +24,11 @@
   import { noticeRequests, notifications, toggleNotifications } from "$lib/notify.svelte";
   import { act, app, openVault, startSync, stopEnv } from "$lib/stores/app.svelte";
   import {
-    closeSession,
     dock,
     DOCK_KEY,
     newShell,
     openDock,
+    requestClose,
     running,
     toggleDock,
   } from "$lib/terminals.svelte";
@@ -57,7 +57,7 @@
       },
       {
         label: "Terminal: close shell",
-        run: () => shell && closeSession(shell.key),
+        run: () => shell && void requestClose(shell.key),
         why: pick ?? (shell ? null : "no shell shown"),
       },
       {

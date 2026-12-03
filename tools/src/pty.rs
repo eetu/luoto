@@ -86,7 +86,7 @@ mod linux {
     use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-    use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+    use std::sync::mpsc::{self, RecvTimeoutError, Sender, SyncSender};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
@@ -108,6 +108,14 @@ mod linux {
     const BEHIND: usize = 1 << 20;
     /// Between the hangup and the kill.
     const KILL_AFTER: Duration = Duration::from_secs(2);
+    /// How long output is still read once the shell exits, from what it left holding the
+    /// terminal, before the exit is told regardless.
+    const DRAIN: Duration = Duration::from_secs(5);
+    /// A socket nobody answers this long after it was made is a gone holder's.
+    const STALE_AFTER: Duration = Duration::from_secs(5);
+    /// Events waiting for the holder past which their senders wait (the pty's reader too, so
+    /// a fast writer waits on the emulator rather than filling memory).
+    const EVENTS: usize = 256;
     /// How long a holder waits for its connections to take what it sent as it ends.
     const FLUSH_WITHIN: Duration = Duration::from_secs(2);
     /// The exit status of a session hung up.
@@ -305,7 +313,9 @@ mod linux {
             match ended.recv_timeout(Duration::from_millis(200)) {
                 Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
-                    let quiet = started.elapsed().as_millis() as u64 - heard.load(Ordering::SeqCst);
+                    // The input thread may store a later moment than the one read here.
+                    let quiet = (started.elapsed().as_millis() as u64)
+                        .saturating_sub(heard.load(Ordering::SeqCst));
                     if quiet >= silence.as_millis() as u64 {
                         break;
                     }
@@ -326,6 +336,11 @@ mod linux {
     /// Each session in `dir` that answers, by id. A socket nobody answers is a gone holder's,
     /// and removed.
     pub fn sessions(dir: &Path) -> Vec<(String, State)> {
+        sessions_aged(dir, STALE_AFTER)
+    }
+
+    /// [`sessions`], a socket nobody answers taken as gone once it is `stale` old.
+    fn sessions_aged(dir: &Path, stale: Duration) -> Vec<(String, State)> {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return Vec::new();
         };
@@ -344,7 +359,14 @@ mod linux {
             }
             match ask(&path, &Frame::Status) {
                 Ok(Some(Frame::State(s))) => found.push((id.to_string(), s)),
-                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                // One just bound refuses too, until it listens: only an old one is a gone
+                // holder's.
+                Err(e)
+                    if e.kind() == io::ErrorKind::ConnectionRefused
+                        && std::fs::symlink_metadata(&path)
+                            .and_then(|m| m.modified())
+                            .is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= stale)) =>
+                {
                     let _ = std::fs::remove_file(&path);
                 }
                 _ => {}
@@ -488,14 +510,17 @@ mod linux {
         found
     }
 
-    /// The process groups in the shell's session: its own and each of its jobs'.
-    fn session_groups(sid: i32) -> BTreeSet<i32> {
+    /// The process groups in the shell's session: each of its jobs', and the shell's own while
+    /// it runs (`leader`): once it is reaped, its pid may be another's.
+    fn session_groups(sid: i32, leader: bool) -> BTreeSet<i32> {
         let mut groups: BTreeSet<i32> = in_session(sid)
             .into_iter()
             .map(|(_, g)| g)
             .filter(|g| *g > 0)
             .collect();
-        groups.insert(sid);
+        if leader {
+            groups.insert(sid);
+        }
         groups
     }
 
@@ -505,7 +530,7 @@ mod linux {
     fn hang_up(child: &mut Child, pid: i32, master: RawFd) {
         // SAFETY: the master is open until the holder ends.
         let foreground = unsafe { libc::tcgetpgrp(master) };
-        let mut groups = session_groups(pid);
+        let mut groups = session_groups(pid, true);
         if foreground > 0 {
             groups.insert(foreground);
         }
@@ -516,7 +541,7 @@ mod linux {
         while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        groups.extend(session_groups(pid));
+        groups.extend(session_groups(pid, true));
         for g in &groups {
             signal(-g, libc::SIGKILL);
         }
@@ -565,6 +590,8 @@ mod linux {
         /// Queued past this, it gets the screen again: [`BEHIND`] past the last screen sent.
         limit: usize,
         behind: bool,
+        /// The shell's exit is queued for it.
+        told_exit: bool,
     }
 
     impl Viewer {
@@ -613,7 +640,7 @@ mod linux {
             }
         };
         drop(slave);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(EVENTS);
         let stop = Arc::new(AtomicBool::new(false));
         {
             let (tx, stop) = (tx.clone(), stop.clone());
@@ -682,7 +709,7 @@ mod linux {
     }
 
     /// The pty's output as it comes, so the shell never waits on a viewer.
-    fn read_output(mut from: File, tx: &Sender<Event>) {
+    fn read_output(mut from: File, tx: &SyncSender<Event>) {
         let mut buf = vec![0u8; 64 * 1024];
         loop {
             match from.read(&mut buf) {
@@ -701,7 +728,7 @@ mod linux {
     }
 
     /// Frames from connection `id`, until it ends or falls out of step.
-    fn read_frames(id: u64, mut from: UnixStream, tx: &Sender<Event>) {
+    fn read_frames(id: u64, mut from: UnixStream, tx: &SyncSender<Event>) {
         let mut d = Decoder::default();
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -729,7 +756,7 @@ mod linux {
     }
 
     impl Holder {
-        fn on(&mut self, e: Event, tx: &Sender<Event>) -> Result<()> {
+        fn on(&mut self, e: Event, tx: &SyncSender<Event>) -> Result<()> {
             match e {
                 Event::Conn(id, stream) => {
                     let (out, outs) = mpsc::channel::<Vec<u8>>();
@@ -763,9 +790,12 @@ mod linux {
                             v.push(f);
                         }
                         if v.queued > v.limit {
+                            // The screen comes again in place of all that waits, the exit
+                            // after it.
                             v.behind = true;
-                            v.queue.retain(|f| !matches!(f, Frame::Output(_)));
+                            v.queue.clear();
                             v.queued = 0;
+                            v.told_exit = false;
                         }
                     }
                     self.flush();
@@ -809,6 +839,7 @@ mod linux {
                         queued: 0,
                         limit: BEHIND,
                         behind: false,
+                        told_exit: false,
                     });
                     self.send_screen();
                     self.tell_exit();
@@ -896,6 +927,7 @@ mod linux {
                 .is_some_and(|v| v.behind && v.queue.is_empty() && v.sent == v.acked)
             {
                 self.send_screen();
+                self.queue_exit();
             }
             let Some(v) = &mut self.viewer else {
                 return;
@@ -921,14 +953,23 @@ mod linux {
             }
         }
 
-        /// The shell's exit, to the viewer, once its output has all been read.
-        fn tell_exit(&mut self) {
+        /// The shell's exit for the viewer, once its output has all been read, after the screen
+        /// it is owed (never ahead of a resync), once.
+        fn queue_exit(&mut self) {
             if !self.output_ended {
                 return;
             }
-            if let (Some((code, _)), Some(v)) = (self.exited, &mut self.viewer) {
+            if let (Some((code, _)), Some(v)) = (self.exited, &mut self.viewer)
+                && !v.behind
+                && !v.told_exit
+            {
                 v.push(Frame::Exit(code));
+                v.told_exit = true;
             }
+        }
+
+        fn tell_exit(&mut self) {
+            self.queue_exit();
             self.flush();
         }
 
@@ -943,7 +984,7 @@ mod linux {
                     hang_up(&mut child, self.pid, self.master.as_raw_fd());
                     self.exited = Some((HUNG_UP, Instant::now()));
                 } else {
-                    for g in session_groups(self.pid) {
+                    for g in session_groups(self.pid, false) {
                         signal(-g, libc::SIGKILL);
                     }
                 }
@@ -960,9 +1001,18 @@ mod linux {
                 self.exited = Some((code(status), Instant::now()));
                 // What the shell left running in its session is hung up, as when a terminal
                 // closes; its output then ends.
-                for g in session_groups(self.pid) {
+                for g in session_groups(self.pid, false) {
                     signal(-g, libc::SIGHUP);
                 }
+                self.tell_exit();
+            }
+            // What ignores the hangup and holds the terminal open keeps its output from ending:
+            // the exit is told once the drain is over.
+            if let Some((_, at)) = self.exited
+                && !self.output_ended
+                && at.elapsed() >= DRAIN
+            {
+                self.output_ended = true;
                 self.tell_exit();
             }
             match self.exited {
@@ -1245,6 +1295,27 @@ mod linux {
         }
 
         #[test]
+        fn an_exit_is_told_though_a_job_left_holds_the_terminal() {
+            let marker = "sleep 1000.121";
+            // The job ignores the hangup, so the terminal stays open after the shell exits.
+            let s = start(
+                &["sh", "-c", &format!("trap '' HUP; {marker} & exit 4")],
+                long(),
+            );
+            let v = view(&s, PROTOCOL);
+            let until = Instant::now() + DRAIN + Duration::from_secs(5);
+            while !v.has(&Frame::Exit(4)) {
+                assert!(Instant::now() < until, "no exit told");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(running(marker));
+            let mut c = UnixStream::connect(&s.path).unwrap();
+            c.write_all(&Frame::Close.encode()).unwrap();
+            s.ended.join().unwrap().unwrap();
+            assert!(gone(marker), "closing ends what the shell left");
+        }
+
+        #[test]
         fn a_job_makes_the_session_busy_and_a_bare_shell_doesnt() {
             let s = start(&["sh", "-c", "sleep 1000.44; true"], long());
             let until = Instant::now() + Duration::from_secs(10);
@@ -1321,7 +1392,10 @@ mod linux {
             let s = start(&["sleep", "1000.99"], long());
             let stale = s.dir.path().join(format!("{}.sock", "b".repeat(32)));
             drop(UnixListener::bind(&stale).unwrap());
-            let found = sessions(s.dir.path());
+            // Too new to be taken for gone: it may be one about to listen.
+            assert_eq!(sessions(s.dir.path()).len(), 1);
+            assert!(stale.exists());
+            let found = sessions_aged(s.dir.path(), Duration::ZERO);
             assert_eq!(found.len(), 1, "{found:?}");
             assert_eq!(found[0].0, "a".repeat(32));
             assert!(!stale.exists());

@@ -6,6 +6,7 @@
   import X from "@lucide/svelte/icons/x";
 
   import CopyCommand from "$lib/components/CopyCommand.svelte";
+  import Modal from "$lib/components/Modal.svelte";
   import { activeMenu, openMenu } from "$lib/menu.svelte";
   import { app } from "$lib/stores/app.svelte";
   import {
@@ -22,6 +23,7 @@
     MAC,
     mountTerminal,
     newShell,
+    requestClose,
     restore,
     running,
     select,
@@ -74,13 +76,13 @@
         hint: hasSelection(s.key) ? copyKey : "select text first",
       },
       { label: "Clear", run: () => clearSession(s.key) },
-      { label: "Close", run: () => closeSession(s.key), danger: true },
+      { label: "Close", run: () => void requestClose(s.key), danger: true },
     ]);
   }
 
   function tabMenu(e: MouseEvent, s: Session) {
     openMenu(e, `${label(s)} · ${s.env}`, [
-      { label: "Close", run: () => closeSession(s.key), danger: true, hint: "middle-click" },
+      { label: "Close", run: () => void requestClose(s.key), danger: true, hint: "middle-click" },
     ]);
   }
 </script>
@@ -100,7 +102,7 @@
             title={s.end ?? `${label(s)} in ${s.env}`}
             onclick={() => select(s.key)}
             onauxclick={(e) => {
-              if (e.button === 1) closeSession(s.key);
+              if (e.button === 1) void requestClose(s.key);
             }}
             oncontextmenu={(e) => tabMenu(e, s)}
           >
@@ -112,7 +114,7 @@
             class="x"
             aria-label="close {label(s)}"
             title={s.state === "ended" ? "close" : "close: ends the shell and what runs in it"}
-            onclick={() => closeSession(s.key)}><X size={12} /></button
+            onclick={() => void requestClose(s.key)}><X size={12} /></button
           >
         </li>
       {/each}
@@ -172,6 +174,35 @@
     {/each}
   </div>
 </section>
+
+{#if dock.confirmClose}
+  {@const closing = dock.sessions.find((s) => s.key === dock.confirmClose)}
+  <Modal
+    open={true}
+    title="Close {closing ? label(closing) : 'the shell'}?"
+    onClose={() => (dock.confirmClose = null)}
+    onConfirm={() => {
+      const key = dock.confirmClose;
+      dock.confirmClose = null;
+      if (key) closeSession(key);
+    }}
+  >
+    {#snippet body()}
+      <p>Something runs in it (an agent, a build): closing ends that too.</p>
+    {/snippet}
+    {#snippet footer()}
+      <button class="btn" onclick={() => (dock.confirmClose = null)}>Keep it</button>
+      <button
+        class="btn danger"
+        onclick={() => {
+          const key = dock.confirmClose;
+          dock.confirmClose = null;
+          if (key) closeSession(key);
+        }}>Close it</button
+      >
+    {/snippet}
+  </Modal>
+{/if}
 
 <style>
   .dock {

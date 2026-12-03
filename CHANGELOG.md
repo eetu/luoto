@@ -29,8 +29,9 @@ release may break.
   what a tool sends over SSH runs in bash, as `luoto shell -- <cmd>` does; your shell takes a
   terminal.
 - VS Code's server still downloaded in the env, where the gate refused it: the one-time setting
-  `luoto open --with code` shows turns `remote.SSH.useExecServer` off, and on a terminal
-  `luoto open` waits until the editor's setting is in before it opens the editor.
+  `luoto open --with code` shows turns `remote.SSH.useExecServer` off (a setup made before is
+  asked for that line once), and on a terminal `luoto open` waits until the editor's setting is
+  in before it opens the editor.
 
 ### Security
 

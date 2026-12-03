@@ -2451,6 +2451,37 @@ test("a dropped socket reconnects, and a reload shows the env's shells again", a
   expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
 });
 
+test("closing a shell something runs in asks first", async ({ page }) => {
+  const [s, terminal] = sockets();
+  const writes = await mockApi(
+    page,
+    [
+      {
+        method: "GET",
+        path: /^\/api\/envs\/web\/terminals$/,
+        body: () => [{ id: "t1", n: 1, busy: true, viewed: false, exited: null }],
+      },
+    ],
+    terminal,
+  );
+  await open(page);
+  await terminalToggle(page).click();
+  await expect(tab(page, "shell")).toBeVisible();
+  await dockRegion(page).getByRole("button", { name: "close shell" }).click();
+  const ask = page.getByRole("dialog", { name: "Close shell?" });
+  await expect(ask).toContainText("closing ends that too");
+  await ask.getByRole("button", { name: "Keep it" }).click();
+  await expect(ask).toBeHidden();
+  await expect(tabs(page)).toHaveCount(1);
+  await dockRegion(page).getByRole("button", { name: "close shell" }).click();
+  await ask.getByRole("button", { name: "Close it" }).click();
+  await expect(tabs(page)).toHaveCount(0);
+  await expect
+    .poll(() => writes.filter((w) => w.method === "DELETE").map((w) => w.path))
+    .toEqual(["/api/envs/web/terminals/t1"]);
+  expect(s.routes.length).toBe(1);
+});
+
 test("a shell another tab shows comes back as a tab, taken only when asked", async ({ page }) => {
   const [s, terminal] = sockets();
   const held = { id: "theirs", n: 1, busy: false, viewed: true, exited: null };

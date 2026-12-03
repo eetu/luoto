@@ -51,6 +51,8 @@ class DockState {
   sessions = $state<Session[]>([]);
   /** The tab shown for each env. */
   active = $state<Record<string, string>>({});
+  /** A shell whose close waits for a yes: something runs in it. */
+  confirmClose = $state<string | null>(null);
 }
 
 export const dock = new DockState();
@@ -65,6 +67,8 @@ type Wire = {
   /** The next reconnect, and how long the one after waits. */
   retry?: ReturnType<typeof setTimeout>;
   backoff: number;
+  /** Attempts in a row that never opened. */
+  failures: number;
 };
 
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- imperative handles, never rendered
@@ -76,6 +80,33 @@ const restored = new Set<string>();
 /** Waits before reconnecting: doubling from half a second to ten. */
 const FIRST_RETRY = 500;
 const LAST_RETRY = 10_000;
+/** Attempts that never open before the page asks whether the shell still exists. */
+const FAILURES = 3;
+
+/**
+ * The shells this browser tab showed, kept for its next load: a reload takes them back
+ * though the env still counts the page before it as their viewer.
+ */
+const SHOWN_KEY = "luoto:shown-terminals";
+
+const shownHere = (): Set<string> => {
+  try {
+    return new Set(JSON.parse(sessionStorage.getItem(SHOWN_KEY) ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+};
+
+const markShown = (id: string, shown: boolean): void => {
+  const ids = shownHere();
+  if (shown) ids.add(id);
+  else ids.delete(id);
+  try {
+    sessionStorage.setItem(SHOWN_KEY, JSON.stringify([...ids]));
+  } catch {
+    /* storage unavailable: a reload asks to take them back */
+  }
+};
 
 export const label = (s: Session): string => (s.n === 1 ? "shell" : `shell ${s.n}`);
 
@@ -117,10 +148,12 @@ export async function restore(env: string): Promise<void> {
     restored.delete(env);
     return;
   }
+  const mine = shownHere();
   for (const t of found) {
     if (dock.sessions.some((s) => s.id === t.id)) continue;
-    // One another tab shows stays there until taken back here: a page loading takes nothing.
-    const state = t.viewed ? "elsewhere" : "opening";
+    // One another tab shows stays there until taken back here: a page loading takes nothing
+    // but what this browser tab showed before.
+    const state = t.viewed && !mine.has(t.id) ? "elsewhere" : "opening";
     dock.sessions.push({ key: t.id, env, id: t.id, n: t.n, state, end: null });
   }
   const first = dock.sessions.find((s) => s.env === env);
@@ -138,6 +171,25 @@ export function select(key: string): void {
   });
 }
 
+/**
+ * Close session `key`, after a yes when something runs in its shell (an agent, a build): its
+ * end ends that too.
+ */
+export async function requestClose(key: string): Promise<void> {
+  const s = find(key);
+  if (!s?.id || s.state === "ended") return closeSession(key);
+  try {
+    const busy = (await api.terminals(s.env)).find((t) => t.id === s.id)?.busy ?? false;
+    if (busy) {
+      dock.confirmClose = key;
+      return;
+    }
+  } catch {
+    /* no word from luoto ui: close as asked */
+  }
+  closeSession(key);
+}
+
 /** End session `key`, its shell in the env included, and drop its tab. */
 export function closeSession(key: string): void {
   const s = find(key);
@@ -150,7 +202,10 @@ export function closeSession(key: string): void {
     clearTimeout(wire.resizing);
     wire.term.dispose();
   }
-  if (s?.id) void api.endTerminal(s.env, s.id).catch(() => {});
+  if (s?.id) {
+    markShown(s.id, false);
+    void api.endTerminal(s.env, s.id).catch(() => {});
+  }
   dock.sessions = dock.sessions.filter((x) => x.key !== key);
   if (s && dock.active[s.env] === key) {
     const rest = dock.sessions.filter((x) => x.env === s.env);
@@ -305,6 +360,8 @@ function connect(key: string): void {
 
   socket.onopen = () => {
     wire.backoff = FIRST_RETRY;
+    wire.failures = 0;
+    if (s.id) markShown(s.id, true);
     setState(key, "open");
     if (dock.active[s.env] === key) term.focus();
   };
@@ -328,8 +385,8 @@ function connect(key: string): void {
     } catch {
       return; // luoto sends JSON; anything else is ignored
     }
-    // The screen as the env holds it follows.
-    if (msg.reset) term.reset();
+    // The screen as the env holds it follows, drawn after what this socket brought before.
+    if (msg.reset) term.write("", () => term.reset());
     else if (msg.exit !== undefined) {
       told = true;
       setState(key, "ended", `exited ${msg.exit}`);
@@ -345,11 +402,29 @@ function connect(key: string): void {
     }
   };
   // Lost on the way (a dropped connection, luoto ui restarted): the shell runs on in the env.
+  // Attempts that never open (the shell gone, luoto ui gone) ask after a few whether to go on.
+  let opened = false;
+  socket.addEventListener("open", () => (opened = true));
   socket.onclose = () => {
     if (told || !wires.has(key)) return;
     setState(key, "reconnecting");
-    wire.retry = setTimeout(() => connect(key), wire.backoff);
-    wire.backoff = Math.min(wire.backoff * 2, LAST_RETRY);
+    if (!opened) wire.failures += 1;
+    const again = () => {
+      wire.retry = setTimeout(() => connect(key), wire.backoff);
+      wire.backoff = Math.min(wire.backoff * 2, LAST_RETRY);
+    };
+    if (wire.failures < FAILURES) return again();
+    wire.failures = 0;
+    api.terminals(s.env).then(
+      (held) => {
+        if (held.some((t) => t.id === s.id)) again();
+        else {
+          if (s.id) markShown(s.id, false);
+          setState(key, "ended", "the shell is gone");
+        }
+      },
+      () => setState(key, "ended", "luoto ui stopped: open the link it prints"),
+    );
   };
 }
 
@@ -389,6 +464,7 @@ async function start(key: string, node: HTMLElement): Promise<void> {
     socket: null,
     observer: new ResizeObserver(() => refit(key)),
     backoff: FIRST_RETRY,
+    failures: 0,
   };
   wires.set(key, wire);
   wire.observer.observe(node);

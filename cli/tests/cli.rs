@@ -1266,8 +1266,16 @@ fn the_ui_lets_its_terminals_go_on_ctrl_c_and_sigterm_and_the_next_lists_them() 
         }
     }
     assert!(h.stub_args("close.args").is_empty(), "no shell hung up");
-    // The env holds them: the next luoto ui lists those it has, and forgets the one it hasn't.
+    // The env holds them: the next luoto ui lists those it has, and forgets the one it hasn't
+    // once that is no longer one just made (whose first attach may still be starting it).
     h.sessions(&[&kept[0]]);
+    let record = h.dir.path().join("luoto/data/envs/web/terminals.json");
+    let mut made: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    for r in made.as_array_mut().unwrap() {
+        r["made"] = 0.into();
+    }
+    std::fs::write(&record, made.to_string()).unwrap();
     let ui = h.ui();
     let (code, body) = ui.send("GET", "/api/envs/web/terminals", true, "");
     assert_eq!(code, 200, "{body}");

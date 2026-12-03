@@ -74,6 +74,9 @@ const END_WITHIN: Duration = Duration::from_secs(5);
 const START_WITHIN: Duration = Duration::from_secs(60);
 /// What `sandbox pty list`, `close` and `check` may take, and print.
 const ASK_WITHIN: Duration = Duration::from_secs(15);
+/// How often, and how far apart, a close looks again for a session still starting.
+const CLOSE_TRIES: usize = 6;
+const CLOSE_RETRY: Duration = Duration::from_millis(500);
 const ASK_CAP: usize = 64 * 1024;
 
 /// A session luoto made, in the env's `terminals.json`.
@@ -181,19 +184,29 @@ impl Terminals {
         self.records.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The sessions of `env` luoto made that live: those `sandbox pty list` reports, and one
-    /// made a moment ago that no attach has started yet. The rest leave the record.
-    pub fn list(&self, ctx: &Ctx, env: &str) -> Result<Vec<TerminalInfo>> {
-        EnvFile::load(&ctx.paths, env)?;
+    /// `change` applied to `env`'s record, read again under the lock so another writer's change
+    /// in between is kept (two `luoto ui`s can still interleave in that moment); what it holds
+    /// after.
+    fn update(&self, env: &str, change: impl FnOnce(&mut Vec<Record>)) -> Result<Vec<Record>> {
         let path = record_path(&self.paths, env);
         let _held = self.records();
         let mut records = load(&path);
-        if records.is_empty() {
+        change(&mut records);
+        save(&path, &records)?;
+        Ok(records)
+    }
+
+    /// The sessions of `env` luoto made that live: those `sandbox pty list` reports, and one
+    /// made a moment ago whose first attach may not have started it yet. The rest leave the
+    /// record. No lock is held across the `exec`.
+    pub fn list(&self, ctx: &Ctx, env: &str) -> Result<Vec<TerminalInfo>> {
+        EnvFile::load(&ctx.paths, env)?;
+        if load(&record_path(&self.paths, env)).is_empty() {
             return Ok(Vec::new());
         }
         // A stopped dev container took its sessions with it.
         if !ctx.rt.is_running(&names::dev(env)) {
-            save(&path, &[])?;
+            self.update(env, Vec::clear)?;
             return Ok(Vec::new());
         }
         let out = ctx
@@ -202,11 +215,11 @@ impl Terminals {
             .context("list the env's terminals")?;
         let alive = parse_list(&out);
         let now = now_secs();
-        records.retain(|r| {
-            alive.contains_key(&r.id)
-                || (!r.started && now.saturating_sub(r.made) < START_WITHIN.as_secs())
-        });
-        save(&path, &records)?;
+        let records = self.update(env, |records| {
+            records.retain(|r| {
+                alive.contains_key(&r.id) || now.saturating_sub(r.made) < START_WITHIN.as_secs()
+            });
+        })?;
         Ok(records
             .iter()
             .map(|r| {
@@ -285,7 +298,6 @@ impl Terminals {
         Ok(Some(argv))
     }
 
-    /// End session `id` of `env`: its shell is hung up in the env; whether luoto had made it.
     /// Whether luoto made session `id` of `env`.
     pub fn known(&self, env: &str, id: &str) -> bool {
         let _held = self.records();
@@ -294,32 +306,48 @@ impl Terminals {
             .any(|r| r.id == id)
     }
 
+    /// End session `id` of `env`: its shell is hung up in the env; whether luoto had made it.
+    /// A session whose first attach is still starting it is waited for a moment, so it can't
+    /// come up after its record is gone. No lock is held across the `exec`s.
     pub fn close(&self, ctx: &Ctx, env: &str, id: &str) -> Result<bool> {
-        let path = record_path(&self.paths, env);
-        let _held = self.records();
-        let mut records = load(&path);
-        let Some(at) = records.iter().position(|r| r.id == id) else {
+        let Some(record) = ({
+            let _held = self.records();
+            load(&record_path(&self.paths, env))
+                .into_iter()
+                .find(|r| r.id == id)
+        }) else {
             return Ok(false);
         };
         self.detach(id);
-        if records[at].started && ctx.rt.is_running(&names::dev(env)) {
-            let closed = ctx.rt.run_limited(
-                connect::pty_argv(env, &["close", "--id", id]),
-                ASK_WITHIN,
-                ASK_CAP,
-            );
-            // A session already gone (its shell exited long ago) is closed too.
-            if let Err(e) = closed {
+        if record.started && ctx.rt.is_running(&names::dev(env)) {
+            let young = now_secs().saturating_sub(record.made) < START_WITHIN.as_secs();
+            let close = || {
+                ctx.rt.run_limited(
+                    connect::pty_argv(env, &["close", "--id", id]),
+                    ASK_WITHIN,
+                    ASK_CAP,
+                )
+            };
+            let mut closed = close();
+            for _ in 0..CLOSE_TRIES {
+                let Err(e) = closed else {
+                    break;
+                };
                 let listed =
                     ctx.rt
                         .run_limited(connect::pty_argv(env, &["list"]), ASK_WITHIN, ASK_CAP)?;
                 if parse_list(&listed).contains_key(id) {
                     return Err(e.context("close the terminal"));
                 }
+                // Gone (its shell exited long ago), or not up yet.
+                if !young {
+                    break;
+                }
+                std::thread::sleep(CLOSE_RETRY);
+                closed = close();
             }
         }
-        records.remove(at);
-        save(&path, &records)?;
+        self.update(env, |records| records.retain(|r| r.id != id))?;
         Ok(true)
     }
 
@@ -392,6 +420,11 @@ impl Credit {
         self.0.fetch_add(n, Ordering::SeqCst) + n <= u64::from(WINDOW) + SLACK
     }
 
+    /// Nothing sent waits for an acknowledgement.
+    fn idle(&self) -> bool {
+        self.0.load(Ordering::SeqCst) == 0
+    }
+
     fn acked(&self, n: u64) {
         let mut u = self.0.load(Ordering::SeqCst);
         while let Err(now) =
@@ -439,8 +472,9 @@ enum FromEnv {
 }
 
 /// The attach's frames as they come, never held up by the browser: an env that keeps to the
-/// window can't send more than it, so the queue stays as small. Read to its end, past an
-/// overrun or a frame out of step.
+/// window can't send more than it, so the queue stays as small. A reset comes only with
+/// nothing in flight and never twice in a row, or its frames too could fill the queue. Read
+/// to its end, past an overrun or a frame out of step.
 async fn read_frames(
     mut stdout: impl AsyncRead + Unpin,
     credit: Arc<Credit>,
@@ -449,6 +483,7 @@ async fn read_frames(
     let mut buf = vec![0u8; 64 * 1024];
     let mut decoder = Decoder::default();
     let mut stopped = false;
+    let mut reset_last = false;
     loop {
         let n = match stdout.read(&mut buf).await {
             Ok(0) | Err(_) => return,
@@ -468,11 +503,13 @@ async fn read_frames(
                         FromEnv::Overrun
                     }
                 }
-                Ok(Some(f @ (Frame::Reset | Frame::Exit(_) | Frame::Detached(_)))) => {
-                    FromEnv::Frame(f)
+                Ok(Some(Frame::Reset)) if credit.idle() && !reset_last => {
+                    FromEnv::Frame(Frame::Reset)
                 }
+                Ok(Some(f @ (Frame::Exit(_) | Frame::Detached(_)))) => FromEnv::Frame(f),
                 Ok(Some(_)) | Err(_) => FromEnv::OutOfStep,
             };
+            reset_last = out == FromEnv::Frame(Frame::Reset);
             stopped = matches!(out, FromEnv::Overrun | FromEnv::OutOfStep);
             let _ = tx.send(out);
             if stopped {
@@ -847,6 +884,23 @@ mod tests {
             Some(&FromEnv::Overrun),
             "nothing after the overrun"
         );
+    }
+
+    /// Resets fill no queue: one with output unacknowledged, or one after another, is out of
+    /// step.
+    #[tokio::test]
+    async fn a_reset_comes_only_with_nothing_in_flight_and_never_twice_in_a_row() {
+        let read = |wire: Vec<u8>| async move {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            read_frames(std::io::Cursor::new(wire), Arc::new(Credit::default()), tx).await;
+            std::iter::from_fn(move || rx.try_recv().ok()).collect::<Vec<_>>()
+        };
+        let reset = Frame::Reset.encode();
+        let out = Frame::Output(b"x".to_vec()).encode();
+        let got = read([reset.clone(), out.clone(), reset.clone()].concat()).await;
+        assert_eq!(got.last(), Some(&FromEnv::OutOfStep), "output in flight");
+        let got = read([reset.clone(), reset.clone()].concat()).await;
+        assert_eq!(got, [FromEnv::Frame(Frame::Reset), FromEnv::OutOfStep]);
     }
 
     #[tokio::test]
