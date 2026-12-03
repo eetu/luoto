@@ -7,19 +7,23 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.4] - 2026-12-03
+
 ### Added
 
-- A terminal in `luoto ui`: shells in the env shown, in a dock under its egress (⌘J, or
-  Ctrl+` off macOS). The env holds a shell past a reload, a dropped connection or a restart of
-  `luoto ui`, and gives it back with its screen; closing its tab ends it.
+- A terminal in `luoto ui`: shells in the env shown, in a panel under its egress (⌘J, or
+  Ctrl+` off macOS), side by side when split (⌘\\). The env holds a shell past a reload, a
+  dropped connection or a restart of `luoto ui`, and gives it back with its screen.
+- `luoto ui`'s panel has an output: what the env's installs printed, as `luoto logs installs`;
+  an install approved in the UI opens it, and it stays once the install ends.
+- `luoto ui`'s env list, side panel and panel resize by their edges and hide by their X or
+  their toggles in the status bar (⌘B, ⌘J, ⌥⌘B), kept per browser; on a phone's width the env
+  list is a drawer behind the header's menu.
+- `luoto ui` has settings (the gear in its header): its theme, auto (the system's), light or
+  dark.
 - A command palette in `luoto ui` (⇧⌘P or F1, Ctrl+Shift+P off macOS): its actions by name,
   with their keys.
 - `luoto open zed` names the editor, as `--with zed` does.
-
-### Changed
-
-- `luoto ui`'s status bar shows what happened and the terminal's toggle; the runtime and the
-  live-events light are at the top of the side panel.
 
 ### Fixed
 
@@ -840,7 +844,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.3...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.4...HEAD
+[0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/eetu/luoto/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/eetu/luoto/compare/v0.8.1...v0.8.2
 [0.8.1]: https://github.com/eetu/luoto/compare/v0.8.0...v0.8.1

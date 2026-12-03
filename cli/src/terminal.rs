@@ -107,6 +107,15 @@ fn load(path: &Path) -> Vec<Record> {
         .unwrap_or_default()
 }
 
+/// The sessions recorded for `env`, as (id, number): what a later version must still read.
+#[cfg(test)]
+pub(crate) fn recorded(paths: &Paths, env: &str) -> Vec<(String, u32)> {
+    load(&record_path(paths, env))
+        .into_iter()
+        .map(|r| (r.id, r.n))
+        .collect()
+}
+
 fn save(path: &Path, records: &[Record]) -> Result<()> {
     if records.is_empty() {
         return match std::fs::remove_file(path) {

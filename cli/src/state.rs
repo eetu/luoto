@@ -323,6 +323,13 @@ mod tests {
                 assert!(why.ends_with("the gate denied nodejs.org"), "{at}: {why}");
                 assert!(last.get(Part::Commands).is_none(), "{at}");
             }
+
+            // The shells `luoto ui` made (0.8.4 on): one started in the env, one not yet.
+            if paths.env_state("web").join("terminals.json").exists() {
+                let shells = crate::terminal::recorded(&paths, "web");
+                assert_eq!(shells.len(), 2, "{at}");
+                assert_eq!(shells[1].1, 2, "{at}");
+            }
         }
         assert!(seen >= 1, "only {seen} fixtures");
     }
