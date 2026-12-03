@@ -17,6 +17,8 @@ export type Session = {
   state: "opening" | "open" | "ended";
   /** How it ended: `exited 0`, or luoto's reason. */
   end: string | null;
+  /** The first line its `exec` wrote to stderr as it ended: the runtime's or the env's words. */
+  said: string | null;
 };
 
 export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -85,7 +87,7 @@ const setOpen = (open: boolean): void => {
 export function newShell(env: string): void {
   const n = Math.max(0, ...dock.sessions.filter((s) => s.env === env).map((s) => s.n)) + 1;
   const key = crypto.randomUUID();
-  dock.sessions.push({ key, env, n, state: "opening", end: null });
+  dock.sessions.push({ key, env, n, state: "opening", end: null, said: null });
   dock.active = { ...dock.active, [env]: key };
   setOpen(true);
 }
@@ -277,11 +279,12 @@ async function start(key: string, node: HTMLElement): Promise<void> {
   const socket = terminalSocket(s.env, created);
   wire.socket = socket;
 
-  const ended = (why: string) => {
+  const ended = (why: string, said: string | null = null) => {
     const now = find(key);
     if (now && now.state !== "ended") {
       now.state = "ended";
       now.end = why;
+      now.said = said;
     }
   };
   socket.onopen = () => {
@@ -299,9 +302,11 @@ async function start(key: string, node: HTMLElement): Promise<void> {
       return;
     }
     try {
-      const msg = JSON.parse(m.data) as { exit?: number | null; error?: string };
+      const msg = JSON.parse(m.data) as { exit?: number | null; error?: string; said?: string };
       if (msg.error !== undefined) ended(msg.error);
-      else if ("exit" in msg) ended(msg.exit === null ? "ended" : `exited ${msg.exit}`);
+      else if ("exit" in msg) {
+        ended(msg.exit === null ? "ended" : `exited ${msg.exit}`, msg.said ?? null);
+      }
     } catch {
       /* luoto sends JSON; anything else is ignored */
     }

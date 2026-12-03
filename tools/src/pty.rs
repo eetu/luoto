@@ -32,7 +32,7 @@ pub fn run(_cols: u16, _rows: u16, _check: bool, _command: &[String]) -> Result<
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::collections::VecDeque;
+    use std::collections::{BTreeSet, VecDeque};
     use std::fs::File;
     use std::io::{self, Read, Write};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -46,8 +46,9 @@ mod linux {
 
     /// Input not yet taken by the terminal past which the session ends.
     const MAX_PENDING: usize = 4 * 1024 * 1024;
-    /// How long output the child left behind is still read once it exits.
-    const DRAIN: Duration = Duration::from_millis(200);
+    /// How long output is still sent once the child exits: what the terminal holds, as credit
+    /// returns, and no longer what a process left behind keeps writing.
+    const DRAIN: Duration = Duration::from_secs(5);
     /// Between the hangup and the kill.
     const KILL_AFTER: Duration = Duration::from_secs(2);
     /// The exit status of a session hung up.
@@ -143,9 +144,11 @@ mod linux {
                     s = shared.cv.wait_timeout(s, until - Instant::now()).unwrap().0;
                 }
                 drop(s);
-                // What the child left running in its group goes with it, as when a terminal
+                // What the child left running in its session is hung up, as when a terminal
                 // closes.
-                signal(-pid, libc::SIGHUP);
+                for g in session_groups(pid) {
+                    signal(-g, libc::SIGHUP);
+                }
                 return Ok(code(status));
             }
             let why = s
@@ -236,14 +239,43 @@ mod linux {
         }
     }
 
-    /// Hang up the child's session and the terminal's foreground job (a job of an interactive
-    /// shell has a group of its own), then kill both once [`KILL_AFTER`] passes.
+    /// The process groups in the session the child leads (`sid`, its pid): its own and each of
+    /// its jobs'. Read from `/proc/<pid>/stat`, which gVisor fills, where it answers no
+    /// `tcgetpgrp` on a master this process doesn't control.
+    fn session_groups(sid: i32) -> BTreeSet<i32> {
+        let mut groups = BTreeSet::from([sid]);
+        let Ok(procs) = std::fs::read_dir("/proc") else {
+            return groups;
+        };
+        for e in procs.flatten() {
+            let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+                continue;
+            };
+            // `pid (comm) state ppid pgrp session …`; the name may hold spaces and parens.
+            let Some((_, rest)) = stat.rsplit_once(')') else {
+                continue;
+            };
+            let f: Vec<&str> = rest.split_whitespace().collect();
+            if f.get(3).and_then(|s| s.parse::<i32>().ok()) == Some(sid)
+                && let Some(g) = f.get(2).and_then(|s| s.parse::<i32>().ok())
+                && g > 0
+            {
+                groups.insert(g);
+            }
+        }
+        groups
+    }
+
+    /// Hang up every process group in the child's session (a job of an interactive shell has
+    /// one of its own) and the terminal's foreground job where the kernel names it, then kill
+    /// them once the child is gone or [`KILL_AFTER`] passes.
     fn hang_up(child: &mut Child, pid: i32, master: RawFd) {
         // SAFETY: the master is open until this process exits.
         let foreground = unsafe { libc::tcgetpgrp(master) };
-        let groups: Vec<i32> = std::iter::once(pid)
-            .chain((foreground > 0 && foreground != pid).then_some(foreground))
-            .collect();
+        let mut groups = session_groups(pid);
+        if foreground > 0 {
+            groups.insert(foreground);
+        }
         for g in &groups {
             signal(-g, libc::SIGHUP);
         }
@@ -251,6 +283,7 @@ mod linux {
         while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
             std::thread::sleep(Duration::from_millis(20));
         }
+        groups.extend(session_groups(pid));
         for g in &groups {
             signal(-g, libc::SIGKILL);
         }
@@ -325,7 +358,7 @@ mod linux {
     }
 
     /// Output to the host, read only while less than [`WINDOW`] of it waits to be
-    /// acknowledged; once the child exits, what it left for [`DRAIN`].
+    /// acknowledged; once the child exits, until the terminal holds no more or [`DRAIN`] passes.
     fn send_output(mut from: File, mut out: impl Write, sh: &Shared) {
         let mut buf = vec![0u8; 16 * 1024];
         let finish = |sh: &Shared| {
@@ -336,17 +369,13 @@ mod linux {
             let room = {
                 let mut s = sh.lock();
                 loop {
-                    if s.hangup.is_some() {
+                    if s.hangup.is_some() || s.exited.is_some_and(|t| t.elapsed() >= DRAIN) {
                         drop(s);
                         return finish(sh);
                     }
                     let room = u64::from(WINDOW).saturating_sub(s.sent - s.acked);
                     if room > 0 {
                         break room as usize;
-                    }
-                    if s.exited.is_some() {
-                        drop(s);
-                        return finish(sh);
                     }
                     s = sh
                         .cv
@@ -356,9 +385,6 @@ mod linux {
                 }
             };
             let exited = sh.lock().exited;
-            if exited.is_some_and(|t| t.elapsed() >= DRAIN) {
-                return finish(sh);
-            }
             let mut poll = libc::pollfd {
                 fd: from.as_raw_fd(),
                 events: libc::POLLIN,
@@ -504,19 +530,17 @@ mod linux {
             assert_eq!(s.end(), 0);
         }
 
+        /// The job ignores the hangup and has a group of its own: only a kill that finds its
+        /// group (by the session, where gVisor names no foreground job) ends it.
         #[test]
-        fn the_hosts_end_hangs_up_the_shell_and_its_foreground_job() {
+        fn the_hosts_end_ends_the_shell_and_its_foreground_job() {
             let marker = "sleep 1000.101";
             let mut s = start(
-                &["bash", "-c", "set -m; sleep 1000.101; echo after"],
+                &["bash", "-c", "set -m; nohup sleep 1000.101; echo after"],
                 (80, 24),
                 LONG,
             );
-            let until = Instant::now() + Duration::from_secs(10);
-            while !running(marker) {
-                assert!(Instant::now() < until, "the job never started");
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            wait_running(marker);
             drop(s.input.take());
             assert_eq!(s.end(), HUNG_UP);
             assert!(gone(marker));
@@ -575,6 +599,109 @@ mod linux {
             assert_eq!(s.end(), 3);
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(gone(marker), "what it left in its group goes with it");
+        }
+
+        fn wait_running(marker: &str) {
+            let until = Instant::now() + Duration::from_secs(10);
+            while !running(marker) {
+                assert!(Instant::now() < until, "{marker} never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        /// The window fills, the child writes the rest into the terminal and exits: the rest
+        /// still reaches the host once credit returns.
+        #[test]
+        fn the_tail_left_in_the_terminal_reaches_the_host_as_credit_returns() {
+            let marker = "528000 /dev/zero; echo END";
+            let mut s = start(
+                &["sh", "-c", "head -c 528000 /dev/zero; echo END"],
+                (80, 24),
+                LONG,
+            );
+            let window = WINDOW as usize;
+            let until = Instant::now() + Duration::from_secs(10);
+            while s.len() < window || running(marker) {
+                assert!(Instant::now() < until, "{} bytes so far", s.len());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // The session sees its child gone (it looks every 50 ms) with the window full.
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(s.len(), window);
+            s.send(Frame::Ack(WINDOW));
+            let out = s.out.clone();
+            assert_eq!(s.end(), 0);
+            // `echo` ends with \n, which the terminal sends as \r\n.
+            let until = Instant::now() + Duration::from_secs(5);
+            while out.lock().unwrap().len() < 528_005 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let out = out.lock().unwrap();
+            assert_eq!(out.len(), 528_005);
+            assert!(out.ends_with(b"END\r\n"));
+        }
+
+        #[test]
+        fn a_hangup_ignored_ends_in_a_kill() {
+            let marker = "sleep 1000.505";
+            let mut s = start(&["sh", "-c", "trap '' HUP; sleep 1000.505"], (80, 24), LONG);
+            wait_running(marker);
+            let hung = Instant::now();
+            drop(s.input.take());
+            assert_eq!(s.end(), HUNG_UP);
+            assert!(hung.elapsed() >= KILL_AFTER - Duration::from_millis(100));
+            assert!(gone(marker));
+        }
+
+        #[test]
+        fn input_the_terminal_doesnt_read_past_the_cap_hangs_up() {
+            let marker = "sleep 1000.606";
+            // Raw, so the terminal keeps what it isn't read rather than drop a long line.
+            let mut s = start(
+                &["sh", "-c", "stty raw -echo; sleep 1000.606"],
+                (80, 24),
+                LONG,
+            );
+            wait_running(marker);
+            let mut input = s.input.take().unwrap();
+            // Kept open: only the cap can hang this session up. Once it has, nothing reads.
+            let writer = std::thread::spawn(move || {
+                let paste = vec![b'x'; MAX_PENDING * 2];
+                for f in Frame::inputs(&paste) {
+                    if input.write_all(&f.encode()).is_err() {
+                        break;
+                    }
+                }
+                input
+            });
+            let until = Instant::now() + Duration::from_secs(20);
+            while !s.ended.is_finished() {
+                assert!(Instant::now() < until, "no hangup past the cap");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert_eq!(s.end(), HUNG_UP);
+            drop(writer.join());
+            assert!(gone(marker));
+        }
+
+        #[test]
+        fn credit_for_what_was_never_sent_counts_for_nothing() {
+            let mut s = start(
+                &["sh", "-c", "sleep 0.5; head -c 2000000 /dev/zero"],
+                (80, 24),
+                LONG,
+            );
+            s.send(Frame::Ack(u32::MAX));
+            let window = WINDOW as usize;
+            let until = Instant::now() + Duration::from_secs(10);
+            while s.len() < window {
+                assert!(Instant::now() < until, "only {} bytes", s.len());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(s.len(), window, "nothing past the window");
+            drop(s.input.take());
+            assert_eq!(s.end(), HUNG_UP);
         }
 
         #[test]

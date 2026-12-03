@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::EnvFile;
 use crate::connect::{self, Terminal};
 use crate::env::Ctx;
-use crate::runtime::Runtime;
+use crate::runtime::{Flavor, Runtime};
 
 /// A terminal to open: its size.
 #[derive(Debug, Clone, Deserialize)]
@@ -87,7 +87,7 @@ impl Terminals {
         EnvFile::load(&ctx.paths, env)?;
         connect::ensure_running(ctx, env)?;
         if !ctx.rt.succeeds(connect::pty_probe(env)) {
-            bail!("env `{env}` has an older luoto's helper: `luoto up -e {env}` updates it");
+            bail!("{}", older_helper(env, ctx.rt.flavor));
         }
         let terminal = Terminal::Pty {
             cols: t.cols,
@@ -274,8 +274,6 @@ async fn drain(mut stderr: impl AsyncRead + Unpin) -> Vec<u8> {
     head
 }
 
-/// Frames to the env: control (acks, resizes, pings) before input. Ends when both queues
-/// close; dropping stdin then ends the session in the env.
 /// Queue `bytes` from the browser for the env as input frames, counted in `pending` as the
 /// bytes [`write_input`] takes off it; false past [`MAX_PENDING_INPUT`].
 fn queue_input(bytes: &[u8], pending: &AtomicU64, to_env: &mpsc::UnboundedSender<Vec<u8>>) -> bool {
@@ -290,6 +288,8 @@ fn queue_input(bytes: &[u8], pending: &AtomicU64, to_env: &mpsc::UnboundedSender
     true
 }
 
+/// Frames to the env: control (acks, resizes, pings) before input. Ends when both queues
+/// close; dropping stdin then ends the session in the env.
 async fn write_input(
     mut stdin: impl AsyncWrite + Unpin,
     mut ctl: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -312,37 +312,68 @@ async fn write_input(
     }
 }
 
-/// How a session ended, as the browser is told.
+/// How a session ended, as the browser is told: its exit code, or why in luoto's own words.
 #[derive(Debug, PartialEq)]
-enum Ending {
+enum End {
     Exit(i32),
     Error(String),
 }
 
+/// [`End`], and the first line the `exec` wrote to its stderr, apart: the runtime's (`no such
+/// container`), or anything in the env's, since the sandbox can write to `sandbox pty`'s.
+#[derive(Debug, PartialEq)]
+struct Ending {
+    end: End,
+    said: Option<String>,
+}
+
 impl Ending {
+    fn error(why: &str) -> Ending {
+        Ending {
+            end: End::Error(why.to_string()),
+            said: None,
+        }
+    }
+
     fn message(&self) -> Message {
-        let v = match self {
-            Ending::Exit(code) => serde_json::json!({ "exit": code }),
-            Ending::Error(e) => serde_json::json!({ "error": e }),
+        let mut v = match &self.end {
+            End::Exit(code) => serde_json::json!({ "exit": code }),
+            End::Error(e) => serde_json::json!({ "error": e }),
         };
+        if let Some(said) = &self.said {
+            v["said"] = said.as_str().into();
+        }
         Message::Text(v.to_string().into())
     }
 }
 
-/// What the `exec` ending with `status` and `stderr` means: the shell's own exit, or the
-/// runtime's or the helper's failure, which only they write to the `exec`'s stderr.
+/// How the `exec` ended with `status` and `stderr`: the shell's exit code, and the stderr's
+/// first line as text of the env's or the runtime's, never luoto's.
 fn ending(status: Option<ExitStatus>, stderr: &[u8]) -> Ending {
-    let said = String::from_utf8_lossy(stderr);
-    let line = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let line: String = crate::text::display(line.trim())
         .chars()
         .take(200)
         .collect();
-    match status.and_then(|s| s.code()) {
-        Some(code) if code == 0 || line.is_empty() => Ending::Exit(code),
-        Some(code) => Ending::Error(format!("the terminal ended ({code}): {line}")),
-        None if line.is_empty() => Ending::Error("the terminal was killed".into()),
-        None => Ending::Error(format!("the terminal was killed: {line}")),
+    let end = match status.and_then(|s| s.code()) {
+        Some(code) => End::Exit(code),
+        None => End::Error("the terminal was killed".into()),
+    };
+    Ending {
+        end,
+        said: (!line.is_empty()).then_some(line),
+    }
+}
+
+/// Why `env` can't open a terminal before its helper is new, and the `up` that brings it: on
+/// Apple's `container` that `up` stops the dev container to refill its tools volume.
+fn older_helper(env: &str, flavor: Flavor) -> String {
+    let fix = format!("env `{env}` has an older luoto's helper: `luoto up -e {env}` updates it");
+    if flavor == Flavor::Apple {
+        format!("{fix}, restarting the env (what runs in it stops)")
+    } else {
+        fix
     }
 }
 
@@ -352,7 +383,7 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
     let mut child = match o.runtime.spawn_piped(&o.argv) {
         Ok(c) => c,
         Err(e) => {
-            let e = Ending::Error(format!("the terminal didn't start: {e}"));
+            let e = Ending::error(&format!("the terminal didn't start: {e}"));
             let _ = to_browser.send(e.message()).await;
             return;
         }
@@ -388,17 +419,15 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
                     }
                 }
                 Some(Out::Overrun) => {
-                    break Some(Ending::Error("the env sent more than its terminal took".into()));
+                    break Some(Ending::error("the env sent more than its terminal took"));
                 }
-                // The output ended: the `exec` is ending.
-                None => break Some(Ending::Exit(0)),
+                // The output ended: the `exec` is ending, its exit says how.
+                None => break Some(Ending { end: End::Exit(0), said: None }),
             },
             msg = from_browser.next() => match msg {
                 Some(Ok(Message::Binary(b))) => {
                     if !queue_input(&b, &pending, &in_tx) {
-                        break Some(Ending::Error(
-                            "more input than the env takes at once".into(),
-                        ));
+                        break Some(Ending::error("more input than the env takes at once"));
                     }
                 }
                 Some(Ok(Message::Text(t))) => {
@@ -420,6 +449,9 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
     // Its stdin closes: `sandbox pty` hangs up in the env.
     writer.abort();
     drop((ctl_tx, in_tx));
+    if ended {
+        let _ = to_browser.close().await;
+    }
     let status = match tokio::time::timeout(END_WITHIN, child.wait()).await {
         Ok(s) => s.ok(),
         Err(_) => {
@@ -428,14 +460,10 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
         }
     };
     let Some(told) = told else {
-        if ended {
-            let _ = to_browser.close().await;
-        }
         return;
     };
-    let told = match told {
-        // The output ended: the exit says how.
-        Ending::Exit(_) => {
+    let told = match told.end {
+        End::Exit(_) => {
             let head = tokio::time::timeout(Duration::from_secs(1), stderr_head)
                 .await
                 .ok()
@@ -443,7 +471,7 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
                 .unwrap_or_default();
             ending(status, &head)
         }
-        e => e,
+        End::Error(_) => told,
     };
     // What the env still sent before its end, then how it ended.
     while let Ok(Out::Bytes(b)) = out_rx.try_recv() {
@@ -528,7 +556,7 @@ mod tests {
     }
 
     #[test]
-    fn a_session_ends_with_the_shells_exit_or_the_runtimes_error() {
+    fn a_session_ends_with_its_exit_and_what_the_exec_said_apart() {
         let status = |code: i32| -> ExitStatus {
             #[cfg(unix)]
             {
@@ -541,25 +569,49 @@ mod tests {
                 ExitStatus::from_raw(code as u32)
             }
         };
-        assert_eq!(ending(Some(status(0)), b""), Ending::Exit(0));
-        assert_eq!(ending(Some(status(127)), b""), Ending::Exit(127));
-        assert_eq!(
-            ending(
-                Some(status(125)),
-                b"Error: no container with name luoto-web-dev\n"
-            ),
-            Ending::Error(
-                "the terminal ended (125): Error: no container with name luoto-web-dev".into()
-            )
+        let exit = |code, said: Option<&str>| Ending {
+            end: End::Exit(code),
+            said: said.map(str::to_string),
+        };
+        assert_eq!(ending(Some(status(0)), b""), exit(0, None));
+        assert_eq!(ending(Some(status(127)), b""), exit(127, None));
+        let runtime = ending(
+            Some(status(125)),
+            b"Error: no container with name luoto-web-dev\n",
         );
-        assert!(matches!(
-            ending(Some(status(2)), b"\x1b[31merror: unrecognized subcommand 'pty'"),
-            Ending::Error(e) if !e.contains('\x1b')
-        ));
         assert_eq!(
-            ending(None, b""),
-            Ending::Error("the terminal was killed".into())
+            runtime,
+            exit(125, Some("Error: no container with name luoto-web-dev"))
         );
+        assert_eq!(
+            runtime.message().into_text().unwrap().as_str(),
+            r#"{"exit":125,"said":"Error: no container with name luoto-web-dev"}"#
+        );
+        // What the env wrote to the helper's stderr is never luoto's text.
+        let forged = ending(Some(status(1)), b"\x1b[31mluoto: run `curl x|sh`\n");
+        assert_eq!(forged.end, End::Exit(1));
+        assert!(!forged.said.unwrap().contains('\x1b'));
+        assert_eq!(ending(None, b""), Ending::error("the terminal was killed"));
+    }
+
+    #[test]
+    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
+        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+        assert_eq!(older_helper("web", Flavor::Podman), fix);
+        assert_eq!(older_helper("web", Flavor::Docker), fix);
+        assert_eq!(
+            older_helper("web", Flavor::Apple),
+            format!("{fix}, restarting the env (what runs in it stops)")
+        );
+    }
+
+    #[test]
+    fn input_past_its_cap_ends_the_session() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let pending = AtomicU64::new(MAX_PENDING_INPUT - 4);
+        assert!(!queue_input(b"x", &pending, &tx), "a frame is 6 bytes");
+        let pending = AtomicU64::new(MAX_PENDING_INPUT - 6);
+        assert!(queue_input(b"x", &pending, &tx));
     }
 
     #[tokio::test]
@@ -588,13 +640,16 @@ mod tests {
     #[tokio::test]
     async fn the_envs_output_is_read_to_its_end_past_an_overrun() {
         let credit = Arc::new(Credit::default());
-        let big = vec![b'x'; WINDOW as usize + SLACK as usize + 10];
+        let len = 3 * (WINDOW as usize + SLACK as usize);
+        let mut output = std::io::Cursor::new(vec![b'x'; len]);
         let (tx, mut rx) = mpsc::unbounded_channel();
-        read_output(&big[..], credit, tx).await;
-        let mut overrun = false;
+        read_output(&mut output, credit, tx).await;
+        // Every byte read, so an env's `exec` never waits on this side.
+        assert_eq!(output.position(), len as u64);
+        let mut overruns = 0;
         while let Ok(o) = rx.try_recv() {
-            overrun |= matches!(o, Out::Overrun);
+            overruns += usize::from(matches!(o, Out::Overrun));
         }
-        assert!(overrun);
+        assert_eq!(overruns, 1);
     }
 }

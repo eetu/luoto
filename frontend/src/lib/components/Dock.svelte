@@ -100,7 +100,10 @@
             }}
             oncontextmenu={(e) => tabMenu(e, s)}
           >
-            {label(s)}{#if s.end}<span class="end">{s.end}</span>{/if}
+            {label(s)}{#if s.end}<span class="end">{s.end}</span>{/if}{#if s.said}<span
+                class="said untrusted"
+                title={s.said}>{s.said}</span
+              >{/if}
           </button>
           <button
             class="x"
@@ -229,6 +232,19 @@
     margin-left: 6px;
     color: var(--halo-text-muted);
     font-size: 11px;
+  }
+
+  /* The runtime's or the env's words, after luoto's own: marked as not luoto's. */
+  .said {
+    display: inline-block;
+    overflow: hidden;
+    max-width: 28ch;
+    margin-left: 6px;
+    padding: 0 4px;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
   }
 
   .x {

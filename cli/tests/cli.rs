@@ -887,7 +887,8 @@ fn the_ui_shows_what_an_env_installs_and_its_install_output() {
 
 /// A runtime whose dev containers run, where `sandbox pty --check` succeeds (fails with a file
 /// `older` beside it, as an env started by an older luoto) and any other `exec` writes its
-/// arguments to `exec.args` and echoes its stdin.
+/// arguments to `exec.args`, then runs `exec.sh` beside it if there is one, else echoes its
+/// stdin.
 const TERMINAL_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 case "$1" in
@@ -900,6 +901,7 @@ case "$1" in
         exit 0 ;;
     esac
     printf '%s\n' "$@" > "$here/exec.args"
+    [ -f "$here/exec.sh" ] && exec sh "$here/exec.sh"
     exec cat ;;
   inspect|image|volume|network)
     case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
@@ -907,18 +909,24 @@ esac
 exit 0
 "#;
 
+type Socket = tungstenite::WebSocket<TcpStream>;
+
 impl Home {
-    fn terminal_stub(&self) {
-        let stub = self.dir.path().join("bin/docker");
-        std::fs::write(&stub, TERMINAL_STUB).unwrap();
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    /// [`TERMINAL_STUB`] as the runtime, its terminals running `script` (none: echoing).
+    fn terminal_stub(&self, script: Option<&str>) {
+        let bin = self.dir.path().join("bin");
+        std::fs::write(bin.join("docker"), TERMINAL_STUB).unwrap();
+        std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        if let Some(s) = script {
+            std::fs::write(bin.join("exec.sh"), s).unwrap();
+        }
     }
 }
 
 impl Ui {
-    /// A terminal opened in `env` and attached as the page does: its WebSocket and id.
-    fn terminal(&self, env: &str) -> (tungstenite::WebSocket<TcpStream>, String) {
-        use tungstenite::client::IntoClientRequest;
+    /// A terminal opened in `env`: its id.
+    fn open_terminal(&self, env: &str) -> String {
         let (code, body) = self.send(
             "POST",
             &format!("/api/envs/{env}/terminals"),
@@ -926,10 +934,15 @@ impl Ui {
             r#"{"cols":80,"rows":24}"#,
         );
         assert_eq!(code, 200, "{body}");
-        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
             .as_str()
             .unwrap()
-            .to_string();
+            .to_string()
+    }
+
+    /// Terminal `id` of `env` attached as the page does.
+    fn attach(&self, env: &str, id: &str) -> Result<Socket, tungstenite::Error> {
+        use tungstenite::client::IntoClientRequest;
         let port = self.port;
         let mut req = format!("ws://127.0.0.1:{port}/api/envs/{env}/terminals/{id}")
             .into_client_request()
@@ -947,9 +960,58 @@ impl Ui {
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
-        let (socket, resp) = tungstenite::client(req, stream).unwrap();
+        let (socket, resp) = tungstenite::client(req, stream).map_err(|e| match e {
+            tungstenite::HandshakeError::Failure(e) => e,
+            tungstenite::HandshakeError::Interrupted(_) => panic!("blocking handshake"),
+        })?;
         assert_eq!(resp.headers()["sec-websocket-protocol"], "luoto");
-        (socket, id)
+        Ok(socket)
+    }
+
+    /// A terminal opened in `env` and attached: its WebSocket and id.
+    fn terminal(&self, env: &str) -> (Socket, String) {
+        let id = self.open_terminal(env);
+        (self.attach(env, &id).unwrap(), id)
+    }
+
+    /// Send `luoto ui` `signal`: how it exited, if it did within five seconds.
+    fn stop_with(&mut self, signal: &str) -> Option<std::process::ExitStatus> {
+        let pid = self.child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .args([signal, &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+}
+
+/// What a terminal's socket brings to its end: the output, then the one text it ends with.
+fn to_the_end(socket: &mut Socket) -> (Vec<u8>, serde_json::Value) {
+    use tungstenite::Message;
+    let mut output = Vec::new();
+    loop {
+        match socket.read().unwrap() {
+            Message::Binary(b) => output.extend_from_slice(&b),
+            Message::Text(t) => {
+                let told = serde_json::from_str(t.as_str()).unwrap();
+                assert!(
+                    matches!(socket.read(), Ok(Message::Close(_)) | Err(_)),
+                    "the socket closes after {told}"
+                );
+                return (output, told);
+            }
+            other => panic!("{other:?} before the end: {output:?}"),
+        }
     }
 }
 
@@ -958,7 +1020,7 @@ fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_w
     use tungstenite::Message;
     let h = Home::new();
     h.write_env("web", ENV);
-    h.terminal_stub();
+    h.terminal_stub(None);
     let ui = h.ui();
     let (mut socket, id) = ui.terminal("web");
     socket.send(Message::binary(b"hi".to_vec())).unwrap();
@@ -966,7 +1028,9 @@ fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_w
         .send(Message::text(r#"{"resize":[100,30]}"#))
         .unwrap();
     socket.send(Message::text(r#"{"ack":7}"#)).unwrap();
-    // The stub echoes the frames the env would read: input, resize, ack (and pings).
+    // The stub echoes the frames the env would read: input, resize, ack, and a ping that keeps
+    // an idle shell from hanging up, again and again.
+    let ping: &[u8] = &[3, 0, 0, 0, 0];
     let want: [&[u8]; 3] = [
         &[0, 0, 0, 0, 2, b'h', b'i'],
         &[1, 0, 0, 0, 4, 0, 100, 0, 30],
@@ -976,6 +1040,7 @@ fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_w
     while !want
         .iter()
         .all(|w| echoed.windows(w.len()).any(|x| x == *w))
+        || echoed.windows(ping.len()).filter(|x| *x == ping).count() < 2
     {
         match socket.read().unwrap() {
             Message::Binary(b) => echoed.extend_from_slice(&b),
@@ -1008,6 +1073,20 @@ fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_w
         "{args:?}"
     );
     assert!(!args.contains(&"-t"), "the env holds the pty: {args:?}");
+    // What runs is the dev user's own login shell.
+    let shell = args.last().unwrap();
+    assert!(
+        shell.contains("/etc/passwd") && shell.ends_with(" -l"),
+        "{args:?}"
+    );
+
+    // One socket a terminal, and none for one never opened.
+    for other in [id.as_str(), "0123"] {
+        match ui.attach("web", other) {
+            Err(tungstenite::Error::Http(resp)) => assert_eq!(resp.status(), 404, "{other}"),
+            other => panic!("{:?}", other.map(|_| "attached")),
+        }
+    }
 
     // Ending it closes the exec's stdin (the echo ends) and then the socket.
     let (code, _) = ui.send("DELETE", &format!("/api/envs/web/terminals/{id}"), true, "");
@@ -1025,6 +1104,83 @@ fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_w
             == 404
     });
     assert!(gone, "still open once ended");
+}
+
+#[test]
+fn a_terminal_in_the_ui_ends_with_its_exit_after_its_last_output() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.terminal_stub(Some("printf bye; exit 3\n"));
+    let ui = h.ui();
+    let (mut socket, _) = ui.terminal("web");
+    let (output, told) = to_the_end(&mut socket);
+    assert_eq!(output, b"bye");
+    assert_eq!(told, serde_json::json!({ "exit": 3 }));
+
+    // What the runtime (or the env) writes to the exec's stderr comes apart from luoto's own.
+    h.terminal_stub(Some("echo 'Error: no container' >&2; exit 125\n"));
+    let (mut socket, _) = ui.terminal("web");
+    let (_, told) = to_the_end(&mut socket);
+    assert_eq!(
+        told,
+        serde_json::json!({ "exit": 125, "said": "Error: no container" })
+    );
+}
+
+#[test]
+fn a_terminal_in_the_ui_ends_where_the_env_ignores_its_credit_or_input_piles_up() {
+    use tungstenite::Message;
+    let h = Home::new();
+    h.write_env("web", ENV);
+    // More than a window of output, none of it acknowledged.
+    h.terminal_stub(Some("head -c 1000000 /dev/zero\nsleep 30\n"));
+    let ui = h.ui();
+    let (mut socket, _) = ui.terminal("web");
+    let (_, told) = to_the_end(&mut socket);
+    assert_eq!(
+        told,
+        serde_json::json!({ "error": "the env sent more than its terminal took" })
+    );
+
+    // An env that never reads its input.
+    h.terminal_stub(Some("exec sleep 30\n"));
+    let (mut socket, _) = ui.terminal("web");
+    let chunk = vec![b'x'; 512 * 1024];
+    for _ in 0..20 {
+        if socket.send(Message::binary(chunk.clone())).is_err() {
+            break;
+        }
+    }
+    let (_, told) = to_the_end(&mut socket);
+    assert_eq!(
+        told,
+        serde_json::json!({ "error": "more input than the env takes at once" })
+    );
+}
+
+#[test]
+fn the_ui_ends_its_terminals_and_exits_on_ctrl_c_and_sigterm() {
+    use tungstenite::Message;
+    let h = Home::new();
+    h.write_env("web", ENV);
+    // An exec that outlives its stdin, as one of a runtime that loses it may.
+    h.terminal_stub(Some("exec sleep 30\n"));
+    for signal in ["-INT", "-TERM"] {
+        let mut ui = h.ui();
+        let (mut socket, _) = ui.terminal("web");
+        let status = ui.stop_with(signal);
+        assert_eq!(
+            status.and_then(|s| s.code()),
+            Some(0),
+            "{signal}: {status:?}"
+        );
+        loop {
+            match socket.read() {
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(_) => {}
+            }
+        }
+    }
 }
 
 #[test]
@@ -1049,7 +1205,7 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
         open(),
         "env `web` is not running: `luoto up -e web` starts it"
     );
-    h.terminal_stub();
+    h.terminal_stub(None);
     std::fs::write(h.dir.path().join("bin/older"), "").unwrap();
     assert_eq!(
         open(),
@@ -1062,7 +1218,7 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
         r#"{"cols":0,"rows":24}"#,
     );
     assert_eq!(code, 400, "{body}");
-    // A WebSocket for a terminal never opened.
+    // Ending a terminal never opened.
     let (code, _) = ui.send("DELETE", "/api/envs/web/terminals/0123", true, "");
     assert_eq!(code, 404);
 }

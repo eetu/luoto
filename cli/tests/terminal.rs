@@ -208,7 +208,7 @@ fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
         .to_string();
 
     // The login shell as the dev user, its size as the page sets it.
-    let ui1 = ui();
+    let mut ui1 = ui();
     let mut ws = ui1.terminal(&name);
     ws.send(Message::text(r#"{"resize":[100,30]}"#)).unwrap();
     ws.send(Message::binary(
@@ -246,6 +246,21 @@ fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
         &name,
         Duration::from_secs(15),
         "a `luoto ui` stopped with Ctrl-C",
+    );
+    let start = std::time::Instant::now();
+    let exited = loop {
+        if let Some(status) = ui1.child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(
+        exited.and_then(|s| s.code()),
+        Some(0),
+        "luoto ui after Ctrl-C: {exited:?}"
     );
     drop(ws);
     drop(ui1);

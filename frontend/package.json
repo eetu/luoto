@@ -16,6 +16,7 @@
     "validate": "yarn typecheck && yarn lint && yarn format",
     "prepare": "svelte-kit sync || echo ''",
     "test:ui": "playwright test --project ui",
+    "test:live": "LUOTO_UI_LIVE=1 playwright test --project live",
     "shots": "playwright test --project showcase",
     "review": "playwright test --project review",
     "review:claude": "node e2e/review/claude.ts"

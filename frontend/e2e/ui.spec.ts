@@ -2252,21 +2252,147 @@ test("closing a tab ends its socket, and an ended shell keeps its tab", async ({
 });
 
 test("a terminal's menu copies, clears and closes it", async ({ page }) => {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const [s, terminal] = sockets();
   await mockApi(page, [], terminal);
   await open(page);
   await terminalToggle(page).click();
   await expect.poll(() => s.routes.length).toBe(1);
-  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
-
-  await dockRegion(page).locator(".xterm-screen").click({ button: "right" });
+  const rows = dockRegion(page).locator(".xterm-rows");
+  await expect(rows).toContainText("dev@web");
   const menu = page.getByRole("menu");
+  const openMenu = () => dockRegion(page).locator(".xterm-screen").click({ button: "right" });
+
+  // Nothing selected: Copy is greyed with the reason.
+  await openMenu();
   await expect(menu).toContainText("shell · web");
   await expect(menu.getByRole("menuitem", { name: /Copy/ })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: /Copy/ })).toContainText("select text first");
+  await page.keyboard.press("Escape");
+
+  // A word selected (a double click on the prompt) is copied; what it says never shows.
+  const prompt = await rows.locator("> div").first().boundingBox();
+  await page.mouse.dblclick((prompt?.x ?? 0) + 20, (prompt?.y ?? 0) + 6);
+  await openMenu();
+  await menu.getByRole("menuitem", { name: /Copy/ }).click();
+  await expect(page.getByRole("status")).toHaveText("copied the selection");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("dev@web:/workspace$");
+
+  // Clear takes what was printed away.
+  s.routes[0].send(binary("line-one\r\nline-two\r\n"));
+  await expect(rows).toContainText("line-one");
+  await openMenu();
+  await menu.getByRole("menuitem", { name: "Clear" }).click();
+  await expect(rows).not.toContainText("line-one");
+
+  await openMenu();
   await menu.getByRole("menuitem", { name: "Close" }).click();
   await expect.poll(() => s.closed.size).toBe(1);
   await expect(tabs(page)).toHaveCount(0);
+});
+
+test("a shell's tab says how it ended, the runtime's words marked as not luoto's", async ({
+  page,
+}) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  for (const n of [2, 3]) {
+    await page.getByRole("button", { name: "new shell", exact: true }).click();
+    await expect.poll(() => s.routes.length).toBe(n);
+  }
+  const [cut, quiet, failed] = s.routes;
+
+  cut.send(JSON.stringify({ error: "the env sent more than its terminal took" }));
+  await cut.close();
+  await expect(tabs(page).first()).toContainText("the env sent more than its terminal took");
+  await expect(tabs(page).first().locator(".untrusted")).toHaveCount(0);
+  // Closed by luoto with nothing to say (`luoto ui` stopping, a DELETE).
+  await quiet.close();
+  await expect(tabs(page).nth(1)).toContainText("ended");
+  // The exec's own last words come after luoto's, in the untrusted marking.
+  failed.send(JSON.stringify({ exit: 125, said: "Error: no container" }));
+  await failed.close();
+  await expect(tabs(page).nth(2)).toContainText("exited 125");
+  await expect(tabs(page).nth(2).locator(".end")).toHaveText("exited 125");
+  await expect(tabs(page).nth(2).locator(".untrusted")).toHaveText("Error: no container");
+});
+
+test("a paste goes in messages of at most 64 KiB, joined as it was", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  const ws = s.routes[0];
+  // luoto ends a socket that sends more than 1 MiB at once.
+  const paste = "x".repeat(200 * 1024);
+  await dockRegion(page)
+    .locator(".xterm-helper-textarea")
+    .evaluate((area, text) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      area.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true }));
+    }, paste);
+  await expect.poll(() => typed(s, ws).length).toBe(paste.length);
+  expect(typed(s, ws)).toBe(paste);
+  const sizes = (s.sent.get(ws) ?? []).filter((m) => typeof m !== "string").map((m) => m.length);
+  expect(sizes.length).toBe(4);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
+});
+
+test("a shell keeps running while another env is shown, and its tab is its env's", async ({
+  page,
+}) => {
+  const [s, terminal] = sockets();
+  const overview = fixture("overview");
+  const api = { ...overview.envs[0], name: "api", dir: "/home/me/dev/api" };
+  const writes = await mockApi(
+    page,
+    [
+      {
+        method: "GET",
+        path: /^\/api\/overview$/,
+        body: () => ({ ...overview, envs: [...overview.envs, api] }),
+      },
+      { method: "GET", path: /^\/api\/envs\/api$/, body: () => fixture("env") },
+      { method: "GET", path: /^\/api\/envs\/api\/(egress|requests)$/, body: () => [] },
+      { method: "GET", path: /^\/api\/envs\/api\/project$/, body: () => fixture("project") },
+    ],
+    terminal,
+  );
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
+
+  await page.getByRole("button", { name: /^api/ }).click();
+  await expect(page.locator("main h1")).toHaveText("api");
+  await expect(tabs(page)).toHaveCount(0);
+  await expect(
+    dockRegion(page).getByRole("button", { name: "New shell", exact: true }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(tab(page, "shell")).toHaveAttribute("aria-current", "true");
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
+  expect(s.closed.size).toBe(0);
+  expect(s.routes.length).toBe(1);
+  expect(writes.filter((w) => w.path === "/api/envs/web/terminals").length).toBe(1);
+});
+
+test("a shell starting shows as its tab, never as an empty dock", async ({ page }) => {
+  await mockApi(page, [
+    { method: "POST", path: /^\/api\/envs\/web\/terminals$/, body: () => null, hang: true },
+  ]);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect(tab(page, "shell")).toBeVisible();
+  await expect(
+    dockRegion(page).getByRole("button", { name: "New shell", exact: true }),
+  ).toHaveCount(0);
 });
 
 test("an env that isn't running offers the command that starts it", async ({ page }) => {

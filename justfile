@@ -80,14 +80,21 @@ types:
 it:
     cargo test -p luoto-integration -- --ignored --test-threads=1
 
-# End to end, pull-on-stop, gRPC, shares, servers and an older config format: envs made and
-# removed in this build's instance (`luoto-dev`). Needs a container runtime and `just images`.
+# End to end, pull-on-stop, gRPC, shares, servers, an older config format and the UI's
+# terminal: envs made and removed in this build's instance (`luoto-dev`). Needs a container
+# runtime and `just images`.
 e2e:
     cargo test -p luoto --test pull_on_stop --test grpc --test shares --test servers --test old_config --test terminal -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:
     cd frontend && {{yarn}} test:ui
+
+# The built UI in a real `luoto ui` (the debug build) on a stub runtime: the guard, the CSP and
+# a terminal's socket, which `test-ui`'s mocks stand in for.
+test-ui-live: ui-build
+    cargo build -p luoto
+    cd frontend && LUOTO_BIN="{{target}}/debug/luoto" {{yarn}} test:live
 
 # UI review: corner cases × settings, probed for UX problems, as a contact sheet (not a gate).
 review-ui:

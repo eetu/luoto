@@ -17,7 +17,7 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state, net, live-watch and live-apply) + init.sh + AGENTS.md
+             agent-setup, state, net, pty, live-watch and live-apply) + init.sh + AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -377,8 +377,11 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
-  on this machine and an older config format, against a runtime: envs made and removed in the `luoto-dev` instance), `just test-ui`
-  (Playwright), `just lint`, `just format`, `just shots` (README screenshots; needs a runtime).
+  on this machine, an older config format and the UI's terminal, against a runtime: envs made
+  and removed in the `luoto-dev` instance), `just test-ui`
+  (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
+  CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (README
+  screenshots; needs a runtime).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);
