@@ -42,6 +42,11 @@ images:
     {{runtime}} build {{builder}} -f Containerfile --target tools -t localhost/luoto-tools:dev .
     {{runtime}} build {{builder}} -f image/Containerfile -t localhost/luoto-base:dev image
 
+# libghostty-vt, which the sandbox helper links on Linux (`tools/libghostty.sh`), into
+# target/libghostty-vt where its build script looks. The images build their own.
+libghostty:
+    tools/libghostty.sh "{{justfile_directory()}}/target/libghostty-vt"
+
 # UI development: the API on :7878 plus Vite with hot reload on :5173.
 dev:
     #!/usr/bin/env bash

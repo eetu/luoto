@@ -2,6 +2,7 @@
   import Lock from "@lucide/svelte/icons/lock";
   import LockOpen from "@lucide/svelte/icons/lock-open";
   import Plus from "@lucide/svelte/icons/plus";
+  import SquareTerminal from "@lucide/svelte/icons/square-terminal";
 
   import { api } from "$lib/api";
   import VmDiskStatus from "$lib/components/VmDiskStatus.svelte";
@@ -17,6 +18,7 @@
     stopEnv,
     vaultAction,
   } from "$lib/stores/app.svelte";
+  import { DOCK_KEY, openDock } from "$lib/terminals.svelte";
   import type { AgentNow, EnvRow } from "$lib/types";
 
   let { onNew }: { onNew: () => void } = $props();
@@ -72,6 +74,12 @@
     ]);
   }
 
+  /** The env's terminal: shown, with a shell when it has none. */
+  async function terminal(name: string) {
+    await selectEnv(name);
+    openDock();
+  }
+
   function menu(e: MouseEvent, env: EnvRow) {
     const running = env.dev === "running";
     openMenu(e, env.name, [
@@ -86,6 +94,12 @@
         run: () => void stopEnv(env.name),
         disabled: !running,
         hint: running ? undefined : "stopped",
+      },
+      {
+        label: "Open terminal",
+        run: () => void terminal(env.name),
+        disabled: !running,
+        hint: running ? DOCK_KEY : "stopped",
       },
       {
         label: "Rebuild dev container",
@@ -124,35 +138,47 @@
   <p class="label">envs</p>
   {#each app.overview?.envs ?? [] as env (env.name)}
     {@const agents = agentsPill(env.agents)}
-    <button
-      class="row"
-      class:selected={app.view === "env" && app.env === env.name}
-      onclick={() => void selectEnv(env.name)}
-      oncontextmenu={(e) => menu(e, env)}
-      title={env.error ?? `${env.name}: dev ${env.dev}, gate ${env.gate}`}
-    >
-      <span class="dot" class:on={env.dev === "running"} class:err={!!env.error}></span>
-      <span class="name">{env.name}</span>
-      {#if env.open}
-        <span
-          class="pill open"
-          title="egress is open: any HTTP(S) host no rule allows, but those with your credentials and muted ones"
-          >{["open", openLeft(env.open)].filter(Boolean).join(", ")}</span
+    <!-- The terminal button beside the row, not in it: a button holds no button. -->
+    <div class="entry">
+      <button
+        class="row"
+        class:selected={app.view === "env" && app.env === env.name}
+        onclick={() => void selectEnv(env.name)}
+        oncontextmenu={(e) => menu(e, env)}
+        title={env.error ?? `${env.name}: dev ${env.dev}, gate ${env.gate}`}
+      >
+        <span class="dot" class:on={env.dev === "running"} class:err={!!env.error}></span>
+        <span class="name">{env.name}</span>
+        {#if env.open}
+          <span
+            class="pill open"
+            title="egress is open: any HTTP(S) host no rule allows, but those with your credentials and muted ones"
+            >{["open", openLeft(env.open)].filter(Boolean).join(", ")}</span
+          >
+        {/if}
+        {#if agents}
+          <span class="pill agents" class:accent={agents.accent} title={agents.title}
+            >{agents.text}</span
+          >
+        {/if}
+        {#if env.pending > 0}
+          <span class="pill accent" title="access requests waiting for you">{env.pending}</span>
+        {/if}
+        {#if env.denied_recent > 0}
+          <span class="pill" title="blocked attempts in the last 15 minutes"
+            >{env.denied_recent}</span
+          >
+        {/if}
+      </button>
+      {#if env.dev === "running"}
+        <button
+          class="term"
+          aria-label="terminal in {env.name}"
+          title="terminal in {env.name} ({DOCK_KEY})"
+          onclick={() => void terminal(env.name)}><SquareTerminal size={14} /></button
         >
       {/if}
-      {#if agents}
-        <span class="pill agents" class:accent={agents.accent} title={agents.title}
-          >{agents.text}</span
-        >
-      {/if}
-      {#if env.pending > 0}
-        <span class="pill accent" title="access requests waiting for you">{env.pending}</span>
-      {/if}
-      {#if env.denied_recent > 0}
-        <span class="pill" title="blocked attempts in the last 15 minutes">{env.denied_recent}</span
-        >
-      {/if}
-    </button>
+    </div>
   {:else}
     <p class="muted empty">no envs yet</p>
   {/each}
@@ -193,6 +219,41 @@
     gap: 2px;
     padding: 14px 10px;
     overflow-y: auto;
+  }
+
+  .entry {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Shown while the row is pointed at or holds focus; room is made for it then. */
+  .term {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: inline-flex;
+    padding: 4px;
+    border: none;
+    border-radius: var(--halo-radius);
+    background: none;
+    color: var(--halo-text-muted);
+    opacity: 0;
+    transform: translateY(-50%);
+  }
+
+  .term:hover {
+    color: var(--halo-accent);
+  }
+
+  .entry:hover .term,
+  .entry:focus-within .term {
+    opacity: 1;
+  }
+
+  .entry:hover .row,
+  .entry:focus-within .row {
+    padding-right: 30px;
   }
 
   .row {

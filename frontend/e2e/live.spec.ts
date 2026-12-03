@@ -24,8 +24,8 @@ case "$1" in
   container) [ "$2" = inspect ] && echo running ;;
   exec)
     case " $* " in
-      *" --check "*) exit 0 ;;
-      *" pty "*) printf 'ready in the env\\r\\n'; cat > "$here/stdin"; exit 0 ;;
+      *" pty check "*) echo 1; exit 0 ;;
+      *" pty "*) printf '\\021\\000\\000\\000\\000\\020\\000\\000\\000\\022ready in the env\\r\\n'; cat > "$here/stdin"; exit 0 ;;
     esac
     exit 1 ;;
   inspect|image|volume|network)
@@ -138,10 +138,10 @@ test("a terminal opens in a real luoto ui, its bytes crossing both ways", async 
   };
   const has = (frame: number[]) =>
     received().some((_, i, all) => frame.every((b, j) => all[i + j] === b));
-  // The keys reached the env as input frames, with the size and an acknowledgement, and the
-  // shell is still the tab's.
+  // The keys reached the env as input frames, after the hello with the terminal's size, with
+  // an acknowledgement, and the shell is still the tab's.
   await expect.poll(() => has([0, 0, 0, 0, 1, 0x6f]) && has([0, 0, 0, 0, 1, 0x6b])).toBe(true);
-  expect(has([1, 0, 0, 0, 4])).toBe(true);
+  expect(received().slice(0, 7)).toEqual([4, 0, 0, 0, 6, 0, 1]);
   expect(has([2, 0, 0, 0, 4])).toBe(true);
   await expect(
     page.getByRole("region", { name: "terminal" }).getByRole("listitem"),

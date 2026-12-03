@@ -94,7 +94,10 @@ pub fn routes() -> Router<Ui> {
             get(project_status).post(project_action),
         )
         .route("/envs/{name}/pull", get(pull_plan).post(pull_apply))
-        .route("/envs/{name}/terminals", post(terminal_create))
+        .route(
+            "/envs/{name}/terminals",
+            get(terminal_list).post(terminal_create),
+        )
         .route(
             "/envs/{name}/terminals/{id}",
             get(terminal_attach).delete(terminal_end),
@@ -626,6 +629,16 @@ async fn env_events(
     .map(Json)
 }
 
+/// The env's terminals that live, which a reload shows again.
+async fn terminal_list(
+    State(ui): State<Ui>,
+    Path(name): Path<String>,
+) -> ApiResult<Vec<crate::terminal::TerminalInfo>> {
+    blocking(move || ui.terminals.list(&Ctx::load()?, &name))
+        .await
+        .map(Json)
+}
+
 /// Open a terminal in the env, for a WebSocket to attach to.
 async fn terminal_create(
     State(ui): State<Ui>,
@@ -637,36 +650,39 @@ async fn terminal_create(
         .map(Json)
 }
 
-/// A terminal's session, on the WebSocket that attaches to it (once).
+/// A terminal's session on a WebSocket at the browser's size: the first starts it, and any
+/// later one attaches again.
 async fn terminal_attach(
     State(ui): State<Ui>,
     Path((name, id)): Path<(String, String)>,
+    Query(size): Query<crate::terminal::Size>,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let Some(opened) = ui.terminals.take(&name, &id) else {
+    if !ui.terminals.known(&name, &id) {
         return ApiError(
             StatusCode::NOT_FOUND,
             json!({ "error": "no such terminal: open another" }),
         )
         .into_response();
-    };
-    let size = crate::terminal::MAX_MESSAGE;
+    }
+    let max = crate::terminal::MAX_MESSAGE;
     ws.protocols(["luoto"])
-        .max_message_size(size)
-        .max_frame_size(size)
-        .on_upgrade(move |socket| ui.terminals.clone().run(socket, id, opened))
+        .max_message_size(max)
+        .max_frame_size(max)
+        .on_upgrade(move |socket| ui.terminals.clone().run(socket, name, id, size))
 }
 
-/// End a terminal, as closing its WebSocket does.
+/// End a terminal: its shell is hung up in the env.
 async fn terminal_end(
     State(ui): State<Ui>,
     Path((name, id)): Path<(String, String)>,
-) -> StatusCode {
-    if ui.terminals.end(&name, &id) {
+) -> Result<StatusCode, ApiError> {
+    let closed = blocking(move || ui.terminals.close(&Ctx::load()?, &name, &id)).await?;
+    Ok(if closed {
         StatusCode::NO_CONTENT
     } else {
         StatusCode::NOT_FOUND
-    }
+    })
 }
 
 async fn requests(Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {

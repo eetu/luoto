@@ -10,12 +10,27 @@ release may break.
 ### Added
 
 - A terminal in `luoto ui`: shells in the env shown, in a dock under its egress (⌘J, or
-  Ctrl+` off macOS); a shell ends with its browser tab.
+  Ctrl+` off macOS). The env holds a shell past a reload, a dropped connection or a restart of
+  `luoto ui`, and gives it back with its screen; closing its tab ends it.
+- A command palette in `luoto ui` (⇧⌘P or F1, Ctrl+Shift+P off macOS): its actions by name,
+  with their keys.
+- `luoto open zed` names the editor, as `--with zed` does.
+
+### Changed
+
+- `luoto ui`'s status bar shows what happened and the terminal's toggle; the runtime and the
+  live-events light are at the top of the side panel.
 
 ### Fixed
 
 - On Apple's `container`, an env's volumes kept the Mac's disk space of files deleted in the
   env; they free it as files go, after a trim at the env's next `up` while stopped.
+- `luoto open --with code` (or `cursor`) timed out connecting to an env whose shell is fish:
+  what a tool sends over SSH runs in bash, as `luoto shell -- <cmd>` does; your shell takes a
+  terminal.
+- VS Code's server still downloaded in the env, where the gate refused it: the one-time setting
+  `luoto open --with code` shows turns `remote.SSH.useExecServer` off, and on a terminal
+  `luoto open` waits until the editor's setting is in before it opens the editor.
 
 ### Security
 

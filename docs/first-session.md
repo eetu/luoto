@@ -83,6 +83,13 @@ elsewhere). `luoto status` and the env's panel in `luoto ui` list the forwarded 
 links, and only count those above 32767, ports a server was given rather than chose.
 `auto_forward = false` (an env's file or config.toml) turns forwarding off.
 
+`luoto ui` has a shell too: the terminal button in its status bar, or ⌘J (Ctrl+` off
+macOS), opens one in the env shown, as the dev user in `/workspace`. The env holds it, so a
+reload, a dropped connection or a restart of `luoto ui` gives it back with its screen, and
+what runs in it (an agent, a build) keeps running meanwhile; closing its tab ends it. A shell
+with nothing running in it doesn't keep the env from its idle stop. ⇧⌘P (Ctrl+Shift+P, or
+F1) lists everything the UI can do by name, with its key.
+
 ## 5. See what it reached
 
 `luoto ui` (or `luoto egress`) lists every host the env tried: npm and GitHub allowed,

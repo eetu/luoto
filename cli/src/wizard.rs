@@ -138,6 +138,33 @@ pub fn pick_copy(
     )
 }
 
+/// What `luoto open` does where `editor` lacks the setting it needs: `true` once it's in,
+/// `false` to open it anyway; `None` for Esc (later).
+pub fn editor_setting(editor: &str) -> Result<Option<bool>> {
+    let options = table(
+        vec![
+            (
+                true,
+                format!("It's in: open {editor} (recommended)"),
+                "the settings file is read again".into(),
+            ),
+            (
+                false,
+                "Open without it".into(),
+                "it fetches what it needs from the env, if the gate lets it".into(),
+            ),
+        ],
+        text::columns(),
+    );
+    let help = menu_help("later");
+    Ok(Select::new("Once the setting is in:", options)
+        .with_formatter(&short)
+        .with_help_message(&help)
+        .without_filtering()
+        .ask()?
+        .map(|c| c.value))
+}
+
 fn isolation(p: &mut Proposal) -> Result<()> {
     if !p.gvisor {
         return Ok(());

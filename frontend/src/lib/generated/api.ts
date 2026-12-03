@@ -782,9 +782,22 @@ export type SetupInfo = {
 
 export type Source = "gate" | "vault";
 
-/** A terminal opened, for its WebSocket to attach to within [`ATTACH_WITHIN`]. */
+/** A terminal opened: its id, and its number among the env's for its tab. */
 export type TerminalCreated = {
   id: string;
+  n: number;
+};
+
+/** A session of an env, as the dock lists it. */
+export type TerminalInfo = {
+  id: string;
+  n: number;
+  /** A job runs in it (an agent, a build), which closing it ends too. */
+  busy: boolean;
+  /** A tab shows it. */
+  viewed: boolean;
+  /** How its shell exited, once it has. */
+  exited: number | null;
 };
 
 /** A toolchain the env asks mise for. */

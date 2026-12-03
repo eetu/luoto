@@ -421,8 +421,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   your terminal allows it. Only what luoto itself prints is escaped. In `luoto ui`'s terminal
   it writes into a terminal emulator in the UI's own page, which sets neither the clipboard
   nor the title and opens none of its links; a flaw in that emulator would sit beside the
-  UI's approval controls. A session ends with its tab, and the env hangs it up within 30
-  seconds of hearing nothing from this machine.
+  UI's approval controls. Its shell lives on in the env past a reload, a dropped connection
+  or a restart of `luoto ui`, running with what the env is granted while no tab shows it,
+  until you close its tab, it exits, the env stops, or nobody has viewed it for 30 minutes
+  and nothing runs in it. The env keeps its screen (libghostty-vt) to show a tab that comes
+  back, so the sandbox's output is parsed there, and what a tab gets back is as much the
+  sandbox's as the output. luoto attaches only to sessions it started; code in the env, as
+  the dev user, can reach a session there, as it could reach its terminal anyway. An attach
+  ends within 30 seconds of hearing nothing from this machine.
 - **Agents.** luoto accepts an agent's first-run and workspace-trust prompts for it, and
   `--yolo` turns its permission prompts off. An agent does what the text it reads tells it
   (a file, a web page, an issue), with everything the env is granted: pushes, pull requests

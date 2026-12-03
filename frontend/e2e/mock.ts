@@ -71,8 +71,9 @@ const routes: Route[] = [
   {
     method: "POST",
     path: /^\/api\/envs\/[^/]+\/terminals$/,
-    body: () => ({ id: `t${++terminals}` }),
+    body: () => ({ id: `t${++terminals}`, n: terminals }),
   },
+  { method: "GET", path: /^\/api\/envs\/[^/]+\/terminals$/, body: () => [] },
   { method: "DELETE", path: /^\/api\/envs\/[^/]+\/terminals\/[^/]+$/, body: () => null },
   { method: "GET", path: /^\/api\/overview$/, body: () => fixture("overview") },
   { method: "GET", path: /^\/api\/meta$/, body: () => fixture("meta") },
@@ -115,7 +116,7 @@ export async function mockApi(
   terminal: (ws: WebSocketRoute) => void = (ws) => ws.send(binary(PROMPT)),
 ): Promise<{ method: string; path: string; body: unknown }[]> {
   const writes: { method: string; path: string; body: unknown }[] = [];
-  await page.routeWebSocket(/\/api\/envs\/[^/]+\/terminals\/[^/]+$/, terminal);
+  await page.routeWebSocket(/\/api\/envs\/[^/]+\/terminals\/[^/?]+(\?.*)?$/, terminal);
   await page.route("**/api/**", async (route, req) => {
     const path = new URL(req.url()).pathname;
     if (path === "/api/stream") {

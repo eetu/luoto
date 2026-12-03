@@ -1704,6 +1704,15 @@ pub fn down(ctx: &Ctx, env: &str) -> Result<bool> {
 pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Result<bool> {
     crate::used::stopping(ctx, env, work);
     let _waiting = crate::progress::waiting(&format!("stopping `{env}`"));
+    // `luoto ui`'s terminal sessions hang up as a terminal closing would, so their shells
+    // save what they keep; the stop would kill them outright. An older helper has none.
+    if ctx.rt.is_running(&names::dev(env)) {
+        let _ = ctx.rt.run_limited(
+            crate::connect::pty_argv(env, &["close", "--all"]),
+            std::time::Duration::from_secs(10),
+            64 * 1024,
+        );
+    }
     let mut was = false;
     for c in [names::dev(env), names::gate(env)] {
         was |= ctx.rt.stop(&c)?;

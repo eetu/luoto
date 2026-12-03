@@ -10,6 +10,8 @@ mod net;
 mod pty;
 mod selftest;
 mod ssh_agent;
+#[cfg(target_os = "linux")]
+mod vt;
 
 use std::io::{Read, Write};
 use std::process::ExitCode;
@@ -152,19 +154,11 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
-    /// A terminal for `luoto ui`: the command after `--` on a pty held here, its input framed
-    /// on stdin, its output on stdout.
+    /// `luoto ui`'s terminal sessions, held here past any one viewer.
     #[command(hide = true)]
     Pty {
-        #[arg(long, default_value_t = 80)]
-        cols: u16,
-        #[arg(long, default_value_t = 24)]
-        rows: u16,
-        /// Only say that this helper has `pty`.
-        #[arg(long)]
-        check: bool,
-        #[arg(last = true)]
-        command: Vec<String>,
+        #[command(subcommand)]
+        cmd: pty::PtyCmd,
     },
     /// Verify isolation from inside (run by `luoto up` and `luoto doctor`).
     Selftest {
@@ -240,12 +234,7 @@ fn main() -> ExitCode {
             agent_setup::report_status(&state, app.as_deref());
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Pty {
-            cols,
-            rows,
-            check,
-            command,
-        } => pty::run(cols, rows, check, &command),
+        Cmd::Pty { cmd } => pty::run(cmd),
         Cmd::Selftest { json, probe } => return selftest::run(json, probe.as_deref()),
     };
     match result {
@@ -822,10 +811,14 @@ mod tests {
     }
 
     #[test]
-    fn a_pty_takes_its_size_and_the_command_after_the_dashes() {
+    fn a_pty_session_starts_with_its_size_and_the_command_after_the_dashes() {
+        let id = "0123456789abcdef0123456789abcdef";
         let cli = Cli::try_parse_from([
             "sandbox",
             "pty",
+            "start",
+            "--id",
+            id,
             "--cols",
             "120",
             "--rows",
@@ -837,18 +830,29 @@ mod tests {
         ])
         .unwrap();
         let Cmd::Pty {
-            cols,
-            rows,
-            check,
-            command,
+            cmd:
+                pty::PtyCmd::Start {
+                    id: got,
+                    cols,
+                    rows,
+                    command,
+                },
         } = cli.cmd
         else {
-            panic!("not pty")
+            panic!("not pty start")
         };
-        assert_eq!((cols, rows, check), (120, 40, false));
+        assert_eq!((got.as_str(), cols, rows), (id, 120, 40));
         assert_eq!(command, ["sh", "-c", "exec fish -l"]);
-        let probe = Cli::try_parse_from(["sandbox", "pty", "--check"]).unwrap();
-        assert!(matches!(probe.cmd, Cmd::Pty { check: true, .. }));
+        let parses =
+            |args: &[&str]| Cli::try_parse_from(["sandbox", "pty"].iter().chain(args)).is_ok();
+        assert!(parses(&["check"]));
+        assert!(parses(&["list"]));
+        assert!(parses(&["attach", "--id", id]));
+        assert!(parses(&["close", "--id", id]));
+        assert!(parses(&["close", "--all"]));
+        assert!(!parses(&["close"]), "close names a session or all");
+        assert!(!parses(&["close", "--id", id, "--all"]));
+        assert!(!parses(&["start", "--id", id]), "start needs a command");
     }
 
     #[test]

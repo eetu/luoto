@@ -348,6 +348,9 @@ enum Cmd {
         #[command(flatten)]
         e: EnvArg,
         /// Editor to use (default: `editor` in config.toml, else the first one installed).
+        #[arg(value_name = "EDITOR", conflicts_with = "with", add = ArgValueCandidates::new(complete::editors))]
+        editor: Option<String>,
+        /// The editor, as an option.
         #[arg(long = "with", value_name = "EDITOR", add = ArgValueCandidates::new(complete::editors))]
         with: Option<String>,
     },
@@ -1132,7 +1135,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             }
         }
         Cmd::Shell { e, cmd } => connect::shell(&env(e.env)?, &cmd),
-        Cmd::Open { e, with } => connect::open(&env(e.env)?, with.as_deref()),
+        Cmd::Open { e, editor, with } => connect::open(&env(e.env)?, editor.or(with).as_deref()),
         Cmd::Forward { e, port, open } => connect::forward(&env(e.env)?, &port, open),
         Cmd::Run {
             e,
@@ -1894,5 +1897,20 @@ mod tests {
         assert!(parse(&["project", "suggest", "--write", "--overwrite"]).is_ok());
         assert!(parse(&["project", "suggest", "--write", "--force"]).is_err());
         assert!(parse(&["agent", "remove", "claude"]).is_err());
+    }
+
+    #[test]
+    fn an_editor_is_named_with_or_without_with() {
+        let editor = |args: &[&str]| match parse(args).unwrap().cmd {
+            Cmd::Open { editor, with, .. } => editor.or(with),
+            _ => panic!("not open"),
+        };
+        assert_eq!(editor(&["open", "zed"]).as_deref(), Some("zed"));
+        assert_eq!(
+            editor(&["open", "-e", "web", "--with", "code"]).as_deref(),
+            Some("code")
+        );
+        assert_eq!(editor(&["open"]), None);
+        assert!(parse(&["open", "zed", "--with", "code"]).is_err());
     }
 }

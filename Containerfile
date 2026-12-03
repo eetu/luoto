@@ -6,6 +6,14 @@
 #                without a system store
 # Build one with: podman build --target gate -t localhost/luoto-gate:dev .
 
+# libghostty-vt, the terminal emulator `sandbox pty` keeps a `luoto ui` session's screen in:
+# from its release tarballs, their checksums and Zig's pinned in libghostty.sh, for musl.
+FROM docker.io/library/alpine:3.23 AS vt
+LABEL luoto.build=cache
+RUN apk add --no-cache curl xz
+COPY tools/libghostty.sh /libghostty.sh
+RUN sh /libghostty.sh /vt "$(uname -m)-linux-musl"
+
 # cargo-chef: the dependencies compile in a layer of their own, keyed by the manifests and the
 # lockfile, so a change to luoto's own code recompiles only its crates. CI keeps that layer
 # in GitHub's cache (ci.yaml); locally the runtime's layer cache does the same.
@@ -28,6 +36,8 @@ COPY integration integration
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS build
+COPY --from=vt /vt /opt/libghostty-vt
+ENV LIBGHOSTTY_VT_DIR=/opt/libghostty-vt
 COPY --from=planner /src/recipe.json recipe.json
 RUN cargo chef cook --release --recipe-path recipe.json -p luoto-gate -p luoto-vault -p luoto-tools
 COPY Cargo.toml Cargo.lock ./

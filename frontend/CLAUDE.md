@@ -20,12 +20,21 @@ nothing off this machine); halo-interaction shell: env list and the vault
   notification (`notify.svelte.ts`). The one field it fills is a variable request's plain
   value, shown beside it as the sandbox's.
 - The terminal dock (`Dock.svelte`, `terminals.svelte.ts`) sits under the surface, shells of
-  every env mounted and hidden (never fitted while hidden), xterm.js loaded lazily with OSC 8
-  swallowed and no clipboard or link addon. Deliberate breaks of halo-interaction: a focused
-  terminal takes every key, Escape included (only the dock key, ⌘J or Ctrl+`, gets through);
-  right-click on it opens the app's menu although xterm puts a textarea there; its tabs are
-  buttons with `aria-current`, each holding a close button. Output is binary frames
-  acknowledged once drawn (`{"ack":n}`); text frames are luoto's own.
+  every env mounted and hidden (never fitted while hidden), xterm.js loaded lazily with
+  Unicode 11 widths (the env's emulator counts so), OSC 8 swallowed and no clipboard or link
+  addon. The env holds each shell: a reload lists them again (`restore`), a socket that drops
+  without a word reconnects with backoff and takes no input meanwhile, and `{"reset":true}`
+  clears the terminal for the screen that follows; closing a tab ends its shell. Deliberate
+  breaks of halo-interaction: a focused terminal takes every key, Escape included (only the
+  dock's and the palette's keys get through); right-click on it opens the app's menu although
+  xterm puts a textarea there; its tabs are buttons with `aria-current`, each holding a close
+  button. Output is binary frames acknowledged once drawn (`{"ack":n}`); text frames are
+  luoto's own.
+- The command palette (`CommandPalette.svelte` on the one Modal, `commands.svelte.ts`):
+  ⇧⌘P (Ctrl+Shift+P) and F1, which browsers that keep Ctrl+Shift+P for a private window
+  leave alone. `+page.svelte` lists the commands; one the moment rules out stays listed,
+  greyed with why. The status bar holds outcomes and the terminal's toggle; the runtime and
+  the live-events light sit at the top of the side panel.
 - `yarn validate` = typecheck + lint + format. Vendored yarn: `node .yarn/releases/yarn-*.cjs`.
 - Glyph: the islet outline is the accent (orange stroke over currentColor waves) instead of the
   family's warm dot, which read as a figure above the islet. Still exactly one accent element.

@@ -1,10 +1,13 @@
 <script lang="ts">
   import Bell from "@lucide/svelte/icons/bell";
   import BellOff from "@lucide/svelte/icons/bell-off";
+  import CommandIcon from "@lucide/svelte/icons/command";
   import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import { onMount } from "svelte";
 
-  import { bootToken } from "$lib/api";
+  import { api, bootToken } from "$lib/api";
+  import { type Command, isPaletteKey, palette, PALETTE_KEY } from "$lib/commands.svelte";
+  import CommandPalette from "$lib/components/CommandPalette.svelte";
   import Dock from "$lib/components/Dock.svelte";
   import EgressView from "$lib/components/EgressView.svelte";
   import EnvList from "$lib/components/EnvList.svelte";
@@ -19,12 +22,78 @@
   import VaultView from "$lib/components/VaultView.svelte";
   import Wordmark from "$lib/components/Wordmark.svelte";
   import { noticeRequests, notifications, toggleNotifications } from "$lib/notify.svelte";
-  import { app, startSync } from "$lib/stores/app.svelte";
-  import { dock, DOCK_KEY, toggleDock } from "$lib/terminals.svelte";
+  import { act, app, openVault, startSync, stopEnv } from "$lib/stores/app.svelte";
+  import {
+    closeSession,
+    dock,
+    DOCK_KEY,
+    newShell,
+    openDock,
+    running,
+    toggleDock,
+  } from "$lib/terminals.svelte";
 
   let showNew = $state(false);
   const hasEnvs = $derived((app.overview?.envs.length ?? 0) > 0);
   const docked = $derived(dock.open && app.view === "env" && app.env !== null);
+
+  // Every app-level verb, for the palette: what the moment rules out says why.
+  const commands: Command[] = $derived.by(() => {
+    const env = app.env;
+    const pick = env ? null : "pick an env first";
+    const up = env !== null && running(env);
+    const stopped = pick ?? (up ? null : `env ${env} is not running`);
+    const shell = env ? dock.sessions.find((s) => s.key === dock.active[env]) : undefined;
+    return [
+      { label: "Terminal: toggle panel", key: DOCK_KEY, run: toggleDock, why: pick },
+      {
+        label: "Terminal: new shell",
+        run: () => {
+          if (!env) return;
+          app.view = "env";
+          newShell(env);
+        },
+        why: stopped,
+      },
+      {
+        label: "Terminal: close shell",
+        run: () => shell && closeSession(shell.key),
+        why: pick ?? (shell ? null : "no shell shown"),
+      },
+      {
+        label: dock.maximised ? "Terminal: restore panel" : "Terminal: maximise panel",
+        run: () => {
+          dock.maximised = !dock.maximised;
+          if (!docked) openDock();
+        },
+        why: pick,
+      },
+      {
+        label: "Go to egress",
+        run: () => {
+          app.view = "env";
+          app.surface = "egress";
+        },
+        why: hasEnvs ? null : "no env yet",
+      },
+      {
+        label: "Go to rules",
+        run: () => {
+          app.view = "env";
+          app.surface = "rules";
+        },
+        why: hasEnvs ? null : "no env yet",
+      },
+      { label: "Go to vault", run: () => openVault() },
+      {
+        label: "Env: start",
+        run: () => env && void act("starting…", () => api.action(env, "up"), `${env} is up`),
+        why: pick ?? (up ? `env ${env} runs` : null),
+      },
+      { label: "Env: stop", run: () => env && void stopEnv(env), why: stopped },
+      { label: "New env…", run: () => (showNew = true) },
+    ];
+  });
 
   $effect(() => {
     document.title = app.overview?.instance ?? "luoto";
@@ -46,7 +115,14 @@
   // was opened from, else (a request, a rule, nothing saved) to the env.
   // A terminal's Escape is its own (vim, less): the ladder never sees it.
   function onKeydown(e: KeyboardEvent) {
-    if (e.key !== "Escape" || showNew) return;
+    if (isPaletteKey(e)) {
+      // Another dialog takes every key.
+      if (!palette.open && document.querySelector("[role=dialog]")) return;
+      e.preventDefault();
+      palette.open = !palette.open;
+      return;
+    }
+    if (e.key !== "Escape" || showNew || palette.open) return;
     if ((e.target as HTMLElement | null)?.closest?.(".xterm")) return;
     if (app.subject.kind === "credential") app.subject = { kind: "vault" };
     else if (app.subject.kind === "host" && app.subject.back) app.subject = app.subject.back;
@@ -71,6 +147,12 @@
     <Wordmark name={app.overview?.instance} />
     <span class="spacer"></span>
     {#if app.busy}<span class="busy">{app.busy}</span>{/if}
+    <button
+      class="icon"
+      aria-label="commands"
+      title="commands ({PALETTE_KEY} or F1)"
+      onclick={() => (palette.open = true)}><CommandIcon size={16} /></button
+    >
     <!-- With desktop notifications, luoto's watcher shows access requests already: no bell. -->
     {#if !app.overview?.desktop_notifications}
       <button
@@ -106,6 +188,11 @@
     </div>
     {#if hasEnvs || app.view === "vault"}
       <aside class="subject">
+        <div class="machine">
+          <span class="muted">{app.overview?.runtime ?? ""}</span>
+          <span class="live" class:on={app.live} title={app.live ? "live events" : "reconnecting"}
+          ></span>
+        </div>
         {#if app.subject.kind === "host"}
           <HostPanel host={app.subject.host} back={app.subject.back} />
         {:else if app.subject.kind === "request"}
@@ -124,8 +211,6 @@
   <footer class="status">
     <span class:error={app.status?.error} role="status">{app.status?.text ?? ""}</span>
     <span class="spacer"></span>
-    <span class="muted">{app.overview?.runtime ?? ""}</span>
-    <span class="live" class:on={app.live} title={app.live ? "live events" : "reconnecting"}></span>
     <button
       class="icon"
       class:active={docked}
@@ -139,6 +224,7 @@
 {/if}
 
 <NewEnvDialog open={showNew} onClose={() => (showNew = false)} />
+<CommandPalette {commands} />
 
 <style>
   .top {
@@ -234,7 +320,17 @@
     font-size: 12px;
   }
 
+  .machine {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 10px;
+    font-size: 11px;
+  }
+
   .live {
+    flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;

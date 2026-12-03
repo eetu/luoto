@@ -1,18 +1,20 @@
-//! Terminal sessions in an env for `luoto ui`: a login shell as the dev user, on a pty that
-//! `sandbox pty` holds in the env (over an `exec -i`, framed by `luoto_shared::pty`), so a
-//! session whose browser or host side is gone hangs up there. A session lives as long as its
-//! WebSocket.
+//! Terminal sessions in an env for `luoto ui`: a login shell as the dev user that `sandbox pty`
+//! holds in the env past any one viewer (`luoto_shared::pty`). luoto records the sessions it
+//! started (`terminals.json` in the env's state) and attaches only to those, through an
+//! `exec … sandbox pty attach` per WebSocket, as often as the browser comes back. A reload, a
+//! dropped socket or a restart of `luoto ui` only detaches; closing the tab, the shell exiting,
+//! a long while with nobody viewing and no job running, or the env stopping ends a session.
 
 use std::collections::HashMap;
-use std::process::ExitStatus;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use luoto_shared::pty::{Frame, PING_EVERY, SIZES, WINDOW};
+use luoto_shared::pty::{Decoder, Detached, Frame, PING_EVERY, PROTOCOL, SIZES, WINDOW};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -20,6 +22,8 @@ use tokio::sync::{mpsc, watch};
 use crate::config::EnvFile;
 use crate::connect::{self, Terminal};
 use crate::env::Ctx;
+use crate::names;
+use crate::paths::Paths;
 use crate::runtime::{Flavor, Runtime};
 
 /// A terminal to open: its size.
@@ -29,15 +33,34 @@ pub struct NewTerminal {
     pub rows: u16,
 }
 
-/// A terminal opened, for its WebSocket to attach to within [`ATTACH_WITHIN`].
+/// A terminal opened: its id, and its number among the env's for its tab.
 #[derive(Debug, Clone, Serialize)]
 pub struct TerminalCreated {
     pub id: String,
+    pub n: u32,
 }
 
-/// How long an opened terminal waits for its WebSocket.
-pub const ATTACH_WITHIN: Duration = Duration::from_secs(30);
-/// Terminals open at once in one `luoto ui`.
+/// A session of an env, as the dock lists it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct TerminalInfo {
+    pub id: String,
+    pub n: u32,
+    /// A job runs in it (an agent, a build), which closing it ends too.
+    pub busy: bool,
+    /// A tab shows it.
+    pub viewed: bool,
+    /// How its shell exited, once it has.
+    pub exited: Option<i32>,
+}
+
+/// The size a WebSocket attaches at.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// Sessions open at once in one env.
 pub const MAX_OPEN: usize = 16;
 /// The largest message a browser sends: input comes in frames of at most 64 KiB.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
@@ -45,143 +68,318 @@ pub const MAX_MESSAGE: usize = 1024 * 1024;
 const SLACK: u64 = 64 * 1024;
 /// Input waiting for the env (a paste into a program that isn't reading).
 const MAX_PENDING_INPUT: u64 = 8 * 1024 * 1024;
-/// What is kept of the `exec`'s own stderr, for the error it ends with.
-const STDERR_HEAD: usize = 4096;
-/// How long a session's `exec` has to end once its stdin closes.
+/// How long an attach's `exec` has to end once its stdin closes.
 const END_WITHIN: Duration = Duration::from_secs(5);
+/// How long a session made here waits for the attach that starts it.
+const START_WITHIN: Duration = Duration::from_secs(60);
+/// What `sandbox pty list`, `close` and `check` may take, and print.
+const ASK_WITHIN: Duration = Duration::from_secs(15);
+const ASK_CAP: usize = 64 * 1024;
 
-/// A terminal opened and not yet attached: what to run.
-pub struct Opened {
-    env: String,
-    runtime: Runtime,
-    argv: Vec<String>,
-    at: Instant,
+/// A session luoto made, in the env's `terminals.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct Record {
+    id: String,
+    n: u32,
+    /// Seconds since the epoch.
+    made: u64,
+    /// An attach has started it in the env.
+    started: bool,
 }
 
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn record_path(paths: &Paths, env: &str) -> PathBuf {
+    paths.env_state(env).join("terminals.json")
+}
+
+fn load(path: &Path) -> Vec<Record> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save(path: &Path, records: &[Record]) -> Result<()> {
+    if records.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    crate::paths::write_private(path, &serde_json::to_vec(records)?)
+}
+
+/// What `sandbox pty list` printed, by id: the env's own text, so only well-formed lines of
+/// session ids count (`<id> <busy> <viewed> <exit status or ->`).
+fn parse_list(out: &str) -> HashMap<String, (bool, bool, Option<i32>)> {
+    let flag = |s: &str| match s {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    };
+    out.lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(' ').collect();
+            let [id, busy, viewed, exited] = f[..] else {
+                return None;
+            };
+            let hex = id.len() == 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+            let exited = match exited {
+                "-" => None,
+                code => Some(code.parse().ok()?),
+            };
+            hex.then_some((id.to_string(), (flag(busy)?, flag(viewed)?, exited)))
+        })
+        .collect()
+}
+
+fn check_size(cols: u16, rows: u16) -> Result<()> {
+    if !SIZES.contains(&cols) || !SIZES.contains(&rows) {
+        bail!("a terminal of {cols}x{rows}: columns and rows run from 1 to 1000");
+    }
+    Ok(())
+}
+
+/// The WebSockets attached now, each with its env, session and way to end it.
 #[derive(Default)]
-struct Inner {
-    opened: HashMap<String, Opened>,
-    /// Each live session's env and its way to end it.
-    live: HashMap<String, (String, watch::Sender<bool>)>,
+struct Live {
+    next: u64,
+    attached: HashMap<u64, (String, String, watch::Sender<bool>)>,
 }
 
 /// The terminals of one `luoto ui`.
-#[derive(Clone, Default)]
-pub struct Terminals(Arc<Mutex<Inner>>);
+#[derive(Clone)]
+pub struct Terminals {
+    paths: Arc<Paths>,
+    live: Arc<Mutex<Live>>,
+    /// Held while an env's record is read and written.
+    records: Arc<Mutex<()>>,
+}
 
 impl Terminals {
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    pub fn new(paths: Paths) -> Terminals {
+        Terminals {
+            paths: Arc::new(paths),
+            live: Arc::default(),
+            records: Arc::default(),
+        }
     }
 
-    /// Open a terminal in `env`: it runs, has a `sandbox pty`, and there is room.
-    pub fn create(&self, ctx: &Ctx, env: &str, t: NewTerminal) -> Result<TerminalCreated> {
-        if !SIZES.contains(&t.cols) || !SIZES.contains(&t.rows) {
-            bail!(
-                "a terminal of {}x{}: columns and rows run from 1 to 1000",
-                t.cols,
-                t.rows
-            );
+    fn live(&self) -> MutexGuard<'_, Live> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn records(&self) -> MutexGuard<'_, ()> {
+        self.records.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The sessions of `env` luoto made that live: those `sandbox pty list` reports, and one
+    /// made a moment ago that no attach has started yet. The rest leave the record.
+    pub fn list(&self, ctx: &Ctx, env: &str) -> Result<Vec<TerminalInfo>> {
+        EnvFile::load(&ctx.paths, env)?;
+        let path = record_path(&self.paths, env);
+        let _held = self.records();
+        let mut records = load(&path);
+        if records.is_empty() {
+            return Ok(Vec::new());
         }
-        self.room()?;
+        // A stopped dev container took its sessions with it.
+        if !ctx.rt.is_running(&names::dev(env)) {
+            save(&path, &[])?;
+            return Ok(Vec::new());
+        }
+        let out = ctx
+            .rt
+            .run_limited(connect::pty_argv(env, &["list"]), ASK_WITHIN, ASK_CAP)
+            .context("list the env's terminals")?;
+        let alive = parse_list(&out);
+        let now = now_secs();
+        records.retain(|r| {
+            alive.contains_key(&r.id)
+                || (!r.started && now.saturating_sub(r.made) < START_WITHIN.as_secs())
+        });
+        save(&path, &records)?;
+        Ok(records
+            .iter()
+            .map(|r| {
+                let (busy, viewed, exited) = alive.get(&r.id).copied().unwrap_or_default();
+                TerminalInfo {
+                    id: r.id.clone(),
+                    n: r.n,
+                    busy,
+                    viewed,
+                    exited,
+                }
+            })
+            .collect())
+    }
+
+    /// Make a session in `env`, which runs, has a helper of this protocol, and room: the
+    /// first attach starts it there.
+    pub fn create(&self, ctx: &Ctx, env: &str, t: NewTerminal) -> Result<TerminalCreated> {
+        check_size(t.cols, t.rows)?;
         EnvFile::load(&ctx.paths, env)?;
         connect::ensure_running(ctx, env)?;
-        if !ctx.rt.succeeds(connect::pty_probe(env)) {
+        let protocol = ctx
+            .rt
+            .run_limited(connect::pty_argv(env, &["check"]), ASK_WITHIN, 64)
+            .unwrap_or_default();
+        if protocol.trim() != PROTOCOL.to_string() {
             bail!("{}", older_helper(env, ctx.rt.flavor));
         }
-        let terminal = Terminal::Pty {
-            cols: t.cols,
-            rows: t.rows,
-        };
-        let argv = connect::session_argv(env, &connect::login_shell(), &terminal);
-        self.admit(env, ctx.rt.clone(), argv)
+        self.admit(env)
     }
 
-    fn room(&self) -> Result<()> {
-        let mut inner = self.lock();
-        inner.prune();
-        if inner.opened.len() + inner.live.len() >= MAX_OPEN {
-            bail!("{MAX_OPEN} terminals are open: close one first");
+    pub(crate) fn admit(&self, env: &str) -> Result<TerminalCreated> {
+        let path = record_path(&self.paths, env);
+        let _held = self.records();
+        let mut records = load(&path);
+        if records.len() >= MAX_OPEN {
+            bail!("{MAX_OPEN} terminals are open in env `{env}`: close one first");
         }
-        Ok(())
-    }
-
-    /// Keep `argv` for the WebSocket that attaches to the id returned.
-    pub(crate) fn admit(
-        &self,
-        env: &str,
-        runtime: Runtime,
-        argv: Vec<String>,
-    ) -> Result<TerminalCreated> {
-        self.room()?;
         let id = hex::encode(rand::random::<[u8; 16]>());
-        self.lock().opened.insert(
-            id.clone(),
-            Opened {
-                env: env.to_string(),
-                runtime,
-                argv,
-                at: Instant::now(),
-            },
-        );
-        Ok(TerminalCreated { id })
+        let n = records.iter().map(|r| r.n).max().unwrap_or(0) + 1;
+        records.push(Record {
+            id: id.clone(),
+            n,
+            made: now_secs(),
+            started: false,
+        });
+        save(&path, &records)?;
+        Ok(TerminalCreated { id, n })
     }
 
-    /// The terminal `id` of `env`, for its one WebSocket.
-    pub fn take(&self, env: &str, id: &str) -> Option<Opened> {
-        let mut inner = self.lock();
-        inner.prune();
-        if inner.opened.get(id).is_some_and(|o| o.env == env) {
-            inner.opened.remove(id)
+    /// The `exec` that attaches a WebSocket to session `id` of `env` at `size`, or none for a
+    /// session luoto didn't make: the first starts the login shell in the env, the rest attach.
+    fn attach_argv(&self, env: &str, id: &str, size: Size) -> Result<Option<Vec<String>>> {
+        check_size(size.cols, size.rows)?;
+        let path = record_path(&self.paths, env);
+        let _held = self.records();
+        let mut records = load(&path);
+        let Some(r) = records.iter_mut().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        let argv = if r.started {
+            connect::pty_argv(env, &["attach", "--id", id])
         } else {
-            None
+            r.started = true;
+            connect::session_argv(
+                env,
+                &connect::login_shell(),
+                &Terminal::Pty {
+                    id: id.to_string(),
+                    cols: size.cols,
+                    rows: size.rows,
+                },
+            )
+        };
+        save(&path, &records)?;
+        Ok(Some(argv))
+    }
+
+    /// End session `id` of `env`: its shell is hung up in the env; whether luoto had made it.
+    /// Whether luoto made session `id` of `env`.
+    pub fn known(&self, env: &str, id: &str) -> bool {
+        let _held = self.records();
+        load(&record_path(&self.paths, env))
+            .iter()
+            .any(|r| r.id == id)
+    }
+
+    pub fn close(&self, ctx: &Ctx, env: &str, id: &str) -> Result<bool> {
+        let path = record_path(&self.paths, env);
+        let _held = self.records();
+        let mut records = load(&path);
+        let Some(at) = records.iter().position(|r| r.id == id) else {
+            return Ok(false);
+        };
+        self.detach(id);
+        if records[at].started && ctx.rt.is_running(&names::dev(env)) {
+            let closed = ctx.rt.run_limited(
+                connect::pty_argv(env, &["close", "--id", id]),
+                ASK_WITHIN,
+                ASK_CAP,
+            );
+            // A session already gone (its shell exited long ago) is closed too.
+            if let Err(e) = closed {
+                let listed =
+                    ctx.rt
+                        .run_limited(connect::pty_argv(env, &["list"]), ASK_WITHIN, ASK_CAP)?;
+                if parse_list(&listed).contains_key(id) {
+                    return Err(e.context("close the terminal"));
+                }
+            }
+        }
+        records.remove(at);
+        save(&path, &records)?;
+        Ok(true)
+    }
+
+    /// Let every WebSocket attached to session `id` go; the session lives on.
+    fn detach(&self, id: &str) {
+        for (_, session, end) in self.live().attached.values() {
+            if session == id {
+                let _ = end.send(true);
+            }
         }
     }
 
-    /// End terminal `id` of `env`; whether there was one.
-    pub fn end(&self, env: &str, id: &str) -> bool {
-        let mut inner = self.lock();
-        if inner.opened.get(id).is_some_and(|o| o.env == env) {
-            inner.opened.remove(id);
-            return true;
+    /// Let every WebSocket go, and wait up to `within` for their attaches to end in the envs.
+    /// The sessions live on.
+    pub async fn detach_all(&self, within: Duration) {
+        for (_, _, end) in self.live().attached.values() {
+            let _ = end.send(true);
         }
-        match inner.live.get(id) {
-            Some((e, end)) if e == env => {
-                let _ = end.send(true);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// End every terminal, and wait up to `within` for their sessions to end in the envs.
-    pub async fn end_all(&self, within: Duration) {
-        {
-            let mut inner = self.lock();
-            inner.opened.clear();
-            for (_, end) in inner.live.values() {
-                let _ = end.send(true);
-            }
-        }
-        let start = Instant::now();
-        while !self.lock().live.is_empty() && start.elapsed() < within {
+        let start = std::time::Instant::now();
+        while !self.live().attached.is_empty() && start.elapsed() < within {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
 
-    /// The session of terminal `id` on `socket`, until either ends.
-    pub async fn run(self, socket: WebSocket, id: String, o: Opened) {
+    /// Session `id` of `env` on `socket` at `size`, until either ends or luoto lets it go.
+    pub async fn run(self, socket: WebSocket, env: String, id: String, size: Size) {
+        let prepared = {
+            let (t, env, id) = (self.clone(), env.clone(), id.clone());
+            tokio::task::spawn_blocking(move || -> Result<(Runtime, Vec<String>)> {
+                let ctx = Ctx::load()?;
+                let argv = t
+                    .attach_argv(&env, &id, size)?
+                    .context("no such terminal: open another")?;
+                Ok((ctx.rt.clone(), argv))
+            })
+            .await
+        };
+        let (runtime, argv) = match prepared {
+            Ok(Ok(p)) => p,
+            Ok(Err(e)) => return refuse(socket, &format!("{e:#}")).await,
+            Err(e) => return refuse(socket, &e.to_string()).await,
+        };
         let (end_tx, end_rx) = watch::channel(false);
-        self.lock().live.insert(id.clone(), (o.env.clone(), end_tx));
-        session(socket, &o, end_rx).await;
-        self.lock().live.remove(&id);
+        let key = {
+            let mut live = self.live();
+            live.next += 1;
+            let key = live.next;
+            live.attached.insert(key, (env.clone(), id.clone(), end_tx));
+            key
+        };
+        session(socket, &runtime, &env, &id, &argv, size, end_rx).await;
+        self.live().attached.remove(&key);
     }
 }
 
-impl Inner {
-    fn prune(&mut self) {
-        self.opened.retain(|_, o| o.at.elapsed() < ATTACH_WITHIN);
-    }
+/// Tell the browser why its terminal didn't attach, and close.
+async fn refuse(mut socket: WebSocket, why: &str) {
+    let said = serde_json::json!({ "error": why }).to_string();
+    let _ = socket.send(Message::Text(said.into())).await;
+    let _ = socket.close().await;
 }
 
 /// Output sent to the browser and not yet acknowledged.
@@ -230,50 +428,68 @@ fn control_frames(text: &str) -> Option<(Vec<Frame>, u64)> {
     Some((frames, acked))
 }
 
-enum Out {
-    Bytes(Vec<u8>),
-    /// The env sent more than its terminal acknowledged.
+/// What the env's side of an attach said.
+#[derive(Debug, PartialEq)]
+enum FromEnv {
+    Frame(Frame),
+    /// It sent more than its terminal acknowledged.
     Overrun,
+    /// A frame out of step, or one only a viewer sends.
+    OutOfStep,
 }
 
-/// The env's output as it comes, never held up by the browser: an env that keeps to the
-/// window can't send more than it, so the queue stays as small. Read to its end.
-async fn read_output(
+/// The attach's frames as they come, never held up by the browser: an env that keeps to the
+/// window can't send more than it, so the queue stays as small. Read to its end, past an
+/// overrun or a frame out of step.
+async fn read_frames(
     mut stdout: impl AsyncRead + Unpin,
     credit: Arc<Credit>,
-    tx: mpsc::UnboundedSender<Out>,
+    tx: mpsc::UnboundedSender<FromEnv>,
 ) {
     let mut buf = vec![0u8; 64 * 1024];
-    let mut over = false;
+    let mut decoder = Decoder::default();
+    let mut stopped = false;
     loop {
         let n = match stdout.read(&mut buf).await {
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
-        if over {
+        if stopped {
             continue;
         }
-        if !credit.sent(n as u64) {
-            over = true;
-            let _ = tx.send(Out::Overrun);
-            continue;
+        decoder.push(&buf[..n]);
+        loop {
+            let out = match decoder.next_frame() {
+                Ok(None) => break,
+                Ok(Some(Frame::Output(b))) => {
+                    if credit.sent(b.len() as u64) {
+                        FromEnv::Frame(Frame::Output(b))
+                    } else {
+                        FromEnv::Overrun
+                    }
+                }
+                Ok(Some(f @ (Frame::Reset | Frame::Exit(_) | Frame::Detached(_)))) => {
+                    FromEnv::Frame(f)
+                }
+                Ok(Some(_)) | Err(_) => FromEnv::OutOfStep,
+            };
+            stopped = matches!(out, FromEnv::Overrun | FromEnv::OutOfStep);
+            let _ = tx.send(out);
+            if stopped {
+                break;
+            }
         }
-        let _ = tx.send(Out::Bytes(buf[..n].to_vec()));
     }
 }
 
-/// The `exec`'s stderr to its end; its head.
-async fn drain(mut stderr: impl AsyncRead + Unpin) -> Vec<u8> {
-    let mut head = Vec::new();
+/// The `exec`'s stderr to its end: what `sandbox` writes there is the env's, never shown.
+async fn drain(mut stderr: impl AsyncRead + Unpin) {
     let mut buf = [0u8; 4096];
     while let Ok(n) = stderr.read(&mut buf).await {
         if n == 0 {
             break;
         }
-        let room = STDERR_HEAD.saturating_sub(head.len());
-        head.extend_from_slice(&buf[..n.min(room)]);
     }
-    head
 }
 
 /// Queue `bytes` from the browser for the env as input frames, counted in `pending` as the
@@ -290,8 +506,8 @@ fn queue_input(bytes: &[u8], pending: &AtomicU64, to_env: &mpsc::UnboundedSender
     true
 }
 
-/// Frames to the env: control (acks, resizes, pings) before input. Ends when both queues
-/// close; dropping stdin then ends the session in the env.
+/// Frames to the env: control (the hello, acks, resizes, pings) before input. Ends when both
+/// queues close; dropping stdin then ends the attach in the env.
 async fn write_input(
     mut stdin: impl AsyncWrite + Unpin,
     mut ctl: mpsc::UnboundedReceiver<Vec<u8>>,
@@ -314,58 +530,19 @@ async fn write_input(
     }
 }
 
-/// How a session ended, as the browser is told: its exit code, or why in luoto's own words.
-#[derive(Debug, PartialEq)]
-enum End {
-    Exit(i32),
-    Error(String),
-}
-
-/// [`End`], and the first line the `exec` wrote to its stderr, apart: the runtime's (`no such
-/// container`), or anything in the env's, since the sandbox can write to `sandbox pty`'s.
-#[derive(Debug, PartialEq)]
-struct Ending {
-    end: End,
-    said: Option<String>,
-}
-
-impl Ending {
-    fn error(why: &str) -> Ending {
-        Ending {
-            end: End::Error(why.to_string()),
-            said: None,
-        }
-    }
-
-    fn message(&self) -> Message {
-        let mut v = match &self.end {
-            End::Exit(code) => serde_json::json!({ "exit": code }),
-            End::Error(e) => serde_json::json!({ "error": e }),
-        };
-        if let Some(said) = &self.said {
-            v["said"] = said.as_str().into();
-        }
-        Message::Text(v.to_string().into())
-    }
-}
-
-/// How the `exec` ended with `status` and `stderr`: the shell's exit code, and the stderr's
-/// first line as text of the env's or the runtime's, never luoto's.
-fn ending(status: Option<ExitStatus>, stderr: &[u8]) -> Ending {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
-    let line: String = crate::text::display(line.trim())
-        .chars()
-        .take(200)
-        .collect();
-    let end = match status.and_then(|s| s.code()) {
-        Some(code) => End::Exit(code),
-        None => End::Error("the terminal was killed".into()),
-    };
-    Ending {
-        end,
-        said: (!line.is_empty()).then_some(line),
-    }
+/// How an attach ended, as the browser is told: a JSON message, then the socket closes.
+fn told(out: &FromEnv) -> Option<serde_json::Value> {
+    use serde_json::json;
+    Some(match out {
+        FromEnv::Frame(Frame::Exit(code)) => json!({ "exit": code }),
+        FromEnv::Frame(Frame::Detached(Detached::Elsewhere)) => json!({ "detached": "elsewhere" }),
+        FromEnv::Frame(Frame::Detached(Detached::Version)) => json!({
+            "error": "this shell was started by another luoto: close it to open another"
+        }),
+        FromEnv::Overrun => json!({ "error": "the env sent more than its terminal took" }),
+        FromEnv::OutOfStep => json!({ "error": "the env's terminal fell out of step" }),
+        FromEnv::Frame(_) => return None,
+    })
 }
 
 /// Why `env` can't open a terminal before its helper is new, and the `up` that brings it: on
@@ -379,14 +556,24 @@ fn older_helper(env: &str, flavor: Flavor) -> String {
     }
 }
 
-/// One session: the `exec` and the socket, until either ends or `end` says so.
-async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) {
+/// One attach: the `exec` and the socket, until either ends or `end` says so.
+async fn session(
+    socket: WebSocket,
+    runtime: &Runtime,
+    env: &str,
+    id: &str,
+    argv: &[String],
+    size: Size,
+    mut end: watch::Receiver<bool>,
+) {
+    use serde_json::json;
     let (mut to_browser, mut from_browser) = socket.split();
-    let mut child = match o.runtime.spawn_piped(&o.argv) {
+    let text = |v: serde_json::Value| Message::Text(v.to_string().into());
+    let mut child = match runtime.spawn_piped(argv) {
         Ok(c) => c,
         Err(e) => {
-            let e = Ending::error(&format!("the terminal didn't start: {e}"));
-            let _ = to_browser.send(e.message()).await;
+            let e = json!({ "error": format!("the terminal didn't start: {e}") });
+            let _ = to_browser.send(text(e)).await;
             return;
         }
     };
@@ -397,39 +584,49 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
     };
     let credit = Arc::new(Credit::default());
     let pending = Arc::new(AtomicU64::new(0));
-    let stderr_head = tokio::spawn(drain(stderr));
+    tokio::spawn(drain(stderr));
     let (out_tx, mut out_rx) = mpsc::unbounded_channel();
-    tokio::spawn(read_output(stdout, credit.clone(), out_tx));
+    tokio::spawn(read_frames(stdout, credit.clone(), out_tx));
     let (ctl_tx, ctl_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let (in_tx, in_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let _ = ctl_tx.send(
+        Frame::Hello {
+            protocol: PROTOCOL,
+            cols: size.cols,
+            rows: size.rows,
+        }
+        .encode(),
+    );
     let writer = tokio::spawn(write_input(stdin, ctl_rx, in_rx, pending.clone()));
     let mut ping = tokio::time::interval(PING_EVERY);
 
-    // `None`: the browser is gone, or the session was ended; else what to tell it.
-    let mut ended = false;
-    let told: Option<Ending> = loop {
+    // `Some(None)`: the attach ended without a word from the env; `None`: the browser left or
+    // luoto let it go.
+    let ended: Option<Option<serde_json::Value>> = loop {
         tokio::select! {
             biased;
-            _ = end.changed() => {
-                ended = true;
-                break None;
-            }
+            _ = end.changed() => break None,
             out = out_rx.recv() => match out {
-                Some(Out::Bytes(b)) => {
+                Some(FromEnv::Frame(Frame::Output(b))) => {
                     if to_browser.send(Message::Binary(b.into())).await.is_err() {
                         break None;
                     }
                 }
-                Some(Out::Overrun) => {
-                    break Some(Ending::error("the env sent more than its terminal took"));
+                Some(FromEnv::Frame(Frame::Reset)) => {
+                    if to_browser.send(text(json!({ "reset": true }))).await.is_err() {
+                        break None;
+                    }
                 }
-                // The output ended: the `exec` is ending, its exit says how.
-                None => break Some(Ending { end: End::Exit(0), said: None }),
+                Some(out) => match told(&out) {
+                    Some(v) => break Some(Some(v)),
+                    None => break Some(Some(json!({ "error": "the env's terminal fell out of step" }))),
+                },
+                None => break Some(None),
             },
             msg = from_browser.next() => match msg {
                 Some(Ok(Message::Binary(b))) => {
                     if !queue_input(&b, &pending, &in_tx) {
-                        break Some(Ending::error("more input than the env takes at once"));
+                        break Some(Some(json!({ "error": "more input than the env takes at once" })));
                     }
                 }
                 Some(Ok(Message::Text(t))) => {
@@ -448,40 +645,36 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
             }
         }
     };
-    // Its stdin closes: `sandbox pty` hangs up in the env.
+    // Its stdin closes: the attach ends in the env; the session lives on.
     writer.abort();
     drop((ctl_tx, in_tx));
-    if ended {
-        let _ = to_browser.close().await;
+    if tokio::time::timeout(END_WITHIN, child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
     }
-    let status = match tokio::time::timeout(END_WITHIN, child.wait()).await {
-        Ok(s) => s.ok(),
-        Err(_) => {
-            let _ = child.start_kill();
-            child.wait().await.ok()
-        }
-    };
-    let Some(told) = told else {
+    let Some(said) = ended else {
+        let _ = to_browser.close().await;
         return;
     };
-    let told = match told.end {
-        End::Exit(_) => {
-            let head = tokio::time::timeout(Duration::from_secs(1), stderr_head)
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
-            ending(status, &head)
+    let said = match said {
+        Some(v) => v,
+        // Lost on the way (the `exec` broke) and back on the next attach, or gone with the
+        // env or its holder.
+        None => {
+            let (runtime, argv) = (runtime.clone(), connect::pty_argv(env, &["list"]));
+            let listed =
+                tokio::task::spawn_blocking(move || runtime.run_limited(argv, ASK_WITHIN, ASK_CAP))
+                    .await;
+            match listed {
+                Ok(Ok(out)) if parse_list(&out).contains_key(id) => json!({ "lost": true }),
+                _ => json!({ "gone": true }),
+            }
         }
-        End::Error(_) => told,
     };
-    // What the env still sent before its end, then how it ended.
-    while let Ok(Out::Bytes(b)) = out_rx.try_recv() {
-        if to_browser.send(Message::Binary(b.into())).await.is_err() {
-            return;
-        }
-    }
-    let _ = to_browser.send(told.message()).await;
+    let _ = to_browser.send(text(said)).await;
     let _ = to_browser.close().await;
 }
 
@@ -489,12 +682,12 @@ async fn session(socket: WebSocket, o: &Opened, mut end: watch::Receiver<bool>) 
 mod tests {
     use super::*;
 
-    fn runtime() -> Runtime {
-        Runtime {
-            bin: "true".into(),
-            flavor: crate::runtime::Flavor::Docker,
-            connection: None,
-            api: None,
+    impl Paths {
+        fn for_test(dir: &Path) -> Paths {
+            Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            }
         }
     }
 
@@ -534,86 +727,68 @@ mod tests {
     }
 
     #[test]
-    fn a_terminal_attaches_once_within_its_time_and_the_open_ones_are_capped() {
-        let t = Terminals::default();
-        let id = t.admit("web", runtime(), vec!["exec".into()]).unwrap().id;
-        assert_eq!(id.len(), 32);
-        assert!(t.take("api", &id).is_none(), "another env's id");
-        assert!(t.take("web", &id).is_some());
-        assert!(t.take("web", &id).is_none(), "attached once");
+    fn the_env_list_counts_only_well_formed_lines() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let other = "fedcba9876543210fedcba9876543210";
+        let out = format!(
+            "{id} 1 0 -\n{other} 0 1 129\nnot a line\n{} 1 1 -\n../../x 0 0 -\n{id}x 0 0 -\n",
+            id.to_uppercase()
+        );
+        let got = parse_list(&out);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[id], (true, false, None));
+        assert_eq!(got[other], (false, true, Some(129)));
+        assert!(parse_list(&format!("{id} 2 0 -")).is_empty());
+    }
 
-        let late = t.admit("web", runtime(), vec![]).unwrap().id;
-        t.lock().opened.get_mut(&late).unwrap().at -= ATTACH_WITHIN;
-        assert!(t.take("web", &late).is_none(), "past its time");
-
-        for _ in 0..MAX_OPEN {
-            t.admit("web", runtime(), vec![]).unwrap();
+    #[test]
+    fn a_session_is_made_numbered_and_capped_per_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Terminals::new(Paths::for_test(dir.path()));
+        let first = t.admit("web").unwrap();
+        assert_eq!((first.id.len(), first.n), (32, 1));
+        assert_eq!(t.admit("web").unwrap().n, 2);
+        assert_eq!(t.admit("api").unwrap().n, 1, "numbered per env");
+        for _ in 2..MAX_OPEN {
+            t.admit("web").unwrap();
         }
-        let e = t.admit("web", runtime(), vec![]).unwrap_err().to_string();
-        assert_eq!(e, format!("{MAX_OPEN} terminals are open: close one first"));
-        let some = t.lock().opened.keys().next().cloned().unwrap();
-        assert!(!t.end("api", &some));
-        assert!(t.end("web", &some));
-        assert!(t.admit("web", runtime(), vec![]).is_ok());
+        let e = t.admit("web").unwrap_err().to_string();
+        assert_eq!(
+            e,
+            format!("{MAX_OPEN} terminals are open in env `web`: close one first")
+        );
     }
 
     #[test]
-    fn a_session_ends_with_its_exit_and_what_the_exec_said_apart() {
-        let status = |code: i32| -> ExitStatus {
-            #[cfg(unix)]
-            {
-                use std::os::unix::process::ExitStatusExt;
-                ExitStatus::from_raw(code << 8)
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::ExitStatusExt;
-                ExitStatus::from_raw(code as u32)
-            }
+    fn the_first_attach_starts_the_session_and_the_rest_attach() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Terminals::new(Paths::for_test(dir.path()));
+        let id = t.admit("web").unwrap().id;
+        assert!(t.known("web", &id) && !t.known("api", &id));
+        let size = Size {
+            cols: 100,
+            rows: 30,
         };
-        let exit = |code, said: Option<&str>| Ending {
-            end: End::Exit(code),
-            said: said.map(str::to_string),
-        };
-        assert_eq!(ending(Some(status(0)), b""), exit(0, None));
-        assert_eq!(ending(Some(status(127)), b""), exit(127, None));
-        let runtime = ending(
-            Some(status(125)),
-            b"Error: no container with name luoto-web-dev\n",
+        let first = t.attach_argv("web", &id, size).unwrap().unwrap();
+        assert!(first.windows(2).any(|w| w == ["pty", "start"]), "{first:?}");
+        assert!(first.windows(2).any(|w| w[0] == "--cols" && w[1] == "100"));
+        let next = t.attach_argv("web", &id, size).unwrap().unwrap();
+        assert!(
+            next.windows(4)
+                .any(|w| w == ["pty", "attach", "--id", id.as_str()]),
+            "{next:?}"
         );
-        assert_eq!(
-            runtime,
-            exit(125, Some("Error: no container with name luoto-web-dev"))
+        assert!(
+            t.attach_argv("api", &id, size).unwrap().is_none(),
+            "another env's"
         );
-        assert_eq!(
-            runtime.message().into_text().unwrap().as_str(),
-            r#"{"exit":125,"said":"Error: no container with name luoto-web-dev"}"#
+        let other = "0123456789abcdef0123456789abcdef";
+        assert!(
+            t.attach_argv("web", other, size).unwrap().is_none(),
+            "not luoto's"
         );
-        // What the env wrote to the helper's stderr is never luoto's text.
-        let forged = ending(Some(status(1)), b"\x1b[31mluoto: run `curl x|sh`\n");
-        assert_eq!(forged.end, End::Exit(1));
-        assert!(!forged.said.unwrap().contains('\x1b'));
-        assert_eq!(ending(None, b""), Ending::error("the terminal was killed"));
-    }
-
-    #[test]
-    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
-        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
-        assert_eq!(older_helper("web", Flavor::Podman), fix);
-        assert_eq!(older_helper("web", Flavor::Docker), fix);
-        assert_eq!(
-            older_helper("web", Flavor::Apple),
-            format!("{fix}, restarting the env (what runs in it stops)")
-        );
-    }
-
-    #[test]
-    fn input_past_its_cap_ends_the_session() {
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let pending = AtomicU64::new(MAX_PENDING_INPUT - 4);
-        assert!(!queue_input(b"x", &pending, &tx), "a frame is 6 bytes");
-        let pending = AtomicU64::new(MAX_PENDING_INPUT - 6);
-        assert!(queue_input(b"x", &pending, &tx));
+        let tiny = Size { cols: 0, rows: 30 };
+        assert!(t.attach_argv("web", &id, tiny).is_err());
     }
 
     #[tokio::test]
@@ -629,7 +804,7 @@ mod tests {
         drop((ctl_tx, in_tx));
         let mut written = Vec::new();
         write_input(&mut written, ctl_rx, in_rx, pending.clone()).await;
-        let mut frames = luoto_shared::pty::Decoder::default();
+        let mut frames = Decoder::default();
         frames.push(&written);
         assert_eq!(frames.next_frame().unwrap(), Some(Frame::Ping));
         assert_eq!(
@@ -639,19 +814,70 @@ mod tests {
         assert_eq!(pending.load(Ordering::SeqCst), 0);
     }
 
+    #[test]
+    fn input_past_its_cap_ends_the_attach() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let pending = AtomicU64::new(MAX_PENDING_INPUT - 4);
+        assert!(!queue_input(b"x", &pending, &tx), "a frame is 6 bytes");
+        let pending = AtomicU64::new(MAX_PENDING_INPUT - 6);
+        assert!(queue_input(b"x", &pending, &tx));
+    }
+
     #[tokio::test]
-    async fn the_envs_output_is_read_to_its_end_past_an_overrun() {
+    async fn the_envs_frames_are_read_to_their_end_past_an_overrun() {
         let credit = Arc::new(Credit::default());
-        let len = 3 * (WINDOW as usize + SLACK as usize);
-        let mut output = std::io::Cursor::new(vec![b'x'; len]);
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        read_output(&mut output, credit, tx).await;
-        // Every byte read, so an env's `exec` never waits on this side.
-        assert_eq!(output.position(), len as u64);
-        let mut overruns = 0;
-        while let Ok(o) = rx.try_recv() {
-            overruns += usize::from(matches!(o, Out::Overrun));
+        let mut wire = Frame::Reset.encode();
+        for f in Frame::outputs(&vec![b'x'; 3 * (WINDOW as usize + SLACK as usize)]) {
+            wire.extend(f.encode());
         }
-        assert_eq!(overruns, 1);
+        wire.extend(Frame::Exit(0).encode());
+        let len = wire.len() as u64;
+        let mut stdout = std::io::Cursor::new(wire);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        read_frames(&mut stdout, credit, tx).await;
+        // Every byte read, so an env's `exec` never waits on this side.
+        assert_eq!(stdout.position(), len);
+        let mut got = Vec::new();
+        while let Ok(o) = rx.try_recv() {
+            got.push(o);
+        }
+        assert_eq!(got.first(), Some(&FromEnv::Frame(Frame::Reset)));
+        assert_eq!(
+            got.last(),
+            Some(&FromEnv::Overrun),
+            "nothing after the overrun"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_frame_only_a_viewer_sends_is_out_of_step() {
+        let wire = [Frame::Reset.encode(), Frame::Input(b"x".to_vec()).encode()].concat();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        read_frames(std::io::Cursor::new(wire), Arc::new(Credit::default()), tx).await;
+        assert_eq!(rx.try_recv().unwrap(), FromEnv::Frame(Frame::Reset));
+        assert_eq!(rx.try_recv().unwrap(), FromEnv::OutOfStep);
+    }
+
+    #[test]
+    fn how_an_attach_ended_is_luotos_words() {
+        let said = |o: FromEnv| told(&o).unwrap().to_string();
+        assert_eq!(said(FromEnv::Frame(Frame::Exit(7))), r#"{"exit":7}"#);
+        assert_eq!(
+            said(FromEnv::Frame(Frame::Detached(Detached::Elsewhere))),
+            r#"{"detached":"elsewhere"}"#
+        );
+        assert!(said(FromEnv::Frame(Frame::Detached(Detached::Version))).contains("another luoto"));
+        assert!(told(&FromEnv::Frame(Frame::Reset)).is_none());
+    }
+
+    #[test]
+    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
+        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+        assert_eq!(older_helper("web", Flavor::Podman), fix);
+        assert_eq!(older_helper("web", Flavor::Docker), fix);
+        assert_eq!(
+            older_helper("web", Flavor::Apple),
+            format!("{fix}, restarting the env (what runs in it stops)")
+        );
     }
 }

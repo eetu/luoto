@@ -1,27 +1,31 @@
-// The terminal dock: a login shell in an env per session, over a WebSocket to `luoto ui`. A
-// session lives as long as its socket, so as long as this page. Tabs and their states are
-// reactive; each session's xterm.js and socket are held here, outside reactive state.
+// The terminal dock: a login shell in an env per session, which the env holds past this page
+// (`sandbox pty`), over a WebSocket to `luoto ui` that comes back after a reload or a dropped
+// connection. Tabs and their states are reactive; each session's xterm.js and socket are held
+// here, outside reactive state.
 
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
 import { untrack } from "svelte";
 
 import { api, terminalSocket } from "$lib/api";
+import { isPaletteKey } from "$lib/commands.svelte";
+import { MAC } from "$lib/platform";
 import { app, errorText, say } from "$lib/stores/app.svelte";
+
+export { MAC };
 
 export type Session = {
   key: string;
   env: string;
+  /** luoto's id for it, once opened. */
+  id: string | null;
   /** Its number among the env's shells, for its tab: `shell`, `shell 2`. */
   n: number;
-  state: "opening" | "open" | "ended";
+  /** `reconnecting`: the socket dropped, the shell runs on; `elsewhere`: another tab shows it. */
+  state: "opening" | "open" | "reconnecting" | "elsewhere" | "ended";
   /** How it ended: `exited 0`, or luoto's reason. */
   end: string | null;
-  /** The first line its `exec` wrote to stderr as it ended: the runtime's or the env's words. */
-  said: string | null;
 };
-
-export const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 
 /** The dock's key: ⌘J as in VS Code; elsewhere Ctrl+`, since Ctrl+J is a terminal's newline. */
 export const DOCK_KEY = MAC ? "⌘J" : "Ctrl+`";
@@ -47,7 +51,6 @@ class DockState {
   sessions = $state<Session[]>([]);
   /** The tab shown for each env. */
   active = $state<Record<string, string>>({});
-  live = $derived(this.sessions.some((s) => s.state !== "ended"));
 }
 
 export const dock = new DockState();
@@ -57,14 +60,22 @@ type Wire = {
   fit: FitAddon;
   node: HTMLElement;
   socket: WebSocket | null;
-  id: string | null;
   observer: ResizeObserver;
   resizing?: ReturnType<typeof setTimeout>;
+  /** The next reconnect, and how long the one after waits. */
+  retry?: ReturnType<typeof setTimeout>;
+  backoff: number;
 };
 
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- imperative handles, never rendered
 const wires = new Map<string, Wire>();
 const encoder = new TextEncoder();
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
+const restored = new Set<string>();
+
+/** Waits before reconnecting: doubling from half a second to ten. */
+const FIRST_RETRY = 500;
+const LAST_RETRY = 10_000;
 
 export const label = (s: Session): string => (s.n === 1 ? "shell" : `shell ${s.n}`);
 
@@ -87,9 +98,33 @@ const setOpen = (open: boolean): void => {
 export function newShell(env: string): void {
   const n = Math.max(0, ...dock.sessions.filter((s) => s.env === env).map((s) => s.n)) + 1;
   const key = crypto.randomUUID();
-  dock.sessions.push({ key, env, n, state: "opening", end: null, said: null });
+  dock.sessions.push({ key, env, id: null, n, state: "opening", end: null });
   dock.active = { ...dock.active, [env]: key };
   setOpen(true);
+}
+
+/**
+ * The shells `env` holds that this page doesn't show, as tabs: after a reload, or a restart of
+ * `luoto ui`. Asked once per env while it runs.
+ */
+export async function restore(env: string): Promise<void> {
+  if (restored.has(env)) return;
+  restored.add(env);
+  let found;
+  try {
+    found = await api.terminals(env);
+  } catch {
+    restored.delete(env);
+    return;
+  }
+  for (const t of found) {
+    if (dock.sessions.some((s) => s.id === t.id)) continue;
+    // One another tab shows stays there until taken back here: a page loading takes nothing.
+    const state = t.viewed ? "elsewhere" : "opening";
+    dock.sessions.push({ key: t.id, env, id: t.id, n: t.n, state, end: null });
+  }
+  const first = dock.sessions.find((s) => s.env === env);
+  if (first && !dock.active[env]) dock.active = { ...dock.active, [env]: first.key };
 }
 
 /** Show session `key` and put the cursor in it. */
@@ -103,18 +138,19 @@ export function select(key: string): void {
   });
 }
 
-/** End session `key` and drop its tab. */
+/** End session `key`, its shell in the env included, and drop its tab. */
 export function closeSession(key: string): void {
   const s = find(key);
   const wire = wires.get(key);
   wires.delete(key);
   if (wire) {
+    clearTimeout(wire.retry);
     if (wire.socket && wire.socket.readyState <= WebSocket.OPEN) wire.socket.close();
-    else if (s && wire.id) void api.endTerminal(s.env, wire.id).catch(() => {});
     wire.observer.disconnect();
     clearTimeout(wire.resizing);
     wire.term.dispose();
   }
+  if (s?.id) void api.endTerminal(s.env, s.id).catch(() => {});
   dock.sessions = dock.sessions.filter((x) => x.key !== key);
   if (s && dock.active[s.env] === key) {
     const rest = dock.sessions.filter((x) => x.env === s.env);
@@ -125,6 +161,14 @@ export function closeSession(key: string): void {
     dock.active = active;
     if (next) select(next);
   }
+}
+
+/** Show session `key` here again, when another tab took it. */
+export function takeBack(key: string): void {
+  const wire = wires.get(key);
+  const s = find(key);
+  if (!wire || !s?.id) return;
+  connect(key);
 }
 
 let returnFocus: HTMLElement | null = null;
@@ -215,11 +259,14 @@ dark?.addEventListener("change", () => {
   for (const wire of wires.values()) wire.term.options.theme = theme();
 });
 
-/** The terminal's own keys, but the dock's, and copy where Ctrl+Shift+C would open DevTools. */
+/**
+ * The terminal's own keys, but the dock's and the palette's, and copy where Ctrl+Shift+C would
+ * open DevTools.
+ */
 const keys =
   (key: string) =>
   (e: KeyboardEvent): boolean => {
-    if (isDockKey(e)) return false;
+    if (isDockKey(e) || isPaletteKey(e)) return false;
     if (!MAC && e.type === "keydown" && e.ctrlKey && e.shiftKey && e.code === "KeyC") {
       e.preventDefault();
       copySelection(key);
@@ -228,11 +275,90 @@ const keys =
     return true;
   };
 
-/** Session `key`'s terminal in `node`, then its terminal in the env. */
+/** Session `key` in state `state`; it takes keys only while open. */
+function setState(key: string, state: Session["state"], end: string | null = null): void {
+  const s = find(key);
+  const wire = wires.get(key);
+  if (!s || s.state === "ended") return;
+  s.state = state;
+  if (end !== null) s.end = end;
+  if (wire) wire.term.options.disableStdin = state !== "open";
+}
+
+/** Attach session `key`'s terminal to its shell in the env: it starts it the first time. */
+function connect(key: string): void {
+  const s = find(key);
+  const wire = wires.get(key);
+  if (!s?.id || !wire) return;
+  clearTimeout(wire.retry);
+  const old = wire.socket;
+  if (old) {
+    old.onclose = null;
+    old.onmessage = null;
+    if (old.readyState <= WebSocket.OPEN) old.close();
+  }
+  const { term } = wire;
+  const socket = terminalSocket(s.env, s.id, term.cols, term.rows);
+  wire.socket = socket;
+  // The env said how the attach ended: nothing comes back on its own.
+  let told = false;
+
+  socket.onopen = () => {
+    wire.backoff = FIRST_RETRY;
+    setState(key, "open");
+    if (dock.active[s.env] === key) term.focus();
+  };
+  socket.onmessage = (m: MessageEvent<ArrayBuffer | string>) => {
+    if (typeof m.data !== "string") {
+      const bytes = new Uint8Array(m.data);
+      // Acknowledged once drawn: the env lets out more only as the terminal takes it.
+      term.write(bytes, () => send(socket, JSON.stringify({ ack: bytes.length })));
+      return;
+    }
+    let msg: {
+      reset?: boolean;
+      exit?: number;
+      error?: string;
+      detached?: string;
+      lost?: boolean;
+      gone?: boolean;
+    };
+    try {
+      msg = JSON.parse(m.data);
+    } catch {
+      return; // luoto sends JSON; anything else is ignored
+    }
+    // The screen as the env holds it follows.
+    if (msg.reset) term.reset();
+    else if (msg.exit !== undefined) {
+      told = true;
+      setState(key, "ended", `exited ${msg.exit}`);
+    } else if (msg.error !== undefined) {
+      told = true;
+      setState(key, "ended", msg.error);
+    } else if (msg.detached === "elsewhere") {
+      told = true;
+      setState(key, "elsewhere");
+    } else if (msg.gone) {
+      told = true;
+      setState(key, "ended", "the shell is gone");
+    }
+  };
+  // Lost on the way (a dropped connection, luoto ui restarted): the shell runs on in the env.
+  socket.onclose = () => {
+    if (told || !wires.has(key)) return;
+    setState(key, "reconnecting");
+    wire.retry = setTimeout(() => connect(key), wire.backoff);
+    wire.backoff = Math.min(wire.backoff * 2, LAST_RETRY);
+  };
+}
+
+/** Session `key`'s terminal in `node`, then its shell in the env. */
 async function start(key: string, node: HTMLElement): Promise<void> {
-  const [{ Terminal }, { FitAddon }] = await Promise.all([
+  const [{ Terminal }, { FitAddon }, { Unicode11Addon }] = await Promise.all([
     import("@xterm/xterm"),
     import("@xterm/addon-fit"),
+    import("@xterm/addon-unicode11"),
     import("@xterm/xterm/css/xterm.css"),
   ]);
   const s = find(key);
@@ -243,7 +369,12 @@ async function start(key: string, node: HTMLElement): Promise<void> {
     cursorBlink: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
     scrollback: 5000,
     theme: theme(),
+    disableStdin: true,
+    // Unicode's widths, as the env's screen counts them (an emoji takes two columns).
+    allowProposedApi: true,
   });
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = "11";
   // A link the sandbox printed opens nothing: xterm's own OSC 8 handling asks with confirm()
   // and opens the URL, so the sequence never reaches it.
   term.parser.registerOscHandler(8, () => true);
@@ -256,74 +387,43 @@ async function start(key: string, node: HTMLElement): Promise<void> {
     fit,
     node,
     socket: null,
-    id: null,
     observer: new ResizeObserver(() => refit(key)),
+    backoff: FIRST_RETRY,
   };
   wires.set(key, wire);
   wire.observer.observe(node);
   refit(key);
 
-  let created: string;
-  try {
-    created = (await api.openTerminal(s.env, { cols: term.cols, rows: term.rows })).id;
-  } catch (e) {
-    say(errorText(e), true);
-    closeSession(key);
-    return;
-  }
-  if (!wires.has(key)) {
-    void api.endTerminal(s.env, created).catch(() => {});
-    return;
-  }
-  wire.id = created;
-  const socket = terminalSocket(s.env, created);
-  wire.socket = socket;
-
-  const ended = (why: string, said: string | null = null) => {
-    const now = find(key);
-    if (now && now.state !== "ended") {
-      now.state = "ended";
-      now.end = why;
-      now.said = said;
-    }
-  };
-  socket.onopen = () => {
-    const now = find(key);
-    if (now) now.state = "open";
-    // The pane may have changed size since the terminal was opened at its first size.
-    send(socket, JSON.stringify({ resize: [term.cols, term.rows] }));
-    if (dock.active[s.env] === key) term.focus();
-  };
-  socket.onmessage = (m: MessageEvent<ArrayBuffer | string>) => {
-    if (typeof m.data !== "string") {
-      const bytes = new Uint8Array(m.data);
-      // Acknowledged once drawn: the env lets out more only as the terminal takes it.
-      term.write(bytes, () => send(socket, JSON.stringify({ ack: bytes.length })));
-      return;
-    }
-    try {
-      const msg = JSON.parse(m.data) as { exit?: number | null; error?: string; said?: string };
-      if (msg.error !== undefined) ended(msg.error);
-      else if ("exit" in msg) {
-        ended(msg.exit === null ? "ended" : `exited ${msg.exit}`, msg.said ?? null);
-      }
-    } catch {
-      /* luoto sends JSON; anything else is ignored */
-    }
-  };
-  // Ended without a word: closed from this side, or `luoto ui` stopping.
-  socket.onclose = () => ended("ended");
-  term.onData((d) => sendInput(socket, encoder.encode(d)));
+  term.onData((d) => sendInput(wire.socket, encoder.encode(d)));
   term.onBinary((d) =>
     sendInput(
-      socket,
+      wire.socket,
       Uint8Array.from(d, (c) => c.charCodeAt(0) & 0xff),
     ),
   );
   term.onResize(({ cols, rows }) => {
     clearTimeout(wire.resizing);
-    wire.resizing = setTimeout(() => send(socket, JSON.stringify({ resize: [cols, rows] })), 100);
+    wire.resizing = setTimeout(
+      () => send(wire.socket, JSON.stringify({ resize: [cols, rows] })),
+      100,
+    );
   });
+
+  if (!s.id) {
+    try {
+      const made = await api.openTerminal(s.env, { cols: term.cols, rows: term.rows });
+      if (!wires.has(key)) {
+        void api.endTerminal(s.env, made.id).catch(() => {});
+        return;
+      }
+      s.id = made.id;
+    } catch (e) {
+      say(errorText(e), true);
+      closeSession(key);
+      return;
+    }
+  }
+  if (s.state !== "elsewhere") connect(key);
 }
 
 /** An attachment that starts session `key`'s terminal in its pane, once. */

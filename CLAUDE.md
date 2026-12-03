@@ -201,7 +201,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the
   host; secrets, the CA and the vault token never go in.
-- `ssh.rs` owns `<config>/ssh_config`; never edit the user's `~/.ssh/config`.
+- `ssh.rs` owns `<config>/ssh_config`; never edit the user's `~/.ssh/config`. A connection's
+  sshd runs what a tool sends (a command, a script on stdin) in bash as a login shell and the
+  user's own shell only on a terminal (`connect::SSH_SESSION`), as `exec` sessions do
+  (`connect::LOGIN`): tools write POSIX, and the user's shell may be fish.
 - Secret values never touch disk or argv: host resolves refs into a zeroizing batch
   (`secrets::ResolvedBatch`) and pipes them over `exec -i` stdin to the vault as
   `ctl::to_json` (sized exactly: a growing buffer leaves unwiped copies when it moves);
@@ -267,13 +270,19 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   volume (`names::vault_sockets`), made by the vault's `Bind` (so `start_gate` binds before
   the gate starts), and the gate mounts only that folder, read-only.
 - The UI API requires the per-run token; keep Host/Origin checks on any new route.
-- `terminal.rs` owns `luoto ui`'s terminal: a login shell over `exec -i … sandbox pty`, never
-  `-t`, so the env holds the pty and hangs it up when its stdin ends or after
-  `luoto_shared::pty::HANGUP_AFTER` without a frame (input, resize, credit, ping). The env
-  reads its output only within the credit the browser returns; this side reads every byte as
-  it comes, stderr too, and ends a session whose env ignores credit. A session lives as long
-  as its WebSocket, whose upgrade carries the token in its `bearer.` subprotocol and needs the
-  UI's own Origin.
+- `terminal.rs` owns `luoto ui`'s terminal: a login shell that `sandbox pty` holds in the env
+  past any one viewer (`tools/src/pty.rs`: a holder per session, forked from the `exec` that
+  starts it, keeping its screen in libghostty-vt, `tools/src/vt.rs`). luoto attaches only to
+  the sessions it recorded (`terminals.json` in the env's state), through `exec -i … sandbox
+  pty attach` per WebSocket, never `-t`; an attach ends after
+  `luoto_shared::pty::HANGUP_AFTER` without a frame from this side, the session doesn't. A
+  viewer gets the screen, then the output within the credit the browser returns, and the
+  screen again once it fell behind; a second viewer takes over. This side reads every byte as
+  it comes, stderr too, and ends an attach whose env ignores credit. A session ends when its
+  tab closes it, its shell exits (how is kept a while for a viewer), the env stops (`down`
+  hangs sessions up first), or nobody viewed it for 30 minutes with no job in it; its shell
+  alone keeps no env from its idle stop (`idle.rs`). The WebSocket's upgrade carries the token
+  in its `bearer.` subprotocol and needs the UI's own Origin.
 - `ui/api.rs` holds no policy logic: its routes call the core the CLI uses (`rules.rs`,
   `init.rs`, `project.rs`, `sync.rs`, `credentials.rs`), so the two can't drift.
   `credentials.rs` lists an env's credentials as people see them (what for, the ref through
@@ -368,6 +377,9 @@ to one of these changes the test named for it, on purpose, and this list with it
   keychain service and UI port, in the same VM as an installed release, whose envs it never
   touches. `just link-dev` links
   `~/.local/bin/luoto-dev` to the debug build.
+- The sandbox helper links libghostty-vt on Linux (`tools/libghostty.sh`: its release tarballs
+  and Zig, pinned and checked): `just libghostty` builds it into `target/libghostty-vt` (or set
+  `LIBGHOSTTY_VT_DIR`); the images build their own, and a macOS build needs none.
 - `just images` builds images (tag `dev`); `luoto-dev setup --build` does the same. On Apple's
   `container`, `LUOTO_RUNTIME=container just images`: both size its builder VM (every CPU, half
   the RAM; its default 2 GB is too small for the workspace).

@@ -63,12 +63,12 @@ pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
     Ok(code)
 }
 
-/// Where a session's terminal is: this one (`-t`, with its `TERM`), none (a pipe), or one that
-/// `sandbox pty` holds in the env (`luoto ui`).
+/// Where a session's terminal is: this one (`-t`, with its `TERM`), none (a pipe), or session
+/// `id` that `sandbox pty` holds in the env (`luoto ui`), started at `cols` by `rows`.
 pub enum Terminal {
     Here(String),
     None,
-    Pty { cols: u16, rows: u16 },
+    Pty { id: String, cols: u16, rows: u16 },
 }
 
 /// The `sandbox` helper in every env's tools volume.
@@ -94,10 +94,13 @@ pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String>
     }
     let login = ["sh", "-c", LOGIN, inner].map(str::to_string);
     match terminal {
-        Terminal::Pty { cols, rows } => e.argv(
+        Terminal::Pty { id, cols, rows } => e.argv(
             [
                 HELPER,
                 "pty",
+                "start",
+                "--id",
+                id,
                 "--cols",
                 &cols.to_string(),
                 "--rows",
@@ -112,12 +115,14 @@ pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String>
     }
 }
 
-/// Whether `name`'s tools volume has `sandbox pty`: an env started by an older luoto lacks it
-/// until its next `up`.
-pub fn pty_probe(name: &str) -> Vec<String> {
+/// `sandbox pty <args>` as the dev user in `name`, stdin attached: `attach`, `list`, `close`,
+/// or `check`, which prints the session protocol the env's helper speaks (an env started by
+/// an older luoto has another until its next `up`).
+pub fn pty_argv(name: &str, args: &[&str]) -> Vec<String> {
     exec(&names::dev(name))
+        .stdin()
         .user(UID)
-        .argv([HELPER, "pty", "--check"])
+        .argv([HELPER, "pty"].into_iter().chain(args.iter().copied()))
 }
 
 /// The dev user's own login shell (fish in luoto-base), as the `inner` of a session.
@@ -416,18 +421,40 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     };
     if let Some(setting) = &editor.setting
         && let Some(file) = settings_file(setting)
-        && !std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&fill(&setting.contains)))
     {
-        let snippet: Vec<String> = fill(&setting.snippet)
-            .lines()
-            .map(|l| format!("    {l}"))
-            .collect();
-        println!(
-            "One-time setup: add this to {} {}.\n\n{}\n",
-            ssh::tilde(&file),
-            setting.why,
-            snippet.join("\n")
-        );
+        let has =
+            || std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&fill(&setting.contains)));
+        if !has() {
+            let snippet: Vec<String> = fill(&setting.snippet)
+                .lines()
+                .map(|l| format!("    {l}"))
+                .collect();
+            println!(
+                "One-time setup: add this to {} {}.\n\n{}\n",
+                ssh::tilde(&file),
+                setting.why,
+                snippet.join("\n")
+            );
+            // The editor's window would come up in front of this, and fail there without it.
+            if crate::prompt::interactive() {
+                let shown = editor.description.split(',').next().unwrap_or(&editor.name);
+                loop {
+                    match crate::wizard::editor_setting(shown)? {
+                        Some(true) if has() => break,
+                        Some(true) => crate::progress::warn(&format!(
+                            "{} doesn't have it yet",
+                            ssh::tilde(&file)
+                        )),
+                        Some(false) => break,
+                        None => bail!(
+                            "nothing opened: once the setting is in, `luoto open -e {name} --with {}` \
+                             opens {shown}",
+                            editor.name
+                        ),
+                    }
+                }
+            }
+        }
     }
     // What attaches a terminal over SSH sends its name along.
     let term = (editor.launch.is_empty() || editor.in_env())
@@ -478,6 +505,15 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     }
 }
 
+/// What an SSH session runs, as sshd's `ForceCommand`, by the rule [`LOGIN`] keeps for `exec`:
+/// what a tool sends, a command (a subsystem's too, sftp) or a script on stdin, runs in a
+/// POSIX login shell (bash, else sh), whatever the dev user's shell is; that shell is for a
+/// terminal only. Tools write POSIX for the remote side (VS Code and Cursor send their setup
+/// to the login shell), and fish, the env's shell when it is this machine's, can't read it.
+/// sshd runs this through the user's shell, so it is one single-quoted word, the same in fish
+/// and sh, and needs no file in the env.
+pub const SSH_SESSION: &str = "sh -c 'if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
+
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
 /// sandbox) is refused server-side; agent and X11 forwarding are off.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
@@ -503,6 +539,8 @@ pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
             "PasswordAuthentication=no",
             "-o",
             "KbdInteractiveAuthentication=no",
+            "-o",
+            &format!("ForceCommand={SSH_SESSION}"),
         ]))
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -636,5 +674,50 @@ mod tests {
             "claude-squad needs /workspace to be one git repository; this env's isn't one: \
              `luoto open -e web --with herdr` (or zellij, tmux) opens without one"
         );
+    }
+
+    /// What a session runs, by what it asked for: `fish` stands in for the dev user's shell.
+    #[cfg(unix)]
+    #[test]
+    fn an_ssh_session_runs_what_tools_send_in_bash_and_the_users_shell_on_a_terminal() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho {name} \"$@\"\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let shell = fake("fish");
+        fake("bash");
+        std::os::unix::fs::symlink("/bin/sh", dir.path().join("sh")).unwrap();
+        let run = |vars: &[(&str, &str)]| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", SSH_SESSION])
+                .env_clear()
+                .env("PATH", dir.path())
+                .env("SHELL", &shell);
+            for (k, v) in vars {
+                c.env(k, v);
+            }
+            String::from_utf8(c.output().unwrap().stdout)
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        assert_eq!(
+            run(&[("SSH_ORIGINAL_COMMAND", "uname -a")]),
+            "bash -lc uname -a"
+        );
+        assert_eq!(run(&[("SSH_TTY", "/dev/pts/0")]), "fish -l");
+        // VS Code's way: no command, no terminal, a script on stdin.
+        assert_eq!(run(&[]), "bash -l");
+        // One word to sshd and to the user's shell: nothing fish reads differently in quotes.
+        let inner = SSH_SESSION
+            .strip_prefix("sh -c '")
+            .unwrap()
+            .strip_suffix('\'')
+            .unwrap();
+        assert!(!inner.contains(['\'', '\\']), "{inner}");
     }
 }

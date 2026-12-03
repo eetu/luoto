@@ -2160,11 +2160,11 @@ test("a shell opens in the dock, and keys and output cross its socket", async ({
   ws.send(binary("README.md  src\r\n"));
   await expect(dockRegion(page).locator(".xterm-rows")).toContainText("README.md");
   await expect.poll(() => controls(s, ws).filter((c) => c.ack === 16).length).toBe(1);
-  // It tells the env its size once attached, and again as the pane grows.
+  // It attaches at its size, and tells the env again as the pane grows.
+  const at = new URL(ws.url()).searchParams;
+  const rows = Number(at.get("rows"));
+  expect(Number(at.get("cols"))).toBeGreaterThan(10);
   const sizes = () => controls(s, ws).flatMap((c) => (c.resize ? [c.resize] : []));
-  await expect.poll(() => sizes().length).toBeGreaterThan(0);
-  const [cols, rows] = sizes()[0];
-  expect(cols).toBeGreaterThan(10);
   await page.getByRole("button", { name: "maximise terminal" }).click();
   await expect(page.locator("main.center")).toBeHidden();
   await expect.poll(() => sizes().at(-1)?.[1] ?? 0).toBeGreaterThan(rows);
@@ -2291,9 +2291,7 @@ test("a terminal's menu copies, clears and closes it", async ({ page }) => {
   await expect(tabs(page)).toHaveCount(0);
 });
 
-test("a shell's tab says how it ended, the runtime's words marked as not luoto's", async ({
-  page,
-}) => {
+test("a shell's tab says how it ended, or offers it back from another tab", async ({ page }) => {
   const [s, terminal] = sockets();
   await mockApi(page, [], terminal);
   await open(page);
@@ -2303,21 +2301,21 @@ test("a shell's tab says how it ended, the runtime's words marked as not luoto's
     await page.getByRole("button", { name: "new shell", exact: true }).click();
     await expect.poll(() => s.routes.length).toBe(n);
   }
-  const [cut, quiet, failed] = s.routes;
+  const [cut, exited, elsewhere] = s.routes;
 
   cut.send(JSON.stringify({ error: "the env sent more than its terminal took" }));
   await cut.close();
   await expect(tabs(page).first()).toContainText("the env sent more than its terminal took");
-  await expect(tabs(page).first().locator(".untrusted")).toHaveCount(0);
-  // Closed by luoto with nothing to say (`luoto ui` stopping, a DELETE).
-  await quiet.close();
-  await expect(tabs(page).nth(1)).toContainText("ended");
-  // The exec's own last words come after luoto's, in the untrusted marking.
-  failed.send(JSON.stringify({ exit: 125, said: "Error: no container" }));
-  await failed.close();
-  await expect(tabs(page).nth(2)).toContainText("exited 125");
-  await expect(tabs(page).nth(2).locator(".end")).toHaveText("exited 125");
-  await expect(tabs(page).nth(2).locator(".untrusted")).toHaveText("Error: no container");
+  exited.send(JSON.stringify({ exit: 3 }));
+  await exited.close();
+  await expect(tabs(page).nth(1).locator(".end")).toHaveText("exited 3");
+  // Another tab took it: this one offers it back, which attaches again.
+  elsewhere.send(JSON.stringify({ detached: "elsewhere" }));
+  await elsewhere.close();
+  await expect(dockRegion(page)).toContainText("shell 3 is shown in another tab");
+  await dockRegion(page).getByRole("button", { name: "Show it here" }).click();
+  await expect.poll(() => s.routes.length).toBe(4);
+  await expect(dockRegion(page)).not.toContainText("shown in another tab");
 });
 
 test("a paste goes in messages of at most 64 KiB, joined as it was", async ({ page }) => {
@@ -2428,19 +2426,86 @@ test("a terminal luoto refuses says why in the status bar", async ({ page }) => 
   await expect(tabs(page)).toHaveCount(0);
 });
 
-test("leaving the page with a shell open asks first", async ({ page }) => {
+test("a dropped socket reconnects, and a reload shows the env's shells again", async ({ page }) => {
+  const [s, terminal] = sockets();
+  const held = { id: "kept", n: 1, busy: true, viewed: false, exited: null };
+  const writes = await mockApi(
+    page,
+    [{ method: "GET", path: /^\/api\/envs\/web\/terminals$/, body: () => [held] }],
+    terminal,
+  );
+  await open(page);
+  // The env holds a shell this page never opened: it is a tab, attached without a new one.
+  await expect.poll(() => s.routes.length).toBe(1);
+  expect(new URL(s.routes[0].url()).pathname).toBe("/api/envs/web/terminals/kept");
+  await terminalToggle(page).click();
+  await expect(tab(page, "shell")).toBeVisible();
+  // Dropped without a word: it says so, and attaches again.
+  await s.routes[0].close();
+  await expect(tabs(page).first()).toContainText("reconnecting");
+  await expect.poll(() => s.routes.length).toBe(2);
+  await expect(tabs(page).first()).not.toContainText("reconnecting");
+  await page.reload();
+  await expect.poll(() => s.routes.length).toBe(3);
+  await expect(tab(page, "shell")).toBeVisible();
+  expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
+});
+
+test("a shell another tab shows comes back as a tab, taken only when asked", async ({ page }) => {
+  const [s, terminal] = sockets();
+  const held = { id: "theirs", n: 1, busy: false, viewed: true, exited: null };
+  await mockApi(
+    page,
+    [{ method: "GET", path: /^\/api\/envs\/web\/terminals$/, body: () => [held] }],
+    terminal,
+  );
+  await open(page);
+  await terminalToggle(page).click();
+  await expect(tabs(page).first()).toContainText("in another tab");
+  await expect(dockRegion(page)).toContainText("shell is shown in another tab");
+  expect(s.routes.length).toBe(0);
+  await dockRegion(page).getByRole("button", { name: "Show it here" }).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await expect(tabs(page).first()).not.toContainText("in another tab");
+});
+
+test("an env's row opens its terminal from a button shown on hover", async ({ page }) => {
   const [s, terminal] = sockets();
   await mockApi(page, [], terminal);
   await open(page);
-  await terminalToggle(page).click();
+  const button = page.getByRole("button", { name: "terminal in web" });
+  await expect(button).toHaveCSS("opacity", "0");
+  await page.getByRole("button", { name: /^web/ }).first().hover();
+  await expect(button).toHaveCSS("opacity", "1");
+  await button.click();
+  await expect(dockRegion(page)).toBeVisible();
   await expect.poll(() => s.routes.length).toBe(1);
-  await page.keyboard.type("x");
-  const asked = new Promise<string>((done) =>
-    page.on("dialog", (d) => {
-      done(d.type());
-      void d.accept();
-    }),
+});
+
+test("the command palette runs a command by name and says why one can't run", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  // The page is up, with an env shown.
+  await expect(terminalToggle(page)).toBeEnabled();
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Shift+P" : "Control+Shift+P");
+  const palette = page.getByRole("dialog", { name: "Run a command" });
+  await expect(palette).toBeVisible();
+  await page.keyboard.type("tnew");
+  await expect(palette.getByRole("option", { selected: true })).toContainText(
+    "Terminal: new shell",
   );
-  await page.close({ runBeforeUnload: true });
-  expect(await asked).toBe("beforeunload");
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeHidden();
+  await expect.poll(() => s.routes.length).toBe(1);
+  // F1 opens it from inside a terminal too; a command that can't run says why.
+  await page.keyboard.press("F1");
+  await expect(palette).toBeVisible();
+  await page.keyboard.type("env: start");
+  const start = palette.getByRole("option", { name: /Env: start/ });
+  await expect(start).toHaveAttribute("aria-disabled", "true");
+  await expect(start).toContainText("env web runs");
+  await page.keyboard.press("Escape");
+  await expect(palette).toBeHidden();
 });

@@ -22,19 +22,29 @@
     MAC,
     mountTerminal,
     newShell,
+    restore,
     running,
     select,
     type Session,
+    takeBack,
     toggleDock,
   } from "$lib/terminals.svelte";
 
   // The terminal dock under the env's surface. Every session's pane stays mounted, hidden when
-  // its env or tab isn't shown, so switching envs leaves its shells running.
+  // its env or tab isn't shown, so switching envs leaves its shells running; the env holds them
+  // past this page, so each running env's come back as tabs after a reload.
 
   const env = $derived(app.view === "env" ? app.env : null);
   const tabs = $derived(dock.sessions.filter((s) => s.env === env));
   const up = $derived(env !== null && running(env));
   const shown = $derived(dock.open && env !== null);
+  const active = $derived(tabs.find((s) => dock.active[s.env] === s.key));
+
+  $effect(() => {
+    for (const e of app.overview?.envs ?? []) {
+      if (e.dev === "running") void restore(e.name);
+    }
+  });
 
   /** The session a context menu was opened over: the cursor goes back to it once it closes. */
   let menuFor: string | null = null;
@@ -51,12 +61,6 @@
     if (document.querySelector("[role=dialog]")) return;
     e.preventDefault();
     if (app.env) toggleDock();
-  }
-
-  function onLeave(e: BeforeUnloadEvent) {
-    if (!dock.live) return;
-    e.preventDefault();
-    e.returnValue = "";
   }
 
   function paneMenu(e: MouseEvent, s: Session) {
@@ -81,7 +85,7 @@
   }
 </script>
 
-<svelte:window onkeydown={onKey} onbeforeunload={onLeave} />
+<svelte:window onkeydown={onKey} />
 
 <section class="dock" class:max={dock.maximised} hidden={!shown} aria-label="terminal">
   <div class="bar">
@@ -100,15 +104,14 @@
             }}
             oncontextmenu={(e) => tabMenu(e, s)}
           >
-            {label(s)}{#if s.end}<span class="end">{s.end}</span>{/if}{#if s.said}<span
-                class="said untrusted"
-                title={s.said}>{s.said}</span
-              >{/if}
+            {label(s)}{#if s.end}<span class="end">{s.end}</span
+              >{:else if s.state === "reconnecting"}<span class="end">reconnecting</span
+              >{:else if s.state === "elsewhere"}<span class="end">in another tab</span>{/if}
           </button>
           <button
             class="x"
             aria-label="close {label(s)}"
-            title="close"
+            title={s.state === "ended" ? "close" : "close: ends the shell and what runs in it"}
             onclick={() => closeSession(s.key)}><X size={12} /></button
           >
         </li>
@@ -151,6 +154,12 @@
         no shell open: <button class="btn" onclick={() => newShell(env)}>New shell</button>
         {DOCK_KEY} closes this panel and leaves a shell's keys
       </p>
+    {/if}
+    {#if active?.state === "elsewhere"}
+      <div class="note over">
+        <p>{label(active)} is shown in another tab</p>
+        <button class="btn" onclick={() => takeBack(active.key)}>Show it here</button>
+      </div>
     {/if}
     {#each dock.sessions as s (s.key)}
       <div
@@ -234,19 +243,6 @@
     font-size: 11px;
   }
 
-  /* The runtime's or the env's words, after luoto's own: marked as not luoto's. */
-  .said {
-    display: inline-block;
-    overflow: hidden;
-    max-width: 28ch;
-    margin-left: 6px;
-    padding: 0 4px;
-    font-size: 11px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    vertical-align: bottom;
-  }
-
   .x {
     display: inline-flex;
     padding: 6px;
@@ -293,6 +289,14 @@
 
   .note p {
     margin: 0 0 8px;
+  }
+
+  .note.over {
+    position: absolute;
+    z-index: 1;
+    inset: 6px 8px auto;
+    border-radius: var(--halo-radius);
+    background: var(--halo-bg-main);
   }
 
   .pane {

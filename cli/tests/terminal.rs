@@ -2,10 +2,11 @@
 //! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
 //! `e2e-term-<pid>`, and removes it again.
 //!
-//! What only a real env shows: `sandbox pty` holds a login shell as the dev user, a resize
-//! reaches it, output past the credit window flows as the client acknowledges it, and no shell
-//! outlives its socket, a `luoto ui` stopped with Ctrl-C, or one killed outright (the env hangs
-//! up once the pings stop).
+//! What only a real env shows: `sandbox pty` holds a login shell as the dev user past any one
+//! socket, a resize reaches it, output past the credit window flows as the client acknowledges
+//! it, a socket that comes back gets the same shell and its screen, a second takes it over,
+//! the shell outlives a `luoto ui` stopped with Ctrl-C for the next to attach to, and closing
+//! it ends it in the env.
 
 #![cfg(unix)]
 
@@ -112,22 +113,27 @@ impl Ui {
         (status, body.unwrap_or_default())
     }
 
-    /// A terminal in `env`, opened and attached as the page does.
-    fn terminal(&self, env: &str) -> tungstenite::WebSocket<TcpStream> {
+    /// A terminal opened in `env`: its id.
+    fn open(&self, env: &str) -> String {
         let (code, body) = self.send(
             "POST",
             &format!("/api/envs/{env}/terminals"),
             r#"{"cols":80,"rows":24}"#,
         );
         assert_eq!(code, 200, "{body}");
-        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
             .as_str()
             .unwrap()
-            .to_string();
+            .to_string()
+    }
+
+    /// Terminal `id` of `env` attached as the page does, at 80 by 24.
+    fn attach(&self, env: &str, id: &str) -> tungstenite::WebSocket<TcpStream> {
         let port = self.port;
-        let mut req = format!("ws://127.0.0.1:{port}/api/envs/{env}/terminals/{id}")
-            .into_client_request()
-            .unwrap();
+        let mut req =
+            format!("ws://127.0.0.1:{port}/api/envs/{env}/terminals/{id}?cols=80&rows=24")
+                .into_client_request()
+                .unwrap();
         let h = req.headers_mut();
         h.insert(
             "origin",
@@ -143,9 +149,21 @@ impl Ui {
             .unwrap();
         tungstenite::client(req, stream).unwrap().0
     }
+
+    /// The ids `GET …/terminals` lists for `env`.
+    fn listed(&self, env: &str) -> Vec<String> {
+        let (code, body) = self.send("GET", &format!("/api/envs/{env}/terminals"), "");
+        assert_eq!(code, 200, "{body}");
+        serde_json::from_str::<Vec<serde_json::Value>>(&body)
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_string())
+            .collect()
+    }
 }
 
-/// Output until it holds `want`, each piece acknowledged as the page does once it is drawn.
+/// Output (the screen after a reset, then as it comes) until it holds `want`, each piece
+/// acknowledged as the page does once it is drawn.
 fn read_until(ws: &mut tungstenite::WebSocket<TcpStream>, want: &str) -> String {
     let start = Instant::now();
     let mut seen = Vec::new();
@@ -159,6 +177,7 @@ fn read_until(ws: &mut tungstenite::WebSocket<TcpStream>, want: &str) -> String 
                     return String::from_utf8_lossy(&seen).into_owned();
                 }
             }
+            Message::Text(t) if t.as_str() == r#"{"reset":true}"# => {}
             Message::Text(t) => panic!("the terminal ended: {t}"),
             Message::Close(c) => panic!("the terminal closed: {c:?}"),
             _ => {}
@@ -170,33 +189,48 @@ fn read_until(ws: &mut tungstenite::WebSocket<TcpStream>, want: &str) -> String 
     );
 }
 
-/// How many `sandbox pty` run in `env`.
-fn ptys(env: &str) -> usize {
-    let script = r#"for p in /proc/[0-9]*; do tr '\0' ' ' <"$p/cmdline" 2>/dev/null; echo; done | grep -c '^/opt/luoto/bin/sandbox pty' || true"#;
-    said(&["shell", "-e", env, "--", "sh", "-c", script], 0)
-        .trim()
-        .lines()
-        .last()
-        .unwrap_or("0")
-        .parse()
-        .unwrap_or(0)
+/// The text message `ws` ends with.
+fn told(ws: &mut tungstenite::WebSocket<TcpStream>) -> String {
+    loop {
+        match ws.read().unwrap() {
+            Message::Text(t) if t.as_str() != r#"{"reset":true}"# => return t.to_string(),
+            Message::Close(c) => panic!("closed without a word: {c:?}"),
+            _ => {}
+        }
+    }
 }
 
-/// Wait until no `sandbox pty` runs in `env`, at most `within`.
-fn none_left(env: &str, within: Duration, after: &str) {
-    let start = Instant::now();
-    while ptys(env) > 0 {
-        assert!(
-            start.elapsed() < within,
-            "a shell outlived {after} by {within:?}"
-        );
-        std::thread::sleep(Duration::from_secs(2));
-    }
+/// `line` typed into the shell, run by `sh` whatever the env's shell is (fish reads no
+/// `$((…))`).
+fn run(ws: &mut tungstenite::WebSocket<TcpStream>, line: &str) {
+    ws.send(Message::binary(format!("sh -c '{line}'\r").into_bytes()))
+        .unwrap();
+}
+
+/// The sessions `sandbox pty list` reports in `env`.
+fn sessions(env: &str) -> Vec<String> {
+    said(
+        &[
+            "shell",
+            "-e",
+            env,
+            "--",
+            "/opt/luoto/bin/sandbox",
+            "pty",
+            "list",
+        ],
+        0,
+    )
+    .lines()
+    .filter_map(|l| l.split(' ').next())
+    .filter(|id| id.len() == 32)
+    .map(str::to_string)
+    .collect()
 }
 
 #[test]
 #[ignore = "needs a container runtime and `just images`: `just e2e`"]
-fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
+fn a_terminal_runs_as_the_dev_user_and_its_shell_outlives_its_sockets_until_closed() {
     let name = format!("e2e-term-{}", std::process::id());
     said(&["init", "--virtual", "--name", &name, "--yes"], 0);
     let _env = Env(name.clone());
@@ -208,32 +242,61 @@ fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
         .to_string();
 
     // The login shell as the dev user, its size as the page sets it.
+    eprintln!("step: first attach");
     let mut ui1 = ui();
-    let mut ws = ui1.terminal(&name);
+    let id = ui1.open(&name);
+    let mut ws = ui1.attach(&name, &id);
     ws.send(Message::text(r#"{"resize":[100,30]}"#)).unwrap();
-    ws.send(Message::binary(
-        b"printf 'who:%s size:%s\\n' \"$(id -un)\" \"$(stty size)\"\r".to_vec(),
-    ))
-    .unwrap();
+    run(
+        &mut ws,
+        r#"printf "who:%s size:%s\n" "$(id -un)" "$(stty size)""#,
+    );
     read_until(&mut ws, &format!("who:{user} size:30 100"));
 
     // More output than one window of credit, as the client acknowledges it.
-    ws.send(Message::binary(
-        b"seq 1 300000 | tail -c 7000000; echo done-$((6*7))\r".to_vec(),
-    ))
-    .unwrap();
+    eprintln!("step: big output");
+    run(
+        &mut ws,
+        "seq 1 300000 | tail -c 7000000; echo done-$((6*7))",
+    );
     read_until(&mut ws, "done-42");
+    // The shell's pid, in output its typed line, as the terminal echoes it, doesn't hold.
+    run(&mut ws, r#"printf "%s-%s\n" shell $PPID"#);
+    let mut seen = read_until(&mut ws, "shell-");
+    let pid = |s: &str| {
+        let digits: String = s
+            .rsplit("shell-")
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        (!digits.is_empty()).then_some(digits)
+    };
+    while pid(&seen).is_none() {
+        seen.push_str(&read_until(&mut ws, "\n"));
+    }
+    let shell = pid(&seen).unwrap();
 
-    // The socket closed: the env hangs up at once.
+    // The socket gone, the shell stays; the next gets its screen, then the same shell.
+    eprintln!("step: reattach");
     ws.close(None).unwrap();
     drop(ws);
-    none_left(&name, Duration::from_secs(15), "its socket");
+    assert_eq!(sessions(&name), [id.as_str()]);
+    let mut ws = ui1.attach(&name, &id);
+    read_until(&mut ws, "done-42");
+    run(&mut ws, "echo again-$PPID");
+    read_until(&mut ws, &format!("again-{shell}"));
 
-    // `luoto ui` stopped with Ctrl-C ends its sessions as it goes.
-    let mut ws = ui1.terminal(&name);
-    ws.send(Message::binary(b"echo up-$((1+1))\r".to_vec()))
-        .unwrap();
-    read_until(&mut ws, "up-2");
+    // A second socket takes it over; the first is told.
+    eprintln!("step: takeover");
+    let mut other = ui1.attach(&name, &id);
+    assert_eq!(told(&mut ws), r#"{"detached":"elsewhere"}"#);
+    run(&mut other, "echo here-$PPID");
+    read_until(&mut other, &format!("here-{shell}"));
+
+    // `luoto ui` stopped with Ctrl-C lets its sockets go and leaves the shell for the next.
+    eprintln!("step: ctrl-c");
     let pid = ui1.child.id().to_string();
     assert!(
         Command::new("kill")
@@ -242,12 +305,7 @@ fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
             .unwrap()
             .success()
     );
-    none_left(
-        &name,
-        Duration::from_secs(15),
-        "a `luoto ui` stopped with Ctrl-C",
-    );
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let exited = loop {
         if let Some(status) = ui1.child.try_wait().unwrap() {
             break Some(status);
@@ -262,23 +320,17 @@ fn a_terminal_runs_as_the_dev_user_and_no_shell_outlives_its_session() {
         Some(0),
         "luoto ui after Ctrl-C: {exited:?}"
     );
-    drop(ws);
+    drop(other);
     drop(ui1);
-
-    // Killed outright, it ends nothing: the env hangs up once the pings stop.
     let ui2 = ui();
-    let mut ws = ui2.terminal(&name);
-    ws.send(Message::binary(b"echo up-$((2+1))\r".to_vec()))
-        .unwrap();
-    read_until(&mut ws, "up-3");
-    let pid = ui2.child.id().to_string();
-    assert!(
-        Command::new("kill")
-            .args(["-KILL", &pid])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let silence = luoto_shared::pty::HANGUP_AFTER + Duration::from_secs(20);
-    none_left(&name, silence, "a `luoto ui` killed outright");
+    assert_eq!(ui2.listed(&name), [id.as_str()]);
+    let mut ws = ui2.attach(&name, &id);
+    read_until(&mut ws, &format!("here-{shell}"));
+
+    // Closed, it ends in the env.
+    eprintln!("step: close");
+    let (code, _) = ui2.send("DELETE", &format!("/api/envs/{name}/terminals/{id}"), "");
+    assert_eq!(code, 204);
+    assert!(sessions(&name).is_empty());
+    assert!(ui2.listed(&name).is_empty());
 }

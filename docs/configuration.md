@@ -359,12 +359,15 @@ Include ~/.config/luoto/ssh_config
 Above every `Host` block: one before it would give its settings (`ForwardAgent yes`) to envs,
 and `luoto open` warns.
 
-`luoto open` launches your editor on `luoto-<env>:/workspace`: `--with zed|code|cursor`, or
+`luoto open` launches your editor on `luoto-<env>:/workspace`: `luoto open zed` (or `code`,
+`cursor`; `--with zed` too), or
 `editor = "zed"` in `config.toml` (default: the first one installed). The editor's window runs
 on your machine; its language servers, extensions, tasks and terminals run in the sandbox.
 The first time, luoto prints a one-time editor setting so the editor installs its remote
 server from your machine instead of the sandbox downloading it (Zed's
-`upload_binary_over_ssh`, VS Code's and Cursor's `remote.SSH.localServerDownload`).
+`upload_binary_over_ssh`, VS Code's and Cursor's `remote.SSH.localServerDownload`, with
+VS Code's `remote.SSH.useExecServer` off). On a terminal it waits for the setting before it
+opens the editor.
 `--with ssh` prints the connection for anything else (JetBrains Gateway, Neovim). Editors are
 data: one TOML file each in `shared/editors/`, whose `requires` lists what it needs of an env
 (`git_repo`: `/workspace` is one git repository); `up` offers and `open` opens it only where

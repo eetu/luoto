@@ -76,7 +76,7 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
         token: Arc::new(hex::encode(rand::random::<[u8; 24]>())),
         port,
         store,
-        terminals: crate::terminal::Terminals::default(),
+        terminals: crate::terminal::Terminals::new(Paths::get()?),
     };
     if Spa::get("index.html").is_none() {
         crate::progress::note(
@@ -96,8 +96,8 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
     let terminals = ui.terminals.clone();
     tokio::select! {
         served = axum::serve(listener, app(ui)) => served?,
-        // Each terminal's stdin closes, so its shell hangs up in the env before luoto ui ends.
-        () = stopped() => terminals.end_all(std::time::Duration::from_secs(2)).await,
+        // Each terminal's attach ends in its env; the shells live on for the next luoto ui.
+        () = stopped() => terminals.detach_all(std::time::Duration::from_secs(2)).await,
     }
     Ok(())
 }
@@ -318,7 +318,10 @@ mod tests {
             token: Arc::new(BEARER.trim_start_matches("Bearer ").into()),
             port: PORT,
             store: ingest::Store::open(&dir.path().join("events.db")).unwrap(),
-            terminals: crate::terminal::Terminals::default(),
+            terminals: crate::terminal::Terminals::new(Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            }),
         }
     }
 
@@ -521,7 +524,7 @@ mod tests {
         }
     }
 
-    const TERMINAL: &str = "/api/envs/e/terminals/0123";
+    const TERMINAL: &str = "/api/envs/e/terminals/0123?cols=80&rows=24";
 
     /// A browser's WebSocket upgrade to `path`, offering `protocols`, from `origin`.
     async fn upgrade(path: &str, protocols: Option<&str>, origin: Option<&str>) -> StatusCode {
@@ -612,13 +615,7 @@ mod tests {
             port,
             ..test_ui(&dir)
         };
-        let runtime = crate::runtime::Runtime {
-            bin: "true".into(),
-            flavor: crate::runtime::Flavor::Docker,
-            connection: None,
-            api: None,
-        };
-        let id = ui.terminals.admit("e", runtime, vec![]).unwrap().id;
+        let id = ui.terminals.admit("e").unwrap().id;
         tokio::spawn(async move { axum::serve(listener, app(ui)).await });
 
         let token = BEARER.trim_start_matches("Bearer ");
@@ -626,7 +623,7 @@ mod tests {
             .await
             .unwrap();
         let req = format!(
-            "GET /api/envs/e/terminals/{id} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
+            "GET /api/envs/e/terminals/{id}?cols=80&rows=24 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
              Origin: http://127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
              Sec-WebSocket-Protocol: luoto, bearer.{token}\r\n\r\n"
