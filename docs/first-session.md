@@ -83,12 +83,20 @@ elsewhere). `luoto status` and the env's panel in `luoto ui` list the forwarded 
 links, and only count those above 32767, ports a server was given rather than chose.
 `auto_forward = false` (an env's file or config.toml) turns forwarding off.
 
-`luoto ui` has a shell too: the terminal button in its status bar, or ⌘J (Ctrl+` off
-macOS), opens one in the env shown, as the dev user in `/workspace`. The env holds it, so a
-reload, a dropped connection or a restart of `luoto ui` gives it back with its screen, and
-what runs in it (an agent, a build) keeps running meanwhile; closing its tab ends it. A shell
-with nothing running in it doesn't keep the env from its idle stop. ⇧⌘P (Ctrl+Shift+P, or
-F1) lists everything the UI can do by name, with its key.
+`luoto ui` has a shell too: the panel button in its status bar, or ⌘J (Ctrl+` off
+macOS), opens its panel on one in the env shown, as the dev user in `/workspace`; ⌘\\
+(Ctrl+Shift+5) splits another beside it. The env holds a shell, so a reload, a dropped
+connection or a restart of `luoto ui` gives it back with its screen, and what runs in it (an
+agent, a build) keeps running meanwhile; closing it ends it. A shell with nothing running in
+it doesn't keep the env from its idle stop. The panel's output shows what the env's installs
+printed, and its edges, like the env list's and the side panel's, drag to resize; their
+toggles in the status bar hide them, and the gear in its header sets its theme. ⇧⌘P
+(Ctrl+Shift+P, or F1) lists everything the UI can do by name, with its key.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/terminal-dark.png">
+  <img alt="luoto ui: a shell in the env, where the gate's answer to a host no rule allows names the request that works" src="screenshots/terminal-light.png">
+</picture>
 
 ## 5. See what it reached
 

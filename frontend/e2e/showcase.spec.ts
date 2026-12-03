@@ -7,7 +7,8 @@ import type { Overview, VaultView } from "../src/lib/types";
 
 // The README screenshots, taken from a real `luoto ui` and env (`just shots` provides both):
 // a request blocked, allowed from the UI and through on the retry; then a credential the
-// sandbox never sees, injected by the gate from the vault.
+// sandbox never sees, injected by the gate from the vault; then a shell in the env, where the
+// gate's answer to a host no rule allows names the request that works.
 const url = process.env.LUOTO_UI_URL;
 const bin = process.env.LUOTO_BIN ?? "luoto";
 const env = process.env.LUOTO_SHOT_ENV ?? "web";
@@ -109,5 +110,53 @@ test("a credential the sandbox never sees", async ({ page }) => {
     await page.getByRole("button", { name: /unlocked/ }).click();
     await expect(page.getByText("custom.demo")).toBeVisible();
     await page.screenshot({ path: out(`vault-${scheme}.png`) });
+  }
+});
+
+test("a shell in the env, in the panel", async ({ page }) => {
+  test.skip(!url, "needs a running `luoto ui` and env (`just shots`)");
+  // A panel tall enough for the gate's whole answer.
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "luoto:layout",
+      JSON.stringify({ nav: null, subject: null, dock: 440, list: null }),
+    ),
+  );
+  const status = page.locator("footer.status");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto(url!);
+    // The env picked, then its list hidden: the terminal gets the width for the gate's lines.
+    const list = status.getByRole("button", { name: "env list" });
+    if ((await list.getAttribute("aria-pressed")) === "false") await list.click();
+    await page.getByRole("button", { name: new RegExp(`^${env}`) }).click();
+    await list.click();
+    // The panel stays open across loads; the env holds the shell, so the second pass shows the
+    // same screen.
+    const panel = page.getByRole("region", { name: "panel" });
+    if (!(await panel.isVisible())) {
+      await status.getByRole("button", { name: "panel", exact: true }).click();
+    }
+    const screen = panel.locator(".xterm-rows");
+    // The shell's prompt is up.
+    await expect(screen).toHaveText(/\S/, { timeout: 30_000 });
+    if (scheme === "light") {
+      await panel.locator(".xterm-helper-textarea").focus();
+      // A plain prompt whatever the user's shell, with no host (and instance) name in it.
+      await page.keyboard.type("exec env PS1='$ ' bash --norc --noprofile");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("clear");
+      await page.keyboard.press("Enter");
+      await expect(screen.locator("> div").first()).toHaveText(/^\$\s*$/);
+      await page.keyboard.type("curl -s https://example.net/");
+      await page.keyboard.press("Enter");
+    }
+    await expect(screen).toContainText("sandbox request", { timeout: 30_000 });
+    // Beside it, the host as the egress view has it: blocked, with the form that allows it.
+    const row = page.getByRole("row", { name: /example\.net/ });
+    await expect(row).toContainText("blocked", { timeout: 30_000 });
+    await row.click();
+    await expect(page.getByRole("heading", { name: "example.net" })).toBeVisible();
+    await page.screenshot({ path: out(`terminal-${scheme}.png`) });
   }
 });

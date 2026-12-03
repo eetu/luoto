@@ -160,7 +160,17 @@ const envs = (of: (name: string) => Partial<EnvData> = () => ({})): Route[] => {
 
 // Views
 
-const envRows = (page: Page) => page.locator("nav.nav button.row:has(.dot)");
+/** The env list, from the drawer on a phone's width: opened first. */
+const nav = async (page: Page) => {
+  // The header is up: a phone's menu shows with it.
+  await page.locator("header.top").waitFor();
+  const menu = page.getByRole("button", { name: "envs", exact: true });
+  if ((await menu.isVisible()) && (await menu.getAttribute("aria-expanded")) !== "true") {
+    await menu.click();
+  }
+  return page.locator("nav.nav");
+};
+const rows = async (page: Page) => (await nav(page)).locator("button.row:has(.dot)");
 const surface = (page: Page, name: "egress" | "rules") =>
   page.getByRole("group", { name: "env view" }).getByRole("button", { name });
 const subject = (page: Page) => page.locator("aside.subject");
@@ -169,7 +179,7 @@ const subject = (page: Page) => page.locator("aside.subject");
 const egress = (shows = "main .table-wrap"): View => ({
   name: "egress",
   open: async (page) => {
-    await envRows(page).first().click();
+    await (await rows(page)).first().click();
     await surface(page, "egress").click();
     await page.locator(shows).first().waitFor();
   },
@@ -178,7 +188,7 @@ const egress = (shows = "main .table-wrap"): View => ({
 const hostPanel: View = {
   name: "host",
   open: async (page) => {
-    await envRows(page).first().click();
+    await (await rows(page)).first().click();
     await surface(page, "egress").click();
     await page.locator("main .table-wrap tbody tr").first().click();
     await subject(page)
@@ -190,7 +200,7 @@ const hostPanel: View = {
 const requestPanel = (nth = 0, name = "request"): View => ({
   name,
   open: async (page) => {
-    await envRows(page).first().click();
+    await (await rows(page)).first().click();
     await surface(page, "egress").click();
     await page.locator(".request button.open").nth(nth).click();
     await subject(page).getByRole("button", { name: "Reject" }).waitFor();
@@ -202,7 +212,7 @@ const requestPanel = (nth = 0, name = "request"): View => ({
 const rules: View = {
   name: "rules",
   open: async (page) => {
-    await envRows(page).first().click();
+    await (await rows(page)).first().click();
     await surface(page, "rules").click();
     await page.locator("main section.card").first().waitFor();
   },
@@ -211,7 +221,7 @@ const rules: View = {
 const vaultView = (shows: string | RegExp): View => ({
   name: "vault",
   open: async (page) => {
-    await page.locator("nav.nav button.row").last().click();
+    await (await nav(page)).locator("button.row").last().click();
     await page.locator("main").getByText(shows).first().waitFor();
   },
 });
@@ -220,23 +230,44 @@ const vaultView = (shows: string | RegExp): View => ({
 const envMenu: View = {
   name: "menu",
   open: async (page) => {
-    await envRows(page).last().click({ button: "right" });
+    await (await rows(page)).last().click({ button: "right" });
     await page.getByRole("menu").waitFor();
   },
 };
 
 const dockToggle = (page: Page) =>
-  page.locator("footer.status").getByRole("button", { name: "terminal", exact: true });
+  page.locator("footer.status").getByRole("button", { name: "panel", exact: true });
 
-/** The first env's terminal dock with two shells open, the second shown. */
+/** The first env's terminal with two shells split side by side, the second active. */
 const terminals: View = {
   name: "terminal",
   open: async (page) => {
-    await envRows(page).first().click();
+    await (await rows(page)).first().click();
     await dockToggle(page).click();
-    await page.getByRole("region", { name: "terminal" }).locator(".xterm-rows").first().waitFor();
-    await page.getByRole("button", { name: "new shell", exact: true }).click();
+    await page.getByRole("region", { name: "panel" }).locator(".xterm-rows").first().waitFor();
+    await page.getByRole("button", { name: "split shell" }).click();
     await page.getByRole("button", { name: "shell 2", exact: true }).waitFor();
+  },
+};
+
+/** The first env's panel on its output: what its installs printed. */
+const output: View = {
+  name: "output",
+  open: async (page) => {
+    await (await rows(page)).first().click();
+    const tab = page.getByRole("tab", { name: "output" });
+    if (!(await tab.isVisible())) await dockToggle(page).click();
+    await tab.click();
+    await page.getByRole("region", { name: "panel" }).locator("pre.log").waitFor();
+  },
+};
+
+/** The UI's settings, open over the page. */
+const settings: View = {
+  name: "settings",
+  open: async (page) => {
+    await page.getByRole("button", { name: "settings" }).click();
+    await page.getByRole("dialog", { name: "Settings" }).waitFor();
   },
 };
 
@@ -244,16 +275,20 @@ const terminals: View = {
 const stoppedDock = (name: string): View => ({
   name: "terminal",
   open: async (page) => {
-    await envRows(page).filter({ hasText: name }).first().click();
+    await (await rows(page)).filter({ hasText: name }).first().click();
     await dockToggle(page).click();
-    await page.getByRole("region", { name: "terminal" }).getByText("is not running").waitFor();
+    await page.getByRole("region", { name: "panel" }).getByText("is not running").waitFor();
   },
 });
 
 const newEnv = (shows: string | RegExp): View => ({
   name: "new-env",
   open: async (page) => {
-    await page.getByRole("button", { name: "New env" }).click();
+    const list = await nav(page);
+    const fromList = list.getByRole("button", { name: "New env" });
+    await ((await fromList.count()) ? fromList : page.getByRole("button", { name: "New env" }))
+      .first()
+      .click();
     const dialog = page.getByRole("dialog");
     await dialog.getByPlaceholder("~/dev/my-project").fill("~/dev/api");
     await dialog.getByText(shows).first().waitFor();
@@ -347,6 +382,12 @@ const crowded: Scenario = {
   name: "crowded",
   about: "30 envs, 200 rules, 50 pending requests, 500 hosts, 90 credentials",
   routes: [
+    {
+      method: "GET",
+      path: /^\/api\/envs\/[^/]+\/installs\/log$/,
+      body: (): string[] =>
+        list(1000, (i) => `fetch ${i}: https://registry.example/package-${i}.tgz 100%`),
+    },
     overview({
       envs: crowdNames.map((name, i) =>
         row({
@@ -420,6 +461,7 @@ const crowded: Scenario = {
     envMenu,
     newEnv("api.stripe.com (read)"),
     terminals,
+    output,
   ],
 };
 
@@ -444,6 +486,16 @@ const hostile: Scenario = {
   about:
     "253-char hosts, long names and paths, bidi and emoji, escapes and markup from the sandbox",
   routes: [
+    {
+      method: "GET",
+      path: /^\/api\/envs\/[^/]+\/installs\/log$/,
+      body: (): string[] => [
+        `== 2026-12-01 12:00:00 UTC installing in \`${LONG_ENV}\`: ${UNBROKEN}`,
+        MARKUP,
+        ESCAPES,
+        `${EMOJI} ${BIDI}`,
+      ],
+    },
     overview({
       envs: [
         row({
@@ -559,6 +611,7 @@ const hostile: Scenario = {
     vaultView("unlocked since"),
     newEnv("luoto.toml, written in the repository"),
     terminals,
+    output,
   ],
 };
 
@@ -677,12 +730,13 @@ const states: Scenario = {
     {
       name: "stopped",
       open: async (page) => {
-        await envRows(page).nth(1).click();
+        await (await rows(page)).nth(1).click();
         await subject(page).getByRole("button", { name: "Start" }).waitFor();
       },
     },
     vaultView("unlocked since"),
     stoppedDock("stopped"),
+    settings,
   ],
 };
 
@@ -753,7 +807,7 @@ const risks: Scenario = {
     {
       name: "rule-risks",
       open: async (page) => {
-        await envRows(page).first().click();
+        await (await rows(page)).first().click();
         await page.getByRole("button", { name: "Add rule" }).click();
         await subject(page).getByPlaceholder("api.example.com").fill("db.corp.internal");
         await subject(page).getByText("resolves to 10.0.12.7").waitFor();
@@ -840,7 +894,7 @@ const errors: Scenario = {
     {
       name: "rule-fails",
       open: async (page) => {
-        await envRows(page).first().click();
+        await (await rows(page)).first().click();
         await page.getByRole("button", { name: "Add rule" }).click();
         await subject(page).getByPlaceholder("api.example.com").fill("example.com");
         await subject(page).getByRole("button", { name: "Allow", exact: true }).click();

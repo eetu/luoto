@@ -3,6 +3,7 @@
   import CopyCommand from "$lib/components/CopyCommand.svelte";
   import SectionHead from "$lib/components/SectionHead.svelte";
   import { ago, app, errorText } from "$lib/stores/app.svelte";
+  import { showOutput } from "$lib/terminals.svelte";
   import type { Ended, Have, Installs } from "$lib/types";
 
   // Read in the running env (a few calls into it), so when the panel first shows and on
@@ -114,8 +115,7 @@
       <CopyCommand cmd={`luoto up -e ${app.env}`} />
     {/if}
     {#if failures.length}
-      <p class="small muted">what the installs printed:</p>
-      <CopyCommand cmd={`luoto logs installs -e ${app.env}`} />
+      <button class="btn" onclick={showOutput}>Show what they printed</button>
     {/if}
   {/if}
 </div>

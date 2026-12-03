@@ -226,6 +226,8 @@ const inPage = (ask: Ask): { found: Found[]; names: string[] } => {
   const targets = [...document.querySelectorAll<HTMLElement>(INTERACTIVE)]
     .filter((el) => !el.matches(":disabled, [aria-disabled=true]"))
     .filter((el) => !modal || modal.contains(el))
+    // Inert (behind a drawer's veil): out of reach as under a modal.
+    .filter((el) => !el.closest("[inert]"))
     .map((el) => {
       const hit =
         (el.matches("input[type=checkbox], input[type=radio]") && el.closest("label")) || el;

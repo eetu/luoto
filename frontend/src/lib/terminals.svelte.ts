@@ -1,7 +1,8 @@
-// The terminal dock: a login shell in an env per session, which the env holds past this page
-// (`sandbox pty`), over a WebSocket to `luoto ui` that comes back after a reload or a dropped
-// connection. Tabs and their states are reactive; each session's xterm.js and socket are held
-// here, outside reactive state.
+// The panel under the surface (the dock): its terminal, a login shell in an env per session,
+// which the env holds past this page (`sandbox pty`), over a WebSocket to `luoto ui` that comes
+// back after a reload or a dropped connection, and its output, what the env's installs printed.
+// Shells and their states are reactive; each session's xterm.js and socket are held here,
+// outside reactive state.
 
 import type { FitAddon } from "@xterm/addon-fit";
 import type { Terminal } from "@xterm/xterm";
@@ -9,8 +10,10 @@ import { untrack } from "svelte";
 
 import { api, terminalSocket } from "$lib/api";
 import { isPaletteKey } from "$lib/commands.svelte";
+import { regionKey } from "$lib/layout.svelte";
 import { MAC } from "$lib/platform";
 import { app, errorText, say } from "$lib/stores/app.svelte";
+import { onTheme } from "$lib/theme.svelte";
 
 export { MAC };
 
@@ -21,6 +24,8 @@ export type Session = {
   id: string | null;
   /** Its number among the env's shells, for its tab: `shell`, `shell 2`. */
   n: number;
+  /** The shells shown side by side with it share this (a split); one alone has its own key. */
+  group: string;
   /** `reconnecting`: the socket dropped, the shell runs on; `elsewhere`: another tab shows it. */
   state: "opening" | "open" | "reconnecting" | "elsewhere" | "ended";
   /** How it ended: `exited 0`, or luoto's reason. */
@@ -35,24 +40,43 @@ export const isDockKey = (e: KeyboardEvent): boolean =>
     ? e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "j"
     : e.ctrlKey && !e.metaKey && !e.altKey && e.code === "Backquote";
 
-const OPEN_KEY = "luoto:dock-open";
+/** A new shell beside the one with the keys, as in VS Code. */
+export const SPLIT_KEY = MAC ? "⌘\\" : "Ctrl+Shift+5";
 
-const readOpen = (): boolean => {
+/** By the key's place, as layouts that type `\\` with Option (Nordic, German) still have it. */
+const isSplitKey = (e: KeyboardEvent): boolean =>
+  e.type === "keydown" &&
+  (MAC
+    ? e.metaKey && !e.ctrlKey && (e.code === "Backslash" || e.key === "\\")
+    : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === "Digit5");
+
+const OPEN_KEY = "luoto:dock-open";
+const VIEW_KEY = "luoto:dock-view";
+
+export type View = "terminal" | "output";
+
+const stored = (key: string): string | null => {
   try {
-    return localStorage.getItem(OPEN_KEY) === "1";
+    return localStorage.getItem(key);
   } catch {
-    return false;
+    return null;
   }
 };
 
 class DockState {
-  open = $state(readOpen());
+  open = $state(stored(OPEN_KEY) === "1");
+  /** What the panel shows: a preference of this browser's, as its being open is. */
+  view = $state<View>(stored(VIEW_KEY) === "output" ? "output" : "terminal");
   maximised = $state(false);
+  /** The env an install this page started runs in: its output is read more often. */
+  installing = $state<string | null>(null);
   sessions = $state<Session[]>([]);
   /** The tab shown for each env. */
   active = $state<Record<string, string>>({});
   /** A shell whose close waits for a yes: something runs in it. */
   confirmClose = $state<string | null>(null);
+  /** Each shell's share of its group's width, against the others' (1 when not dragged). */
+  widths = $state<Record<string, number>>({});
 }
 
 export const dock = new DockState();
@@ -125,13 +149,136 @@ const setOpen = (open: boolean): void => {
   }
 };
 
-/** Open a shell in `env`, shown in the dock. */
+/** Show `view` in the panel; the terminal's shown shell gets the keys when `focus`. */
+export function showView(view: View, focus = true): void {
+  dock.view = view;
+  try {
+    localStorage.setItem(VIEW_KEY, view);
+  } catch {
+    /* storage unavailable: the panel forgets on reload */
+  }
+  const env = app.env;
+  const shown = env ? dock.active[env] : undefined;
+  if (view === "terminal" && shown && focus) select(shown);
+}
+
+/** The panel open on the output of the env shown. */
+export function showOutput(): void {
+  app.view = "env";
+  showView("output");
+  setOpen(true);
+}
+
+/** The panel open on the terminal, or closed when it shows it already: the status bar's button. */
+export function toggleTerminal(): void {
+  if (dock.open && app.view === "env" && dock.view === "terminal") return closeDock();
+  showView("terminal");
+  openDock();
+}
+
+const nextN = (env: string): number =>
+  Math.max(0, ...dock.sessions.filter((s) => s.env === env).map((s) => s.n)) + 1;
+
+/** Open a shell in `env`, shown in the panel's terminal. */
 export function newShell(env: string): void {
-  const n = Math.max(0, ...dock.sessions.filter((s) => s.env === env).map((s) => s.n)) + 1;
+  showView("terminal", false);
   const key = crypto.randomUUID();
-  dock.sessions.push({ key, env, id: null, n, state: "opening", end: null });
+  dock.sessions.push({
+    key,
+    env,
+    id: null,
+    n: nextN(env),
+    group: key,
+    state: "opening",
+    end: null,
+  });
   dock.active = { ...dock.active, [env]: key };
   setOpen(true);
+}
+
+/** A new shell beside session `key`, in its group. */
+export function split(key: string): void {
+  const s = find(key);
+  if (!s) return;
+  showView("terminal", false);
+  let last = dock.sessions.findIndex((x) => x.key === key);
+  while (dock.sessions[last + 1]?.group === s.group) last++;
+  const added = crypto.randomUUID();
+  const shell: Session = {
+    key: added,
+    env: s.env,
+    id: null,
+    n: nextN(s.env),
+    group: s.group,
+    state: "opening",
+    end: null,
+  };
+  dock.sessions.splice(last + 1, 0, shell);
+  dock.active = { ...dock.active, [s.env]: added };
+  setOpen(true);
+}
+
+/** The shells shown with session `key`: its group's, in order. */
+export const groupOf = (key: string | undefined): Session[] => {
+  const s = key ? find(key) : undefined;
+  return s ? dock.sessions.filter((x) => x.group === s.group) : [];
+};
+
+/** Make session `key` the one with the keys, as a click into its pane does. */
+export function activate(key: string): void {
+  const s = find(key);
+  if (s && dock.active[s.env] !== key) dock.active = { ...dock.active, [s.env]: key };
+}
+
+/** Give the shells of session `key`'s group the widths of `weights`, in its order. */
+export function setWidths(key: string, weights: number[]): void {
+  groupOf(key).forEach((s, i) => (dock.widths[s.key] = weights[i] ?? 1));
+}
+
+/** The shells of session `key`'s group as wide as each other. */
+export function evenWidths(key: string): void {
+  for (const s of groupOf(key)) delete dock.widths[s.key];
+  saveGroups();
+}
+
+/**
+ * Which shells this browser tab showed side by side, by id, with their widths, kept for its
+ * next load so a reload keeps the splits.
+ */
+const GROUPS_KEY = "luoto:terminal-groups";
+
+type Kept = { id: string; w: number }[];
+
+const savedGroups = (): Kept[] => {
+  try {
+    const got: unknown = JSON.parse(sessionStorage.getItem(GROUPS_KEY) ?? "[]");
+    const kept = (g: unknown): g is Kept =>
+      Array.isArray(g) &&
+      g.every(
+        (x: { id?: unknown; w?: unknown } | null) =>
+          typeof x?.id === "string" && typeof x.w === "number" && x.w > 0,
+      );
+    return Array.isArray(got) ? got.filter(kept) : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Splits the last load kept, until their env's shells are back: saving carries them over. */
+let unclaimed: Kept[] = savedGroups();
+
+/** Keep the splits (and their widths) for this tab's next load. */
+export function saveGroups(): void {
+  const groups: Record<string, Kept> = {};
+  for (const s of dock.sessions) {
+    if (s.id) (groups[s.group] ??= []).push({ id: s.id, w: dock.widths[s.key] ?? 1 });
+  }
+  try {
+    const split = Object.values(groups).filter((g) => g.length > 1);
+    sessionStorage.setItem(GROUPS_KEY, JSON.stringify([...split, ...unclaimed]));
+  } catch {
+    /* storage unavailable: a reload shows them one by one */
+  }
 }
 
 /**
@@ -149,13 +296,30 @@ export async function restore(env: string): Promise<void> {
     return;
   }
   const mine = shownHere();
+  const kept = unclaimed;
+  /** Where a shell was in its split, to show it there again. */
+  const place = (id: string | null): number =>
+    kept.flatMap((g) => g.map((x, i) => (x.id === id ? i : -1))).find((i) => i >= 0) ?? 0;
   for (const t of found) {
     if (dock.sessions.some((s) => s.id === t.id)) continue;
     // One another tab shows stays there until taken back here: a page loading takes nothing
     // but what this browser tab showed before.
     const state = t.viewed && !mine.has(t.id) ? "elsewhere" : "opening";
-    dock.sessions.push({ key: t.id, env, id: t.id, n: t.n, state, end: null });
+    // With the shells it was shown beside, when they are back too.
+    const together = kept.find((g) => g.some((x) => x.id === t.id)) ?? [];
+    const beside = dock.sessions.find((s) => together.some((x) => x.id === s.id));
+    const w = together.find((x) => x.id === t.id)?.w;
+    if (w && w !== 1) dock.widths[t.id] = w;
+    const group = beside?.group ?? t.id;
+    dock.sessions.push({ key: t.id, env, id: t.id, n: t.n, group, state, end: null });
   }
+  // This env's splits are claimed: saving writes them from its shells now.
+  unclaimed = kept.filter((g) => !g.some((x) => found.some((t) => t.id === x.id)));
+  // A split's shells next to each other, in their order.
+  const groups = dock.sessions.map((s) => s.group).filter((g, i, all) => all.indexOf(g) === i);
+  dock.sessions = groups.flatMap((g) =>
+    dock.sessions.filter((x) => x.group === g).sort((a, b) => place(a.id) - place(b.id)),
+  );
   const first = dock.sessions.find((s) => s.env === env);
   if (first && !dock.active[env]) dock.active = { ...dock.active, [env]: first.key };
 }
@@ -166,7 +330,7 @@ export function select(key: string): void {
   if (!s) return;
   dock.active = { ...dock.active, [s.env]: key };
   requestAnimationFrame(() => {
-    refit(key);
+    for (const x of groupOf(key)) refit(x.key);
     wires.get(key)?.term.focus();
   });
 }
@@ -207,9 +371,12 @@ export function closeSession(key: string): void {
     void api.endTerminal(s.env, s.id).catch(() => {});
   }
   dock.sessions = dock.sessions.filter((x) => x.key !== key);
+  delete dock.widths[key];
+  saveGroups();
   if (s && dock.active[s.env] === key) {
     const rest = dock.sessions.filter((x) => x.env === s.env);
-    const next = rest.at(-1)?.key;
+    // A shell it was beside, else the env's last.
+    const next = (rest.find((x) => x.group === s.group) ?? rest.at(-1))?.key;
     const active = { ...dock.active };
     if (next) active[s.env] = next;
     else delete active[s.env];
@@ -228,14 +395,14 @@ export function takeBack(key: string): void {
 
 let returnFocus: HTMLElement | null = null;
 
-/** Open the dock on the env shown, with a shell when it has none and runs. */
+/** Open the dock on the env shown; on its terminal, with a shell when it has none and runs. */
 export function openDock(): void {
   const at = document.activeElement;
   returnFocus = at instanceof HTMLElement && !at.closest(".xterm") ? at : null;
   app.view = "env";
   setOpen(true);
   const env = app.env;
-  if (!env) return;
+  if (!env || dock.view !== "terminal") return;
   const shown = dock.active[env];
   if (shown) select(shown);
   else if (running(env)) newShell(env);
@@ -308,20 +475,23 @@ function theme(): Record<string, string> {
   };
 }
 
-const dark =
-  typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-dark?.addEventListener("change", () => {
+onTheme(() => {
   for (const wire of wires.values()) wire.term.options.theme = theme();
 });
 
 /**
- * The terminal's own keys, but the dock's and the palette's, and copy where Ctrl+Shift+C would
- * open DevTools.
+ * The terminal's own keys, but the panel's, the regions' and the palette's, and copy where
+ * Ctrl+Shift+C would open DevTools.
  */
 const keys =
   (key: string) =>
   (e: KeyboardEvent): boolean => {
-    if (isDockKey(e) || isPaletteKey(e)) return false;
+    if (isDockKey(e) || isPaletteKey(e) || regionKey(e)) return false;
+    if (isSplitKey(e)) {
+      e.preventDefault();
+      if (running(find(key)?.env ?? "")) split(key);
+      return false;
+    }
     if (!MAC && e.type === "keydown" && e.ctrlKey && e.shiftKey && e.code === "KeyC") {
       e.preventDefault();
       copySelection(key);
@@ -362,6 +532,7 @@ function connect(key: string): void {
     wire.backoff = FIRST_RETRY;
     wire.failures = 0;
     if (s.id) markShown(s.id, true);
+    saveGroups();
     setState(key, "open");
     if (dock.active[s.env] === key) term.focus();
   };

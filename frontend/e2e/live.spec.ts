@@ -121,9 +121,9 @@ test("a terminal opens in a real luoto ui, its bytes crossing both ways", async 
   await page.goto(url);
   await page
     .locator("footer.status")
-    .getByRole("button", { name: "terminal", exact: true })
+    .getByRole("button", { name: "panel", exact: true })
     .click();
-  const rows = page.getByRole("region", { name: "terminal" }).locator(".xterm-rows");
+  const rows = page.getByRole("region", { name: "panel" }).locator(".xterm-rows");
   // Drawn: the chunk loaded under the CSP, the socket upgraded with the token as its
   // subprotocol and the server's `luoto` answer, and output arrived binary.
   await expect(rows).toContainText("ready in the env");
@@ -144,7 +144,7 @@ test("a terminal opens in a real luoto ui, its bytes crossing both ways", async 
   expect(received().slice(0, 7)).toEqual([4, 0, 0, 0, 6, 0, 1]);
   expect(has([2, 0, 0, 0, 4])).toBe(true);
   await expect(
-    page.getByRole("region", { name: "terminal" }).getByRole("listitem"),
+    page.getByRole("region", { name: "panel" }).getByRole("listitem"),
   ).not.toContainText(/ended|exited/);
   expect(said).toEqual([]);
 });

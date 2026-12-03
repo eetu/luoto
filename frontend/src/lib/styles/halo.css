@@ -15,6 +15,8 @@
  * -------------------------------------------------------------------- */
 
 :root {
+  color-scheme: light;
+
   /* Colors — light theme */
   --halo-body: #f0f0f0;
   --halo-bg-main: #ffffff;
@@ -54,8 +56,11 @@
   --halo-d-med: 0.5s;
 }
 
+/* Dark: the system's, unless a theme setting shows light. A setting writes the theme it
+   shows, `light` or `dark`, to `<html data-theme>`; without one the system decides. */
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --halo-body: #0f0f0f;
     --halo-bg-main: #252525;
     --halo-bg-light: #1c1c1c;
@@ -74,6 +79,23 @@
     --halo-error: #ff8a8a;
     --halo-shadow: none;
   }
+}
+
+/* A setting's dark, whatever the system's: the same tokens as the block above. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --halo-body: #0f0f0f;
+  --halo-bg-main: #252525;
+  --halo-bg-light: #1c1c1c;
+  --halo-text-main: #ededed;
+  --halo-text-muted: #9c9c9c;
+  --halo-text-light: #6f6f6f;
+  --halo-border: #3a3a3a;
+  --halo-accent-bg: rgba(247, 143, 8, 0.2);
+  --halo-accent-soft: rgba(247, 143, 8, 0.2);
+  --halo-off-bg: #4a4a4a;
+  --halo-error: #ff8a8a;
+  --halo-shadow: none;
 }
 
 /* ----------------------------------------------------------------------

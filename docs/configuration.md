@@ -313,7 +313,8 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
 - When an install is denied hosts the presets don't know, luoto names them and asks whether to
   allow them for installs (saved to `[deps] hosts`), then installs again, as long as each retry
   is denied new ones: `up` and `luoto approve` on a terminal, the request's panel in `luoto ui`
-  (which shows the install's output as it runs). Without a terminal, `luoto approve` leaves the
+  (the install's output shows in the
+  panel under the env's egress). Without a terminal, `luoto approve` leaves the
   request pending and names `luoto approve <id> --install-host <host>`, which allows the host
   before installing. An approved package or tool installs only its own part, so a tool that
   fails holds no package back.

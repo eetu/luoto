@@ -20,6 +20,7 @@
     say,
     TTLS,
   } from "$lib/stores/app.svelte";
+  import { dock, showOutput } from "$lib/terminals.svelte";
   import type { Narrowing } from "$lib/types";
 
   let { id }: { id: number } = $props();
@@ -57,13 +58,9 @@
   let givenField = $state<HTMLInputElement>();
   // An install the gate denied hosts in: the request stays pending for the user's answer.
   const denied = $derived(req ? deniedOf(req) : null);
-  // What an install prints while it runs, read from its log.
-  let installing = $state(false);
-  let output = $state<string[]>([]);
 
   $effect(() => {
     void id;
-    output = [];
     grant = "asked";
     paths = "";
     onlyHost = "";
@@ -111,25 +108,6 @@
       typed ? 300 : 0,
     );
     return () => clearTimeout(timer);
-  });
-
-  $effect(() => {
-    const env = app.env;
-    if (!installing || !env) return;
-    let live = true;
-    const read = () =>
-      api.installLog(env).then(
-        (lines) => {
-          if (live) output = lines;
-        },
-        () => {},
-      );
-    void read();
-    const timer = setInterval(() => void read(), 1000);
-    return () => {
-      live = false;
-      clearInterval(timer);
-    };
   });
 
   const asksTunnel = $derived(!!req && isTunnel(req));
@@ -224,15 +202,18 @@
     const kind = req?.install?.kind;
     if (!env || !req || !kind) return;
     const shown = req;
-    installing = kind !== "preset" && !stop;
-    if (installing) output = [];
+    // What it prints shows in the panel's output, and stays there once it ends.
+    const installs = kind !== "preset" && !stop;
+    if (installs) {
+      dock.installing = env;
+      showOutput();
+    }
     const label = kind === "preset" ? "approving…" : stop ? "ending…" : "installing…";
     const done = await act(label, () =>
       hosts.length || stop ? api.approveInstall(env, shown, hosts, stop) : api.approve(env, shown),
-    );
-    // Its last lines, which the last read may have missed.
-    if (installing) output = await api.installLog(env).catch(() => output);
-    installing = false;
+    ).finally(() => {
+      if (installs) dock.installing = null;
+    });
     if (!done || installOutcome(shown, done)) return;
     if ("installed" in done) say(`#${id} ${done.installed}`);
     onward();
@@ -372,14 +353,6 @@
         ? "Approved, its hosts open now and the env's config keeps the preset."
         : "Approved, it is installed now and kept in the env's config, so a recreated container gets it too."}
     </p>
-    {#if installing || output.length > 0}
-      <div class="untrusted" aria-live="polite">
-        <p class="label">
-          {installing ? "installing: " : ""}what it printed, written by code in the sandbox
-        </p>
-        <pre class="output">{output.join("\n") || "…"}</pre>
-      </div>
-    {/if}
     {#if req.status === "pending" && denied}
       <div class="denied" role="alert">
         <p class="warn">The gate denied the install {denied.hosts.join(", ")}.</p>
@@ -624,16 +597,6 @@
     word-break: break-word;
     font-family: ui-monospace, "SF Mono", Menlo, monospace;
     font-size: 12px;
-  }
-
-  .output {
-    max-height: 200px;
-    margin: 0;
-    overflow: auto;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-family: ui-monospace, "SF Mono", Menlo, monospace;
-    font-size: 11px;
   }
 
   .denied {

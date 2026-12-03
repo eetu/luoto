@@ -7,6 +7,15 @@
     <meta name="theme-color" content="#f8f8f8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
     <title>luoto</title>
+    <script>
+      // The theme shown, before the first paint (theme.svelte.ts keeps it after).
+      try {
+        const t = localStorage.getItem("luoto:theme");
+        const dark =
+          t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      } catch {}
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

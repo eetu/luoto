@@ -330,27 +330,57 @@ fn older(log: &Path) -> PathBuf {
     log.with_extension("log.1")
 }
 
-/// The bytes from the end of an install log that [`install_tail`] reads.
+/// The bytes [`install_tail`] reads for each line asked, from [`TAIL_BYTES`] up to [`CAP`].
+const TAIL_BYTES_PER_LINE: u64 = 256;
 const TAIL_BYTES: u64 = 16 * 1024;
 /// The longest line [`install_tail`] gives, in characters.
-const TAIL_LINE: usize = 300;
+const TAIL_LINE: usize = 1000;
 
-/// The last `n` lines the env's installs printed, as a terminal ends up showing each (what
-/// follows its last carriage return: progress redraws its line), escaped and cut to
-/// [`TAIL_LINE`]. Empty without a log.
+/// The last `n` lines the env's installs printed, across the older log and the newer, as a
+/// terminal ends up showing each (what follows its last carriage return: progress redraws its
+/// line), escaped and cut to [`TAIL_LINE`]. Empty without a log.
 pub fn install_tail(paths: &Paths, env: &str, n: usize) -> Vec<String> {
+    let log = paths.install_log(env);
+    let budget = (n as u64)
+        .saturating_mul(TAIL_BYTES_PER_LINE)
+        .clamp(TAIL_BYTES, CAP);
+    let (text, partial) = tail_bytes(&[older(&log), log], budget);
+    tail_lines(&String::from_utf8_lossy(&text), partial, n)
+}
+
+/// The last `budget` bytes of `files` read as one, oldest first, and whether they start
+/// inside a file (so, maybe, inside a line).
+fn tail_bytes(files: &[PathBuf], budget: u64) -> (Vec<u8>, bool) {
     use std::io::SeekFrom;
-    let Ok(mut f) = File::open(paths.install_log(env)) else {
-        return Vec::new();
-    };
-    let from = f
-        .metadata()
-        .map_or(0, |m| m.len().saturating_sub(TAIL_BYTES));
-    let mut buf = Vec::new();
-    if f.seek(SeekFrom::Start(from)).is_err() || f.take(TAIL_BYTES).read_to_end(&mut buf).is_err() {
-        return Vec::new();
+    let mut parts = Vec::new();
+    let mut left = budget;
+    let mut partial = false;
+    for path in files.iter().rev() {
+        if left == 0 {
+            break;
+        }
+        let Ok(mut f) = File::open(path) else {
+            continue;
+        };
+        let from = f.metadata().map_or(0, |m| m.len().saturating_sub(left));
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(from)).is_err()
+            || Read::by_ref(&mut f)
+                .take(left)
+                .read_to_end(&mut buf)
+                .is_err()
+        {
+            break;
+        }
+        left = left.saturating_sub(buf.len() as u64);
+        partial = from > 0;
+        parts.push(buf);
+        if partial {
+            break;
+        }
     }
-    tail_lines(&String::from_utf8_lossy(&buf), from > 0, n)
+    parts.reverse();
+    (parts.concat(), partial)
 }
 
 /// [`install_tail`] of `text`, whose first line is cut when `partial`.
@@ -471,6 +501,28 @@ impl InstallLog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_install_tail_reads_on_into_the_older_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (
+            dir.path().join("install.log.1"),
+            dir.path().join("install.log"),
+        );
+        std::fs::write(&old, "first\nsecond\n").unwrap();
+        std::fs::write(&new, "third\n").unwrap();
+        let files = [old.clone(), new.clone()];
+        assert_eq!(
+            tail_bytes(&files, 1024),
+            (b"first\nsecond\nthird\n".to_vec(), false)
+        );
+        // Cut inside the older log: its first line may be a piece.
+        assert_eq!(tail_bytes(&files, 10), (b"ond\nthird\n".to_vec(), true));
+        assert_eq!(tail_lines("ond\nthird\n", true, 5), ["third"]);
+        // Without the older one, the newer alone.
+        std::fs::remove_file(&old).unwrap();
+        assert_eq!(tail_bytes(&files, 1024), (b"third\n".to_vec(), false));
+    }
 
     #[test]
     fn the_install_tail_shows_each_line_as_its_progress_left_it() {

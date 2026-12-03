@@ -802,21 +802,20 @@ async fn installs(Path(name): Path<String>) -> ApiResult<crate::installs::Instal
         .map(Json)
 }
 
-/// The last lines the env's installs printed, as they come: what the request panel shows
-/// while an install runs.
+/// The last lines the env's installs printed, as they come: the panel's output.
 async fn install_log(Path(name): Path<String>) -> ApiResult<Vec<String>> {
     blocking(move || {
         // The name makes a path.
         config::validate_name(&name)?;
         let paths = crate::paths::Paths::get()?;
-        Ok(crate::logs::install_tail(&paths, &name, INSTALL_TAIL))
+        Ok(crate::logs::install_tail(&paths, &name, OUTPUT_LINES))
     })
     .await
     .map(Json)
 }
 
-/// The lines of install output the request panel shows.
-const INSTALL_TAIL: usize = 12;
+/// The lines of install output the panel shows.
+const OUTPUT_LINES: usize = 1000;
 
 /// What approving a request as `d` would ask to confirm (its `ttl`, `force`, `var`,
 /// `install_hosts` and `stop` play no part); an error says why it would be refused.

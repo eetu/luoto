@@ -1,8 +1,9 @@
 <script lang="ts">
+  import Bot from "@lucide/svelte/icons/bot";
   import Lock from "@lucide/svelte/icons/lock";
   import LockOpen from "@lucide/svelte/icons/lock-open";
   import Plus from "@lucide/svelte/icons/plus";
-  import SquareTerminal from "@lucide/svelte/icons/square-terminal";
+  import X from "@lucide/svelte/icons/x";
 
   import { api } from "$lib/api";
   import VmDiskStatus from "$lib/components/VmDiskStatus.svelte";
@@ -18,10 +19,22 @@
     stopEnv,
     vaultAction,
   } from "$lib/stores/app.svelte";
-  import { DOCK_KEY, openDock } from "$lib/terminals.svelte";
+  import { DOCK_KEY, openDock, showView } from "$lib/terminals.svelte";
   import type { AgentNow, EnvRow } from "$lib/types";
 
-  let { onNew }: { onNew: () => void } = $props();
+  let {
+    onNew,
+    onPick,
+    onHide,
+    hideTitle = "hide",
+  }: {
+    onNew: () => void;
+    /** An env, the vault or New env was picked: a drawer holding the list closes. */
+    onPick?: () => void;
+    /** Hide the list, as its X does; `hideTitle` says how else. */
+    onHide?: () => void;
+    hideTitle?: string;
+  } = $props();
 
   const NEWS: Record<string, string> = {
     working: "working",
@@ -77,6 +90,7 @@
   /** The env's terminal: shown, with a shell when it has none. */
   async function terminal(name: string) {
     await selectEnv(name);
+    showView("terminal", false);
     openDock();
   }
 
@@ -135,60 +149,67 @@
 </script>
 
 <nav class="nav">
-  <p class="label">envs</p>
+  <div class="head">
+    <p class="label">envs</p>
+    {#if onHide}
+      <button class="hide" aria-label="hide the env list" title={hideTitle} onclick={onHide}
+        ><X size={14} /></button
+      >
+    {/if}
+  </div>
   {#each app.overview?.envs ?? [] as env (env.name)}
     {@const agents = agentsPill(env.agents)}
-    <!-- The terminal button beside the row, not in it: a button holds no button. -->
-    <div class="entry">
-      <button
-        class="row"
-        class:selected={app.view === "env" && app.env === env.name}
-        onclick={() => void selectEnv(env.name)}
-        oncontextmenu={(e) => menu(e, env)}
-        title={env.error ?? `${env.name}: dev ${env.dev}, gate ${env.gate}`}
-      >
-        <span class="dot" class:on={env.dev === "running"} class:err={!!env.error}></span>
-        <span class="name">{env.name}</span>
-        {#if env.open}
-          <span
-            class="pill open"
-            title="egress is open: any HTTP(S) host no rule allows, but those with your credentials and muted ones"
-            >{["open", openLeft(env.open)].filter(Boolean).join(", ")}</span
-          >
-        {/if}
-        {#if agents}
-          <span class="pill agents" class:accent={agents.accent} title={agents.title}
-            >{agents.text}</span
-          >
-        {/if}
-        {#if env.pending > 0}
-          <span class="pill accent" title="access requests waiting for you">{env.pending}</span>
-        {/if}
-        {#if env.denied_recent > 0}
-          <span class="pill" title="blocked attempts in the last 15 minutes"
-            >{env.denied_recent}</span
-          >
-        {/if}
-      </button>
-      {#if env.dev === "running"}
-        <button
-          class="term"
-          aria-label="terminal in {env.name}"
-          title="terminal in {env.name} ({DOCK_KEY})"
-          onclick={() => void terminal(env.name)}><SquareTerminal size={14} /></button
+    <button
+      class="row"
+      class:selected={app.view === "env" && app.env === env.name}
+      onclick={() => {
+        onPick?.();
+        void selectEnv(env.name);
+      }}
+      oncontextmenu={(e) => menu(e, env)}
+      title={env.error ?? `${env.name}: dev ${env.dev}, gate ${env.gate}`}
+    >
+      <span class="dot" class:on={env.dev === "running"} class:err={!!env.error}></span>
+      <span class="name">{env.name}</span>
+      {#if env.open}
+        <span
+          class="pill open"
+          title="egress is open: any HTTP(S) host no rule allows, but those with your credentials and muted ones"
+          >{["open", openLeft(env.open)].filter(Boolean).join(", ")}</span
         >
       {/if}
-    </div>
+      {#if agents}
+        <span class="pill agents" class:accent={agents.accent} title={agents.title}
+          ><Bot size={11} aria-hidden="true" />{agents.text}</span
+        >
+      {/if}
+      {#if env.pending > 0}
+        <span class="pill accent" title="access requests waiting for you">{env.pending}</span>
+      {/if}
+      {#if env.denied_recent > 0}
+        <span class="pill" title="blocked attempts in the last 15 minutes">{env.denied_recent}</span
+        >
+      {/if}
+    </button>
   {:else}
     <p class="muted empty">no envs yet</p>
   {/each}
-  <button class="btn new" onclick={onNew}><Plus size={14} /> New env</button>
+  <button
+    class="btn new"
+    onclick={() => {
+      onPick?.();
+      onNew();
+    }}><Plus size={14} /> New env</button
+  >
 
   <p class="label vault-label">vault</p>
   <button
     class="row"
     class:selected={app.view === "vault"}
-    onclick={() => openVault()}
+    onclick={() => {
+      onPick?.();
+      openVault();
+    }}
     oncontextmenu={vaultMenu}
   >
     {#if !vault}
@@ -219,41 +240,6 @@
     gap: 2px;
     padding: 14px 10px;
     overflow-y: auto;
-  }
-
-  .entry {
-    position: relative;
-    display: flex;
-    flex-direction: column;
-  }
-
-  /* Shown while the row is pointed at or holds focus; room is made for it then. */
-  .term {
-    position: absolute;
-    top: 50%;
-    right: 4px;
-    display: inline-flex;
-    padding: 4px;
-    border: none;
-    border-radius: var(--halo-radius);
-    background: none;
-    color: var(--halo-text-muted);
-    opacity: 0;
-    transform: translateY(-50%);
-  }
-
-  .term:hover {
-    color: var(--halo-accent);
-  }
-
-  .entry:hover .term,
-  .entry:focus-within .term {
-    opacity: 1;
-  }
-
-  .entry:hover .row,
-  .entry:focus-within .row {
-    padding-right: 30px;
   }
 
   .row {
@@ -329,7 +315,11 @@
     white-space: nowrap;
   }
 
+  /* Whose state it is, before the word: an agent's. */
   .pill.agents {
+    display: inline-flex;
+    gap: 3px;
+    align-items: center;
     white-space: nowrap;
   }
 
@@ -341,6 +331,37 @@
   .empty {
     margin: 4px 8px;
     font-size: 13px;
+  }
+
+  /* Sticky, so the list's X stays in reach as it scrolls; flush with the list's top, whose
+     padding it covers (a sticky inset counts from inside the padding). */
+  .head {
+    position: sticky;
+    z-index: 1;
+    top: -14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: -14px -10px 4px;
+    padding: 10px 10px 4px;
+    background: var(--halo-bg-main);
+  }
+
+  .head .label {
+    margin: 0;
+  }
+
+  .hide {
+    display: inline-flex;
+    padding: 5px;
+    border: none;
+    border-radius: var(--halo-radius);
+    background: none;
+    color: var(--halo-text-muted);
+  }
+
+  .hide:hover {
+    color: var(--halo-text-main);
   }
 
   .vault-label {

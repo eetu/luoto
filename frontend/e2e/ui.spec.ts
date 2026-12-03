@@ -1,4 +1,4 @@
-import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
+import { expect, type Locator, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 import type { Pulled, PullPlans, PushReview, Reloaded, SelftestReport } from "../src/lib/types";
 import { command, known } from "./commands";
@@ -856,7 +856,9 @@ async function deniedInstall(page: Page): Promise<unknown[]> {
   await page.getByRole("button", { name: /emsdk 6\.0\.2/ }).click();
   await page.getByRole("button", { name: "Approve and install" }).click();
   await expect(page.getByText("The gate denied the install storage.googleapis.com.")).toBeVisible();
-  await expect(page.getByText("Error: Downloading URL: HTTP Error 403")).toBeVisible();
+  // What it printed is the panel's output, which stays once the install ends.
+  await expect(page.getByRole("tab", { name: "output" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("pre.log")).toHaveText("Error: Downloading URL: HTTP Error 403");
   return sent;
 }
 
@@ -958,7 +960,10 @@ test("a push request shows what it pushes before it can be pushed", async ({ pag
 });
 
 test("the env panel lists what the env installs and why an install failed", async ({ page }) => {
-  await mockApi(page);
+  const printed = ["== 2026-12-01 12:00:00 UTC installing in `web`: emsdk", "Error: 403"];
+  await mockApi(page, [
+    { method: "GET", path: /^\/api\/envs\/web\/installs\/log$/, body: () => printed },
+  ]);
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
 
@@ -968,9 +973,9 @@ test("the env panel lists what the env installs and why an install failed", asyn
     page.getByText(/toolchains failed .*: mise install in \/workspace failed; the gate denied/),
   ).toBeVisible();
   await expect(page.getByText(command("luoto up -e web"), { exact: true })).toBeVisible();
-  await expect(
-    page.getByText(command("luoto logs installs -e web"), { exact: true }),
-  ).toBeVisible();
+  await page.getByRole("button", { name: "Show what they printed" }).click();
+  await expect(page.getByRole("tab", { name: "output" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("pre.log")).toHaveText(printed.join("\n"));
 });
 
 test("the env panel lists its variables, a secret by where it is kept", async ({ page }) => {
@@ -2132,9 +2137,10 @@ const dockKey = async (page: Page): Promise<string> =>
     ? "Meta+j"
     : "Control+Backquote";
 
-const dockRegion = (page: Page) => page.getByRole("region", { name: "terminal" });
+const dockRegion = (page: Page) => page.getByRole("region", { name: "panel" });
+/** The status bar's panel toggle, which opens the panel on its terminal while unchanged. */
 const terminalToggle = (page: Page) =>
-  page.locator("footer.status").getByRole("button", { name: "terminal", exact: true });
+  page.locator("footer.status").getByRole("button", { name: "panel", exact: true });
 /** The dock's tabs, and the button that shows the one named `name`. */
 const tabs = (page: Page) => dockRegion(page).getByRole("listitem");
 const tab = (page: Page, name: string) =>
@@ -2165,7 +2171,7 @@ test("a shell opens in the dock, and keys and output cross its socket", async ({
   const rows = Number(at.get("rows"));
   expect(Number(at.get("cols"))).toBeGreaterThan(10);
   const sizes = () => controls(s, ws).flatMap((c) => (c.resize ? [c.resize] : []));
-  await page.getByRole("button", { name: "maximise terminal" }).click();
+  await page.getByRole("button", { name: "maximise panel" }).click();
   await expect(page.locator("main.center")).toBeHidden();
   await expect.poll(() => sizes().at(-1)?.[1] ?? 0).toBeGreaterThan(rows);
 });
@@ -2192,7 +2198,7 @@ test("a terminal keeps Escape, and the dock key closes it", async ({ page }) => 
   await expect(dockRegion(page)).toBeHidden();
   await expect(page.getByRole("row", { name: /example\.com/ })).toBeFocused();
   expect(s.closed.size).toBe(0);
-  await expect(terminalToggle(page)).toHaveAttribute("title", /terminal \((⌘J|Ctrl\+`)\)/);
+  await expect(terminalToggle(page)).toHaveAttribute("title", /panel \((⌘J|Ctrl\+`)\)/);
 });
 
 test("a link the sandbox prints opens nothing", async ({ page }) => {
@@ -2500,15 +2506,12 @@ test("a shell another tab shows comes back as a tab, taken only when asked", asy
   await expect(tabs(page).first()).not.toContainText("in another tab");
 });
 
-test("an env's row opens its terminal from a button shown on hover", async ({ page }) => {
+test("an env's menu opens its terminal", async ({ page }) => {
   const [s, terminal] = sockets();
   await mockApi(page, [], terminal);
   await open(page);
-  const button = page.getByRole("button", { name: "terminal in web" });
-  await expect(button).toHaveCSS("opacity", "0");
-  await page.getByRole("button", { name: /^web/ }).first().hover();
-  await expect(button).toHaveCSS("opacity", "1");
-  await button.click();
+  await page.getByRole("button", { name: /^web/ }).first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Open terminal/ }).click();
   await expect(dockRegion(page)).toBeVisible();
   await expect.poll(() => s.routes.length).toBe(1);
 });
@@ -2548,4 +2551,350 @@ test("the command palette runs a command by name and says why one can't run", as
   await page.keyboard.press("Escape");
   await expect(palette).toBeHidden();
   await expect(shell).toBeFocused();
+});
+
+/** Drag `handle` (a splitter) by `dx`, `dy`. */
+async function drag(page: Page, handle: Locator, dx: number, dy: number): Promise<void> {
+  const box = await handle.boundingBox();
+  const [x, y] = [(box?.x ?? 0) + (box?.width ?? 0) / 2, (box?.y ?? 0) + (box?.height ?? 0) / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 4 });
+  await page.mouse.up();
+}
+
+const width = async (l: Locator): Promise<number> => (await l.boundingBox())?.width ?? 0;
+/** Whole pixels: a default height can be a share of the window, a dragged one is whole. */
+const height = async (l: Locator): Promise<number> =>
+  Math.round((await l.boundingBox())?.height ?? 0);
+
+test("a split shows shells side by side, joined in the list, its divider dragged", async ({
+  page,
+}) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await dockRegion(page).getByRole("button", { name: "split shell" }).click();
+  await expect.poll(() => s.routes.length).toBe(2);
+  const panes = dockRegion(page).locator(".pane:not([hidden])");
+  await expect(panes).toHaveCount(2);
+  await expect(tab(page, "shell 2")).toHaveAttribute("aria-current", "true");
+  const [a, b] = [await panes.nth(0).boundingBox(), await panes.nth(1).boundingBox()];
+  expect(Math.abs((a?.width ?? 0) - (b?.width ?? 0))).toBeLessThan(2);
+  expect(b?.x ?? 0).toBeGreaterThan((a?.x ?? 0) + (a?.width ?? 0) - 2);
+
+  // The split key in a shell splits it too, as in VS Code.
+  await expect(dockRegion(page).locator(".xterm-helper-textarea").nth(1)).toBeFocused();
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Backslash" : "Control+Shift+Digit5");
+  await expect.poll(() => s.routes.length).toBe(3);
+  await expect(panes).toHaveCount(3);
+  await expect(tabs(page).locator(".tree")).toHaveText(["┌", "├", "└"]);
+
+  // A new shell shows alone; picking one of the split shows it whole again.
+  await page.getByRole("button", { name: "new shell", exact: true }).click();
+  await expect.poll(() => s.routes.length).toBe(4);
+  await expect(panes).toHaveCount(1);
+  await tab(page, "shell").click();
+  await expect(panes).toHaveCount(3);
+
+  // The divider gives one shell room from the next; a double-click shares it out again.
+  const third = await width(panes.nth(0));
+  await drag(
+    page,
+    dockRegion(page).getByRole("separator", { name: "resize shell and shell 2" }),
+    60,
+    0,
+  );
+  await expect.poll(() => width(panes.nth(0))).toBeGreaterThan(third + 50);
+  await dockRegion(page).getByRole("separator", { name: "resize shell and shell 2" }).dblclick();
+  await expect.poll(() => width(panes.nth(0))).toBeLessThan(third + 2);
+
+  // Closing one leaves the others side by side.
+  await page.getByRole("button", { name: "close shell 3" }).click();
+  await expect(panes).toHaveCount(2);
+  await expect(tabs(page).locator(".tree")).toHaveText(["┌", "└"]);
+});
+
+test("the env list, the side panel and the panel resize by their edges, kept on reload", async ({
+  page,
+}) => {
+  const [, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  const nav = page.locator(".shell > .nav");
+  const side = page.locator("aside.subject");
+  const [navWas, sideWas] = [await width(nav), await width(side)];
+  await drag(page, page.getByRole("separator", { name: "resize the env list" }), 60, 0);
+  await expect.poll(() => width(nav)).toBe(navWas + 60);
+  await drag(page, page.getByRole("separator", { name: "resize the side panel" }), -40, 0);
+  await expect.poll(() => width(side)).toBe(sideWas + 40);
+  await terminalToggle(page).click();
+  const dockWas = await height(dockRegion(page));
+  await drag(page, page.getByRole("separator", { name: "resize the panel" }), 0, -50);
+  await expect.poll(() => height(dockRegion(page))).toBe(dockWas + 50);
+
+  // Arrows nudge a focused edge, Shift ten times as far.
+  const edge = page.getByRole("separator", { name: "resize the env list" });
+  await edge.focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => width(nav)).toBe(navWas + 52);
+
+  await page.reload();
+  await expect.poll(() => width(nav)).toBe(navWas + 52);
+  await expect.poll(() => width(side)).toBe(sideWas + 40);
+  await expect.poll(() => height(dockRegion(page))).toBe(dockWas + 50);
+  // A double-click gives a region its own size back.
+  await page.getByRole("separator", { name: "resize the env list" }).dblclick();
+  await expect.poll(() => width(nav)).toBe(navWas);
+});
+
+test("the panel's output follows the env shown, and its tab keeps the view", async ({ page }) => {
+  await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web\/installs\/log$/,
+      body: () => ["== 2026-12-01 12:00:00 UTC installing in `web`: ripgrep", "done"],
+    },
+  ]);
+  await open(page);
+  // The page is up, with an env shown.
+  await expect(terminalToggle(page)).toBeEnabled();
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Shift+P" : "Control+Shift+P");
+  await page.keyboard.type("output");
+  await page.keyboard.press("Enter");
+  await expect(dockRegion(page).locator("pre.log")).toContainText("installing in `web`: ripgrep");
+  // Arrows move between the views; the terminal's toggle in the status bar shows its own.
+  const tabsOf = dockRegion(page).getByRole("tab");
+  await page.getByRole("tab", { name: "output" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "terminal" })).toBeFocused();
+  await expect(tabsOf.first()).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "output" }).click();
+  await page.reload();
+  await expect(page.getByRole("tab", { name: "output" })).toHaveAttribute("aria-selected", "true");
+  // The panel's toggle closes it on whatever it shows.
+  await expect(terminalToggle(page)).toHaveAttribute("aria-pressed", "true");
+  await terminalToggle(page).click();
+  await expect(dockRegion(page)).toBeHidden();
+});
+
+test("settings choose the theme: the system's by default, or light or dark, kept on reload", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page);
+  const html = page.locator("html");
+  const top = page.locator("header.top");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect(top).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  // Auto follows the system as it changes.
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(top).toHaveCSS("background-color", "rgb(37, 37, 37)");
+
+  await page.getByRole("button", { name: "settings" }).click();
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await expect(dialog.getByRole("button", { name: "auto" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await dialog.getByRole("button", { name: "light" }).click();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect(top).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toBeHidden();
+
+  // Chosen, it holds against the system's dark, from the first paint of a reload.
+  await page.reload();
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await expect(top).toHaveCSS("background-color", "rgb(255, 255, 255)");
+});
+
+test("the env list and the side panel hide and show by their toggles and keys", async ({
+  page,
+}) => {
+  await mockApi(page);
+  await open(page);
+  const nav = page.locator(".shell > .nav");
+  const side = page.locator("aside.subject");
+  const status = page.locator("footer.status");
+  await expect(nav).toBeVisible();
+  await status.getByRole("button", { name: "env list" }).click();
+  await expect(nav).toHaveCount(0);
+  await expect(status.getByRole("button", { name: "env list" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  // The surface takes the room.
+  await expect.poll(async () => (await page.locator("main.center").boundingBox())?.x).toBe(0);
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+b" : "Control+b");
+  await expect(nav).toBeVisible();
+
+  await page.keyboard.press(mac ? "Meta+Alt+b" : "Control+Alt+b");
+  await expect(side).toHaveCount(0);
+  await page.keyboard.press(mac ? "Meta+Alt+b" : "Control+Alt+b");
+  // Each has an X that hides it, as VS Code's, in reach as the panel scrolls.
+  const sideX = side.getByRole("button", { name: "hide the side panel" });
+  const at = (await sideX.boundingBox())?.y ?? 0;
+  expect(at - ((await side.boundingBox())?.y ?? 0)).toBeLessThan(12);
+  await side.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  expect(await side.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(async () => (await sideX.boundingBox())?.y).toBe(at);
+  await sideX.click();
+  await expect(side).toHaveCount(0);
+  await nav.getByRole("button", { name: "hide the env list" }).click();
+  await expect(nav).toHaveCount(0);
+  await page.keyboard.press(mac ? "Meta+b" : "Control+b");
+  await page.reload();
+  await expect(nav).toBeVisible();
+  await expect(side).toHaveCount(0);
+  // Something picked for it shows it again.
+  await page.getByRole("row", { name: /example\.com/ }).click();
+  await expect(page.getByRole("heading", { name: "example.com" })).toBeVisible();
+  await expect(status.getByRole("button", { name: "side panel" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+test("on a phone's width the env list is a drawer behind the header's menu", async ({ page }) => {
+  await page.setViewportSize({ width: 400, height: 800 });
+  const overview = fixture("overview");
+  const api = { ...overview.envs[0], name: "api", dir: "/home/me/dev/api" };
+  await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/overview$/,
+      body: () => ({ ...overview, envs: [...overview.envs, api] }),
+    },
+    { method: "GET", path: /^\/api\/envs\/api$/, body: () => fixture("env") },
+    { method: "GET", path: /^\/api\/envs\/api\/(egress|requests)$/, body: () => [] },
+    { method: "GET", path: /^\/api\/envs\/api\/project$/, body: () => fixture("project") },
+  ]);
+  await open(page);
+  const nav = page.locator(".shell > .nav");
+  const menu = page.getByRole("button", { name: "envs", exact: true });
+  await expect(menu).toBeVisible();
+  await expect(nav).toBeHidden();
+  // The surface has the width the list had.
+  await expect.poll(async () => (await page.locator("main.center").boundingBox())?.x).toBe(0);
+
+  await menu.click();
+  await expect(menu).toHaveAttribute("aria-expanded", "true");
+  await expect(nav).toBeVisible();
+  await expect(nav.locator(".row.selected")).toBeFocused();
+  // What is behind its veil is out of reach.
+  await expect(page.locator(".work")).toHaveAttribute("inert", "");
+  // Picking the env shown closes it too, as does its X.
+  await nav.locator(".row.selected").click();
+  await expect(nav).toBeHidden();
+  await menu.click();
+  await nav.getByRole("button", { name: "hide the env list" }).click();
+  await expect(nav).toBeHidden();
+  await menu.click();
+  await page.keyboard.press("Escape");
+  await expect(nav).toBeHidden();
+  await expect(menu).toBeFocused();
+
+  // It opens on the env shown, wherever that is in the list.
+  await menu.click();
+  await nav.getByRole("button", { name: /^api/ }).click();
+  await expect(nav).toBeHidden();
+  await menu.click();
+  await expect(nav.locator(".row.selected")).toBeFocused();
+  await expect(nav.locator(".row.selected")).toContainText("api");
+  await page.keyboard.press("Escape");
+
+  // Picking the vault from it closes it.
+  await menu.click();
+  await nav.getByRole("button", { name: "no secrets in use" }).click();
+  await expect(nav).toBeHidden();
+  await expect(page.locator("main h1")).toHaveText("vault");
+});
+
+test("a new shell from the palette shows the terminal, whatever the panel showed", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("luoto:dock-open", "1");
+    localStorage.setItem("luoto:dock-view", "output");
+  });
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await expect(terminalToggle(page)).toBeEnabled();
+  await expect(page.getByRole("tab", { name: "output" })).toHaveAttribute("aria-selected", "true");
+  const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+Shift+P" : "Control+Shift+P");
+  await page.keyboard.type("Terminal: new shell");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => s.routes.length).toBe(1);
+  await expect(page.getByRole("tab", { name: "terminal" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
+});
+
+test("a reload keeps each env's splits, an env whose shells come back late included", async ({
+  page,
+}) => {
+  const overview = fixture("overview");
+  const api = { ...overview.envs[0], name: "api", dir: "/home/me/dev/api" };
+  const held = (id: string, n: number) => ({ id, n, busy: false, viewed: false, exited: null });
+  const [s, terminal] = sockets();
+  await page.addInitScript(() =>
+    sessionStorage.setItem(
+      "luoto:terminal-groups",
+      JSON.stringify([
+        [
+          { id: "a1", w: 1 },
+          { id: "a2", w: 1 },
+        ],
+        [
+          { id: "b1", w: 1 },
+          { id: "b2", w: 1 },
+        ],
+      ]),
+    ),
+  );
+  await mockApi(
+    page,
+    [
+      {
+        method: "GET",
+        path: /^\/api\/overview$/,
+        body: () => ({ ...overview, envs: [...overview.envs, api] }),
+      },
+      { method: "GET", path: /^\/api\/envs\/api$/, body: () => fixture("env") },
+      { method: "GET", path: /^\/api\/envs\/api\/(egress|requests)$/, body: () => [] },
+      { method: "GET", path: /^\/api\/envs\/api\/project$/, body: () => fixture("project") },
+      {
+        method: "GET",
+        path: /^\/api\/envs\/web\/terminals$/,
+        body: () => [held("a1", 1), held("a2", 2)],
+      },
+    ],
+    terminal,
+  );
+  // The other env's shells come back after this env's have attached (and saved the splits).
+  await page.route(
+    (url) => url.pathname === "/api/envs/api/terminals",
+    async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.fulfill({ json: [held("b1", 1), held("b2", 2)] });
+    },
+  );
+  await open(page);
+  await expect.poll(() => s.routes.length).toBe(4);
+  await page.getByRole("button", { name: /^api/ }).click();
+  await terminalToggle(page).click();
+  await expect(dockRegion(page).locator(".pane:not([hidden])")).toHaveCount(2);
+  await expect(tabs(page).locator(".tree")).toHaveText(["┌", "└"]);
 });
