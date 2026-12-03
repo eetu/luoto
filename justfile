@@ -83,7 +83,7 @@ it:
 # End to end, pull-on-stop, gRPC, shares, servers and an older config format: envs made and
 # removed in this build's instance (`luoto-dev`). Needs a container runtime and `just images`.
 e2e:
-    cargo test -p luoto --test pull_on_stop --test grpc --test shares --test servers --test old_config -- --ignored --nocapture
+    cargo test -p luoto --test pull_on_stop --test grpc --test shares --test servers --test old_config --test terminal -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:

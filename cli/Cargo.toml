@@ -67,3 +67,4 @@ hyper.workspace = true
 hyper-util.workspace = true
 rustls.workspace = true
 tokio-rustls.workspace = true
+tungstenite = "0.29"

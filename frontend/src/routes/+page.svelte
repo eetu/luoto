@@ -1,9 +1,11 @@
 <script lang="ts">
   import Bell from "@lucide/svelte/icons/bell";
   import BellOff from "@lucide/svelte/icons/bell-off";
+  import SquareTerminal from "@lucide/svelte/icons/square-terminal";
   import { onMount } from "svelte";
 
   import { bootToken } from "$lib/api";
+  import Dock from "$lib/components/Dock.svelte";
   import EgressView from "$lib/components/EgressView.svelte";
   import EnvList from "$lib/components/EnvList.svelte";
   import EnvPanel from "$lib/components/EnvPanel.svelte";
@@ -18,9 +20,11 @@
   import Wordmark from "$lib/components/Wordmark.svelte";
   import { noticeRequests, notifications, toggleNotifications } from "$lib/notify.svelte";
   import { app, startSync } from "$lib/stores/app.svelte";
+  import { dock, DOCK_KEY, toggleDock } from "$lib/terminals.svelte";
 
   let showNew = $state(false);
   const hasEnvs = $derived((app.overview?.envs.length ?? 0) > 0);
+  const docked = $derived(dock.open && app.view === "env" && app.env !== null);
 
   $effect(() => {
     document.title = app.overview?.instance ?? "luoto";
@@ -40,8 +44,10 @@
 
   // Escape ladder for the page: a credential falls back to the vault, a host or rule to where it
   // was opened from, else (a request, a rule, nothing saved) to the env.
+  // A terminal's Escape is its own (vim, less): the ladder never sees it.
   function onKeydown(e: KeyboardEvent) {
     if (e.key !== "Escape" || showNew) return;
+    if ((e.target as HTMLElement | null)?.closest?.(".xterm")) return;
     if (app.subject.kind === "credential") app.subject = { kind: "vault" };
     else if (app.subject.kind === "host" && app.subject.back) app.subject = app.subject.back;
     else if (app.subject.kind === "rule" && app.subject.back) app.subject = app.subject.back;
@@ -84,17 +90,20 @@
 
   <div class="shell">
     <EnvList onNew={() => (showNew = true)} />
-    {#if !app.overview}
-      <main class="center"><p class="muted pad">connecting…</p></main>
-    {:else if !hasEnvs}
-      <main class="center"><SetupView onNew={() => (showNew = true)} /></main>
-    {:else if app.view === "vault"}
-      <main class="center"><VaultView /></main>
-    {:else if app.surface === "rules"}
-      <main class="center"><RulesView /></main>
-    {:else}
-      <main class="center"><EgressView /></main>
-    {/if}
+    <div class="work" class:max={docked && dock.maximised}>
+      {#if !app.overview}
+        <main class="center"><p class="muted pad">connecting…</p></main>
+      {:else if !hasEnvs}
+        <main class="center"><SetupView onNew={() => (showNew = true)} /></main>
+      {:else if app.view === "vault"}
+        <main class="center"><VaultView /></main>
+      {:else if app.surface === "rules"}
+        <main class="center"><RulesView /></main>
+      {:else}
+        <main class="center"><EgressView /></main>
+      {/if}
+      <Dock />
+    </div>
     {#if hasEnvs || app.view === "vault"}
       <aside class="subject">
         {#if app.subject.kind === "host"}
@@ -117,6 +126,15 @@
     <span class="spacer"></span>
     <span class="muted">{app.overview?.runtime ?? ""}</span>
     <span class="live" class:on={app.live} title={app.live ? "live events" : "reconnecting"}></span>
+    <button
+      class="icon"
+      class:active={docked}
+      aria-label="terminal"
+      aria-pressed={docked}
+      title={app.env ? `terminal (${DOCK_KEY})` : "terminal: pick an env first"}
+      disabled={!app.env}
+      onclick={toggleDock}><SquareTerminal size={14} /></button
+    >
   </footer>
 {/if}
 
@@ -171,11 +189,23 @@
     min-height: 0;
   }
 
+  .work {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+
   .center {
     display: flex;
+    flex: 1;
     flex-direction: column;
     min-height: 0;
     overflow: hidden;
+  }
+
+  .work.max > .center {
+    display: none;
   }
 
   .pad {

@@ -7,6 +7,7 @@ mod gate;
 mod live;
 mod mcp;
 mod net;
+mod pty;
 mod selftest;
 mod ssh_agent;
 
@@ -151,6 +152,20 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+    /// A terminal for `luoto ui`: the command after `--` on a pty held here, its input framed
+    /// on stdin, its output on stdout.
+    #[command(hide = true)]
+    Pty {
+        #[arg(long, default_value_t = 80)]
+        cols: u16,
+        #[arg(long, default_value_t = 24)]
+        rows: u16,
+        /// Only say that this helper has `pty`.
+        #[arg(long)]
+        check: bool,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Verify isolation from inside (run by `luoto up` and `luoto doctor`).
     Selftest {
         #[arg(long)]
@@ -225,6 +240,12 @@ fn main() -> ExitCode {
             agent_setup::report_status(&state, app.as_deref());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Pty {
+            cols,
+            rows,
+            check,
+            command,
+        } => pty::run(cols, rows, check, &command),
         Cmd::Selftest { json, probe } => return selftest::run(json, probe.as_deref()),
     };
     match result {
@@ -798,6 +819,36 @@ mod tests {
         assert_eq!((state.as_str(), app.as_deref()), ("done", Some("codex")));
         assert_eq!(rest, [event]);
         assert!(Cli::try_parse_from(["sandbox", "state", "working", "--app", "x"]).is_ok());
+    }
+
+    #[test]
+    fn a_pty_takes_its_size_and_the_command_after_the_dashes() {
+        let cli = Cli::try_parse_from([
+            "sandbox",
+            "pty",
+            "--cols",
+            "120",
+            "--rows",
+            "40",
+            "--",
+            "sh",
+            "-c",
+            "exec fish -l",
+        ])
+        .unwrap();
+        let Cmd::Pty {
+            cols,
+            rows,
+            check,
+            command,
+        } = cli.cmd
+        else {
+            panic!("not pty")
+        };
+        assert_eq!((cols, rows, check), (120, 40, false));
+        assert_eq!(command, ["sh", "-c", "exec fish -l"]);
+        let probe = Cli::try_parse_from(["sandbox", "pty", "--check"]).unwrap();
+        assert!(matches!(probe.cmd, Cmd::Pty { check: true, .. }));
     }
 
     #[test]

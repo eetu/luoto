@@ -16,6 +16,7 @@ import type {
   Narrowing,
   NewEnv,
   NewRule,
+  NewTerminal,
   Overview,
   ProjectAction,
   ProjectStatus,
@@ -30,6 +31,7 @@ import type {
   Rule,
   SelftestReport,
   SetupInfo,
+  TerminalCreated,
   VaultView,
   VmDisk,
 } from "./types";
@@ -198,7 +200,27 @@ export const api = {
   vault: (action: "unlock" | "lock") => request<unknown>("POST", `/vault/${action}`, {}),
   reloadVault: () => request<Reloaded>("POST", "/vault/reload", {}),
   vaultView: () => request<VaultView>("GET", "/vault"),
+  /** Open a terminal in the env, for `terminalSocket` to attach to. */
+  openTerminal: (name: string, size: NewTerminal) =>
+    request<TerminalCreated, NewTerminal>("POST", `${env(name)}/terminals`, size),
+  /** End a terminal whose socket never attached; closing the socket ends one that did. */
+  endTerminal: (name: string, id: string) =>
+    request<null>("DELETE", `${env(name)}/terminals/${encodeURIComponent(id)}`),
 };
+
+/**
+ * Terminal `id`'s socket. A browser can't set `Authorization` on a WebSocket: the token goes
+ * as a subprotocol, so still in a header, never in the URL.
+ */
+export function terminalSocket(name: string, id: string): WebSocket {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(
+    `${scheme}://${location.host}/api${env(name)}/terminals/${encodeURIComponent(id)}`,
+    ["luoto", `bearer.${token()}`],
+  );
+  ws.binaryType = "arraybuffer";
+  return ws;
+}
 
 /** Follow the live event stream (fetch-based SSE, so the token can travel in a header). */
 export async function followEvents(

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 
+use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
@@ -93,6 +94,11 @@ pub fn routes() -> Router<Ui> {
             get(project_status).post(project_action),
         )
         .route("/envs/{name}/pull", get(pull_plan).post(pull_apply))
+        .route("/envs/{name}/terminals", post(terminal_create))
+        .route(
+            "/envs/{name}/terminals/{id}",
+            get(terminal_attach).delete(terminal_end),
+        )
         .route("/envs/{name}/down", post(env_down))
         .route("/envs/{name}/{action}", post(env_action))
         .route("/vault", get(vault_view))
@@ -618,6 +624,49 @@ async fn env_events(
     })
     .await
     .map(Json)
+}
+
+/// Open a terminal in the env, for a WebSocket to attach to.
+async fn terminal_create(
+    State(ui): State<Ui>,
+    Path(name): Path<String>,
+    Json(t): Json<crate::terminal::NewTerminal>,
+) -> ApiResult<crate::terminal::TerminalCreated> {
+    blocking(move || ui.terminals.create(&Ctx::load()?, &name, t))
+        .await
+        .map(Json)
+}
+
+/// A terminal's session, on the WebSocket that attaches to it (once).
+async fn terminal_attach(
+    State(ui): State<Ui>,
+    Path((name, id)): Path<(String, String)>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let Some(opened) = ui.terminals.take(&name, &id) else {
+        return ApiError(
+            StatusCode::NOT_FOUND,
+            json!({ "error": "no such terminal: open another" }),
+        )
+        .into_response();
+    };
+    let size = crate::terminal::MAX_MESSAGE;
+    ws.protocols(["luoto"])
+        .max_message_size(size)
+        .max_frame_size(size)
+        .on_upgrade(move |socket| ui.terminals.clone().run(socket, id, opened))
+}
+
+/// End a terminal, as closing its WebSocket does.
+async fn terminal_end(
+    State(ui): State<Ui>,
+    Path((name, id)): Path<(String, String)>,
+) -> StatusCode {
+    if ui.terminals.end(&name, &id) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    }
 }
 
 async fn requests(Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {

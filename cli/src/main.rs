@@ -61,6 +61,7 @@ mod splash;
 mod ssh;
 mod state;
 mod sync;
+mod terminal;
 mod terminfo;
 mod text;
 mod transfer;

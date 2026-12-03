@@ -225,6 +225,31 @@ const envMenu: View = {
   },
 };
 
+const dockToggle = (page: Page) =>
+  page.locator("footer.status").getByRole("button", { name: "terminal", exact: true });
+
+/** The first env's terminal dock with two shells open, the second shown. */
+const terminals: View = {
+  name: "terminal",
+  open: async (page) => {
+    await envRows(page).first().click();
+    await dockToggle(page).click();
+    await page.getByRole("region", { name: "terminal" }).locator(".xterm-rows").first().waitFor();
+    await page.getByRole("button", { name: "new shell", exact: true }).click();
+    await page.getByRole("button", { name: "shell 2", exact: true }).waitFor();
+  },
+};
+
+/** The dock of env `name`, which isn't running. */
+const stoppedDock = (name: string): View => ({
+  name: "terminal",
+  open: async (page) => {
+    await envRows(page).filter({ hasText: name }).first().click();
+    await dockToggle(page).click();
+    await page.getByRole("region", { name: "terminal" }).getByText("is not running").waitFor();
+  },
+});
+
 const newEnv = (shows: string | RegExp): View => ({
   name: "new-env",
   open: async (page) => {
@@ -394,6 +419,7 @@ const crowded: Scenario = {
     vaultView("unlocked since"),
     envMenu,
     newEnv("api.stripe.com (read)"),
+    terminals,
   ],
 };
 
@@ -532,6 +558,7 @@ const hostile: Scenario = {
     rules,
     vaultView("unlocked since"),
     newEnv("luoto.toml, written in the repository"),
+    terminals,
   ],
 };
 
@@ -655,6 +682,7 @@ const states: Scenario = {
       },
     },
     vaultView("unlocked since"),
+    stoppedDock("stopped"),
   ],
 };
 

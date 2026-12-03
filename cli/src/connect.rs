@@ -63,19 +63,76 @@ pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
     Ok(code)
 }
 
-fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+/// Where a session's terminal is: this one (`-t`, with its `TERM`), none (a pipe), or one that
+/// `sandbox pty` holds in the env (`luoto ui`).
+pub enum Terminal {
+    Here(String),
+    None,
+    Pty { cols: u16, rows: u16 },
+}
+
+/// The `sandbox` helper in every env's tools volume.
+const HELPER: &str = "/opt/luoto/bin/sandbox";
+
+/// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
+/// `/workspace`.
+pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String> {
     let mut e = exec(&names::dev(name)).stdin();
-    if tty {
+    if matches!(terminal, Terminal::Here(_)) {
         e = e.tty();
     }
     e = e.user(UID).cwd("/workspace");
-    if tty {
-        for var in terminal_env(&crate::terminfo::term_for(ctx, name, UID)) {
-            e = e.env(&var);
+    match terminal {
+        Terminal::Here(term) => {
+            for var in terminal_env(term) {
+                e = e.env(&var);
+            }
         }
+        // What xterm.js is.
+        Terminal::Pty { .. } => e = e.env("TERM=xterm-256color").env("COLORTERM=truecolor"),
+        Terminal::None => {}
     }
-    let args = e.argv(["sh", "-c", LOGIN, inner]);
+    let login = ["sh", "-c", LOGIN, inner].map(str::to_string);
+    match terminal {
+        Terminal::Pty { cols, rows } => e.argv(
+            [
+                HELPER,
+                "pty",
+                "--cols",
+                &cols.to_string(),
+                "--rows",
+                &rows.to_string(),
+                "--",
+            ]
+            .map(str::to_string)
+            .into_iter()
+            .chain(login),
+        ),
+        _ => e.argv(login),
+    }
+}
+
+/// Whether `name`'s tools volume has `sandbox pty`: an env started by an older luoto lacks it
+/// until its next `up`.
+pub fn pty_probe(name: &str) -> Vec<String> {
+    exec(&names::dev(name))
+        .user(UID)
+        .argv([HELPER, "pty", "--check"])
+}
+
+/// The dev user's own login shell (fish in luoto-base), as the `inner` of a session.
+pub fn login_shell() -> String {
+    format!(r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#)
+}
+
+fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
+    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let terminal = if tty {
+        Terminal::Here(crate::terminfo::term_for(ctx, name, UID))
+    } else {
+        Terminal::None
+    };
+    let args = session_argv(name, inner, &terminal);
     let status = ctx.rt.interactive(&args)?;
     // A session (a shell, an agent) is where builds fill the disk.
     if tty {
@@ -89,11 +146,7 @@ fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
 pub fn shell(name: &str, cmd: &[String]) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if cmd.is_empty() {
-        // The dev user's own login shell (fish in luoto-base).
-        let inner = format!(
-            r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#
-        );
-        return session(&ctx, name, &inner);
+        return session(&ctx, name, &login_shell());
     }
     let inner = format!(
         "exec {}",

@@ -18,6 +18,13 @@ SvelteKit (runes) SPA, adapter-static to `dist/`, embedded into `luoto` by rust-
   "untrusted" block — never as HTML, never pre-filled into commands, never in a browser
   notification (`notify.svelte.ts`). The one field it fills is a variable request's plain
   value, shown beside it as the sandbox's.
+- The terminal dock (`Dock.svelte`, `terminals.svelte.ts`) sits under the surface, shells of
+  every env mounted and hidden (never fitted while hidden), xterm.js loaded lazily with OSC 8
+  swallowed and no clipboard or link addon. Deliberate breaks of halo-interaction: a focused
+  terminal takes every key, Escape included (only the dock key, ⌘J or Ctrl+`, gets through);
+  right-click on it opens the app's menu although xterm puts a textarea there; its tabs are
+  buttons with `aria-current`, each holding a close button. Output is binary frames
+  acknowledged once drawn (`{"ack":n}`); text frames are luoto's own.
 - `yarn validate` = typecheck + lint + format. Vendored yarn: `node .yarn/releases/yarn-*.cjs`.
 - Glyph: the islet outline is the accent (orange stroke over currentColor waves) instead of the
   family's warm dot, which read as a figure above the islet. Still exactly one accent element.

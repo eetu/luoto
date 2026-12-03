@@ -17,6 +17,7 @@ pub mod live;
 pub mod policy;
 pub mod presets;
 pub mod profiles;
+pub mod pty;
 #[cfg(all(target_os = "linux", feature = "tun"))]
 pub mod tun;
 

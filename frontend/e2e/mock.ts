@@ -1,4 +1,4 @@
-import type { Page, Request } from "@playwright/test";
+import type { Page, Request, WebSocketRoute } from "@playwright/test";
 
 import detect from "./fixtures/detect";
 import disk from "./fixtures/disk";
@@ -55,7 +55,25 @@ const privateRisk = (req: Request): boolean => {
   return !!b.rule.allow_private && !b.force;
 };
 
+let terminals = 0;
+
+type Binary = Parameters<WebSocketRoute["send"]>[0];
+
+/** `text` as a binary socket message: a Node Buffer, which the UI's typecheck has no types for. */
+export const binary = (text: string): Binary =>
+  (globalThis as unknown as { Buffer: { from: (s: string) => Binary } }).Buffer.from(text);
+
+/** What a terminal's socket answers unless a test says otherwise: a prompt, as output is, in a
+ * binary message (a text message is luoto's own: `{"exit":…}` or `{"error":…}`). */
+export const PROMPT = "dev@web:/workspace$ ";
+
 const routes: Route[] = [
+  {
+    method: "POST",
+    path: /^\/api\/envs\/[^/]+\/terminals$/,
+    body: () => ({ id: `t${++terminals}` }),
+  },
+  { method: "DELETE", path: /^\/api\/envs\/[^/]+\/terminals\/[^/]+$/, body: () => null },
   { method: "GET", path: /^\/api\/overview$/, body: () => fixture("overview") },
   { method: "GET", path: /^\/api\/meta$/, body: () => fixture("meta") },
   { method: "GET", path: /^\/api\/vault$/, body: () => fixture("vault") },
@@ -66,8 +84,8 @@ const routes: Route[] = [
   { method: "GET", path: /^\/api\/envs\/web\/egress$/, body: () => fixture("egress") },
   { method: "GET", path: /^\/api\/envs\/web\/requests$/, body: () => fixture("requests") },
   { method: "GET", path: /^\/api\/envs\/web\/project$/, body: () => fixture("project") },
-  { method: "GET", path: /^\/api\/envs\/web\/installs$/, body: () => fixture("installs") },
-  { method: "GET", path: /^\/api\/envs\/web\/installs\/log$/, body: () => [] },
+  { method: "GET", path: /^\/api\/envs\/[^/]+\/installs$/, body: () => fixture("installs") },
+  { method: "GET", path: /^\/api\/envs\/[^/]+\/installs\/log$/, body: () => [] },
   // A public name, unless a test says otherwise.
   { method: "GET", path: /^\/api\/resolve$/, body: () => ({ private: [], never: false }) },
   // Nothing to confirm, unless a test says otherwise.
@@ -88,13 +106,16 @@ const routes: Route[] = [
 
 /**
  * Serve the API from fixtures; returns the bodies of every write the UI made. A route in
- * `overrides` answers in place of the fixtures' route for the same request.
+ * `overrides` answers in place of the fixtures' route for the same request; `terminal`
+ * answers each terminal's socket.
  */
 export async function mockApi(
   page: Page,
   overrides: Route[] = [],
+  terminal: (ws: WebSocketRoute) => void = (ws) => ws.send(binary(PROMPT)),
 ): Promise<{ method: string; path: string; body: unknown }[]> {
   const writes: { method: string; path: string; body: unknown }[] = [];
+  await page.routeWebSocket(/\/api\/envs\/[^/]+\/terminals\/[^/]+$/, terminal);
   await page.route("**/api/**", async (route, req) => {
     const path = new URL(req.url()).pathname;
     if (path === "/api/stream") {

@@ -885,6 +885,188 @@ fn the_ui_shows_what_an_env_installs_and_its_install_output() {
     );
 }
 
+/// A runtime whose dev containers run, where `sandbox pty --check` succeeds (fails with a file
+/// `older` beside it, as an env started by an older luoto) and any other `exec` writes its
+/// arguments to `exec.args` and echoes its stdin.
+const TERMINAL_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container) [ "$2" = inspect ] && echo running ;;
+  exec)
+    case " $* " in
+      *" --check "*)
+        [ -f "$here/older" ] && { echo "error: unrecognized subcommand 'pty'" >&2; exit 2; }
+        exit 0 ;;
+    esac
+    printf '%s\n' "$@" > "$here/exec.args"
+    exec cat ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+impl Home {
+    fn terminal_stub(&self) {
+        let stub = self.dir.path().join("bin/docker");
+        std::fs::write(&stub, TERMINAL_STUB).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+impl Ui {
+    /// A terminal opened in `env` and attached as the page does: its WebSocket and id.
+    fn terminal(&self, env: &str) -> (tungstenite::WebSocket<TcpStream>, String) {
+        use tungstenite::client::IntoClientRequest;
+        let (code, body) = self.send(
+            "POST",
+            &format!("/api/envs/{env}/terminals"),
+            true,
+            r#"{"cols":80,"rows":24}"#,
+        );
+        assert_eq!(code, 200, "{body}");
+        let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let port = self.port;
+        let mut req = format!("ws://127.0.0.1:{port}/api/envs/{env}/terminals/{id}")
+            .into_client_request()
+            .unwrap();
+        let h = req.headers_mut();
+        h.insert(
+            "origin",
+            format!("http://127.0.0.1:{port}").parse().unwrap(),
+        );
+        h.insert(
+            "sec-websocket-protocol",
+            format!("luoto, bearer.{}", self.token).parse().unwrap(),
+        );
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let (socket, resp) = tungstenite::client(req, stream).unwrap();
+        assert_eq!(resp.headers()["sec-websocket-protocol"], "luoto");
+        (socket, id)
+    }
+}
+
+#[test]
+fn a_terminal_in_the_ui_runs_the_login_shell_under_sandbox_pty_and_frames_both_ways() {
+    use tungstenite::Message;
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.terminal_stub();
+    let ui = h.ui();
+    let (mut socket, id) = ui.terminal("web");
+    socket.send(Message::binary(b"hi".to_vec())).unwrap();
+    socket
+        .send(Message::text(r#"{"resize":[100,30]}"#))
+        .unwrap();
+    socket.send(Message::text(r#"{"ack":7}"#)).unwrap();
+    // The stub echoes the frames the env would read: input, resize, ack (and pings).
+    let want: [&[u8]; 3] = [
+        &[0, 0, 0, 0, 2, b'h', b'i'],
+        &[1, 0, 0, 0, 4, 0, 100, 0, 30],
+        &[2, 0, 0, 0, 4, 0, 0, 0, 7],
+    ];
+    let mut echoed = Vec::new();
+    while !want
+        .iter()
+        .all(|w| echoed.windows(w.len()).any(|x| x == *w))
+    {
+        match socket.read().unwrap() {
+            Message::Binary(b) => echoed.extend_from_slice(&b),
+            other => panic!("{other:?} before the frames echoed: {echoed:?}"),
+        }
+    }
+    let args = std::fs::read_to_string(h.dir.path().join("bin/exec.args")).unwrap();
+    let args: Vec<&str> = args.lines().collect();
+    let at = |what: &[&str]| args.windows(what.len()).any(|w| w == what);
+    assert!(
+        at(&["exec", "-i", "-u", "1000", "-w", "/workspace"]),
+        "{args:?}"
+    );
+    assert!(
+        at(&["-e", "TERM=xterm-256color", "-e", "COLORTERM=truecolor"]),
+        "{args:?}"
+    );
+    assert!(
+        at(&[
+            "/opt/luoto/bin/sandbox",
+            "pty",
+            "--cols",
+            "80",
+            "--rows",
+            "24",
+            "--",
+            "sh",
+            "-c"
+        ]),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"-t"), "the env holds the pty: {args:?}");
+
+    // Ending it closes the exec's stdin (the echo ends) and then the socket.
+    let (code, _) = ui.send("DELETE", &format!("/api/envs/web/terminals/{id}"), true, "");
+    assert_eq!(code, 204);
+    loop {
+        match socket.read() {
+            Ok(Message::Close(_)) | Err(_) => break,
+            Ok(_) => {}
+        }
+    }
+    let gone = (0..40).any(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        ui.send("DELETE", &format!("/api/envs/web/terminals/{id}"), true, "")
+            .0
+            == 404
+    });
+    assert!(gone, "still open once ended");
+}
+
+#[test]
+fn a_terminal_in_the_ui_says_why_it_can_not_open() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let ui = h.ui();
+    let open = || {
+        let (code, body) = ui.send(
+            "POST",
+            "/api/envs/web/terminals",
+            true,
+            r#"{"cols":80,"rows":24}"#,
+        );
+        assert_eq!(code, 400, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        open(),
+        "env `web` is not running: `luoto up -e web` starts it"
+    );
+    h.terminal_stub();
+    std::fs::write(h.dir.path().join("bin/older"), "").unwrap();
+    assert_eq!(
+        open(),
+        "env `web` has an older luoto's helper: `luoto up -e web` updates it"
+    );
+    let (code, body) = ui.send(
+        "POST",
+        "/api/envs/web/terminals",
+        true,
+        r#"{"cols":0,"rows":24}"#,
+    );
+    assert_eq!(code, 400, "{body}");
+    // A WebSocket for a terminal never opened.
+    let (code, _) = ui.send("DELETE", "/api/envs/web/terminals/0123", true, "");
+    assert_eq!(code, 404);
+}
+
 #[test]
 fn an_env_removed_with_yes_is_gone_from_the_list() {
     let h = Home::new();

@@ -440,6 +440,12 @@ export type NewRule = {
   force?: boolean;
 };
 
+/** A terminal to open: its size. */
+export type NewTerminal = {
+  cols: number;
+  rows: number;
+};
+
 /** An env's open egress (`luoto egress open`). */
 export type OpenEgress = {
   /** When it closes; none: when the user closes it (`open = true`). */
@@ -775,6 +781,11 @@ export type SetupInfo = {
 };
 
 export type Source = "gate" | "vault";
+
+/** A terminal opened, for its WebSocket to attach to within [`ATTACH_WITHIN`]. */
+export type TerminalCreated = {
+  id: string;
+};
 
 /** A toolchain the env asks mise for. */
 export type Tool = {

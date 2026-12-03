@@ -339,6 +339,9 @@ jobs:
       # runner with a CA of its own.
       - name: gRPC from inside
         run: cargo test -p luoto --test grpc -- --ignored --nocapture
+      # The UI's terminal in a real env: no shell outlives its socket or its `luoto ui`.
+      - name: Terminal from the UI
+        run: cargo test -p luoto --test terminal -- --ignored --nocapture
       - name: Remember the pass
         if: github.event_name == 'pull_request'
         run: mkdir -p .passed && echo ok >.passed/ok

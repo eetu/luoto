@@ -1,9 +1,9 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 
 import type { Pulled, PullPlans, PushReview, Reloaded, SelftestReport } from "../src/lib/types";
 import { command, known } from "./commands";
 import egressHosts from "./fixtures/egress";
-import { fixture, mockApi } from "./mock";
+import { binary, fixture, mockApi, PROMPT } from "./mock";
 
 const open = (page: import("@playwright/test").Page) => page.goto(`/#token=${"ab".repeat(16)}`);
 
@@ -2089,4 +2089,232 @@ test("every command the UI offers to copy is one luoto's tests parse", async ({ 
   }
   expect(shown.size).toBeGreaterThan(10);
   expect([...shown].filter((c) => !known(c))).toEqual([]);
+});
+
+// Terminals: a shell in the env, in the dock under its surface, over a socket each.
+
+/** Every terminal socket the page opens: what it sent, and the route that answers it. */
+type Sockets = {
+  routes: WebSocketRoute[];
+  sent: Map<WebSocketRoute, (string | Buffer)[]>;
+  closed: Set<WebSocketRoute>;
+};
+
+const sockets = (): [Sockets, (ws: WebSocketRoute) => void] => {
+  const s: Sockets = { routes: [], sent: new Map(), closed: new Set() };
+  return [
+    s,
+    (ws) => {
+      s.routes.push(ws);
+      s.sent.set(ws, []);
+      ws.onMessage((m) => s.sent.get(ws)?.push(m));
+      ws.onClose(() => s.closed.add(ws));
+      ws.send(binary(PROMPT));
+    },
+  ];
+};
+
+/** What the page typed into socket `ws`, its input bytes joined. */
+const typed = (s: Sockets, ws: WebSocketRoute): string =>
+  (s.sent.get(ws) ?? [])
+    .filter((m): m is Buffer => typeof m !== "string")
+    .map((b) => b.toString())
+    .join("");
+
+/** The control messages the page sent on `ws`. */
+const controls = (s: Sockets, ws: WebSocketRoute): { resize?: number[]; ack?: number }[] =>
+  (s.sent.get(ws) ?? [])
+    .filter((m): m is string => typeof m === "string")
+    .map((m) => JSON.parse(m) as { resize?: number[]; ack?: number });
+
+const dockKey = async (page: Page): Promise<string> =>
+  (await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform)))
+    ? "Meta+j"
+    : "Control+Backquote";
+
+const dockRegion = (page: Page) => page.getByRole("region", { name: "terminal" });
+const terminalToggle = (page: Page) =>
+  page.locator("footer.status").getByRole("button", { name: "terminal", exact: true });
+/** The dock's tabs, and the button that shows the one named `name`. */
+const tabs = (page: Page) => dockRegion(page).getByRole("listitem");
+const tab = (page: Page, name: string) =>
+  dockRegion(page).getByRole("button", { name, exact: true });
+
+test("a shell opens in the dock, and keys and output cross its socket", async ({ page }) => {
+  const [s, terminal] = sockets();
+  const writes = await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+
+  await expect.poll(() => s.routes.length).toBe(1);
+  const opened = writes.find((w) => w.path === "/api/envs/web/terminals");
+  expect(opened?.body).toMatchObject({ cols: expect.any(Number), rows: expect.any(Number) });
+  const ws = s.routes[0];
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web:/workspace$");
+  await expect(tab(page, "shell")).toHaveAttribute("aria-current", "true");
+
+  // Typed keys go as bytes; what comes back is drawn, then acknowledged for the env's window.
+  await page.keyboard.type("ls");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => typed(s, ws)).toBe("ls\r");
+  ws.send(binary("README.md  src\r\n"));
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("README.md");
+  await expect.poll(() => controls(s, ws).filter((c) => c.ack === 16).length).toBe(1);
+  // It tells the env its size once attached, and again as the pane grows.
+  const sizes = () => controls(s, ws).flatMap((c) => (c.resize ? [c.resize] : []));
+  await expect.poll(() => sizes().length).toBeGreaterThan(0);
+  const [cols, rows] = sizes()[0];
+  expect(cols).toBeGreaterThan(10);
+  await page.getByRole("button", { name: "maximise terminal" }).click();
+  await expect(page.locator("main.center")).toBeHidden();
+  await expect.poll(() => sizes().at(-1)?.[1] ?? 0).toBeGreaterThan(rows);
+});
+
+test("a terminal keeps Escape, and the dock key closes it", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await page.getByRole("row", { name: /example\.com/ }).click();
+  await expect(page.getByRole("heading", { name: "example.com" })).toBeVisible();
+  const key = await dockKey(page);
+  await page.keyboard.press(key);
+  await expect.poll(() => s.routes.length).toBe(1);
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
+  await expect(dockRegion(page).locator(".xterm-helper-textarea")).toBeFocused();
+
+  // Escape is the shell's (vim, less): it goes to the env, and the host stays the subject.
+  await page.keyboard.press("Escape");
+  await expect.poll(() => typed(s, s.routes[0])).toBe("\u001b");
+  await expect(page.getByRole("heading", { name: "example.com" })).toBeVisible();
+
+  // The dock key leaves the shell running and gives the keys back.
+  await page.keyboard.press(key);
+  await expect(dockRegion(page)).toBeHidden();
+  await expect(page.getByRole("row", { name: /example\.com/ })).toBeFocused();
+  expect(s.closed.size).toBe(0);
+  await expect(terminalToggle(page)).toHaveAttribute("title", /terminal \((⌘J|Ctrl\+`)\)/);
+});
+
+test("a link the sandbox prints opens nothing", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  const opened: string[] = [];
+  page.on("dialog", (d) => {
+    opened.push(`dialog ${d.message()}`);
+    void d.dismiss();
+  });
+  page.on("popup", (p) => opened.push(`popup ${p.url()}`));
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  s.routes[0].send(binary("\r\n\u001b]8;;https://evil.example/\u0007open me\u001b]8;;\u0007\r\n"));
+  // The renderer draws plain text in the row itself, under the layer that takes the pointer: the
+  // link's cells start at the row's left edge. A link is found on hover, then clicked.
+  const row = dockRegion(page).locator(".xterm-rows > div", { hasText: "open me" });
+  await expect(row).toBeVisible();
+  const box = await row.boundingBox();
+  const [x, y] = [(box?.x ?? 0) + 12, (box?.y ?? 0) + 6];
+  await page.mouse.move(x - 4, y);
+  await page.mouse.move(x, y);
+  await page.waitForTimeout(200);
+  await page.mouse.click(x, y);
+  await page.keyboard.down("ControlOrMeta");
+  await page.mouse.click(x, y);
+  await page.keyboard.up("ControlOrMeta");
+  await page.waitForTimeout(300);
+  expect(opened).toEqual([]);
+});
+
+test("closing a tab ends its socket, and an ended shell keeps its tab", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await page.getByRole("button", { name: "new shell", exact: true }).click();
+  await expect.poll(() => s.routes.length).toBe(2);
+  await expect(tab(page, "shell 2")).toHaveAttribute("aria-current", "true");
+  const [first, second] = s.routes;
+
+  await page.getByRole("button", { name: "close shell 2" }).click();
+  await expect.poll(() => s.closed.has(second)).toBe(true);
+  await expect(tab(page, "shell 2")).toHaveCount(0);
+
+  // The env's shell exits: its tab says so until closed, here with a middle click.
+  first.send(JSON.stringify({ exit: 0 }));
+  await first.close();
+  await expect(tabs(page)).toContainText("exited 0");
+  await tabs(page).locator(".pick").click({ button: "middle" });
+  await expect(tabs(page)).toHaveCount(0);
+  await expect(
+    dockRegion(page).getByRole("button", { name: "New shell", exact: true }),
+  ).toBeVisible();
+});
+
+test("a terminal's menu copies, clears and closes it", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await expect(dockRegion(page).locator(".xterm-rows")).toContainText("dev@web");
+
+  await dockRegion(page).locator(".xterm-screen").click({ button: "right" });
+  const menu = page.getByRole("menu");
+  await expect(menu).toContainText("shell · web");
+  await expect(menu.getByRole("menuitem", { name: /Copy/ })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: /Copy/ })).toContainText("select text first");
+  await menu.getByRole("menuitem", { name: "Close" }).click();
+  await expect.poll(() => s.closed.size).toBe(1);
+  await expect(tabs(page)).toHaveCount(0);
+});
+
+test("an env that isn't running offers the command that starts it", async ({ page }) => {
+  const overview = fixture("overview");
+  const writes = await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/overview$/,
+      body: () => ({ ...overview, envs: overview.envs.map((e) => ({ ...e, dev: "stopped" })) }),
+    },
+  ]);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect(dockRegion(page)).toContainText("env web is not running");
+  await expect(dockRegion(page).getByRole("button", { name: /luoto up -e web/ })).toBeVisible();
+  await expect(dockRegion(page).getByRole("button", { name: /new shell/i })).toHaveCount(0);
+  expect(writes.filter((w) => w.path.endsWith("/terminals"))).toEqual([]);
+});
+
+test("a terminal luoto refuses says why in the status bar", async ({ page }) => {
+  const why = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+  await mockApi(page, [
+    {
+      method: "POST",
+      path: /^\/api\/envs\/web\/terminals$/,
+      body: () => ({ error: why }),
+      status: () => 400,
+    },
+  ]);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect(page.getByRole("status")).toHaveText(why);
+  await expect(tabs(page)).toHaveCount(0);
+});
+
+test("leaving the page with a shell open asks first", async ({ page }) => {
+  const [s, terminal] = sockets();
+  await mockApi(page, [], terminal);
+  await open(page);
+  await terminalToggle(page).click();
+  await expect.poll(() => s.routes.length).toBe(1);
+  await page.keyboard.type("x");
+  const asked = new Promise<string>((done) =>
+    page.on("dialog", (d) => {
+      done(d.type());
+      void d.accept();
+    }),
+  );
+  await page.close({ runBeforeUnload: true });
+  expect(await asked).toBe("beforeunload");
 });

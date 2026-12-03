@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- A terminal in `luoto ui`: shells in the env shown, in a dock under its egress (⌘J, or
+  Ctrl+` off macOS); a shell ends with its browser tab.
+
 ## [0.8.3] - 2026-12-02
 
 ### Added
