@@ -1196,8 +1196,24 @@ impl Exec {
         self
     }
 
+    /// As `user`. Root runs on [`luoto_shared::ROOT_PATH`] in `/`: a dev container's image may
+    /// put folders its user writes on the PATH, where a planted `tar` or `sh` would run as
+    /// root, and its workdir is the user's, where a bare name may be a file the user wrote
+    /// (`dnf install x.rpm`).
     pub fn user(self, user: &str) -> Self {
-        self.flag("-u", Some(user))
+        let root = matches!(user.split(':').next(), Some("0" | "root"));
+        let e = self.flag("-u", Some(user));
+        if root {
+            e.env(&format!("PATH={}", luoto_shared::ROOT_PATH)).cwd("/")
+        } else {
+            e
+        }
+    }
+
+    /// As root, on [`luoto_shared::ROOT_PATH`]. What luoto runs as root in a dev container
+    /// says so here: a bare `exec` runs as the container's user (root) on the image's PATH.
+    pub fn root(self) -> Self {
+        self.user("0")
     }
 
     pub fn cwd(self, dir: &str) -> Self {
@@ -1565,6 +1581,21 @@ mod tests {
             connection: None,
             api: None,
         }
+    }
+
+    #[test]
+    fn root_runs_on_roots_path_in_root_and_the_user_on_the_images() {
+        let path = format!("PATH={}", luoto_shared::ROOT_PATH);
+        for e in [exec("c").root(), exec("c").user("0"), exec("c").user("0:0")] {
+            let a = e.argv(["tar"]);
+            assert!(a.windows(2).any(|w| w == ["-e", path.as_str()]), "{a:?}");
+            assert!(a.windows(2).any(|w| w == ["-w", "/"]), "{a:?}");
+        }
+        let a = exec("c").user("1000").argv(["tar"]);
+        assert!(
+            !a.iter().any(|x| x.starts_with("PATH=") || x == "-w"),
+            "{a:?}"
+        );
     }
 
     #[test]

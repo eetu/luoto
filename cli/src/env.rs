@@ -589,7 +589,9 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     }
     EnvFile::load(&ctx.paths, env)?.prune_expired()?;
     ask_credentials(ctx, env)?;
-    let image = env_image(ctx, &layered(ctx, env)?);
+    let cfg = layered(ctx, env)?;
+    sudo_enforceable(ctx, env, &cfg)?;
+    let image = env_image(ctx, &cfg);
     let ids = ensure_images(ctx, &image)?;
     // A pull of the stopped env reads its volume, and `luoto prune --envs` removes it: the
     // env starts once that has ended, if it is still there.
@@ -761,6 +763,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         // The accepted settings reach the gate (policy, credentials, ports) and the runtime env.
         let image = p.image.clone();
         p = plan(ctx, env)?;
+        sudo_enforceable(ctx, env, &p.cfg)?;
         let _restarting = crate::progress::waiting(&format!("starting `{env}` with them"));
         if start_gate(ctx, env, &p, &state, &env_ca, &ids.gate)? != Launch::AlreadyRunning {
             let restart = if apple { Restart::No } else { Restart::Gate };
@@ -770,10 +773,24 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             sync::write_runtime_env(ctx, env, &p.compiled)?;
         }
         drop(_restarting);
+        // What only a dev container made anew takes.
+        let sudo = p.cfg.sudo(&ctx.global);
+        let mut anew = Vec::new();
         if p.image != image {
+            anew.push("names another image");
+        }
+        if made_without_sudo(&ctx.rt, env) == Some(sudo) {
+            anew.push(if sudo {
+                "turns sudo on"
+            } else {
+                "turns sudo off"
+            });
+        }
+        if !anew.is_empty() {
             crate::progress::note(&format!(
-                "luoto.toml names another image; `luoto up -e {env} --recreate` applies it \
-                 (volumes are kept)"
+                "luoto.toml {}; `luoto up -e {env} --recreate` applies {} (volumes are kept)",
+                anew.join(" and "),
+                if anew.len() > 1 { "them" } else { "it" }
             ));
         }
     }
@@ -1418,6 +1435,50 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         cap_add: dev_caps(rt.flavor),
         ..base
     })
+    .map(|mut spec| {
+        if !cfg.sudo(&ctx.global) {
+            no_root(&mut spec);
+        }
+        spec
+    })
+}
+
+/// What `sudo = false` adds to the dev container: no process in it gains privileges through
+/// setuid (sudo, su) or file capabilities, and init.sh writes no sudo rule. luoto's own root
+/// work runs as root from the start (`runtime::Exec::root`), so it needs neither.
+fn no_root(spec: &mut RunSpec) {
+    spec.security_opts.push("no-new-privileges".into());
+    spec.env.push(("LUOTO_SUDO".into(), "off".into()));
+    spec.labels.push((names::LABEL_SUDO.into(), "off".into()));
+}
+
+/// Whether env `env`'s dev container was made with `sudo = false`, read from its label:
+/// `None` without a container.
+pub fn made_without_sudo(rt: &Runtime, env: &str) -> Option<bool> {
+    rt.container_state_label(&names::dev(env), names::LABEL_SUDO)
+        .map(|(_, v)| v == "off")
+}
+
+/// Whether the runtime can make a dev container with `sudo = false`: Apple's `container` sets
+/// no `no-new-privileges` on a container yet.
+pub fn sudo_off_enforced(rt: &Runtime) -> bool {
+    rt.flavor != Flavor::Apple
+}
+
+/// Why sudo can't be off on Apple's `container`, for a command that would turn it off.
+pub const SUDO_OFF_ON_APPLE: &str = "Apple's `container` can't keep an env's user from root yet; podman and Docker can \
+     (`luoto setup --runtime podman`)";
+
+/// Refuses to start env `env` with sudo off where the runtime can't keep its user from root:
+/// its own file says so, or a luoto.toml or config.toml it takes.
+fn sudo_enforceable(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<()> {
+    if !cfg.sudo(&ctx.global) && !sudo_off_enforced(&ctx.rt) {
+        bail!(
+            "env `{env}` has sudo off, which Apple's `container` can't enforce yet: \
+             `luoto sudo on -e {env}`"
+        );
+    }
+    Ok(())
 }
 
 /// The dev container's capabilities, every other one dropped: podman's default set, which is
@@ -1543,8 +1604,12 @@ fn start_dev(
         ])?;
     }
     wait_until(Duration::from_secs(90), || {
-        rt.succeeds(exec(&names::dev(env)).argv(["test", "-f", "/run/luoto/ready"]))
-            .then_some(())
+        rt.succeeds(
+            exec(&names::dev(env))
+                .root()
+                .argv(["test", "-f", "/run/luoto/ready"]),
+        )
+        .then_some(())
     })
     .with_context(|| {
         format!(
@@ -1576,7 +1641,11 @@ fn after_start(
     // includes, so only a plain POSIX user name is kept.
     let reported = ctx
         .rt
-        .run(exec(&names::dev(env)).argv(["cat", "/run/luoto/user"]))
+        .run(
+            exec(&names::dev(env))
+                .root()
+                .argv(["cat", "/run/luoto/user"]),
+        )
         .ok()
         .map(|u| u.trim().to_string());
     let user = reported
@@ -1656,6 +1725,11 @@ pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestRep
     if let Some(p) = probe {
         args.push("--probe".into());
         args.push(p.into());
+    }
+    // What the container was made with, not what the config says now: a change waits for
+    // `up --recreate`.
+    if made_without_sudo(&ctx.rt, env) == Some(true) {
+        args.push("--no-sudo".into());
     }
     let out = ctx
         .rt
@@ -1791,6 +1865,37 @@ mod tests {
             let audit = caps.iter().any(|c| c == "AUDIT_WRITE");
             assert_eq!(audit, flavor == Flavor::Docker, "{flavor:?}");
         }
+    }
+
+    #[test]
+    fn sudo_off_makes_a_dev_container_nothing_in_it_gains_privileges_in() {
+        let rt = |flavor| Runtime {
+            bin: "x".into(),
+            flavor,
+            connection: None,
+            api: None,
+        };
+        let mut spec = RunSpec {
+            name: "d".into(),
+            image: "i".into(),
+            ..Default::default()
+        };
+        no_root(&mut spec);
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let a = rt(flavor).run_args(&spec, false).join(" ");
+            assert!(a.contains("--security-opt no-new-privileges"), "{a}");
+            assert!(a.contains("LUOTO_SUDO=off"), "{a}");
+            assert!(a.contains("luoto.sudo=off"), "{a}");
+            assert!(sudo_off_enforced(&rt(flavor)));
+        }
+        assert!(!sudo_off_enforced(&rt(Flavor::Apple)));
+    }
+
+    #[test]
+    fn init_runs_on_roots_path() {
+        let init = include_str!("../../tools/assets/init.sh");
+        let set = format!("\nPATH={}\n", luoto_shared::ROOT_PATH);
+        assert!(init.contains(&set), "init.sh doesn't set {set}");
     }
 
     #[test]

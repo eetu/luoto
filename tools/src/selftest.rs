@@ -232,7 +232,78 @@ fn ca_bundle() -> Check {
     }
 }
 
-pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
+/// With `sudo = false`: nothing this user runs gains privileges (the kernel's no_new_privs,
+/// which sudo, su and file capabilities all need), and no folder on the PATH luoto's root
+/// work runs on is this user's to write.
+fn no_root() -> Check {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if !no_new_privs(&status) {
+        return check(
+            "no_root",
+            false,
+            "processes here can gain privileges (no_new_privs off)",
+        );
+    }
+    match writable_root_path() {
+        Some(path) => check(
+            "no_root",
+            false,
+            format!("root's PATH reaches {path}, which this user can change"),
+        ),
+        None => check(
+            "no_root",
+            true,
+            "no_new_privs set; root's PATH not writable",
+        ),
+    }
+}
+
+fn no_new_privs(status: &str) -> bool {
+    status
+        .lines()
+        .filter_map(|l| l.strip_prefix("NoNewPrivs:"))
+        .any(|v| v.trim() == "1")
+}
+
+/// The first path on root's PATH this user can change: a folder on it or above it (where it
+/// could make a missing one), a program in it, or a folder a link in it points into.
+#[cfg(target_os = "linux")]
+fn writable_root_path() -> Option<String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    let writable = |p: &Path| {
+        std::ffi::CString::new(p.as_os_str().as_bytes())
+            // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
+            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 })
+    };
+    let changeable = |p: &Path| p.ancestors().find(|a| writable(a)).map(Path::to_path_buf);
+    for dir in luoto_shared::ROOT_PATH.split(':').map(Path::new) {
+        if let Some(p) = changeable(dir) {
+            return Some(p.display().to_string());
+        }
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = entry.path();
+            if writable(&p) {
+                return Some(p.display().to_string());
+            }
+            // A link's target, or where a dangling one would land.
+            if entry.file_type().is_ok_and(|t| t.is_symlink())
+                && let Ok(to) = std::fs::read_link(&p)
+                && let Some(c) = changeable(&dir.join(to))
+            {
+                return Some(c.display().to_string());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn writable_root_path() -> Option<String> {
+    None
+}
+
+pub fn run(json: bool, probe_addr: Option<&str>, no_sudo: bool) -> ExitCode {
     // Independent checks, run at once: the slowest one (a probe waiting out its timeout)
     // sets the time.
     let mut probes: Vec<Box<dyn FnOnce() -> Check + Send>> = vec![
@@ -246,6 +317,9 @@ pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
     if let Some(p) = probe_addr {
         let p = p.to_string();
         probes.push(Box::new(move || probe(&p)));
+    }
+    if no_sudo {
+        probes.push(Box::new(no_root));
     }
     let checks: Vec<Check> = std::thread::scope(|s| {
         let handles: Vec<_> = probes.into_iter().map(|f| s.spawn(f)).collect();
@@ -281,6 +355,13 @@ pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_new_privs_is_read_from_the_status_line() {
+        assert!(no_new_privs("Name:\tsh\nNoNewPrivs:\t1\nSeccomp:\t0\n"));
+        assert!(!no_new_privs("Name:\tsh\nNoNewPrivs:\t0\n"));
+        assert!(!no_new_privs("Name:\tsh\n"));
+    }
 
     #[test]
     fn a_raw_ip_request_passes_only_when_the_gate_caught_or_closed_it() {

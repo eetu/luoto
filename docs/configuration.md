@@ -14,6 +14,7 @@ agents = ["claude"]           # with options: [agents.claude] tables (guides/age
 ports = [5173]                # published by the gate itself (servers listening on all interfaces);
                               # never luoto ui's own, 47878 and 47879
 # isolation = "container"     # default gVisor; this shares the VM's kernel, builds ~1.6× faster
+# sudo = false                # no way to root for the env's user (`luoto sudo off`)
 # idle_stop = "2h"            # default 30m; "off" disables
 # auto_forward = false        # don't forward listening ports to localhost here
 # transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
@@ -145,8 +146,8 @@ run = ["git config --global pull.rebase true"]  # as you, in your home; keep the
 hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 ```
 
-`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop` and `auto_forward`
-too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
+`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
+and `sudo` too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
 for every env that has that agent; an env's own, and its `luoto.toml`'s, come on top.
 Credentials go only in each env's own file, and so does `dangerously_pull_on_stop`
 (`luoto pull --on-stop on|off` writes it;
@@ -260,6 +261,22 @@ Azure DevOps credential) or a `[[credentials.git]]` host; others' work only thro
 SSH sessions are unscoped by repository, so use a deploy key where that matters
 ([SECURITY.md](../SECURITY.md#what-holds-the-line)). From 1Password, the key's ref is
 `op://<vault>/<item>/private key?ssh-format=openssh`.
+
+## sudo
+
+The env's user has passwordless sudo, so tools and agents can install what they need, as on
+any machine. `sudo = false` (`luoto sudo off -e <env>`, or `luoto init --no-sudo`) leaves it no
+way to root: no sudo rule, and the dev container runs with `no-new-privileges`, so `sudo`, `su`
+and every other setuid program gain nothing. System packages then come only through installs
+you approve (`[deps] system`, a package the sandbox requests); toolchains and user installs
+(`npm i -g`, `pipx`) work as before. What luoto runs as root in the env (those installs, its
+own setup) runs on a fixed system PATH, never one the user can write to. It applies when the
+dev container is made anew (`luoto up --recreate`, which `luoto status` names until then), and
+the self-test checks it at every start. `config.toml` sets it for every env, a `luoto.toml` may
+turn it off but never on, and the env's own setting wins over both (`luoto sudo on` writes
+`sudo = true` over a `false` below it). Not on Apple's `container` yet, which sets no
+`no-new-privileges` on a container ([apple/container#2162](https://github.com/apple/container/pull/2162)):
+`luoto up` refuses an env with sudo off there.
 
 ## Toolchains
 

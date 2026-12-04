@@ -76,7 +76,7 @@ fn tools() -> Value {
         },
         {
             "name": "sandbox_request_install",
-            "description": "Ask the user to install a system package (apt, apk or dnf) or a toolchain (mise) in this env for good: approved, it is installed now and again whenever the container is recreated. A `sudo apt-get install` of your own lasts only until then.",
+            "description": "Ask the user to install a system package (apt, apk or dnf) or a toolchain (mise) in this env for good: approved, it is installed now and again whenever the container is recreated. A `sudo apt-get install` of your own lasts only until then, and where sudo is off (`sandbox status`) this is the only way.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

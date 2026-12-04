@@ -7,6 +7,17 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- `luoto sudo off` (`sudo = false`, `luoto init --no-sudo`) leaves an env's user no way to root:
+  system packages come only through installs you approve. Podman and Docker ([sudo](https://github.com/eetu/luoto/blob/main/docs/configuration.md#sudo)).
+
+### Security
+
+- A package the sandbox asks for, or a `luoto.toml`'s `[deps] system` names, comes from the
+  image's sources: a package file or URL (`x.deb`, `x.rpm`), which the env could have written,
+  is refused.
+
 ## [0.8.4] - 2026-12-03
 
 ### Added

@@ -398,6 +398,46 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
+/// `luoto sudo on|off`: whether env `name`'s user may become root. `on` is written only over
+/// a `false` below the env's own file (config.toml's or its luoto.toml's); its dev container
+/// keeps what it was made with until `up --recreate`.
+pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    if !on && !env::sudo_off_enforced(&ctx.rt) {
+        bail!("{}", env::SUDO_OFF_ON_APPLE);
+    }
+    let mut f = EnvFile::load(&ctx.paths, name)?;
+    let below_off = ctx.global.sudo == Some(false)
+        || crate::project::accepted(&ctx, name).is_some_and(|(_, p)| p.sudo == Some(false));
+    f.set_sudo(if on {
+        below_off.then_some(true)
+    } else {
+        Some(false)
+    })?;
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    if !on {
+        rows.push(("packages", "only the installs you approve".into()));
+    }
+    // A container made the other way takes it only when made anew.
+    if env::made_without_sudo(&ctx.rt, name) == Some(on) {
+        rows.push(("applies", format!("luoto up -e {name} --recreate")));
+    }
+    let (other, title) = if on {
+        ("off", format!("env `{name}` has sudo"))
+    } else {
+        (
+            "on",
+            format!("env `{name}` has sudo off: no root for its user"),
+        )
+    };
+    rows.push((
+        if on { "turn off" } else { "turn on" },
+        format!("luoto sudo {other} -e {name}"),
+    ));
+    block!("{}", crate::prompt::summary(&title, &rows));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `luoto pull --on-stop on|off`: whether every stop of the env first pulls its files into
 /// its folders, with nobody reviewing them. Then the summary.
 pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
@@ -1090,6 +1130,21 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     j.insert("dev".into(), dev.clone().into());
     j.insert("gate".into(), gate.clone().into());
     j.insert("isolation".into(), rows[3].1.clone().into());
+    // What the config says, and whether the dev container was made otherwise.
+    let sudo = env::layered(&ctx, name).map_or(true, |c| c.sudo(&ctx.global));
+    let recreate = env::made_without_sudo(&ctx.rt, name) == Some(sudo);
+    let mut sudo_text = if sudo {
+        "on"
+    } else {
+        "off: no root for its user"
+    }
+    .to_string();
+    if recreate {
+        sudo_text.push_str(&format!(" after `luoto up -e {name} --recreate`"));
+    }
+    rows.insert(4, ("sudo", sudo_text));
+    j.insert("sudo".into(), sudo.into());
+    j.insert("sudo_needs_recreate".into(), recreate.into());
     j.insert(
         "idle_stop".into(),
         crate::idle::limit(&ctx.global, &f.cfg)
@@ -2436,8 +2491,8 @@ pub fn edit(name: &str) -> Result<ExitCode> {
             head!("applied ({} rules)", p.compiled.policy.rules.len());
             if before.is_none_or(|b| needs_recreate(&b, &p)) {
                 out!(
-                    "the dev container keeps its image, ports, isolation and resources until \
-                     `luoto up -e {name} --recreate`"
+                    "the dev container keeps its image, ports, isolation, sudo and resources \
+                     until `luoto up -e {name} --recreate`"
                 );
             }
             p
@@ -2461,6 +2516,7 @@ fn needs_recreate(before: &env::Plan, after: &env::Plan) -> bool {
             p.image.clone(),
             p.cfg.ports.clone(),
             p.cfg.isolation,
+            p.cfg.sudo,
             p.cfg.resources.clone(),
         )
     };

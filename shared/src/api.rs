@@ -241,6 +241,19 @@ fn hides_text(c: char) -> bool {
 /// The longest plain value a variable request may suggest.
 pub const MAX_SUGGESTED_VALUE: usize = 1000;
 
+/// Whether apt, dnf or apk would take `name` as a package file or URL instead of a package
+/// from the image's sources (`x.rpm`, `./x.deb`, `https://…/x.apk`): a file the env's user
+/// may have written, which the install would run as root. apk takes any name with `.apk` in
+/// it as a file.
+pub fn package_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        ".deb", ".udeb", ".ddeb", ".rpm", ".apk", ".changes", ".dsc", "://",
+    ]
+    .iter()
+    .any(|f| name.contains(f))
+}
+
 impl Install {
     /// Names a package manager or mise takes as they are: no options, spaces or shell.
     pub fn check(&self) -> Result<(), String> {
@@ -252,7 +265,7 @@ impl Install {
                     .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
         };
         match self {
-            Install::Package { name } if !plain(name, b"+._-", 100) => {
+            Install::Package { name } if !plain(name, b"+._-", 100) || package_file(name) => {
                 Err(format!("`{name}` is not a package name"))
             }
             Install::Tool { name, .. } if !plain(name, b"._/:@-", 100) => {
@@ -613,6 +626,28 @@ mod tests {
         for app in ["", "a b", "x\u{1b}]0;t", "é", &"a".repeat(41)] {
             assert!(report("done", Some(app)).check().is_err(), "{app:?}");
         }
+    }
+
+    #[test]
+    fn a_package_request_names_a_package_never_a_file_the_env_wrote() {
+        let package = |name: &str| Install::Package { name: name.into() }.check();
+        for name in ["jq", "libssl3t64", "g++", "python3.13", "dotnet-sdk-9.0"] {
+            assert!(package(name).is_ok(), "{name}");
+        }
+        for name in [
+            "helper.rpm",
+            "x.deb",
+            "x.APK",
+            "x.apk-1",
+            "x.udeb",
+            "a.changes",
+            "s.dsc",
+        ] {
+            assert!(package(name).is_err(), "{name}");
+        }
+        assert!(package_file("https://example.com/x"));
+        assert!(package_file("/workspace/x.deb"));
+        assert!(!package_file("libdebuginfod1"));
     }
 
     fn asked(host: &str, port: Option<u16>, access: AccessLevel, paths: &[&str]) -> AccessRequest {

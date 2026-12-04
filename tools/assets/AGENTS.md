@@ -153,9 +153,10 @@ the merge request.
   shell has its placeholder logins.
 - CLI tools installed for the user (`npm i -g`, `pipx install`) land in `~/.local/bin` and
   persist. A system package of your own (`sudo apt-get install …`) vanishes when the container
-  is recreated. For one the project needs, or a toolchain it doesn't pin, ask the user to keep
-  it in the env (MCP: `sandbox_request_install`); approved, it is installed and comes back with
-  every recreated container:
+  is recreated, and where `sandbox status` says sudo is off there is no root at all. For one
+  the project needs, or a toolchain it doesn't pin, ask the user to keep it in the env (MCP:
+  `sandbox_request_install`); approved, it is installed and comes back with every recreated
+  container:
 
       sandbox request --package postgresql-client --reason "<why>" --wait
       sandbox request --tool node@24 --reason "<why>" --wait

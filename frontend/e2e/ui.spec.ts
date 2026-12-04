@@ -1269,6 +1269,33 @@ test("on Apple's container the status bar and the env say each container is its 
   await expect(page.getByText(/isolation: a VM of its own \(Apple's container/)).toBeVisible();
 });
 
+test("the env says when its user has no sudo, and says nothing while it has", async ({ page }) => {
+  await mockApi(page);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(page.getByText(/isolation: gVisor/)).toBeVisible();
+  await expect(page.getByText(/^sudo:/)).toHaveCount(0);
+  let detail = { ...fixture("env"), sudo: false };
+  await page.route(
+    (url) => url.pathname === "/api/envs/web",
+    (route) => route.fulfill({ json: detail }),
+  );
+  await page.reload();
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(page.getByText("sudo: off, no root for its user", { exact: true })).toBeVisible();
+  const recreate = command("luoto up -e web --recreate");
+  await expect(page.getByText(recreate, { exact: true })).toHaveCount(0);
+
+  // Turned off after its container was made: it says what applies it.
+  detail = { ...detail, sudo_needs_recreate: true };
+  await page.reload();
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(
+    page.getByText("sudo: off, no root for its user, once its container is made anew:"),
+  ).toBeVisible();
+  await expect(page.getByText(recreate, { exact: true })).toBeVisible();
+});
+
 test("a pull is reviewed, then written, risky files only when ticked", async ({ page }) => {
   await mockApi(page);
   const applied: unknown[] = [];

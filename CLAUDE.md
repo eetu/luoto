@@ -263,6 +263,13 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   inside a script.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
+- What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), on
+  `luoto_shared::ROOT_PATH` in `/`, takes no path or name the env wrote (a package is one
+  from the image's sources, `api::package_file`), and writes nothing where the env's user
+  could plant a link (init.sh writes the user's files as the user); what to find as the user
+  finds it (mise, a shell) is looked up as the user. With `sudo = false`
+  (`no-new-privileges`, no sudo rule; `env::sudo_off_enforced` says where) that is all that
+  keeps the user from root, and the self-test's `no_root` checks what it can.
 - Control of gate/vault is only via the ctl unix socket reached through the runtime's exec.
 - Gates share no network with each other or the vault: a gate reaches the vault on a unix
   socket of its env's (`luoto_shared::VAULT_SOCKET`), and the vault takes a token only on its
@@ -392,8 +399,8 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
-  on this machine, an older config format and the UI's terminal, against a runtime: envs made
-  and removed in the `luoto-dev` instance), `just test-ui`
+  on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
+  envs made and removed in the `luoto-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
   screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and ffmpeg).

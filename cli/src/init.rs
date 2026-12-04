@@ -67,6 +67,10 @@ pub struct InitOpts {
     /// with builds about 1.6× faster.
     #[arg(long, value_enum)]
     pub isolation: Option<config::Isolation>,
+    /// Leave the env's user no way to root: system packages come only through installs you
+    /// approve (`luoto sudo on` turns it back on). Not on Apple's `container` yet.
+    #[arg(long)]
+    pub no_sudo: bool,
     /// Let the env reach any HTTP(S) host for an hour to see what it needs; `luoto egress
     /// keep` keeps that, `luoto egress close` ends it sooner.
     #[arg(long, conflicts_with = "open_for")]
@@ -194,6 +198,8 @@ pub struct Proposal {
     pub gvisor: bool,
     /// The runtime is Apple's `container`: each container a VM of its own.
     pub apple: bool,
+    /// The env's user gets no way to root (`--no-sudo`, config.toml or the luoto.toml).
+    pub sudo_off: bool,
     /// The folder is missing (`make_folder` creates it) or empty: nothing to detect.
     pub new_folder: bool,
     /// How long the env's egress is open from its creation (`--open`).
@@ -337,9 +343,19 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         agents: config::Agents::from_names(o.agents.clone()),
         ports: o.ports.clone(),
         isolation: o.isolation,
+        sudo: o.no_sudo.then_some(false),
         ..Default::default()
     };
     let global = config::load_global(paths)?;
+    let apple = crate::setup::configured(&global) == Some(crate::runtime::Flavor::Apple);
+    if o.no_sudo && apple {
+        bail!("{}", crate::env::SUDO_OFF_ON_APPLE);
+    }
+    let sudo_off = !cfg
+        .sudo
+        .or(project.as_ref().and_then(|(_, p)| p.sudo))
+        .or(global.sudo)
+        .unwrap_or(true);
     let p = Proposal {
         name,
         cfg,
@@ -347,7 +363,8 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         project,
         project_error,
         gvisor: global.gvisor.is_some(),
-        apple: crate::setup::configured(&global) == Some(crate::runtime::Flavor::Apple),
+        apple,
+        sudo_off,
         new_folder,
         open: o
             .open_window()
@@ -511,6 +528,9 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
         "  isolation  {}",
         isolation_text(p.apple, p.cfg.isolation, p.gvisor)
     );
+    if p.sudo_off {
+        row!("  sudo       off: no root for the env's user");
+    }
     let presets: Vec<String> = p
         .cfg
         .presets
@@ -1151,6 +1171,30 @@ mod tests {
             config: tempfile::tempdir().unwrap().keep(),
             data: tempfile::tempdir().unwrap().keep(),
         }
+    }
+
+    #[test]
+    fn sudo_off_is_proposed_from_the_flag_or_from_config_toml() {
+        let paths = paths();
+        let remote = || InitOpts {
+            dir: Some("https://github.com/acme/web.git".into()),
+            ..Default::default()
+        };
+        let p = propose(&paths, &remote()).unwrap();
+        assert_eq!((p.cfg.sudo, p.sudo_off), (None, false));
+        let flag = InitOpts {
+            no_sudo: true,
+            ..remote()
+        };
+        let p = propose(&paths, &flag).unwrap();
+        assert_eq!((p.cfg.sudo, p.sudo_off), (Some(false), true));
+        std::fs::write(paths.config.join("config.toml"), "sudo = false\n").unwrap();
+        let p = propose(&paths, &remote()).unwrap();
+        assert_eq!(
+            (p.cfg.sudo, p.sudo_off),
+            (None, true),
+            "config.toml's, not written"
+        );
     }
 
     #[test]

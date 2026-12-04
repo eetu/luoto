@@ -42,6 +42,10 @@ pub struct ProjectConfig {
     pub deny: Vec<Deny>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<u16>,
+    /// `false`: no root for the dev user in the env, unless a developer's own env says
+    /// otherwise. `true` reads as unset (`parse`): only each developer turns it on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sudo: Option<bool>,
     #[serde(default, skip_serializing_if = "crate::config::Agents::is_empty")]
     pub agents: crate::config::Agents,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
@@ -116,7 +120,9 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
             display(name)
         );
     }
-    let p: ProjectConfig = toml::Value::Table(table).try_into().context("luoto.toml")?;
+    let mut p: ProjectConfig = toml::Value::Table(table).try_into().context("luoto.toml")?;
+    // `true` is the default: it never turns sudo on over a developer's own `false`.
+    p.sudo = p.sudo.filter(|on| !on);
     validate(&p)?;
     Ok(p)
 }
@@ -360,6 +366,9 @@ pub fn layer(cfg: &mut EnvConfig, p: &ProjectConfig) {
     if cfg.image.is_none() {
         cfg.image = p.image.clone();
     }
+    if cfg.sudo.is_none() {
+        cfg.sudo = p.sudo;
+    }
     let mut rules: Vec<Rule> = p
         .allow
         .iter()
@@ -503,6 +512,9 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
             "image {}: your env's (`image = …` gives the team one)",
             display(i)
         ));
+    }
+    if own.sudo == Some(false) && p.sudo.is_none() {
+        left_out.push("sudo off: your env's (`sudo = false` turns it off for the team)".into());
     }
     if !own.tools.is_empty() {
         let tools: Vec<String> = own
@@ -697,6 +709,13 @@ fn items(p: &ProjectConfig) -> Vec<(&'static str, String)> {
         p.image
             .iter()
             .map(|s| format!("{} (pulled outside the gate; the env runs it)", display(s)))
+            .collect(),
+    );
+    add(
+        "sudo",
+        p.sudo
+            .iter()
+            .map(|_| "off (no root for the dev user in the env)".to_string())
             .collect(),
     );
     add(
@@ -1672,6 +1691,37 @@ mod tests {
         }
         assert!(parse("[agents.codex]\nargs = [\"--search\"]").is_ok());
         assert!(parse("[agents.claude]\nargs = [\"a\\u0007b\"]").is_err());
+    }
+
+    #[test]
+    fn sudo_is_only_turned_off_and_a_developers_own_choice_wins() {
+        assert_eq!(parse("sudo = true").unwrap(), ProjectConfig::default());
+        let mut under_global_off = EnvConfig::default();
+        layer(&mut under_global_off, &parse("sudo = true").unwrap());
+        assert_eq!(
+            under_global_off.sudo, None,
+            "config.toml's `false` still applies"
+        );
+        let p = parse("sudo = false").unwrap();
+        assert!(
+            summary(&p)
+                .iter()
+                .any(|(k, v)| k == "sudo" && v.starts_with("off"))
+        );
+        let mut cfg = EnvConfig::default();
+        layer(&mut cfg, &p);
+        assert_eq!(cfg.sudo, Some(false));
+        let mut own = EnvConfig {
+            sudo: Some(true),
+            ..Default::default()
+        };
+        layer(&mut own, &p);
+        assert_eq!(own.sudo, Some(true));
+        assert!(
+            diff(&ProjectConfig::default(), &p)
+                .iter()
+                .any(|l| l.contains("sudo"))
+        );
     }
 
     #[test]

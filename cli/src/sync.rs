@@ -119,7 +119,11 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
     load_secrets(ctx, &p.compiled.vault_refs(), &format!("`{env}`"), false)?;
     let applied = ctx
         .rt
-        .run(exec(&names::dev(env)).argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]))
+        .run(
+            exec(&names::dev(env))
+                .root()
+                .argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]),
+        )
         .unwrap_or_default();
     if applied.trim() != runtime_env_sum(&p.compiled) {
         write_runtime_env(ctx, env, &p.compiled)?;

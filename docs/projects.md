@@ -49,17 +49,19 @@ certificate under the name is asked again. The answers go in the developer's own
 "Later" leaves one for the next `up`; `luoto project needs` asks them all again, opening on
 what the env has. Without a terminal it prints what to add instead.
 
-It also takes `image`, `agents`, `[[deny]]` and the team's repositories (`[repos.<name>]`,
+It also takes `image`, `agents`, `[[deny]]`, `sudo = false` (no root for the env's user,
+[sudo](configuration.md#sudo)) and the team's repositories (`[repos.<name>]`,
 [below](#several-repositories)); toolchains belong in `mise.toml`. Layering: `config.toml` <
 the accepted `luoto.toml` < the env's own config.
 
 `luoto project suggest` drafts one from an env that works: the accepted `luoto.toml` with the
 env's own presets, agents, ports, `[deps]`, remote repos, allow rules (notes kept, such as
-`approved request #3`) and denies on top. It lists on stderr what it leaves out as yours or
-not a `luoto.toml`'s to carry: credentials and secrets, mutes, your folders, toolchain
-defaults, your own `image`, expiring grants, and rules the sandbox couldn't ask for (`*`,
-multi-tenant wildcards, address ranges, private addresses). `--write` puts it in the env's
-folder; one already there is replaced only with `--overwrite`, after the changes are listed.
+`approved request #3`) and denies on top. It lists on stderr what it leaves out as yours or not
+a `luoto.toml`'s to carry: credentials and secrets, mutes, your folders, toolchain defaults,
+your own `image` and `sudo = false`, expiring grants, and rules the sandbox couldn't ask for
+(`*`, multi-tenant wildcards, address ranges, private addresses). `--write` puts it in the
+env's folder; one already there is replaced only with `--overwrite`, after the changes are
+listed.
 
 Anyone who can write the repository writes this file, code in the sandbox included, so it
 only proposes:
@@ -72,12 +74,12 @@ only proposes:
   accept the difference: `up` lists it and asks; where it can't ask (no terminal, the UI,
   `up --all`) it waits for `luoto project apply`. `luoto project ignore` stops applying it.
 - It can't hold credentials, secret refs, model servers, `[egress]` or `[[mute]]` (which would
-  hide denials from you), nor pick an agent's model server or pass the flags that loosen its
-  permission prompts, and its rules pass the checks the sandbox's own access requests get (no
-  `*`, no multi-tenant wildcards, no private addresses). Write access and uninspected tunnels
-  are spelled out in the review. Its denies only tighten. A CA it names is trusted by no one
-  until each developer accepts it, and never for a public suffix or a host the gate adds a
-  credential on.
+  hide denials from you), nor turn sudo on (its `sudo = true` is the default), nor pick an
+  agent's model server or pass the flags that loosen its permission prompts, and its rules pass
+  the checks the sandbox's own access requests get (no `*`, no multi-tenant wildcards, no
+  private addresses). Write access and uninspected tunnels are spelled out in the review. Its
+  denies only tighten. A CA it names is trusted by no one until each developer accepts it, and
+  never for a public suffix or a host the gate adds a credential on.
 
 ## Folders and remotes
 

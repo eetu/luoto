@@ -104,16 +104,27 @@ fn set_shell(ctx: &Ctx, env: &str, shell: &str) -> Result<Option<String>> {
     if !valid_shell(shell) {
         bail!("`{shell}` is not a shell name or path");
     }
-    let out = ctx
-        .rt
-        .command()
-        .args(
-            exec(&names::dev(env))
-                .user("0")
-                .sh_with(SET_SHELL, [shell, UID]),
-        )
-        .output()
-        .context("run the runtime")?;
+    let dev = names::dev(env);
+    let set = |shell: &str| {
+        ctx.rt
+            .command()
+            .args(exec(&dev).user("0").sh_with(SET_SHELL, [shell, UID]))
+            .output()
+            .context("run the runtime")
+    };
+    let mut out = set(shell)?;
+    // Root looks on its own PATH; a shell the image keeps elsewhere is found as its user finds
+    // it, on the image's.
+    if out.status.code() == Some(3)
+        && !shell.contains('/')
+        && let Ok(path) = ctx
+            .rt
+            .run(exec(&dev).user(UID).sh_with(r#"command -v "$1""#, [shell]))
+        && path.trim().starts_with('/')
+        && valid_shell(path.trim())
+    {
+        out = set(path.trim())?;
+    }
     match out.status.code() {
         Some(0) => {
             let path = String::from_utf8_lossy(&out.stdout).trim().to_string();

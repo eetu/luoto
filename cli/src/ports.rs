@@ -121,7 +121,9 @@ pub fn url(port: u16) -> String {
 pub fn listening(rt: &Runtime, dev: &str) -> Option<BTreeSet<u16>> {
     let out = rt
         .run_limited(
-            exec(dev).argv(["cat", "/proc/net/tcp", "/proc/net/tcp6"]),
+            exec(dev)
+                .root()
+                .argv(["cat", "/proc/net/tcp", "/proc/net/tcp6"]),
             LISTENING_WAIT,
             LISTENING_CAP,
         )
@@ -166,7 +168,7 @@ impl Listening {
         let script = listening_script(LISTENING_PID);
         let mut child = rt
             .command()
-            .args(exec(dev).env(crate::idle::PROBE).sh(&script))
+            .args(exec(dev).root().env(crate::idle::PROBE).sh(&script))
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())

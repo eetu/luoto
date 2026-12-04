@@ -32,6 +32,10 @@ pub const TRANSPARENT_PORT: u16 = 15001;
 pub const VAULT_SOCKET: &str = "/run/luoto/vault/vault.sock";
 /// Hostname the sandbox uses for the gate.
 pub const GATE_HOST: &str = "gate";
+/// The PATH of whatever luoto runs as root in a dev container (its `exec`s and init.sh, which
+/// spells it out): an image's own PATH may name folders its user writes (luoto-base's
+/// `~/.local/bin` and mise's shims).
+pub const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// This machine as the sandbox names it (a model server here). podman's hosts file and
 /// Docker's `host-gateway` give its address; on Apple's `container` nothing does, so the gate
 /// dials its own gateway for it (`LUOTO_HOST_GATEWAY`) and never asks DNS, which on a LAN may

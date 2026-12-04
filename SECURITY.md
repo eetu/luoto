@@ -8,7 +8,7 @@ your secrets or sending data anywhere you did not allow.
 | trusted (TCB) | untrusted |
 | --- | --- |
 | the host OS and user, the `luoto` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content |
-| the container runtime and its VM | anything the sandbox prints or writes (it has root inside via sudo; the host UI is the only source of policy truth) |
+| the container runtime and its VM | anything the sandbox prints or writes (it has root inside via sudo, unless the env sets `sudo = false`; the host UI is the only source of policy truth) |
 | the gate and vault containers | text in access requests (shown as untrusted in the UI and CLI) |
 | secret sources (1Password, keyring, OpenBao) | |
 
@@ -302,7 +302,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   sandbox is root in a container of Docker's, with no ID range of its own. On every runtime,
   root in the dev container holds podman's default capabilities only, whatever the runtime's
   config adds (no raw sockets or device nodes), plus on Docker the one sudo writes its audit
-  record with, and on Apple the one its tun device needs.
+  record with, and on Apple the one its tun device needs. With `sudo = false` (podman and
+  Docker) its user has no way to that root: no sudo rule, and the container runs with
+  `no-new-privileges`, so no setuid program or file capability raises it. What luoto runs as
+  root in it runs on a fixed system PATH, in `/`, and writes nothing in the user's folders,
+  and the self-test fails an env where the user can change a program on that PATH or a
+  folder it lies in. An install you approve still runs its package's scripts as root; what
+  the sandbox or a `luoto.toml` asks for names a package from the image's sources, never a
+  package file or URL.
   On Apple's `container` every container is a VM of its own: the dev VM has no network card,
   only a tun link to its gate that the background watcher carries on your Mac, so it reaches
   neither your Mac nor your network but through the gate. A gate is on its env's NAT

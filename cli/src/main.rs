@@ -474,6 +474,19 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<ShareCmd>,
     },
+    /// Turn sudo in the env on or off: `off` leaves its user no way to root.
+    ///
+    /// System packages then come only through installs you approve; toolchains and user
+    /// installs work as before. The dev container takes it when made anew (`luoto up
+    /// --recreate`). Not on Apple's `container` yet.
+    Sudo {
+        #[command(flatten)]
+        e: EnvArg,
+        /// `off`: no sudo, su or other setuid way to root for the env's user. `on`: its user
+        /// may become root again.
+        #[arg(value_name = "on|off")]
+        state: OnOff,
+    },
     /// Copy changed files from the env back to its folder, reviewed first.
     ///
     /// Its repos copied in from folders go back to theirs too.
@@ -1298,6 +1311,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             on_stop: Some(on),
             ..
         } => c::pull_on_stop(&env(e.env)?, on == OnOff::On),
+        Cmd::Sudo { e, state } => c::sudo(&env(e.env)?, state == OnOff::On),
         Cmd::Pull {
             e,
             to,

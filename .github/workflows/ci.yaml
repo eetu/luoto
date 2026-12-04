@@ -354,6 +354,9 @@ jobs:
       # The UI's terminal in a real env: no shell outlives its socket or its `luoto ui`.
       - name: Terminal from the UI
         run: cargo test -p luoto --test terminal -- --ignored --nocapture
+      # sudo = false: no-new-privileges on this runtime, and luoto's root work on root's PATH.
+      - name: No root with sudo off
+        run: cargo test -p luoto --test sudo -- --ignored --nocapture
       - name: Remember the pass
         if: github.event_name == 'pull_request'
         run: mkdir -p .passed && echo ok >.passed/ok

@@ -106,6 +106,9 @@ pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
         if p.is_empty() || p.starts_with('-') || p.contains(char::is_whitespace) {
             bail!("[deps] system: `{p}` is not a package name");
         }
+        if origin == RuleOrigin::Sandbox && luoto_shared::api::package_file(p) {
+            bail!("[deps] system: `{p}` is a package file, not a package from the image's sources");
+        }
     }
     for h in &d.hosts {
         if let Some(i) = host_issue(h, origin) {
@@ -333,11 +336,21 @@ impl<'a> Env<'a> {
     }
 
     fn probe(&self) -> Result<Probe> {
-        let out = self
-            .ctx
-            .rt
-            .run(exec(&self.dev).argv(["sh", "-c", PROBE, MISE_CONF, MARKER]))?;
-        Ok(Probe::parse(out.as_bytes()))
+        let out = self.ctx.rt.run(
+            exec(&self.dev)
+                .root()
+                .argv(["sh", "-c", PROBE, MISE_CONF, MARKER]),
+        )?;
+        let mut found = Probe::parse(out.as_bytes());
+        // Root's PATH leaves out folders an image may keep mise in (`~/.local/bin`); the dev
+        // user, who runs it, finds it on the image's.
+        if !found.mise {
+            found.mise = self
+                .ctx
+                .rt
+                .succeeds(exec(&self.dev).user(UID).sh("command -v mise"));
+        }
+        Ok(found)
     }
 
     /// `exec` as the dev user in `cwd`, with the dev user's home.
@@ -964,6 +977,10 @@ mod tests {
         };
         assert!(check(&pkg("-oAPT::x"), RuleOrigin::Host).is_err());
         assert!(check(&pkg("postgresql-client"), RuleOrigin::Host).is_ok());
+        // A luoto.toml names packages from the image's sources, never a file in the env.
+        assert!(check(&pkg("/workspace/x.deb"), RuleOrigin::Sandbox).is_err());
+        assert!(check(&pkg("tool.rpm"), RuleOrigin::Sandbox).is_err());
+        assert!(check(&pkg("jq"), RuleOrigin::Sandbox).is_ok());
         let hosts = |h: &str| Deps {
             hosts: vec![h.into()],
             ..Default::default()

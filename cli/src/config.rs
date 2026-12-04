@@ -49,6 +49,10 @@ pub struct GlobalConfig {
     /// host's own login shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// Whether the dev user may become root in every env (default true); an env's own `sudo`
+    /// and its luoto.toml's `false` take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sudo: Option<bool>,
     /// Editor `luoto open` launches (`zed`, `code`, `cursor`, `ssh`); default: the first one
     /// installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -593,6 +597,10 @@ pub struct EnvConfig {
     /// What separates the dev container from the VM's kernel (default: gVisor when set up).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
+    /// Whether the dev user may become root (sudo, setuid programs); overrides `sudo` in
+    /// config.toml and a luoto.toml's `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sudo: Option<bool>,
     /// Overrides `idle_stop` in config.toml for this env.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop: Option<String>,
@@ -905,6 +913,12 @@ impl EnvConfig {
         } else {
             Isolation::Container
         })
+    }
+
+    /// Whether the dev user may become root: the env's own choice (with its luoto.toml's
+    /// `false` layered in), else config.toml's, else yes.
+    pub fn sudo(&self, global: &GlobalConfig) -> bool {
+        self.sudo.or(global.sudo).unwrap_or(true)
     }
 }
 
@@ -2123,6 +2137,19 @@ impl EnvFile {
             table.insert("dangerously_pull_on_stop", toml_edit::value(true));
         } else {
             table.remove("dangerously_pull_on_stop");
+        }
+        self.save()
+    }
+
+    /// `sudo`: the env's own choice, or none (config.toml's and its luoto.toml's apply).
+    pub fn set_sudo(&mut self, sudo: Option<bool>) -> Result<()> {
+        match sudo {
+            Some(on) => {
+                self.doc.insert("sudo", toml_edit::value(on));
+            }
+            None => {
+                self.doc.remove("sudo");
+            }
         }
         self.save()
     }

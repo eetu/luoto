@@ -510,6 +510,10 @@ struct EnvDetail {
     ports: ports::EnvPorts,
     /// How the dev container is separated, as `luoto status` says it.
     isolation: String,
+    /// Whether its user may become root, as its config says (`luoto sudo`).
+    sudo: bool,
+    /// Its dev container was made the other way and takes `sudo` when made anew.
+    sudo_needs_recreate: bool,
     /// Its own file says every stop first pulls its files into its folders, unreviewed.
     pull_on_stop: bool,
     /// Its last unattended pull.
@@ -540,6 +544,9 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             ctx.global.gvisor.is_some(),
         )
         .into();
+        let sudo = p.cfg.sudo(&ctx.global);
+        let sudo_needs_recreate =
+            dev != "absent" && env::made_without_sudo(&ctx.rt, &name) == Some(sudo);
         let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
         let shares_to = crate::shares::sent_from(&ctx.paths, &name)
             .into_iter()
@@ -550,6 +557,8 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             shares_to,
             ports,
             isolation,
+            sudo,
+            sudo_needs_recreate,
             pull_on_stop: crate::autopull::on(&ctx.paths, &name),
             last_pull: crate::autopull::last(&ctx.paths, &name),
             path: p.path.display().to_string(),

@@ -70,6 +70,8 @@ pub fn old_vault_net() -> String {
 pub const LABEL_ENV: &str = "luoto.env";
 pub const LABEL_ROLE: &str = "luoto.role";
 pub const LABEL_SPEC: &str = "luoto.spec";
+/// On a dev container made with `sudo = false`: `off`.
+pub const LABEL_SUDO: &str = "luoto.sudo";
 
 /// The env's dev container, and its ssh host alias.
 pub fn dev(env: &str) -> String {

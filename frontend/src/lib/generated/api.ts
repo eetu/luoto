@@ -182,6 +182,10 @@ export type EnvDetail = {
   ports: EnvPorts;
   /** How the dev container is separated, as `luoto status` says it. */
   isolation: string;
+  /** Whether its user may become root, as its config says (`luoto sudo`). */
+  sudo: boolean;
+  /** Its dev container was made the other way and takes `sudo` when made anew. */
+  sudo_needs_recreate: boolean;
   /** Its own file says every stop first pulls its files into its folders, unreviewed. */
   pull_on_stop: boolean;
   /** Its last unattended pull. */

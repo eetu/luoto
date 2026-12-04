@@ -381,6 +381,63 @@ fn status_text_and_json_name_the_same_shares_and_servers() {
 }
 
 #[test]
+fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let status = |h: &Home| {
+        let text = h.ok(&["status", "-e", "web"]).stdout;
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", "web", "--json"]).stdout).unwrap();
+        (text, json["sudo"].as_bool().expect("sudo in --json"))
+    };
+    let (text, on) = status(&h);
+    assert!(on && text.contains("sudo"), "{text}");
+
+    let off = h.ok(&["sudo", "off", "-e", "web"]).stdout;
+    assert!(off.contains("env `web` has sudo off"), "{off}");
+    assert!(off.contains("luoto sudo on -e web"), "{off}");
+    assert!(h.read_env("web").contains("sudo = false"));
+    let (text, on) = status(&h);
+    assert!(!on && text.contains("off: no root for its user"), "{text}");
+
+    // With nothing under it off, `on` is the default and the key goes.
+    let on = h.ok(&["sudo", "on", "-e", "web"]).stdout;
+    assert!(on.contains("env `web` has sudo"), "{on}");
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
+
+    // Under config.toml's `false`, `on` is written to win over it.
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{text}sudo = false\n")).unwrap();
+    assert!(!status(&h).1);
+    h.ok(&["sudo", "on", "-e", "web"]);
+    assert!(h.read_env("web").contains("sudo = true"));
+    assert!(status(&h).1);
+}
+
+#[test]
+fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let path = h.apple_stub("#!/bin/sh\nexit 0\n");
+    let run = |args: &[&str]| {
+        let out = h.run_with(args, &[("PATH", &path)]);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        flat(&out.stderr)
+    };
+    let off = run(&["sudo", "off", "-e", "web"]);
+    assert!(off.contains("`luoto setup --runtime podman`"), "{off}");
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
+    let init = run(&["init", "--virtual", "--name", "api", "--no-sudo", "--yes"]);
+    assert!(init.contains("`luoto setup --runtime podman`"), "{init}");
+    assert!(!h.env_file("api").exists());
+    // Off in its file (or a luoto.toml it took): not started, with the way to start it.
+    h.write_env("web", &format!("{ENV}sudo = false\n"));
+    let up = run(&["up", "-e", "web"]);
+    assert!(up.contains("`luoto sudo on -e web`"), "{up}");
+}
+
+#[test]
 fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
     let h = Home::new();
     let old = "[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
