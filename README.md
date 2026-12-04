@@ -48,8 +48,8 @@ approve it in `luoto ui` and watch it install; the env's config keeps it for eve
 after:
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/install-request-dark.webp">
-  <img alt="luoto ui: a shell in the env lacks toilet and asks for it with sandbox request; the request is approved in the UI, the install prints in the panel's output, and back in the terminal toilet prints luoto in large letters" src="docs/screenshots/install-request-light.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/install-request-dark.gif">
+  <img alt="luoto ui: a shell in the env lacks toilet and asks for it with sandbox request; the request is approved in the UI, the install prints in the panel's output, and back in the terminal toilet prints luoto in large letters" src="docs/screenshots/install-request-light.gif">
 </picture>
 
 > luoto is a personal hobby project in beta, maintained on a best-effort basis.

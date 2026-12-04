@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
@@ -10,8 +10,12 @@ const SCHEMES = ["light", "dark"] as const;
 const MOVE_FRAMES = 10;
 const MOVE_MS = 30;
 
-/** img2webp's options: lossless, as a lossy frame leaves smudges the frames after it keep. */
-const ENCODING = ["-lossless", "-q", "100", "-m", "6"];
+/**
+ * ffmpeg's filter: one palette made from every frame, no dithering (the page's flat colours
+ * fit it), and each frame stored as the rectangle that changed.
+ */
+const PALETTE =
+  "split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle";
 
 type Frame = { name: string; ms: number };
 
@@ -88,21 +92,24 @@ export class Reel {
     await this.draw(to.x, to.y, false);
   }
 
-  /** Writes `<base>-light.webp` and `<base>-dark.webp`, looping; the frames stay in `dir`. */
+  /** Writes `<base>-light.gif` and `<base>-dark.gif`, looping; the frames stay in `dir`. */
   write(base: string): void {
     for (const scheme of SCHEMES) {
-      const args = ["-loop", "0", ...ENCODING];
-      for (const f of this.frames) {
-        args.push("-d", String(f.ms), join(this.dir, `${f.name}-${scheme}.png`));
-      }
-      args.push("-o", `${base}-${scheme}.webp`);
+      // ffmpeg's concat list, each frame with its hold. The last is named again: concat
+      // holds a file only until the next one starts.
+      const file = (f: Frame) => `file '${f.name}-${scheme}.png'`;
+      const lines = this.frames.flatMap((f) => [file(f), `duration ${f.ms / 1000}`]);
+      const last = this.frames.at(-1);
+      if (last) lines.push(file(last));
+      const list = join(this.dir, `${scheme}.txt`);
+      writeFileSync(list, `${lines.join("\n")}\n`);
+      const args = ["-v", "error", "-y", "-f", "concat", "-i", list, "-fps_mode", "vfr"];
+      args.push("-vf", PALETTE, "-loop", "0", `${base}-${scheme}.gif`);
       try {
-        execFileSync("img2webp", args, { stdio: ["ignore", "ignore", "pipe"] });
+        execFileSync("ffmpeg", args, { stdio: ["ignore", "ignore", "pipe"] });
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") {
-          throw new Error("img2webp (libwebp) makes the animation: `brew install webp`", {
-            cause: e,
-          });
+          throw new Error("ffmpeg makes the animation: `brew install ffmpeg`", { cause: e });
         }
         throw e;
       }

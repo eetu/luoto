@@ -173,7 +173,7 @@ casts:
     for tape in docs/casts/*.tape; do vhs "$tape"; done
 
 # The docs' screenshots and the README's animation from a real env and `luoto ui` (needs the
-# runtime and img2webp; leaves nothing behind). Arguments go to Playwright: `just shots -g tool`.
+# runtime and ffmpeg; leaves nothing behind). Arguments go to Playwright: `just shots -g tool`.
 # The env is `demo` in a throwaway LUOTO_HOME, run by the debug build (the `luoto-dev` instance);
 # it refuses to run if luoto-dev has an env `demo`, so its cleanup can't touch an env of yours. The
 # dev vault is shared with your other dev envs: the vault shot is skipped unless it holds only

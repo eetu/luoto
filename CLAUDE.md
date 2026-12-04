@@ -396,7 +396,7 @@ to one of these changes the test named for it, on purpose, and this list with it
   and removed in the `luoto-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
-  screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and img2webp).
+  screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and ffmpeg).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);
