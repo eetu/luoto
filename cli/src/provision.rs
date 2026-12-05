@@ -31,7 +31,7 @@ impl Batch {
         self.push(step, Some(input))
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }

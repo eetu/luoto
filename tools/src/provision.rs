@@ -359,7 +359,7 @@ mod tests {
             assert_eq!(lines[3], "65534 4242", "{o:?}");
             assert_eq!(lines[4], "CapEff:\t0000000000000000", "{o:?}");
         }
-        let o = spawn(&step.clone().cwd("/"), b"", dir.path(), &them);
+        let o = spawn(&step.cwd("/"), b"", dir.path(), &them);
         assert!(o.stdout.starts_with("/\n"), "{o:?}");
     }
 }

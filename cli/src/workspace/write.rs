@@ -252,7 +252,7 @@ fn ensure_parents_inside(root: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

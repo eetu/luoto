@@ -105,12 +105,14 @@ pub fn framed<S: AsRef<str>>(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     use std::path::Path;
-
+    #[cfg(unix)]
     use std::time::Duration;
 
+    #[cfg(unix)]
     use crate::env::Ctx;
-
+    #[cfg(unix)]
     use crate::paths::Paths;
 
     /// A context whose runtime is `script` (a shell body), whatever it is asked.

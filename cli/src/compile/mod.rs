@@ -201,7 +201,7 @@ pub fn compile(
         for (i, r) in a.rules.into_iter().enumerate() {
             b.rule(format!("agent-{name}-{i}"), &format!("agent:{name}"), r);
         }
-        b.dev_env.extend(a.env.clone());
+        b.dev_env.extend(a.env);
     }
 
     for (pname, entries) in &cfg.credentials.providers {

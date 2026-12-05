@@ -571,12 +571,16 @@ mod tests {
     use crate::workspace::pull::describe;
     use crate::workspace::write::{apply_pull, temp_name};
     use std::collections::BTreeSet;
+    #[cfg(unix)]
     use std::io::Read;
-
+    #[cfg(unix)]
     use std::process::Stdio;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
-    use crate::workspace::tests::{PLAIN, RISKY, base_of, plan_based, plan_of, tar_of, tarball};
+    #[cfg(unix)]
+    use crate::workspace::tests::RISKY;
+    use crate::workspace::tests::{PLAIN, base_of, plan_based, plan_of, tar_of, tarball};
 
     #[test]
     fn the_envs_files_are_read_without_what_no_pull_takes() {

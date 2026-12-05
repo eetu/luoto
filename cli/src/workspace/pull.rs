@@ -771,10 +771,13 @@ pub fn apply_pulls(ctx: &Ctx, name: &str, digest: &str, include_risky: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::workspace::scan::tar_listed_args;
     use std::collections::{BTreeMap, BTreeSet};
+    #[cfg(unix)]
     use std::io::Write;
     use std::path::Path;
+    #[cfg(unix)]
     use std::process::Stdio;
 
     use crate::base::{Base, Print};

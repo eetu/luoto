@@ -908,6 +908,7 @@ mod tests {
     use super::*;
 
     /// Request #1, pending: read access to `host`.
+    #[cfg(unix)]
     fn read_request(host: &str) -> AccessRequest {
         AccessRequest {
             id: 1,

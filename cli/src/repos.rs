@@ -1209,7 +1209,7 @@ pub fn uncovered(remotes: &[String], creds: &Credentials) -> BTreeMap<Forge, Vec
                     crate::azure::decode(&r.project),
                     crate::azure::decode(&r.name)
                 );
-                extend_unique(out.entry(Forge::Azure(r.org.clone())).or_default(), [shown]);
+                extend_unique(out.entry(Forge::Azure(r.org)).or_default(), [shown]);
             }
         } else if let Some((host, name, path)) = other_remote(url) {
             let cred = creds.git.iter().find(|c| {

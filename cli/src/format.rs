@@ -431,7 +431,7 @@ mod tests {
                 }
                 let back = crate::config::EnvFile::parse(saved.clone(), &written).unwrap();
                 assert_eq!(back.cfg, loaded.cfg, "{at}: reloads to what it loaded as");
-                let current = crate::config::EnvConfig::parse(saved.clone(), &written).unwrap();
+                let current = crate::config::EnvConfig::parse(saved, &written).unwrap();
                 assert_eq!(current, loaded.cfg, "{at}: read only once saved");
 
                 let fixed = tmp.path().join("fixed.toml");
