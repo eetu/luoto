@@ -181,14 +181,14 @@ async fn conn(state: Arc<State>, stream: TcpStream, dst: SocketAddr, slot: Slot)
             ),
         ),
         Opening::H2c => {
-            let ctx = Arc::new(ConnCtx::new(Intake::Transparent, slot));
+            let ctx = Arc::new(ConnCtx::new(&state, Intake::Transparent, slot));
             serve_http2(stream, state, ctx, move |req| {
                 target(name.as_deref(), port, req)
             })
             .await;
         }
         Opening::Http1 => {
-            let ctx = Arc::new(ConnCtx::new(Intake::Transparent, slot));
+            let ctx = Arc::new(ConnCtx::new(&state, Intake::Transparent, slot));
             let (activity, lim) = (ctx.activity.clone(), state.cfg.limits);
             serve_http1(stream, activity, lim, move |req: Request<Incoming>| {
                 let target = target(name.as_deref(), port, &req);

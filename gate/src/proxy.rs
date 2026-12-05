@@ -37,7 +37,7 @@ pub async fn serve(state: Arc<State>, listener: TcpListener) {
         let _ = stream.set_nodelay(true);
         let state = state.clone();
         tokio::spawn(async move {
-            let ctx = Arc::new(ConnCtx::new(Intake::Proxy, slot));
+            let ctx = Arc::new(ConnCtx::new(&state, Intake::Proxy, slot));
             let (activity, lim) = (ctx.activity.clone(), state.cfg.limits);
             serve_http1(stream, activity, lim, move |req| {
                 route(state.clone(), ctx.clone(), req)
@@ -171,7 +171,7 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
                 return mitm::serve(state, io, expect, port, Intake::Proxy, slot).await;
             }
             Some((Opening::H2c, io)) => {
-                let ctx = Arc::new(ConnCtx::new(Intake::Proxy, slot));
+                let ctx = Arc::new(ConnCtx::new(&state, Intake::Proxy, slot));
                 let target = Target {
                     host,
                     port,

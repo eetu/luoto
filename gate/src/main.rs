@@ -20,6 +20,7 @@ mod hostdial;
 mod imds;
 mod limits;
 mod mitm;
+mod pool;
 mod proxy;
 mod redirects;
 mod relay;
@@ -247,6 +248,8 @@ async fn serve() -> Result<()> {
     if let Some(l) = host_dial {
         let _ = state.host_dial.set(hostdial::HostDial::serve(l));
     }
+    let pool = state.pool.clone();
+    tokio::spawn(async move { pool.reap().await });
     tokio::spawn(proxy::serve(state.clone(), proxy));
     tokio::spawn(ctl::serve(state.clone(), ctl));
     if let Some((udp, tcp)) = dns {

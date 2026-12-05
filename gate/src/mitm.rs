@@ -113,7 +113,7 @@ pub async fn serve<IO>(
             return;
         }
     };
-    let ctx = Arc::new(ConnCtx::new(intake, slot));
+    let ctx = Arc::new(ConnCtx::new(&state, intake, slot));
     let target = Target {
         host,
         port,

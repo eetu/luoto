@@ -38,7 +38,13 @@ sockets, then drops to uid 65534 (`system.rs`).
   limit is kept, only once there is room). Request trailers lose the client's credentials as
   its headers do. Upstream offers HTTP/2 only for a client
   that speaks it: one HTTP/2 connection shared by the client's streams, else at most
-  `H1_UPSTREAMS` HTTP/1.1 ones (`handler::Upstreams`). A gRPC request (`application/grpc*`)
+  `H1_UPSTREAMS` HTTP/1.1 ones (`handler::Upstreams`). `pool.rs` keeps them between client
+  connections (an HTTP/1.1 one after each response read to its end, an HTTP/2 one once its
+  client connection is gone; 30 s idle, `POOLED` of each): taken only by a request the policy
+  allowed, for the same host, port and scheme, a reach its dial was vetted for and the policy
+  it was dialed under (`State::policy_pooled`; applying a policy empties the pool). A
+  request a kept connection closed under before it went out is sent once more on a new one.
+  A gRPC request (`application/grpc*`)
   gets `tunnel_idle`, and a refusal or failure as `grpc-status` (`respond::grpc`). A client
   offering no protocol the gate speaks is a `protocol_not_spoken` event. h2c is served alike
   to a plain `Target` and goes upstream as h2c with prior knowledge, never downgraded: a

@@ -32,6 +32,7 @@ use crate::imds;
 use crate::limits::{
     self, Activity, H1_UPSTREAMS, HEAD_GRACE, Limits, MAX_STREAMS, STREAMS_OPEN, Slot, Watched,
 };
+use crate::pool::{Dest, Kept, Pool};
 use crate::redirects::Url;
 use crate::respond;
 use crate::screen::screen;
@@ -84,12 +85,12 @@ pub struct ConnCtx {
 }
 
 impl ConnCtx {
-    pub fn new(intake: Intake, slot: Slot) -> Self {
+    pub fn new(state: &State, intake: Intake, slot: Slot) -> Self {
         ConnCtx {
             intake,
             slot,
             activity: Activity::new(),
-            upstreams: Arc::new(Upstreams::new()),
+            upstreams: Arc::new(Upstreams::new(state.pool.clone())),
             streams: Mutex::new(Vec::new()),
         }
     }
@@ -133,105 +134,119 @@ impl ConnCtx {
         self.slot.clone()
     }
 
-    /// A connection to send a request for `t` on: HTTP/2 where the client speaks it and the
-    /// server takes it (over plain HTTP, h2c as the client spoke it, which gRPC needs end to
-    /// end), shared by the client's streams; otherwise HTTP/1.1, one request at a time, at
-    /// most `H1_UPSTREAMS` of them in use, kept between requests.
+    /// A connection to send a request for `t` on, for a request the policy allowed under
+    /// `generation` ([`Pool::generation`]): HTTP/2 where the client speaks it and the server
+    /// takes it (over plain HTTP, h2c as the client spoke it, which gRPC needs end to end),
+    /// shared by the client's streams; otherwise HTTP/1.1, one request at a time, at most
+    /// `H1_UPSTREAMS` of them in use. Either may be one an earlier request or client
+    /// connection left (`true` with it).
     async fn sender(
         &self,
         state: &State,
         t: &Target,
         reach: Reach,
         h2: bool,
-    ) -> Result<Sender, DialError> {
+        generation: u64,
+    ) -> Result<(Sender, bool), DialError> {
         let up = &self.upstreams;
         let dest = Dest::of(t);
-        if h2 && !up.h1_only(&dest) {
-            if let Some(s) = up.kept_h2(&dest, reach) {
-                return Ok(Sender::H2(s));
+        if h2 && !up.h1_only(&dest, generation) {
+            if let Some(s) = up.kept_h2(&dest, reach, generation) {
+                return Ok((Sender::H2(s), true));
             }
             // The first streams wait for one dial and share what it makes.
             let dialing = up.dialing.lock().await;
-            if let Some(s) = up.kept_h2(&dest, reach) {
-                return Ok(Sender::H2(s));
+            if let Some(s) = up.kept_h2(&dest, reach, generation) {
+                return Ok((Sender::H2(s), true));
             }
-            if !up.h1_only(&dest) {
+            if let Some(kept) = up.pool.take_h2(&dest, reach, generation) {
+                let sender = kept.sender.clone();
+                up.keep_h2(kept);
+                return Ok((Sender::H2(sender), true));
+            }
+            if !up.h1_only(&dest, generation) {
                 let dialed = dial(state, &t.host, t.port, t.tls, reach, true).await?;
                 if dialed.h2 {
                     let sender = http2_sender(dialed.io).await?;
-                    *lock(&up.h2) = Some(Kept {
+                    up.keep_h2(Kept {
                         dest,
                         reach,
+                        generation,
                         sender: sender.clone(),
                     });
-                    return Ok(Sender::H2(sender));
+                    return Ok((Sender::H2(sender), false));
                 }
+                up.pool.set_h1_only(&dest, generation);
                 *lock(&up.h1_only) = Some(dest);
                 drop(dialing);
                 let permit = up.in_use().await;
-                return Ok(Sender::H1 {
-                    sender: http1_sender(dialed.io).await?,
-                    permit,
-                });
+                let sender = http1_sender(dialed.io).await?;
+                return Ok((Sender::H1 { sender, permit }, false));
             }
         }
         let permit = up.in_use().await;
-        while let Some(mut kept) = up.take_h1(&dest, reach) {
+        while let Some(mut kept) = up.pool.take_h1(&dest, reach, generation) {
             if kept.sender.ready().await.is_ok() {
-                return Ok(Sender::H1 {
-                    sender: kept.sender,
-                    permit,
+                let sender = kept.sender;
+                return Ok((Sender::H1 { sender, permit }, true));
+            }
+        }
+        let dialed = dial(state, &t.host, t.port, t.tls, reach, false).await?;
+        let sender = http1_sender(dialed.io).await?;
+        Ok((Sender::H1 { sender, permit }, false))
+    }
+
+    /// `was`, a connection kept from before that closed before a request went out on it,
+    /// replaced by a new one of the same protocol.
+    async fn redial(
+        &self,
+        state: &State,
+        t: &Target,
+        reach: Reach,
+        generation: u64,
+        was: &mut Sender,
+    ) -> Result<(), DialError> {
+        match was {
+            Sender::H1 { sender, .. } => {
+                let dialed = dial(state, &t.host, t.port, t.tls, reach, false).await?;
+                *sender = http1_sender(dialed.io).await?;
+            }
+            Sender::H2(sender) => {
+                let dialed = dial(state, &t.host, t.port, t.tls, reach, true).await?;
+                if !dialed.h2 {
+                    return Err(DialError::Failed(format!(
+                        "{} no longer takes HTTP/2",
+                        t.host
+                    )));
+                }
+                *sender = http2_sender(dialed.io).await?;
+                self.upstreams.keep_h2(Kept {
+                    dest: Dest::of(t),
+                    reach,
+                    generation,
+                    sender: sender.clone(),
                 });
             }
         }
-        up.make_room();
-        let dialed = dial(state, &t.host, t.port, t.tls, reach, false).await?;
-        Ok(Sender::H1 {
-            sender: http1_sender(dialed.io).await?,
-            permit,
-        })
+        Ok(())
     }
 }
 
-/// Where an upstream connection goes.
-#[derive(Clone, PartialEq)]
-struct Dest {
-    host: String,
-    port: u16,
-    tls: bool,
+/// Why a request got no response from upstream.
+enum Unsent {
+    Dial(DialError),
+    Http(hyper::Error),
 }
 
-impl Dest {
-    fn of(t: &Target) -> Self {
-        Dest {
-            host: t.host.clone(),
-            port: t.port,
-            tls: t.tls,
-        }
-    }
-}
-
-/// An upstream connection kept for later requests, and what its dial could reach: a request
-/// reuses it only where its own decision allows as much.
-struct Kept<S> {
-    dest: Dest,
-    reach: Reach,
-    sender: S,
-}
-
-impl<S> Kept<S> {
-    fn fits(&self, dest: &Dest, reach: Reach) -> bool {
-        self.dest == *dest && self.reach.serves(reach)
-    }
-}
-
-/// A client connection's upstream connections.
+/// A client connection's upstream connections: an HTTP/2 one its streams share, left to the
+/// gate's pool once the client connection is gone, and HTTP/1.1 ones taken from the pool for
+/// a request and given back to it after.
 struct Upstreams {
+    pool: Arc<Pool>,
     h2: Mutex<Option<Kept<client2::SendRequest<Body>>>>,
     /// The destination that last answered an offer of HTTP/2 with HTTP/1.1.
     h1_only: Mutex<Option<Dest>>,
-    /// HTTP/1.1 connections between requests; with those in use, at most `H1_UPSTREAMS`.
-    h1: Mutex<Vec<Kept<client1::SendRequest<Body>>>>,
+    /// HTTP/1.1 connections in use.
     in_use: Arc<Semaphore>,
     dialing: tokio::sync::Mutex<()>,
 }
@@ -250,25 +265,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Upstreams {
-    fn new() -> Self {
+    fn new(pool: Arc<Pool>) -> Self {
         Upstreams {
+            pool,
             h2: Mutex::new(None),
             h1_only: Mutex::new(None),
-            h1: Mutex::new(Vec::new()),
             in_use: Arc::new(Semaphore::new(H1_UPSTREAMS)),
             dialing: tokio::sync::Mutex::new(()),
         }
     }
 
-    fn h1_only(&self, dest: &Dest) -> bool {
-        lock(&self.h1_only).as_ref() == Some(dest)
+    fn h1_only(&self, dest: &Dest, generation: u64) -> bool {
+        lock(&self.h1_only).as_ref() == Some(dest) || self.pool.h1_only(dest, generation)
     }
 
-    fn kept_h2(&self, dest: &Dest, reach: Reach) -> Option<client2::SendRequest<Body>> {
+    fn kept_h2(
+        &self,
+        dest: &Dest,
+        reach: Reach,
+        generation: u64,
+    ) -> Option<client2::SendRequest<Body>> {
         lock(&self.h2)
             .as_ref()
-            .filter(|k| k.fits(dest, reach) && !k.sender.is_closed())
+            .filter(|k| k.fits(dest, reach, generation) && !k.sender.is_closed())
             .map(|k| k.sender.clone())
+    }
+
+    /// Share `kept` among the client's streams; the one it replaces goes to the pool.
+    fn keep_h2(&self, kept: Kept<client2::SendRequest<Body>>) {
+        let replaced = lock(&self.h2).replace(kept);
+        if let Some(old) = replaced {
+            self.pool.put_h2(old);
+        }
     }
 
     async fn in_use(&self) -> OwnedSemaphorePermit {
@@ -279,35 +307,18 @@ impl Upstreams {
             .expect("the semaphore stays open")
     }
 
-    fn take_h1(&self, dest: &Dest, reach: Reach) -> Option<Kept<client1::SendRequest<Body>>> {
-        let mut kept = lock(&self.h1);
-        let i = kept.iter().position(|k| k.fits(dest, reach))?;
-        Some(kept.remove(i))
-    }
-
-    /// Close kept connections, oldest first, until one more fits under `H1_UPSTREAMS`.
-    fn make_room(&self) {
-        let in_use = H1_UPSTREAMS - self.in_use.available_permits();
-        let mut kept = lock(&self.h1);
-        while !kept.is_empty() && kept.len() + in_use > H1_UPSTREAMS {
-            kept.remove(0);
-        }
-    }
-
-    /// `sender` is free again; its place among those in use goes once it is kept.
-    fn give_back(
-        &self,
-        dest: Dest,
-        reach: Reach,
-        sender: client1::SendRequest<Body>,
-        permit: OwnedSemaphorePermit,
-    ) {
-        lock(&self.h1).push(Kept {
-            dest,
-            reach,
-            sender,
-        });
+    /// `kept` is free again, for any client connection; its place among those in use goes.
+    fn give_back(&self, kept: Kept<client1::SendRequest<Body>>, permit: OwnedSemaphorePermit) {
+        self.pool.put_h1(kept);
         drop(permit);
+    }
+}
+
+impl Drop for Upstreams {
+    fn drop(&mut self) {
+        if let Some(kept) = lock(&self.h2).take() {
+            self.pool.put_h2(kept);
+        }
     }
 }
 
@@ -645,7 +656,7 @@ async fn handle_inner(
 
     // Before the policy: a policy applied in between leaves this request's redirect ungranted.
     let generation = state.redirects.generation();
-    let policy = state.policy();
+    let (policy, pooled) = state.policy_pooled();
     let info = RequestInfo {
         host: &target.host,
         port: target.port,
@@ -865,7 +876,7 @@ async fn handle_inner(
         private: allow_private,
         private_only: plain_to_this_machine,
     };
-    let mut sender = match ctx.sender(&state, &target, reach, client_h2).await {
+    let (mut sender, reused) = match ctx.sender(&state, &target, reach, client_h2, pooled).await {
         Ok(s) => s,
         Err(DialError::Denied(reason)) => return deny(ev, reason),
         Err(DialError::Failed(msg)) => return fail(ev, StatusCode::BAD_GATEWAY, msg),
@@ -886,9 +897,27 @@ async fn handle_inner(
     let head = lim.response_head;
     let request = Request::from_parts(parts, body);
     let sending = async {
-        match &mut sender {
-            Sender::H1 { sender, .. } => sender.send_request(request).await,
-            Sender::H2(sender) => sender.send_request(request).await,
+        let tried = match &mut sender {
+            Sender::H1 { sender, .. } => sender.try_send_request(request).await,
+            Sender::H2(sender) => sender.try_send_request(request).await,
+        };
+        match tried {
+            Ok(resp) => Ok(resp),
+            Err(mut e) => match e.take_message() {
+                // Its server closed a kept connection as the request was handed to it, unsent:
+                // once more, on a new one.
+                Some(request) if reused => {
+                    ctx.redial(&state, &target, reach, pooled, &mut sender)
+                        .await
+                        .map_err(Unsent::Dial)?;
+                    match &mut sender {
+                        Sender::H1 { sender, .. } => sender.send_request(request).await,
+                        Sender::H2(sender) => sender.send_request(request).await,
+                    }
+                    .map_err(Unsent::Http)
+                }
+                _ => Err(Unsent::Http(e.into_error())),
+            },
         }
     };
     let sent = tokio::select! {
@@ -902,7 +931,11 @@ async fn handle_inner(
     ctx.activity.touch();
     let mut resp = match sent {
         Ok(r) => r,
-        Err(e) => {
+        Err(Unsent::Dial(DialError::Denied(reason))) => return deny(ev, reason),
+        Err(Unsent::Dial(DialError::Failed(msg))) => {
+            return fail(ev, StatusCode::BAD_GATEWAY, msg);
+        }
+        Err(Unsent::Http(e)) => {
             let msg = if is_too_large(&e) {
                 "request body exceeded the rule's size cap".to_string()
             } else {
@@ -948,10 +981,16 @@ async fn handle_inner(
     // An HTTP/1.1 connection carries the next request once this response has been read to
     // its end; one dropped part read is closed.
     if let Some((sender, permit)) = give_back {
-        let (up, dest) = (ctx.upstreams.clone(), Dest::of(&target));
+        let up = ctx.upstreams.clone();
+        let kept = Kept {
+            dest: Dest::of(&target),
+            reach,
+            generation: pooled,
+            sender,
+        };
         rbody = finally(rbody, move |ended| {
             if ended {
-                up.give_back(dest, reach, sender, permit);
+                up.give_back(kept, permit);
             }
         });
     }

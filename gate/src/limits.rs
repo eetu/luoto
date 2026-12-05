@@ -27,8 +27,9 @@ pub const MAX_CONNS: usize = 1024;
 pub const H1_UPSTREAMS: usize = 4;
 /// Descriptors one client connection holds: its own and its upstreams'.
 const FDS_PER_CONN: usize = 1 + H1_UPSTREAMS;
-/// Descriptors kept back for the listeners, the ctl socket, DNS lookups and the vault.
-const RESERVED_FDS: usize = 128;
+/// Descriptors kept back for the listeners, the ctl socket, DNS lookups, the vault and the
+/// upstream connections no client connection holds (`pool::POOLED` of each protocol).
+const RESERVED_FDS: usize = 128 + 2 * crate::pool::POOLED;
 /// From a request's last byte to its response head: non-streaming model API calls answer
 /// within ten minutes.
 pub const RESPONSE_HEAD: Duration = Duration::from_secs(10 * 60);

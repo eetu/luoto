@@ -779,6 +779,112 @@ async fn the_policy_decides_and_private_addresses_are_never_dialed() {
     assert!(r.status == 403 && r.denied("private_address"), "{}", r.head);
 }
 
+/// A TCP relay to `to` that keeps the connections made through it, so a test can count them
+/// and close them all.
+struct Relay {
+    addr: SocketAddr,
+    conns: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Relay {
+    fn start(to: SocketAddr) -> Relay {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let conns = Arc::new(Mutex::new(Vec::new()));
+        let kept = conns.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let (Ok(s), Ok(up)) = (s, TcpStream::connect(to)) else {
+                    continue;
+                };
+                kept.lock().unwrap().push(s.try_clone().unwrap());
+                let (s2, up2) = (s.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || pipe(s, up));
+                std::thread::spawn(move || pipe(up2, s2));
+            }
+        });
+        Relay { addr, conns }
+    }
+
+    fn count(&self) -> usize {
+        self.conns.lock().unwrap().len()
+    }
+
+    /// Close every connection, as a server closes those it kept open.
+    fn close_all(&self) {
+        for s in self.conns.lock().unwrap().iter() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+fn pipe(mut from: TcpStream, mut to: TcpStream) {
+    let _ = std::io::copy(&mut from, &mut to);
+    let _ = to.shutdown(std::net::Shutdown::Both);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spawns binaries; run with `just it`"]
+async fn allowed_requests_share_upstream_connections_until_a_policy_is_applied() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/secret"))
+        .and(header("x-api-key", "real-secret"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    // The next request on the connection gets none of the credential.
+    Mock::given(header_exists("x-api-key"))
+        .respond_with(ResponseTemplate::new(418))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let relay = Relay::start(*upstream.address());
+    let env = Env::start(&[("api.test", relay.addr), ("other.test", relay.addr)]);
+    env.credentials(
+        &[(
+            "t.key",
+            BindingSpec::Static {
+                secret_ref: "env:X".into(),
+            },
+        )],
+        &[("env:X", "real-secret")],
+    );
+    env.apply(credentialed_policy());
+
+    // Each request on a client connection of its own.
+    assert_eq!(env.get("http://api.test/secret").status, 200);
+    let r = env.get("http://api.test/other");
+    assert_eq!(r.status, 200, "{}", r.head);
+    assert_eq!(relay.count(), 1, "the second request dialed again");
+
+    // A denied request takes no connection and makes none, kept or new.
+    let r = env.request("POST", "http://api.test/other", &[], b"");
+    assert!(
+        r.status == 403 && r.denied("method_not_allowed"),
+        "{}",
+        r.head
+    );
+    let r = env.get("http://other.test/");
+    assert!(r.status == 403 && r.denied("no_rule"), "{}", r.head);
+    assert_eq!(relay.count(), 1);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+
+    // Applying a policy, the same one too, closes what was kept.
+    env.apply(credentialed_policy());
+    assert_eq!(env.get("http://api.test/other").status, 200);
+    assert_eq!(relay.count(), 2, "a connection outlived its policy");
+
+    // One its server closed is never used again.
+    relay.close_all();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(env.get("http://api.test/secret").status, 200);
+    assert_eq!(relay.count(), 3);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn credentials_replace_whatever_the_sandbox_sent() {
