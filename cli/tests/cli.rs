@@ -681,6 +681,61 @@ fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refu
     );
 }
 
+/// A runtime whose dev containers run, and whose `tar` in one sends the folder `work` beside it.
+const PULL_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container) [ "$2" = inspect ] && echo running ;;
+  exec) case " $* " in *" tar -c "*) exec tar -c -f - -C "$here/work" . ;; esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_doesnt_load() {
+    let h = Home::new();
+    h.stub(PULL_STUB);
+    let work = h.dir.path().join("bin/work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("new.txt"), "from the env\n").unwrap();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let env = format!(
+        "version = 2\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
+        dir.display()
+    );
+    h.write_env("web", &env);
+    let pull = |h: &Home| {
+        let out = h.run(&["pull", "-e", "web"]);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(out.stdout.contains("new.txt"), "{}", out.all());
+        assert!(
+            out.stderr.contains("`luoto pull -e web --yes`"),
+            "{}",
+            out.stderr
+        );
+    };
+    // `up` still refuses it.
+    let up = h.run(&["up", "-e", "web"]);
+    assert_eq!(up.code, 1, "{}", up.all());
+    assert!(
+        up.stderr.contains("config.toml's [library] doesn't have"),
+        "{}",
+        up.stderr
+    );
+    pull(&h);
+
+    h.write_env("web", &env.replace("uses = [\"work\"]\n", ""));
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "tunels = false\n").unwrap();
+    assert_eq!(h.run(&["up", "-e", "web"]).code, 1);
+    pull(&h);
+    assert!(!dir.join("new.txt").exists());
+}
+
 #[test]
 fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
     let h = Home::new();

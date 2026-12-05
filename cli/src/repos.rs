@@ -578,7 +578,7 @@ pub struct Listed {
 /// name.
 pub fn listed(ctx: &Ctx, env: &str) -> Result<Vec<Listed>> {
     let own = EnvFile::load(&ctx.paths, env)?.cfg.workspace.repos;
-    let layered = env::layered(ctx, env)?.workspace.repos;
+    let layered = env::workspace(ctx, env)?.repos;
     let done = EnvState::load(&ctx.paths, env)?
         .map(|s| s.repos)
         .unwrap_or_default();

@@ -210,7 +210,7 @@ pub fn pull_targets(
     to: Option<PathBuf>,
     repo: Option<&str>,
 ) -> Result<Vec<workspace::PullTarget>> {
-    let ws = env::layered(ctx, name)?.workspace;
+    let ws = env::workspace(ctx, name)?;
     let present = EnvState::load(&ctx.paths, name)?
         .map(|s| s.repos)
         .unwrap_or_default();
@@ -777,7 +777,7 @@ pub fn unpushed(ctx: &Ctx, name: &str) -> Result<Vec<crate::repos::Unpushed>> {
 /// What running env `name` holds that its folder, and its repos' folders, don't have: for
 /// each folder with something, what. Nothing for an env with no folder here.
 pub fn unpulled(ctx: &Ctx, name: &str) -> Result<Vec<workspace::Unpulled>> {
-    let ws = env::layered(ctx, name)?.workspace;
+    let ws = env::workspace(ctx, name)?;
     let targets = if ws.dir.is_some() {
         pull_targets(ctx, name, None, None)?
     } else {

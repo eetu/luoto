@@ -380,6 +380,17 @@ pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     Ok(cfg)
 }
 
+/// The env's workspace as `up` applies it: its file's, with the accepted luoto.toml's repos.
+/// Read without the libraries it `uses` or the organization baseline, which bind what it starts
+/// and reaches, never bringing its work back.
+pub fn workspace(ctx: &Ctx, env: &str) -> Result<crate::config::Workspace> {
+    let mut cfg = EnvConfig::load(&ctx.paths, env)?;
+    if let Some((_, p)) = project::accepted(ctx, env) {
+        project::layer(&mut cfg, &p);
+    }
+    Ok(cfg.workspace)
+}
+
 /// What the env's egress views leave out.
 pub fn mutes(ctx: &Ctx, env: &str) -> Result<Mutes> {
     let cfg = EnvConfig::load(&ctx.paths, env)?;
