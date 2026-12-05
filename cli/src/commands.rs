@@ -2511,16 +2511,27 @@ pub fn edit(name: &str) -> Result<ExitCode> {
 
 /// Whether going from `before` to `after` changes what the dev container is made with.
 fn needs_recreate(before: &env::Plan, after: &env::Plan) -> bool {
-    let made = |p: &env::Plan| {
-        (
-            p.image.clone(),
-            p.cfg.ports.clone(),
-            p.cfg.isolation,
-            p.cfg.sudo,
-            p.cfg.resources.clone(),
-        )
-    };
-    made(before) != made(after)
+    made_with(&before.image, &before.cfg) != made_with(&after.image, &after.cfg)
+}
+
+/// What of an env's image and config its dev container is made with.
+fn made_with(
+    image: &str,
+    cfg: &config::EnvConfig,
+) -> (
+    String,
+    Vec<u16>,
+    Option<config::Isolation>,
+    Option<bool>,
+    config::Resources,
+) {
+    (
+        image.to_string(),
+        cfg.ports.clone(),
+        cfg.isolation,
+        cfg.sudo,
+        cfg.resources.clone(),
+    )
 }
 
 pub fn vault_status() -> Result<ExitCode> {
@@ -2618,6 +2629,18 @@ pub fn lock() -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_container_is_made_anew_for_sudo_as_for_its_image() {
+        let cfg = config::EnvConfig::default();
+        let off = config::EnvConfig {
+            sudo: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(made_with("i", &cfg), made_with("i", &cfg.clone()));
+        assert_ne!(made_with("i", &cfg), made_with("i", &off));
+        assert_ne!(made_with("i", &cfg), made_with("j", &cfg));
+    }
 
     #[test]
     fn an_install_left_pending_names_the_approve_that_allows_its_hosts() {

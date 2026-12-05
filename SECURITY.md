@@ -305,9 +305,11 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   record with, and on Apple the one its tun device needs. With `sudo = false` (podman and
   Docker) its user has no way to that root: no sudo rule, and the container runs with
   `no-new-privileges`, so no setuid program or file capability raises it. What luoto runs as
-  root in it runs on a fixed system PATH, in `/`, and writes nothing in the user's folders,
-  and the self-test fails an env where the user can change a program on that PATH or a
-  folder it lies in. An install you approve still runs its package's scripts as root; what
+  root in it starts through a static helper in root's own environment, never the image's (a
+  system PATH, with the image's folders only where the user can't write, `HOME=/root`, no
+  loader or interpreter variables), in `/`, and writes nothing in the user's folders; the
+  self-test fails an env where the user can change a program on that PATH, a folder it lies
+  in, or root's home. An install you approve still runs its package's scripts as root; what
   the sandbox or a `luoto.toml` asks for names a package from the image's sources, never a
   package file or URL.
   On Apple's `container` every container is a VM of its own: the dev VM has no network card,

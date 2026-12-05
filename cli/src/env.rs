@@ -761,7 +761,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         // Its agents and repos may need credentials too.
         ask_credentials(ctx, env)?;
         // The accepted settings reach the gate (policy, credentials, ports) and the runtime env.
-        let image = p.image.clone();
+        let (image, sudo_before) = (p.image.clone(), p.cfg.sudo(&ctx.global));
         p = plan(ctx, env)?;
         sudo_enforceable(ctx, env, &p.cfg)?;
         let _restarting = crate::progress::waiting(&format!("starting `{env}` with them"));
@@ -773,13 +773,14 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             sync::write_runtime_env(ctx, env, &p.compiled)?;
         }
         drop(_restarting);
-        // What only a dev container made anew takes.
+        // What only a dev container made anew takes. A difference the review didn't make is
+        // `start_or_create`'s to say.
         let sudo = p.cfg.sudo(&ctx.global);
         let mut anew = Vec::new();
         if p.image != image {
             anew.push("names another image");
         }
-        if made_without_sudo(&ctx.rt, env) == Some(sudo) {
+        if sudo != sudo_before && made_without_sudo(&ctx.rt, env) == Some(sudo) {
             anew.push(if sudo {
                 "turns sudo on"
             } else {
@@ -1364,6 +1365,16 @@ fn start_gate(
     Ok(launch)
 }
 
+/// How a dev container starts: init.sh in root's environment, as every root exec
+/// (`runtime::Exec::root`).
+const INIT: [&str; 5] = [
+    luoto_shared::SANDBOX,
+    "root",
+    "--",
+    "/bin/sh",
+    "/opt/luoto/init.sh",
+];
+
 fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) -> Result<RunSpec> {
     let rt = &ctx.rt;
     let cfg = &p.cfg;
@@ -1388,7 +1399,8 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         .collect(),
         binds: Vec::new(),
         tmpfs: vec!["/run/luoto:rw,mode=755,size=4m".into()],
-        entrypoint: Some("/opt/luoto/init.sh".into()),
+        entrypoint: Some(INIT[0].into()),
+        cmd: INIT[1..].iter().map(|s| s.to_string()).collect(),
         user: Some("0:0".into()),
         // init.sh comes from the tools image and runs only at container start, so a new
         // tools image makes the container's spec stale.
@@ -1721,7 +1733,7 @@ pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestRep
     let mut args =
         exec(&names::dev(env))
             .user(UID)
-            .argv(["/opt/luoto/bin/sandbox", "selftest", "--json"]);
+            .argv([luoto_shared::SANDBOX, "selftest", "--json"]);
     if let Some(p) = probe {
         args.push("--probe".into());
         args.push(p.into());
@@ -1892,10 +1904,9 @@ mod tests {
     }
 
     #[test]
-    fn init_runs_on_roots_path() {
-        let init = include_str!("../../tools/assets/init.sh");
-        let set = format!("\nPATH={}\n", luoto_shared::ROOT_PATH);
-        assert!(init.contains(&set), "init.sh doesn't set {set}");
+    fn init_starts_as_a_root_exec_does() {
+        let a = crate::runtime::exec("d").root().argv(&INIT[3..]);
+        assert!(a.ends_with(&INIT.map(String::from)), "{a:?}");
     }
 
     #[test]

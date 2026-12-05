@@ -312,6 +312,14 @@ impl Probe {
             os: text("os").unwrap_or_default().trim().to_string(),
         }
     }
+
+    /// Root's PATH leaves out folders its user writes, where an image may keep mise
+    /// (`~/.local/bin`): the dev user, who runs it, looks on the image's (`as_user`).
+    fn find_mise(&mut self, as_user: impl FnOnce() -> bool) {
+        if !self.mise {
+            self.mise = as_user();
+        }
+    }
 }
 
 struct Env<'a> {
@@ -342,14 +350,11 @@ impl<'a> Env<'a> {
                 .argv(["sh", "-c", PROBE, MISE_CONF, MARKER]),
         )?;
         let mut found = Probe::parse(out.as_bytes());
-        // Root's PATH leaves out folders an image may keep mise in (`~/.local/bin`); the dev
-        // user, who runs it, finds it on the image's.
-        if !found.mise {
-            found.mise = self
-                .ctx
+        found.find_mise(|| {
+            self.ctx
                 .rt
-                .succeeds(exec(&self.dev).user(UID).sh("command -v mise"));
-        }
+                .succeeds(exec(&self.dev).user(UID).sh("command -v mise"))
+        });
         Ok(found)
     }
 
@@ -1006,6 +1011,17 @@ mod tests {
         let p = Probe::parse(&out.stdout);
         assert_eq!(p.conf.as_deref(), Some("[settings]\n\n"));
         assert_eq!(p.marker, None);
+    }
+
+    #[test]
+    fn mise_root_doesnt_find_is_looked_for_as_the_user() {
+        let mut p = Probe::parse(b"-\n-\n-\n6\ndebian");
+        assert!(!p.mise);
+        p.find_mise(|| true);
+        assert!(p.mise);
+        let mut p = Probe::parse(b"19\n/usr/local/bin/mise-\n-\n-\n");
+        p.find_mise(|| unreachable!("root found it"));
+        assert!(p.mise);
     }
 
     #[test]

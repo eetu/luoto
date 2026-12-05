@@ -897,6 +897,9 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
 /// own copy while it runs (work happens there), else the folder; an env cloned from a remote
 /// (`dir` is `None`) has only the copy, so it is started first.
 fn redetect(ctx: &Ctx, name: &str, dir: Option<&Path>, o: &InitOpts) -> Result<ExitCode> {
+    if o.no_sudo && env::layered(ctx, name)?.sudo(&ctx.global) {
+        crate::commands::sudo(name, false)?;
+    }
     if let Some(w) = o.open_window() {
         let until = crate::egress::until(crate::egress::parse_window(w).context("--open-for")?);
         crate::egress::open(ctx, name, until)?;

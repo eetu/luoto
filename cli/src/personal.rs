@@ -100,38 +100,57 @@ grep -qx "$s" /etc/shells 2>/dev/null || echo "$s" >>/etc/shells
 awk -F: -v OFS=: -v u="$2" -v s="$s" '$3==u{$7=s}1' /etc/passwd >/etc/passwd.luoto &&
   cat /etc/passwd.luoto >/etc/passwd && rm -f /etc/passwd.luoto && echo "$s""#;
 
+/// How `SET_SHELL` ended: its exit code, stdout and stderr.
+type Ended = (Option<i32>, String, String);
+
 fn set_shell(ctx: &Ctx, env: &str, shell: &str) -> Result<Option<String>> {
+    let dev = names::dev(env);
+    set_shell_with(
+        shell,
+        |shell| {
+            let out = ctx
+                .rt
+                .command()
+                .args(exec(&dev).user("0").sh_with(SET_SHELL, [shell, UID]))
+                .output()
+                .context("run the runtime")?;
+            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            Ok((out.status.code(), text(&out.stdout), text(&out.stderr)))
+        },
+        |shell| {
+            ctx.rt
+                .run(exec(&dev).user(UID).sh_with(r#"command -v "$1""#, [shell]))
+                .ok()
+        },
+    )
+}
+
+/// `set` (root's `SET_SHELL`) sets `shell`, looking on root's PATH; a bare name it doesn't find
+/// is looked up as the image's user finds it (`lookup`), and set by that path.
+fn set_shell_with(
+    shell: &str,
+    set: impl Fn(&str) -> Result<Ended>,
+    lookup: impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>> {
     if !valid_shell(shell) {
         bail!("`{shell}` is not a shell name or path");
     }
-    let dev = names::dev(env);
-    let set = |shell: &str| {
-        ctx.rt
-            .command()
-            .args(exec(&dev).user("0").sh_with(SET_SHELL, [shell, UID]))
-            .output()
-            .context("run the runtime")
-    };
     let mut out = set(shell)?;
-    // Root looks on its own PATH; a shell the image keeps elsewhere is found as its user finds
-    // it, on the image's.
-    if out.status.code() == Some(3)
+    if out.0 == Some(3)
         && !shell.contains('/')
-        && let Ok(path) = ctx
-            .rt
-            .run(exec(&dev).user(UID).sh_with(r#"command -v "$1""#, [shell]))
-        && path.trim().starts_with('/')
-        && valid_shell(path.trim())
+        && let Some(path) = lookup(shell)
+            .map(|p| p.trim().to_string())
+            .filter(|p| p.starts_with('/') && valid_shell(p))
     {
-        out = set(path.trim())?;
+        out = set(&path)?;
     }
-    match out.status.code() {
+    match out.0 {
         Some(0) => {
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let path = out.1.trim().to_string();
             Ok((!path.is_empty()).then_some(path))
         }
         Some(3) => bail!("`{shell}` is not installed in the env's image"),
-        _ => bail!("{}", String::from_utf8_lossy(&out.stderr).trim()),
+        _ => bail!("{}", out.2.trim()),
     }
 }
 
@@ -251,6 +270,35 @@ fn copy_home(ctx: &Ctx, env: &str, home: &str) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_root_doesnt_find_is_set_where_the_user_finds_it() {
+        let set = |shell: &str| -> Result<Ended> {
+            Ok(match shell {
+                "/home/dev/.local/bin/fish" => (Some(0), format!("{shell}\n"), String::new()),
+                _ => (Some(3), String::new(), String::new()),
+            })
+        };
+        let on_users_path = |_: &str| Some("/home/dev/.local/bin/fish\n".to_string());
+        assert_eq!(
+            set_shell_with("fish", set, on_users_path)
+                .unwrap()
+                .as_deref(),
+            Some("/home/dev/.local/bin/fish")
+        );
+        // A path is root's to find; a lookup that finds no path, or none, leaves it missing.
+        let asked = std::cell::Cell::new(false);
+        let lookup = |_: &str| {
+            asked.set(true);
+            None
+        };
+        assert!(set_shell_with("/opt/fish", set, lookup).is_err());
+        assert!(!asked.get());
+        for found in [None, Some("fish: not found".to_string())] {
+            let err = set_shell_with("fish", set, |_| found.clone()).unwrap_err();
+            assert!(err.to_string().contains("not installed"), "{err}");
+        }
+    }
 
     #[test]
     fn shell_names() {

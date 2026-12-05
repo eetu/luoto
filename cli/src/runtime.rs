@@ -718,9 +718,7 @@ impl Runtime {
                 name,
             ])
             .ok()?;
-        let (state, value) = out.trim_end().split_once('\t')?;
-        let value = if value == "<no value>" { "" } else { value };
-        Some((state.to_string(), value.to_string()))
+        state_label(&out)
     }
 
     /// The image IDs of `images`, in their order; `None` unless every one is there.
@@ -1173,6 +1171,13 @@ impl Runtime {
     }
 }
 
+/// `container inspect`'s `state<TAB>label` line; a label the container lacks reads as empty.
+fn state_label(out: &str) -> Option<(String, String)> {
+    let (state, value) = out.trim_end_matches(['\r', '\n']).split_once('\t')?;
+    let value = if value == "<no value>" { "" } else { value };
+    Some((state.to_string(), value.to_string()))
+}
+
 /// One `exec` into a container, so that its flags are written only here. It ends in what runs
 /// (`sh`, `sh_with`, `login_sh`, `argv`), which gives the arguments `Runtime::run`, `run_stdin`,
 /// `succeeds`, `run_limited` and `command().args` take.
@@ -1180,12 +1185,17 @@ impl Runtime {
 pub struct Exec {
     args: Vec<String>,
     container: String,
+    /// Starts through `sandbox root` (a dev container's root).
+    root: bool,
+    env: Vec<String>,
 }
 
 pub fn exec(container: &str) -> Exec {
     Exec {
         args: vec!["exec".into()],
         container: container.into(),
+        root: false,
+        env: Vec::new(),
     }
 }
 
@@ -1196,22 +1206,18 @@ impl Exec {
         self
     }
 
-    /// As `user`. Root runs on [`luoto_shared::ROOT_PATH`] in `/`: a dev container's image may
-    /// put folders its user writes on the PATH, where a planted `tar` or `sh` would run as
-    /// root, and its workdir is the user's, where a bare name may be a file the user wrote
+    /// As `user`. Root starts through `sandbox root` in `/`: a dev container's environment is
+    /// its image's, which may point PATH, HOME, a loader or apt's config at folders its user
+    /// writes, and its workdir is the user's, where a bare name may be a file the user wrote
     /// (`dnf install x.rpm`).
-    pub fn user(self, user: &str) -> Self {
-        let root = matches!(user.split(':').next(), Some("0" | "root"));
+    pub fn user(mut self, user: &str) -> Self {
+        self.root = matches!(user.split(':').next(), Some("0" | "root"));
         let e = self.flag("-u", Some(user));
-        if root {
-            e.env(&format!("PATH={}", luoto_shared::ROOT_PATH)).cwd("/")
-        } else {
-            e
-        }
+        if e.root { e.cwd("/") } else { e }
     }
 
-    /// As root, on [`luoto_shared::ROOT_PATH`]. What luoto runs as root in a dev container
-    /// says so here: a bare `exec` runs as the container's user (root) on the image's PATH.
+    /// As root, in root's environment. What luoto runs as root in a dev container says so
+    /// here: a bare `exec` runs as the container's user (root) in the image's.
     pub fn root(self) -> Self {
         self.user("0")
     }
@@ -1221,8 +1227,9 @@ impl Exec {
     }
 
     /// One `NAME=value` in the process's environment.
-    pub fn env(self, var: &str) -> Self {
-        self.flag("-e", Some(var))
+    pub fn env(mut self, var: &str) -> Self {
+        self.env.push(var.into());
+        self
     }
 
     /// Keep stdin open (`-i`).
@@ -1236,7 +1243,18 @@ impl Exec {
 
     /// Run `argv` as it is.
     pub fn argv<S: AsRef<str>>(mut self, argv: impl IntoIterator<Item = S>) -> Vec<String> {
-        self.args.push(self.container);
+        if self.root {
+            self.args.push(self.container);
+            self.args
+                .extend([luoto_shared::SANDBOX.into(), "root".into()]);
+            self.args.append(&mut self.env);
+            self.args.push("--".into());
+        } else {
+            for var in self.env {
+                self.args.extend(["-e".into(), var]);
+            }
+            self.args.push(self.container);
+        }
         self.args
             .extend(argv.into_iter().map(|a| a.as_ref().to_string()));
         self.args
@@ -1584,18 +1602,29 @@ mod tests {
     }
 
     #[test]
-    fn root_runs_on_roots_path_in_root_and_the_user_on_the_images() {
-        let path = format!("PATH={}", luoto_shared::ROOT_PATH);
+    fn root_starts_through_the_helper_in_root_and_the_user_in_the_images_environment() {
         for e in [exec("c").root(), exec("c").user("0"), exec("c").user("0:0")] {
-            let a = e.argv(["tar"]);
-            assert!(a.windows(2).any(|w| w == ["-e", path.as_str()]), "{a:?}");
-            assert!(a.windows(2).any(|w| w == ["-w", "/"]), "{a:?}");
+            let a = e.env("X=1").stdin().argv(["tar", "-x"]);
+            let at = a.iter().position(|x| x == "c").unwrap();
+            assert_eq!(
+                a[at..],
+                ["c", luoto_shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
+                "{a:?}"
+            );
+            assert!(a[..at].windows(2).any(|w| w == ["-w", "/"]), "{a:?}");
+            assert!(!a.contains(&"-e".to_string()), "{a:?}");
         }
-        let a = exec("c").user("1000").argv(["tar"]);
-        assert!(
-            !a.iter().any(|x| x.starts_with("PATH=") || x == "-w"),
-            "{a:?}"
-        );
+        let a = exec("c").env("X=1").user("1000").argv(["tar"]);
+        assert_eq!(a, ["exec", "-u", "1000", "-e", "X=1", "c", "tar"]);
+    }
+
+    #[test]
+    fn a_label_the_container_lacks_reads_as_empty() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(state_label("running\t\n"), pair("running", ""));
+        assert_eq!(state_label("running\t<no value>\n"), pair("running", ""));
+        assert_eq!(state_label("exited\toff\r\n"), pair("exited", "off"));
+        assert_eq!(state_label(""), None);
     }
 
     #[test]

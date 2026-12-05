@@ -263,8 +263,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   inside a script.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
-- What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), on
-  `luoto_shared::ROOT_PATH` in `/`, takes no path or name the env wrote (a package is one
+- What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), which
+  starts it through `sandbox root` (`tools/src/root.rs`, init.sh too) in root's own environment,
+  never the image's, in `/`; it takes no path or name the env wrote (a package is one
   from the image's sources, `api::package_file`), and writes nothing where the env's user
   could plant a link (init.sh writes the user's files as the user); what to find as the user
   finds it (mise, a shell) is looked up as the user. With `sudo = false`

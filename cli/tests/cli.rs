@@ -415,6 +415,120 @@ fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
     assert!(status(&h).1);
 }
 
+/// A runtime whose containers are there, stopped, a dev container's `luoto.sudo` label read from
+/// the file `sudo-label` beside it (none: made with sudo, as podman prints a label it lacks).
+const MADE_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container)
+    [ "$2" = inspect ] || exit 0
+    case "$4" in
+      *luoto.sudo*) printf 'exited\t%s\n' "$(cat "$here/sudo-label" 2>/dev/null)" ;;
+      *) echo exited ;;
+    esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+impl Home {
+    /// `script` as the runtime.
+    fn stub(&self, script: &str) {
+        let docker = self.dir.path().join("bin/docker");
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Accept `text` as env `env`'s luoto.toml, as a review would.
+    fn accept_project(&self, env: &str, text: &str) {
+        let state = self.dir.path().join("luoto/data/envs").join(env);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("project.toml"), text).unwrap();
+    }
+}
+
+#[test]
+fn a_container_made_the_other_way_is_named_for_a_recreate_in_both_directions() {
+    let h = Home::new();
+    let e = "the-team-api-gateway-with-a-long-name";
+    h.write_env(e, ENV);
+    h.stub(MADE_STUB);
+    let label = |v: &str| std::fs::write(h.dir.path().join("bin/sudo-label"), v).unwrap();
+    let recreate = format!("luoto up -e {e} --recreate");
+    let status = |h: &Home| {
+        let text = flat(&h.ok(&["status", "-e", e]).stdout);
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", e, "--json"]).stdout).unwrap();
+        (text, json["sudo_needs_recreate"].as_bool().unwrap())
+    };
+
+    // Made with sudo: turning it off names the recreate, and status says so until then.
+    let off = flat(&h.ok(&["sudo", "off", "-e", e]).stdout);
+    assert!(off.contains(&format!("applies {recreate}")), "{off}");
+    let (text, needs) = status(&h);
+    assert!(
+        needs && text.contains(&format!("after `{recreate}`")),
+        "{text}"
+    );
+
+    // Made without it: off is what it has, on is what it needs a recreate for.
+    label("off");
+    assert!(!flat(&h.ok(&["sudo", "off", "-e", e]).stdout).contains("applies"));
+    assert!(!status(&h).1);
+    let on = flat(&h.ok(&["sudo", "on", "-e", e]).stdout);
+    assert!(on.contains(&format!("applies {recreate}")), "{on}");
+    assert!(status(&h).1);
+}
+
+#[test]
+fn init_with_no_sudo_turns_it_off_for_the_env_a_folder_already_has() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}[workspace]\ndir = '{}'\n", dir.display()),
+    );
+    let dir = dir.display().to_string();
+    let out = flat(
+        &h.ok(&["init", &dir, "--no-sudo", "--yes", "--no-up"])
+            .stdout,
+    );
+    assert!(out.contains("env `web` has sudo off"), "{out}");
+    assert!(
+        h.read_env("web").contains("sudo = false"),
+        "{}",
+        h.read_env("web")
+    );
+    // Off already: nothing to say.
+    let again = h
+        .ok(&["init", &dir, "--no-sudo", "--yes", "--no-up"])
+        .stdout;
+    assert!(!again.contains("sudo off"), "{again}");
+}
+
+#[test]
+fn sudo_on_is_written_over_a_luoto_toml_that_turns_it_off() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.accept_project("web", "sudo = false\n");
+    let sudo = |h: &Home| {
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", "web", "--json"]).stdout).unwrap();
+        json["sudo"].as_bool().unwrap()
+    };
+    assert!(!sudo(&h));
+    h.ok(&["sudo", "on", "-e", "web"]);
+    assert!(
+        h.read_env("web").contains("sudo = true"),
+        "{}",
+        h.read_env("web")
+    );
+    assert!(sudo(&h));
+}
+
 #[test]
 fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
     let h = Home::new();

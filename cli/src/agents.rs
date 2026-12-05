@@ -671,7 +671,7 @@ fn register(
 ) -> Result<()> {
     let mut args = exec(&names::dev(env_name))
         .user(UID)
-        .argv(["/opt/luoto/bin/sandbox", "agent-setup"]);
+        .argv([luoto_shared::SANDBOX, "agent-setup"]);
     if let Some(kind) = &a.mcp {
         args.push("--mcp".into());
         args.push(kind.clone());

@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -233,8 +234,8 @@ fn ca_bundle() -> Check {
 }
 
 /// With `sudo = false`: nothing this user runs gains privileges (the kernel's no_new_privs,
-/// which sudo, su and file capabilities all need), and no folder on the PATH luoto's root
-/// work runs on is this user's to write.
+/// which sudo, su and file capabilities all need), and nothing on the PATH luoto's root work
+/// runs on (`sandbox root`), or in root's home, is this user's to change.
 fn no_root() -> Check {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
     if !no_new_privs(&status) {
@@ -244,16 +245,22 @@ fn no_root() -> Check {
             "processes here can gain privileges (no_new_privs off)",
         );
     }
-    match writable_root_path() {
-        Some(path) => check(
+    let image = std::env::var("PATH").unwrap_or_default();
+    let path = crate::root::path(&image, true, crate::root::others_write);
+    let dirs = path.split(':').map(Path::new).chain([Path::new("/root")]);
+    match crate::root::first_changeable(dirs, writable) {
+        Some(p) => check(
             "no_root",
             false,
-            format!("root's PATH reaches {path}, which this user can change"),
+            format!(
+                "root's PATH or home reaches {}, which this user can change",
+                p.display()
+            ),
         ),
         None => check(
             "no_root",
             true,
-            "no_new_privs set; root's PATH not writable",
+            "no_new_privs set; root's PATH and home not writable",
         ),
     }
 }
@@ -265,42 +272,18 @@ fn no_new_privs(status: &str) -> bool {
         .any(|v| v.trim() == "1")
 }
 
-/// The first path on root's PATH this user can change: a folder on it or above it (where it
-/// could make a missing one), a program in it, or a folder a link in it points into.
+/// Whether this user may write `p`.
 #[cfg(target_os = "linux")]
-fn writable_root_path() -> Option<String> {
+fn writable(p: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
-    use std::path::Path;
-    let writable = |p: &Path| {
-        std::ffi::CString::new(p.as_os_str().as_bytes())
-            // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
-            .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 })
-    };
-    let changeable = |p: &Path| p.ancestors().find(|a| writable(a)).map(Path::to_path_buf);
-    for dir in luoto_shared::ROOT_PATH.split(':').map(Path::new) {
-        if let Some(p) = changeable(dir) {
-            return Some(p.display().to_string());
-        }
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let p = entry.path();
-            if writable(&p) {
-                return Some(p.display().to_string());
-            }
-            // A link's target, or where a dangling one would land.
-            if entry.file_type().is_ok_and(|t| t.is_symlink())
-                && let Ok(to) = std::fs::read_link(&p)
-                && let Some(c) = changeable(&dir.join(to))
-            {
-                return Some(c.display().to_string());
-            }
-        }
-    }
-    None
+    std::ffi::CString::new(p.as_os_str().as_bytes())
+        // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
+        .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 })
 }
 
 #[cfg(not(target_os = "linux"))]
-fn writable_root_path() -> Option<String> {
-    None
+fn writable(_: &Path) -> bool {
+    false
 }
 
 pub fn run(json: bool, probe_addr: Option<&str>, no_sudo: bool) -> ExitCode {

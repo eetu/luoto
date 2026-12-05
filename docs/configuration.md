@@ -270,13 +270,22 @@ way to root: no sudo rule, and the dev container runs with `no-new-privileges`, 
 and every other setuid program gain nothing. System packages then come only through installs
 you approve (`[deps] system`, a package the sandbox requests); toolchains and user installs
 (`npm i -g`, `pipx`) work as before. What luoto runs as root in the env (those installs, its
-own setup) runs on a fixed system PATH, never one the user can write to. It applies when the
-dev container is made anew (`luoto up --recreate`, which `luoto status` names until then), and
-the self-test checks it at every start. `config.toml` sets it for every env, a `luoto.toml` may
-turn it off but never on, and the env's own setting wins over both (`luoto sudo on` writes
-`sudo = true` over a `false` below it). Not on Apple's `container` yet, which sets no
-`no-new-privileges` on a container ([apple/container#2162](https://github.com/apple/container/pull/2162)):
-`luoto up` refuses an env with sudo off there.
+own setup) runs in root's own environment, never the image's: a system PATH (with the image's
+own folders only where the user can't write), `HOME=/root`, and no loader or interpreter
+variables. It applies when the dev container is made anew (`luoto up --recreate`, which
+`luoto status` names until then), and the self-test checks it at every start. `config.toml`
+sets it for every env, a `luoto.toml` may turn it off but never on, and the env's own setting
+wins over both (`luoto sudo on` writes `sudo = true` over a `false` below it). Not on Apple's
+`container` yet, which sets no `no-new-privileges` on a container
+([apple/container#2162](https://github.com/apple/container/pull/2162)): `luoto up` refuses an
+env with sudo off there.
+
+```toml
+sudo = false                  # in an env's file, config.toml (every env) or a luoto.toml
+
+[deps]                        # system packages then come only from installs you approve
+system = ["postgresql-client"]
+```
 
 ## Toolchains
 

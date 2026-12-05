@@ -1,12 +1,10 @@
 #!/bin/sh
-# Entrypoint of every luoto dev container (runs as root, from the read-only tools volume).
-# Makes an arbitrary image usable behind the gate: CA trust, resolver, user + sudo, proxy
-# config for tools that ignore the environment, git over HTTPS, agent briefing. Each step is
-# best-effort so unusual images still start; `sandbox selftest` verifies the result.
+# Entrypoint of every luoto dev container: root, from the read-only tools volume, in root's own
+# environment (`sandbox root`), never the image's. Makes an arbitrary image usable behind the
+# gate: CA trust, resolver, user + sudo, proxy config for tools that ignore the environment,
+# git over HTTPS, agent briefing. Each step is best-effort so unusual images still start;
+# `sandbox selftest` verifies the result.
 set -u
-# luoto_shared::ROOT_PATH: the image's own PATH may name folders its user writes.
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
 
 T=/opt/luoto
 CA="$T/env/ca.crt"

@@ -1722,6 +1722,18 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("sudo"))
         );
+        // A developer's own `false` stays theirs: the draft for the team names it.
+        let off = EnvConfig {
+            sudo: Some(false),
+            ..Default::default()
+        };
+        let s = suggest("web", &off, None).unwrap();
+        assert_eq!(s.config.sudo, None);
+        assert!(
+            s.left_out.iter().any(|l| l.starts_with("sudo off")),
+            "{:?}",
+            s.left_out
+        );
     }
 
     #[test]

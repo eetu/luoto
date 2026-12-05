@@ -5,8 +5,8 @@
 //!
 //! What only a real env shows: a dev container made with `no-new-privileges` passing its
 //! self-test, sudo leading nowhere, a system package the user approves installed all the
-//! same, programs the user plants first on its PATH never run by luoto's root work, and
-//! `luoto sudo on` with a recreate giving sudo back.
+//! same, programs the user plants first on its PATH never run by luoto's root work, init.sh
+//! writing the user's files as the user, and `luoto sudo on` with a recreate giving sudo back.
 
 #![cfg(unix)]
 
@@ -100,6 +100,8 @@ fn with_sudo_off_the_envs_user_has_no_way_to_root() {
     assert!(!status.contains("--recreate"), "made with it: {status}");
     let nnp = peek(e, "grep NoNewPrivs /proc/self/status");
     assert!(nnp.ends_with('1'), "{nnp}");
+    // init.sh writes the user's files as the user.
+    assert_eq!(peek(e, "stat -c %u ~/.zshrc"), "1000");
     let tested = doctor_of(e);
     assert!(
         tested
@@ -152,11 +154,29 @@ fn with_sudo_off_the_envs_user_has_no_way_to_root() {
         "removed"
     );
 
-    // Back on, after the recreate `luoto sudo on` names.
+    // Back on, after the recreate `luoto sudo on` names; a link the user left at ~/.zshrc,
+    // which outlives the container in the home volume, is written through by no one.
     let on = said(&["sudo", "on", "-e", e], 0);
     assert!(on.contains("--recreate"), "{on}");
     let status = said(&["status", "-e", e], 0);
     assert!(status.contains("on after `luoto up"), "{status}");
+    let link = "cd ~ && rm -f .zshenv .zprofile .zshrc .zlogin && \
+                ln -s /etc/luoto-planted .zshrc && echo linked";
+    assert_eq!(peek(e, link), "linked");
     said(&["up", "-e", e, "--recreate"], 0);
     assert_eq!(peek(e, "sudo -n id -u"), "0");
+    assert_eq!(
+        peek(e, "[ -e /etc/luoto-planted ] && echo written || echo not"),
+        "not"
+    );
+
+    // Off again on a container made with sudo: named for a recreate until then.
+    let off = said(&["sudo", "off", "-e", e], 0);
+    assert!(off.contains("--recreate"), "{off}");
+    let status = said(&["status", "-e", e], 0);
+    let words = status.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("off: no root for its user after `luoto up"),
+        "{status}"
+    );
 }

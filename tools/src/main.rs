@@ -8,6 +8,7 @@ mod live;
 mod mcp;
 mod net;
 mod pty;
+mod root;
 mod selftest;
 mod ssh_agent;
 #[cfg(target_os = "linux")]
@@ -154,6 +155,16 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+    /// Run a command as luoto's root work runs: in root's own environment, not the image's
+    /// (`luoto` starts init.sh and its root execs so).
+    #[command(hide = true)]
+    Root {
+        /// NAME=value set for it.
+        #[arg(value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
     /// `luoto ui`'s terminal sessions, held here past any one viewer.
     #[command(hide = true)]
     Pty {
@@ -237,6 +248,7 @@ fn main() -> ExitCode {
             agent_setup::report_status(&state, app.as_deref());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Root { set, argv } => root::run(&set, &argv),
         Cmd::Pty { cmd } => pty::run(cmd),
         Cmd::Selftest {
             json,

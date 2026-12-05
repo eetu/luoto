@@ -72,7 +72,7 @@ pub enum Terminal {
 }
 
 /// The `sandbox` helper in every env's tools volume.
-const HELPER: &str = "/opt/luoto/bin/sandbox";
+const HELPER: &str = luoto_shared::SANDBOX;
 
 /// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
 /// `/workspace`.

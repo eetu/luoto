@@ -983,6 +983,14 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
         Some(config::Isolation::Gvisor) => line("isolation", "gVisor".into()),
         None => {}
     }
+    match cfg.sudo {
+        Some(true) => line(
+            "sudo",
+            "ON: its user may become root, whatever config.toml says".into(),
+        ),
+        Some(false) => line("sudo", "off: no root for its user".into()),
+        None => {}
+    }
     if let Some(r) = &cfg.resources.oci_runtime {
         line(
             "runtime",
@@ -1529,6 +1537,7 @@ mod tests {
     const OPENS: &str = r#"
 image = "ghcr.io/acme/img"
 isolation = "container"
+sudo = true
 ports = [5173]
 [egress]
 open = true
@@ -1568,6 +1577,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             "custom.api  api.example.com",
             "git-1",
             "CONTAINER: no gVisor",
+            "ON: its user may become root, whatever config.toml says",
             "ghcr.io/acme/img (pulled outside the gate",
             "5173 (published on 127.0.0.1",
             "upload.example (WRITE)",

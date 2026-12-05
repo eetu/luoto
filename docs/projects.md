@@ -11,6 +11,7 @@ right:
 # luoto.toml
 presets = ["npm", "maven"]
 ports = [5173]
+sudo = false                     # no root for the env's user, unless a developer's own env says
 
 [[allow]]
 host = "api.stripe.com"
