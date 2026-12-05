@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 
 use super::seeded_repos;
 use crate::config::{self, EnvFile};
-use crate::env::{self, Ctx, UpOptions};
+use crate::env::{self, Ctx, Env, UpOptions};
 use crate::prompt::confirm;
 use crate::{disk, machine, names, sync};
 
@@ -202,13 +202,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
     if !cfg.exists() {
         return Err(config::no_env(name));
     }
+    let e = Env::new(&ctx, name);
+    let ws = e.file().ok().map(|f| &f.workspace);
     // An env cloned from a remote has no folder: what isn't pushed exists only in the env.
-    let url = EnvFile::load(&ctx.paths, name).ok().and_then(|f| {
-        f.cfg
-            .workspace
-            .url
-            .filter(|_| f.cfg.workspace.dir.is_none())
-    });
+    let url = ws.and_then(|w| w.url.clone().filter(|_| w.dir.is_none()));
     let say = |line: String| out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
     if let Some(url) = &url {
         say(format!(
@@ -216,13 +213,7 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
             crate::text::display(url)
         ));
     }
-    let ws = EnvFile::load(&ctx.paths, name)
-        .ok()
-        .map(|f| f.cfg.workspace);
-    if ws
-        .as_ref()
-        .is_some_and(|w| w.dir.is_none() && w.url.is_none())
-    {
+    if ws.is_some_and(|w| w.dir.is_none() && w.url.is_none()) {
         say(format!(
             "`{name}` is a virtual workspace: what is only in its /workspace, and its clones' \
              work unless pushed, goes with it"

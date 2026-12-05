@@ -8,8 +8,8 @@ use luoto_shared::policy::Mode;
 
 use super::states;
 use super::vault::{LOCKED, shown_refs};
-use crate::config::{self, EnvFile};
-use crate::env::{self, Ctx};
+use crate::config::{self, EnvConfig, EnvFile};
+use crate::env::{self, Ctx, Env};
 use crate::{ctl, disk, egress, events, names, ports, project};
 
 pub fn list(size: bool, json: bool) -> Result<ExitCode> {
@@ -234,7 +234,9 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     }
     let json = matches!(shape, StatusAs::Json);
     let mut j = serde_json::Map::new();
-    let f = EnvFile::load(&ctx.paths, name)?;
+    let e = Env::new(&ctx, name);
+    let f = e.file()?;
+    let path = e.path().display().to_string();
     let baseline = crate::baseline::load()?;
     let states = states(&ctx)?;
     let (dev, gate) = if states.vm_stopped {
@@ -246,21 +248,21 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         states.env(name)
     };
     let mut rows: Vec<(&str, String)> = vec![
-        ("config", f.path.display().to_string()),
+        ("config", path.clone()),
         ("dev", dev.clone()),
         ("gate", gate.clone()),
         (
             "isolation",
             crate::init::isolation_text(
                 ctx.rt.flavor,
-                f.cfg.isolation,
+                f.isolation,
                 ctx.global.gvisor.is_some(),
                 &baseline,
             ),
         ),
         (
             "idle",
-            match crate::idle::limit(&ctx.global, &f.cfg) {
+            match crate::idle::limit(&ctx.global, f) {
                 Some(d) => format!(
                     "stops after {} min with no shell, editor, agent or server running",
                     d.as_secs() / 60
@@ -270,38 +272,38 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         ),
     ];
     j.insert("env".into(), name.into());
-    j.insert("config".into(), f.path.display().to_string().into());
+    j.insert("config".into(), path.into());
     j.insert("dev".into(), dev.clone().into());
     j.insert("gate".into(), gate.clone().into());
     j.insert("isolation".into(), rows[3].1.clone().into());
-    sudo_row(&ctx, name, &mut rows, &mut j);
+    sudo_row(&e, &mut rows, &mut j);
     baseline_row(&baseline, &mut rows, &mut j)?;
     j.insert(
         "idle_stop".into(),
-        crate::idle::limit(&ctx.global, &f.cfg)
+        crate::idle::limit(&ctx.global, f)
             .map(|d| serde_json::json!({ "seconds": d.as_secs() }))
             .unwrap_or_default(),
     );
-    egress_row(name, &f, &baseline, &mut rows, &mut j)?;
-    workspace_rows(name, &f, &mut rows, &mut j);
+    egress_row(name, f, &baseline, &mut rows, &mut j)?;
+    workspace_rows(name, f, &mut rows, &mut j);
     let ca_dir = ctx.paths.env_state(name);
     if let Some(n) = crate::ca::notice(&ca_dir, name) {
         rows.push(("CA", n));
     }
-    let plan = env::plan(&ctx, name);
+    let plan = e.plan();
     if dev == "running" {
-        let published = plan.as_ref().map_or(&f.cfg.ports, |p| &p.cfg.ports);
+        let published = plan.as_ref().map_or(&f.ports, |p| &p.cfg.ports);
         let p = ports::of_env(&ctx.paths, name, published, gate == "running");
         let urls: Vec<String> = p.open().into_iter().map(ports::url).collect();
         j.insert("ports".into(), urls.into());
         rows.push(("ports", ports_text(name, &p)));
     }
-    if !f.cfg.servers.is_empty() {
-        let lines = crate::servers::lines(&f.cfg);
+    if !f.servers.is_empty() {
+        let lines = crate::servers::lines(f);
         j.insert("servers".into(), lines.clone().into());
         rows.push(("servers", lines.join("\n")));
     }
-    share_rows(&ctx, name, &f, &dev, &mut rows, &mut j);
+    share_rows(&ctx, name, f, &dev, &mut rows, &mut j);
     if gate == "running" {
         policy_row(&ctx, name, &ca_dir, &mut rows, &mut j)?;
     }
@@ -315,13 +317,13 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
 
 /// Whether its user may become root, and whether the dev container was made otherwise.
 fn sudo_row(
-    ctx: &Ctx,
-    name: &str,
+    e: &Env,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
+    let (ctx, name) = (e.ctx, e.name);
     // What the config says, and whether the dev container was made otherwise.
-    let sudo = env::layered(ctx, name).map_or(true, |c| c.sudo(&ctx.global));
+    let sudo = e.layered().map_or(true, |c| c.sudo(&ctx.global));
     let recreate = env::made_without_sudo(&ctx.rt, name) == Some(sudo);
     let mut sudo_text = if sudo {
         "on"
@@ -359,13 +361,12 @@ fn baseline_row(
 /// Whether its egress is open, and until when.
 fn egress_row(
     name: &str,
-    f: &EnvFile,
+    f: &EnvConfig,
     baseline: &crate::baseline::Baseline,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) -> Result<()> {
     let open = f
-        .cfg
         .egress
         .open_at(chrono::Utc::now())?
         .filter(|_| baseline.refuses_open().is_none());
@@ -385,11 +386,11 @@ fn egress_row(
 /// Where its workspace comes from and goes back to.
 fn workspace_rows(
     name: &str,
-    f: &EnvFile,
+    f: &EnvConfig,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    let ws = &f.cfg.workspace;
+    let ws = &f.workspace;
     j.insert(
         "workspace".into(),
         serde_json::json!({
@@ -435,7 +436,7 @@ fn workspace_rows(
             format!("{dir} (copied in; `luoto pull -e {name}` brings changes back)"),
         ),
     });
-    if f.cfg.workspace.dangerously_pull_on_stop {
+    if ws.dangerously_pull_on_stop {
         rows.push((
             "pull",
             format!(
@@ -450,14 +451,14 @@ fn workspace_rows(
 fn share_rows(
     ctx: &Ctx,
     name: &str,
-    f: &EnvFile,
+    f: &EnvConfig,
     dev: &str,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    if !f.cfg.shares.is_empty() {
+    if !f.shares.is_empty() {
         // Text and JSON from one list: every share, however it is doing.
-        let listed = crate::shares::listed(&ctx.paths, name, &f.cfg, dev == "running");
+        let listed = crate::shares::listed(&ctx.paths, name, f, dev == "running");
         let lines: Vec<String> = listed
             .iter()
             .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
@@ -573,7 +574,7 @@ fn print_status(
     name: &str,
     rows: Vec<(&str, String)>,
     mut j: serde_json::Map<String, serde_json::Value>,
-    plan: Result<env::Plan>,
+    plan: Result<&env::Plan>,
     json: bool,
 ) -> Result<ExitCode> {
     if json {
@@ -592,7 +593,7 @@ fn print_status(
     for w in plan.compiled.notes() {
         crate::progress::warn(&w);
     }
-    print_rules(&plan);
+    print_rules(plan);
     Ok(ExitCode::SUCCESS)
 }
 

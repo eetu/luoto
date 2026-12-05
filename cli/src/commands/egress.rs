@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 
 use crate::config::EnvFile;
-use crate::env::{self, Ctx};
+use crate::env::{self, Ctx, Env};
 use crate::{egress, events};
 
 /// Which hosts `luoto egress` lists.
@@ -80,13 +80,13 @@ pub fn egress(
     json: bool,
 ) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    let mutes = env::mutes(&ctx, name)?;
+    let e = Env::new(&ctx, name);
+    let mutes = e.mutes()?;
     let mut evs = events::gate_events(&ctx.rt, name, since)?;
     let hidden = if all { 0 } else { mutes.hide(&mut evs) };
     let mut summary = events::summarize(&evs, &mutes);
     // A config that doesn't compile leaves each denial as it was.
-    let plan = env::plan(&ctx, name).ok();
-    events::judge(&mut summary, plan.as_ref().map(|p| &p.compiled.policy));
+    events::judge(&mut summary, e.plan().ok().map(|p| &p.compiled.policy));
     match only {
         Only::All => {}
         Only::Denied => summary.retain(|s| s.denied > 0 || s.dns_only),
