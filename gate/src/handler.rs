@@ -21,7 +21,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use luoto_shared::creds::{AUTH_HEADERS, AUTH_QUERY_PARAMS, CredentialError, strip_query};
 use luoto_shared::events::{Event, EventKind, Intake, Verdict, clip_path};
 use luoto_shared::host::{canonical_path, split_authority};
-use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
+use luoto_shared::policy::{Decision, DenyReason, Policy, RequestInfo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -34,7 +34,7 @@ use crate::limits::{
     self, Activity, H1_UPSTREAMS, HEAD_GRACE, Limits, MAX_STREAMS, STREAMS_OPEN, Slot, Watched,
 };
 use crate::pool::{Dest, Kept, Pool};
-use crate::redirects::Url;
+use crate::redirects::{Granted, Url};
 use crate::respond;
 use crate::screen::screen;
 use crate::state::State;
@@ -589,6 +589,13 @@ fn failed(
     respond::plain(status, format!("{msg}\n"))
 }
 
+/// How a step of a request ends it early: refused as `denied` records it, or failed as
+/// `failed` does.
+enum Stop {
+    Deny(DenyReason),
+    Fail(StatusCode, String),
+}
+
 async fn handle_inner(
     state: Arc<State>,
     ctx: Arc<ConnCtx>,
@@ -609,39 +616,18 @@ async fn handle_inner(
         Err(reason) => (raw_path.to_string(), Some(reason)),
     };
     let url = target.url(&path);
-    let ev = Event {
-        kind: Some(EventKind::Http),
-        intake: Some(ctx.intake),
-        // HTTP takes a method of any length; an event line keeps a bounded one.
-        method: Some(method.get(..MAX_METHOD).unwrap_or(&method).to_string()),
-        host: Some(target.host.clone()),
-        port: Some(target.port),
-        path: Some(clip_path(&path)),
-        ..Default::default()
-    };
+    let ev = http_event(&ctx, &target, &method, &path);
     let client_h2 = req.version() == Version::HTTP_2;
     let grpc = is_grpc(req.headers());
     let deny = |ev: Event, reason: DenyReason| {
         denied(&state, ev, &method, &url, &target.host, &path, reason, grpc)
     };
     let fail = |ev: Event, status: StatusCode, msg: String| failed(&state, ev, status, msg, grpc);
-    if let Some(reason) = refused {
-        return deny(ev, reason);
-    }
-    if client_h2 && method == "CONNECT" {
-        let reason = DenyReason::Guard {
-            reason: "CONNECT inside an HTTP/2 connection is not allowed".into(),
-        };
-        return deny(ev, reason);
-    }
-
-    if !host_agrees(req.headers(), req.uri(), &target) {
-        return deny(ev, DenyReason::InvalidHost);
-    }
-    if req.headers().contains_key(TRANSFER_ENCODING) && req.headers().contains_key(CONTENT_LENGTH) {
-        let reason = DenyReason::Guard {
-            reason: "ambiguous request framing (Content-Length with Transfer-Encoding)".into(),
-        };
+    let stop = |ev: Event, stop: Stop| match stop {
+        Stop::Deny(reason) => deny(ev, reason),
+        Stop::Fail(status, msg) => fail(ev, status, msg),
+    };
+    if let Some(reason) = refused_before_policy(refused, client_h2, &method, &req, &target) {
         return deny(ev, reason);
     }
     let websocket = req
@@ -666,25 +652,7 @@ async fn handle_inner(
         websocket,
         content_length,
     };
-    // A URL an allowed redirect named goes through on its permit, unless a deny refuses it:
-    // read, without a body or an upgrade. Anything else there is the policy's to decide.
-    let here = Url::of(target.tls, &target.host, target.port, &path, query);
-    let permit = state
-        .redirects
-        .allows(&method, &here, Instant::now())
-        .filter(|_| !websocket && content_length.is_none_or(|n| n == 0));
-    let decision = match &permit {
-        Some(granted) => match policy.explicitly_denied(&info) {
-            Some(reason) => Decision::Deny(reason),
-            None => Decision::Allow {
-                rule: format!("redirect from {}", granted.from),
-                max_body: Some(0),
-                allow_private: granted.private,
-                idle: None,
-            },
-        },
-        None => policy.decide(&info, Utc::now()),
-    };
+    let (permit, decision) = decide(&state, &policy, &info, &target, query);
     let (rule, max_body, allow_private, rule_idle) = match decision {
         Decision::Allow {
             rule,
@@ -709,30 +677,15 @@ async fn handle_inner(
     let client_upgrade = websocket.then(|| hyper::upgrade::on(&mut req));
     let (mut parts, incoming) = req.into_parts();
 
-    // From here `parts` is what upstream gets: guards judge it, and credentials go in last, so
-    // neither a header the client lists in `Connection` nor its own query can displace them.
-    // `te: trailers` stays: gRPC servers refuse a request without it.
-    let trailers = parts
-        .headers
-        .get(TE)
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"trailers"));
-    strip_hop_by_hop(&mut parts.headers, websocket);
-    if trailers {
-        parts
-            .headers
-            .insert(TE, HeaderValue::from_static("trailers"));
-    }
-    parts.uri = match format!("{path}{query}").parse() {
-        Ok(u) => u,
-        Err(_) => return deny(ev, DenyReason::InvalidHost),
-    };
-    if let Ok(v) = HeaderValue::from_str(&target.authority()) {
-        parts.headers.insert(HOST, v);
-    }
-    // The signed URL is the whole authorization: storage refuses a request that carries
-    // another, and nothing of the client's own goes with it.
-    if permit.is_some() {
-        strip_headers(&mut parts.headers, AUTH_HEADERS.iter().copied());
+    if let Err(reason) = upstream_head(
+        &mut parts,
+        &target,
+        &path,
+        query,
+        websocket,
+        permit.as_ref(),
+    ) {
+        return deny(ev, reason);
     }
 
     let guarded = guards::check(
@@ -752,107 +705,28 @@ async fn handle_inner(
     let mut placed: Vec<Zeroizing<String>> = Vec::new();
     let mut plain_to_this_machine = false;
     if policy.is_credentialed(&target.host, target.port) {
-        // TRACE echoes the request, credential included.
-        if method == "TRACE" {
-            let reason = DenyReason::Guard {
-                reason: format!("TRACE is not allowed to {}", target.host),
-            };
-            return deny(ev, reason);
-        }
-        // A path the rules read one way would reach another (npm's `@scope%2fname` passes).
-        if luoto_shared::host::hides_a_path(&path) {
-            let reason = DenyReason::Guard {
-                reason: format!(
-                    "paths with `;` or an escaped slash (other than npm's `@scope%2fname`) are not allowed to {}",
-                    target.host
-                ),
-            };
-            return deny(ev, reason);
-        }
-        // Over plain HTTP the credential would cross the network readable; to this machine it
-        // goes nowhere, and the dial makes sure it is this machine.
-        let this_machine = policy
-            .plain_http_credentials
-            .iter()
-            .any(|h| luoto_shared::host::host_matches(h, &target.host));
-        plain_to_this_machine = !target.tls && this_machine;
-        if !target.tls && !this_machine && test_server(&state, &target.host).is_none() {
-            let reason = DenyReason::Guard {
-                reason: format!("{} gets credentials only over HTTPS", target.host),
-            };
-            return deny(ev, reason);
-        }
-        // The client's own credentials go whether or not the gate adds one: a method outside
-        // a credential's goes without any.
-        let (headers, params) = policy.credential_names(&target.host, target.port);
-        let names: Vec<String> = AUTH_HEADERS
-            .iter()
-            .copied()
-            .chain(headers)
-            .map(str::to_string)
-            .collect();
-        strip_headers(&mut parts.headers, names.iter().map(String::as_str));
-        // And from a request's trailers, which a server may read as headers.
-        body = body
-            .map_frame(move |frame| match frame.into_trailers() {
-                Ok(mut trailers) => {
-                    strip_headers(&mut trailers, names.iter().map(String::as_str));
-                    Frame::trailers(trailers)
-                }
-                Err(frame) => frame,
-            })
-            .boxed();
-        let params: Vec<&str> = AUTH_QUERY_PARAMS.iter().copied().chain(params).collect();
-        if let Some(query) = parts.uri.query().and_then(|q| strip_query(q, &params)) {
-            let path = parts.uri.path();
-            let uri = if query.is_empty() {
-                path.to_string()
-            } else {
-                format!("{path}?{query}")
-            };
-            let Ok(uri) = uri.parse() else {
-                let reason = DenyReason::Guard {
-                    reason: "the request's query could not be rewritten".into(),
-                };
-                return deny(ev, reason);
-            };
-            parts.uri = uri;
-        }
-        let injections = policy.injections_for(&method, &target.host, target.port, &path);
-        if !injections.is_empty() {
-            let Some(vault) = state.vault() else {
-                return deny(ev, DenyReason::Locked);
-            };
-            let mut used = Vec::new();
-            for inj in injections {
-                let secret = match vault.get(&inj.binding).await {
-                    Ok(secret) => secret,
-                    Err(CredentialError::Locked) => return deny(ev, DenyReason::Locked),
-                    Err(CredentialError::NotBound) => {
-                        let reason = DenyReason::Guard {
-                            reason: format!(
-                                "credential `{}` is not registered with the vault; run `luoto up -e {}` on the host",
-                                inj.binding, state.cfg.env
-                            ),
-                        };
-                        return deny(ev, reason);
-                    }
-                    Err(CredentialError::Failed(m)) => {
-                        let msg = format!("vault unavailable: {m}");
-                        return fail(ev, StatusCode::BAD_GATEWAY, msg);
-                    }
-                };
-                match apply(&mut parts, inj, &secret) {
-                    Ok(forms) => placed.extend(forms),
-                    Err(e) => {
-                        let msg = format!("credential `{}`: {e}", inj.binding);
-                        return fail(ev, StatusCode::BAD_GATEWAY, msg);
-                    }
-                }
-                used.push(inj.binding.clone());
-            }
-            used.dedup();
-            ev.binding = Some(used.join(","));
+        plain_to_this_machine = match credential_guard(&state, &policy, &target, &method, &path) {
+            Ok(plain) => plain,
+            Err(reason) => return deny(ev, reason),
+        };
+        body = match strip_client_credentials(&policy, &target, &mut parts, body) {
+            Ok(body) => body,
+            Err(reason) => return deny(ev, reason),
+        };
+        match inject(
+            &state,
+            &policy,
+            &target,
+            &method,
+            &path,
+            &mut parts,
+            &mut placed,
+        )
+        .await
+        {
+            Ok(Some(used)) => ev.binding = Some(used),
+            Ok(None) => {}
+            Err(s) => return stop(ev, s),
         }
     }
     // Screening reads the response: ask for it uncompressed.
@@ -864,86 +738,33 @@ async fn handle_inner(
         );
     }
 
-    if let Some(max) = max_body {
-        body = Capped::new(body, max).boxed();
-    }
-    let up_bytes = Arc::new(AtomicU64::new(0));
-    let counter = up_bytes.clone();
-    body = Metered::new(body, move |n, _| counter.store(n, Ordering::Relaxed)).boxed();
-    // A long upload is progress, so the response-head limit counts from its last byte.
-    body = watched(body, ctx.activity.clone());
+    let (body, up_bytes) = upload(body, max_body, &ctx);
 
     let reach = Reach {
         private: allow_private,
         private_only: plain_to_this_machine,
     };
-    let (mut sender, reused) = match ctx.sender(&state, &target, reach, client_h2, pooled).await {
-        Ok(s) => s,
-        Err(DialError::Denied(reason)) => return deny(ev, reason),
-        Err(DialError::Failed(msg)) => return fail(ev, StatusCode::BAD_GATEWAY, msg),
-    };
-    if let Sender::H2(_) = sender {
-        // HTTP/2 takes the destination from the URI (`:authority`), never from `Host`.
-        parts.version = Version::HTTP_2;
-        parts.headers.remove(HOST);
-        let pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
-        parts.uri = match absolute(&target, pq) {
-            Some(u) => u,
-            None => return deny(ev, DenyReason::InvalidHost),
+    let (mut sender, reused) =
+        match connect(&state, &ctx, &target, reach, client_h2, pooled, &mut parts).await {
+            Ok(c) => c,
+            Err(s) => return stop(ev, s),
         };
-    } else {
-        parts.version = Version::HTTP_11;
-        join_cookies(&mut parts.headers);
-    }
     let head = lim.response_head;
     let request = Request::from_parts(parts, body);
-    let sending = async {
-        let tried = match &mut sender {
-            Sender::H1 { sender, .. } => sender.try_send_request(request).await,
-            Sender::H2(sender) => sender.try_send_request(request).await,
-        };
-        match tried {
-            Ok(resp) => Ok(resp),
-            Err(mut e) => match e.take_message() {
-                // Its server closed a kept connection as the request was handed to it, unsent:
-                // once more, on a new one.
-                Some(request) if reused => {
-                    ctx.redial(&state, &target, reach, pooled, &mut sender)
-                        .await
-                        .map_err(Unsent::Dial)?;
-                    match &mut sender {
-                        Sender::H1 { sender, .. } => sender.send_request(request).await,
-                        Sender::H2(sender) => sender.send_request(request).await,
-                    }
-                    .map_err(Unsent::Http)
-                }
-                _ => Err(Unsent::Http(e.into_error())),
-            },
-        }
-    };
-    let sent = tokio::select! {
-        r = sending => r,
-        () = ctx.activity.stalled(head, head) => {
-            let waited = head.max(ctx.activity.idle_or(Duration::ZERO));
-            let msg = format!("{} sent no response within {}", target.host, limits::spell(waited));
-            return fail(ev, StatusCode::GATEWAY_TIMEOUT, msg);
-        }
-    };
-    ctx.activity.touch();
-    let mut resp = match sent {
+    let sent = send(
+        &state,
+        &ctx,
+        &target,
+        reach,
+        pooled,
+        &mut sender,
+        reused,
+        request,
+        head,
+    );
+    let mut resp = match sent.await {
         Ok(r) => r,
-        Err(Unsent::Dial(DialError::Denied(reason))) => return deny(ev, reason),
-        Err(Unsent::Dial(DialError::Failed(msg))) => {
-            return fail(ev, StatusCode::BAD_GATEWAY, msg);
-        }
-        Err(Unsent::Http(e)) => {
-            let msg = if is_too_large(&e) {
-                "request body exceeded the rule's size cap".to_string()
-            } else {
-                format!("upstream request failed: {e}")
-            };
-            return fail(ev, StatusCode::BAD_GATEWAY, msg);
-        }
+        Err(s) => return stop(ev, s),
     };
     let status = resp.status();
     let h1 = match sender {
@@ -958,18 +779,7 @@ async fn handle_inner(
             return fail(ev, StatusCode::BAD_GATEWAY, crate::screen::CARRIED.into());
         }
         if let Some(client_upgrade) = client_upgrade {
-            let server_upgrade = hyper::upgrade::on(&mut resp);
-            let slot = ctx.slot();
-            // The upgraded connection keeps its place among those in use.
-            let permit = h1.map(|(_, permit)| permit);
-            tokio::spawn(async move {
-                let _held = (slot, permit);
-                if let (Ok(c), Ok(s)) = (client_upgrade.await, server_upgrade.await) {
-                    let mut s = TokioIo::new(s);
-                    let idle = rule_idle.unwrap_or(lim.tunnel_idle);
-                    limits::pipe(TokioIo::new(c), &mut s, idle, std::future::pending()).await;
-                }
-            });
+            pipe_upgrade(&ctx, &mut resp, client_upgrade, h1, rule_idle, lim);
         }
     } else {
         give_back = h1;
@@ -1013,17 +823,9 @@ async fn handle_inner(
     if status != StatusCode::SWITCHING_PROTOCOLS {
         strip_hop_by_hop(&mut rparts.headers, false);
         if !placed.is_empty() {
-            let idle = ctx.activity.idle_or(lim.idle);
-            let screened = tokio::select! {
-                r = screen(&mut rparts.headers, rbody, &placed) => r,
-                () = ctx.activity.stalled(idle, idle) => {
-                    let msg = format!("{} stopped sending for {}", target.host, limits::spell(idle));
-                    return fail(ev, StatusCode::GATEWAY_TIMEOUT, msg);
-                }
-            };
-            rbody = match screened {
+            rbody = match screened(&ctx, &mut rparts, rbody, &placed, &target, lim).await {
                 Ok(b) => b,
-                Err(reason) => return fail(ev, StatusCode::BAD_GATEWAY, reason),
+                Err(s) => return stop(ev, s),
             };
         }
     }
@@ -1043,6 +845,427 @@ async fn handle_inner(
         state2.events.emit(ev);
     });
     Response::from_parts(rparts, metered.boxed())
+}
+
+/// The request's event, as far as it is known before the policy.
+fn http_event(ctx: &ConnCtx, target: &Target, method: &str, path: &str) -> Event {
+    Event {
+        kind: Some(EventKind::Http),
+        intake: Some(ctx.intake),
+        // HTTP takes a method of any length; an event line keeps a bounded one.
+        method: Some(method.get(..MAX_METHOD).unwrap_or(method).to_string()),
+        host: Some(target.host.clone()),
+        port: Some(target.port),
+        path: Some(clip_path(path)),
+        ..Default::default()
+    }
+}
+
+/// Why the request is refused before the policy reads it, if it is: its method or path
+/// (`canonical_request`), CONNECT inside HTTP/2, a destination other than the one decided
+/// (`host_agrees`), framing servers read differently.
+fn refused_before_policy(
+    refused: Option<DenyReason>,
+    client_h2: bool,
+    method: &str,
+    req: &Request<Incoming>,
+    target: &Target,
+) -> Option<DenyReason> {
+    if let Some(reason) = refused {
+        return Some(reason);
+    }
+    if client_h2 && method == "CONNECT" {
+        let reason = DenyReason::Guard {
+            reason: "CONNECT inside an HTTP/2 connection is not allowed".into(),
+        };
+        return Some(reason);
+    }
+
+    if !host_agrees(req.headers(), req.uri(), target) {
+        return Some(DenyReason::InvalidHost);
+    }
+    if req.headers().contains_key(TRANSFER_ENCODING) && req.headers().contains_key(CONTENT_LENGTH) {
+        let reason = DenyReason::Guard {
+            reason: "ambiguous request framing (Content-Length with Transfer-Encoding)".into(),
+        };
+        return Some(reason);
+    }
+    None
+}
+
+/// The redirect permit the request goes through on, if one names its URL, and the decision.
+fn decide(
+    state: &State,
+    policy: &Policy,
+    info: &RequestInfo,
+    target: &Target,
+    query: &str,
+) -> (Option<Granted>, Decision) {
+    let RequestInfo {
+        method,
+        path,
+        websocket,
+        content_length,
+        ..
+    } = *info;
+    // A URL an allowed redirect named goes through on its permit, unless a deny refuses it:
+    // read, without a body or an upgrade. Anything else there is the policy's to decide.
+    let here = Url::of(target.tls, &target.host, target.port, path, query);
+    let permit = state
+        .redirects
+        .allows(method, &here, Instant::now())
+        .filter(|_| !websocket && content_length.is_none_or(|n| n == 0));
+    let decision = match &permit {
+        Some(granted) => match policy.explicitly_denied(info) {
+            Some(reason) => Decision::Deny(reason),
+            None => Decision::Allow {
+                rule: format!("redirect from {}", granted.from),
+                max_body: Some(0),
+                allow_private: granted.private,
+                idle: None,
+            },
+        },
+        None => policy.decide(info, Utc::now()),
+    };
+    (permit, decision)
+}
+
+/// `parts` as upstream gets them, before guards and credentials: no hop-by-hop headers, the
+/// canonical path, the destination's `Host`, and nothing of the client's auth on a redirect's
+/// permit.
+fn upstream_head(
+    parts: &mut http::request::Parts,
+    target: &Target,
+    path: &str,
+    query: &str,
+    websocket: bool,
+    permit: Option<&Granted>,
+) -> Result<(), DenyReason> {
+    // From here `parts` is what upstream gets: guards judge it, and credentials go in last, so
+    // neither a header the client lists in `Connection` nor its own query can displace them.
+    // `te: trailers` stays: gRPC servers refuse a request without it.
+    let trailers = parts
+        .headers
+        .get(TE)
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"trailers"));
+    strip_hop_by_hop(&mut parts.headers, websocket);
+    if trailers {
+        parts
+            .headers
+            .insert(TE, HeaderValue::from_static("trailers"));
+    }
+    parts.uri = match format!("{path}{query}").parse() {
+        Ok(u) => u,
+        Err(_) => return Err(DenyReason::InvalidHost),
+    };
+    if let Ok(v) = HeaderValue::from_str(&target.authority()) {
+        parts.headers.insert(HOST, v);
+    }
+    // The signed URL is the whole authorization: storage refuses a request that carries
+    // another, and nothing of the client's own goes with it.
+    if permit.is_some() {
+        strip_headers(&mut parts.headers, AUTH_HEADERS.iter().copied());
+    }
+    Ok(())
+}
+
+/// What a credentialed destination refuses: TRACE, a path that hides another, plain HTTP
+/// beyond this machine. Whether the request goes over plain HTTP to this machine.
+fn credential_guard(
+    state: &State,
+    policy: &Policy,
+    target: &Target,
+    method: &str,
+    path: &str,
+) -> Result<bool, DenyReason> {
+    // TRACE echoes the request, credential included.
+    if method == "TRACE" {
+        let reason = DenyReason::Guard {
+            reason: format!("TRACE is not allowed to {}", target.host),
+        };
+        return Err(reason);
+    }
+    // A path the rules read one way would reach another (npm's `@scope%2fname` passes).
+    if luoto_shared::host::hides_a_path(path) {
+        let reason = DenyReason::Guard {
+            reason: format!(
+                "paths with `;` or an escaped slash (other than npm's `@scope%2fname`) are not allowed to {}",
+                target.host
+            ),
+        };
+        return Err(reason);
+    }
+    // Over plain HTTP the credential would cross the network readable; to this machine it
+    // goes nowhere, and the dial makes sure it is this machine.
+    let this_machine = policy
+        .plain_http_credentials
+        .iter()
+        .any(|h| luoto_shared::host::host_matches(h, &target.host));
+    let plain_to_this_machine = !target.tls && this_machine;
+    if !target.tls && !this_machine && test_server(state, &target.host).is_none() {
+        let reason = DenyReason::Guard {
+            reason: format!("{} gets credentials only over HTTPS", target.host),
+        };
+        return Err(reason);
+    }
+    Ok(plain_to_this_machine)
+}
+
+/// The client's own credentials off the request: auth headers and the ones the destination's
+/// credentials name, in its headers and trailers, and auth query parameters.
+fn strip_client_credentials(
+    policy: &Policy,
+    target: &Target,
+    parts: &mut http::request::Parts,
+    mut body: Body,
+) -> Result<Body, DenyReason> {
+    // The client's own credentials go whether or not the gate adds one: a method outside
+    // a credential's goes without any.
+    let (headers, params) = policy.credential_names(&target.host, target.port);
+    let names: Vec<String> = AUTH_HEADERS
+        .iter()
+        .copied()
+        .chain(headers)
+        .map(str::to_string)
+        .collect();
+    strip_headers(&mut parts.headers, names.iter().map(String::as_str));
+    // And from a request's trailers, which a server may read as headers.
+    body = body
+        .map_frame(move |frame| match frame.into_trailers() {
+            Ok(mut trailers) => {
+                strip_headers(&mut trailers, names.iter().map(String::as_str));
+                Frame::trailers(trailers)
+            }
+            Err(frame) => frame,
+        })
+        .boxed();
+    let params: Vec<&str> = AUTH_QUERY_PARAMS.iter().copied().chain(params).collect();
+    if let Some(query) = parts.uri.query().and_then(|q| strip_query(q, &params)) {
+        let path = parts.uri.path();
+        let uri = if query.is_empty() {
+            path.to_string()
+        } else {
+            format!("{path}?{query}")
+        };
+        let Ok(uri) = uri.parse() else {
+            let reason = DenyReason::Guard {
+                reason: "the request's query could not be rewritten".into(),
+            };
+            return Err(reason);
+        };
+        parts.uri = uri;
+    }
+    Ok(body)
+}
+
+/// The gate's credentials for the request's method and path, from the vault, each form put on
+/// it added to `placed`: the bindings used, if any.
+async fn inject(
+    state: &State,
+    policy: &Policy,
+    target: &Target,
+    method: &str,
+    path: &str,
+    parts: &mut http::request::Parts,
+    placed: &mut Vec<Zeroizing<String>>,
+) -> Result<Option<String>, Stop> {
+    let injections = policy.injections_for(method, &target.host, target.port, path);
+    if !injections.is_empty() {
+        let Some(vault) = state.vault() else {
+            return Err(Stop::Deny(DenyReason::Locked));
+        };
+        let mut used = Vec::new();
+        for inj in injections {
+            let secret = match vault.get(&inj.binding).await {
+                Ok(secret) => secret,
+                Err(CredentialError::Locked) => return Err(Stop::Deny(DenyReason::Locked)),
+                Err(CredentialError::NotBound) => {
+                    let reason = DenyReason::Guard {
+                        reason: format!(
+                            "credential `{}` is not registered with the vault; run `luoto up -e {}` on the host",
+                            inj.binding, state.cfg.env
+                        ),
+                    };
+                    return Err(Stop::Deny(reason));
+                }
+                Err(CredentialError::Failed(m)) => {
+                    let msg = format!("vault unavailable: {m}");
+                    return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg));
+                }
+            };
+            match apply(parts, inj, &secret) {
+                Ok(forms) => placed.extend(forms),
+                Err(e) => {
+                    let msg = format!("credential `{}`: {e}", inj.binding);
+                    return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg));
+                }
+            }
+            used.push(inj.binding.clone());
+        }
+        used.dedup();
+        return Ok(Some(used.join(",")));
+    }
+    Ok(None)
+}
+
+/// The request's body capped at the rule's size, metered, and watched as progress: the bytes
+/// sent so far.
+fn upload(mut body: Body, max_body: Option<u64>, ctx: &ConnCtx) -> (Body, Arc<AtomicU64>) {
+    if let Some(max) = max_body {
+        body = Capped::new(body, max).boxed();
+    }
+    let up_bytes = Arc::new(AtomicU64::new(0));
+    let counter = up_bytes.clone();
+    body = Metered::new(body, move |n, _| counter.store(n, Ordering::Relaxed)).boxed();
+    // A long upload is progress, so the response-head limit counts from its last byte.
+    body = watched(body, ctx.activity.clone());
+    (body, up_bytes)
+}
+
+/// A connection for the request (`ConnCtx::sender`), and `parts` in the form its protocol
+/// takes: whether the connection was kept from before.
+async fn connect(
+    state: &State,
+    ctx: &ConnCtx,
+    target: &Target,
+    reach: Reach,
+    client_h2: bool,
+    pooled: u64,
+    parts: &mut http::request::Parts,
+) -> Result<(Sender, bool), Stop> {
+    let (sender, reused) = match ctx.sender(state, target, reach, client_h2, pooled).await {
+        Ok(s) => s,
+        Err(DialError::Denied(reason)) => return Err(Stop::Deny(reason)),
+        Err(DialError::Failed(msg)) => return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg)),
+    };
+    if let Sender::H2(_) = sender {
+        // HTTP/2 takes the destination from the URI (`:authority`), never from `Host`.
+        parts.version = Version::HTTP_2;
+        parts.headers.remove(HOST);
+        let pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+        parts.uri = match absolute(target, pq) {
+            Some(u) => u,
+            None => return Err(Stop::Deny(DenyReason::InvalidHost)),
+        };
+    } else {
+        parts.version = Version::HTTP_11;
+        join_cookies(&mut parts.headers);
+    }
+    Ok((sender, reused))
+}
+
+/// `request` sent on `sender`, and once more on a new connection when a kept one closed as it
+/// was handed over; its response head waited for until `head` passes with nothing.
+#[allow(clippy::too_many_arguments)]
+async fn send(
+    state: &State,
+    ctx: &ConnCtx,
+    target: &Target,
+    reach: Reach,
+    pooled: u64,
+    sender: &mut Sender,
+    reused: bool,
+    request: Request<Body>,
+    head: Duration,
+) -> Result<Response<Incoming>, Stop> {
+    let sending = async {
+        let tried = match sender {
+            Sender::H1 { sender, .. } => sender.try_send_request(request).await,
+            Sender::H2(sender) => sender.try_send_request(request).await,
+        };
+        match tried {
+            Ok(resp) => Ok(resp),
+            Err(mut e) => match e.take_message() {
+                // Its server closed a kept connection as the request was handed to it, unsent:
+                // once more, on a new one.
+                Some(request) if reused => {
+                    ctx.redial(state, target, reach, pooled, sender)
+                        .await
+                        .map_err(Unsent::Dial)?;
+                    match sender {
+                        Sender::H1 { sender, .. } => sender.send_request(request).await,
+                        Sender::H2(sender) => sender.send_request(request).await,
+                    }
+                    .map_err(Unsent::Http)
+                }
+                _ => Err(Unsent::Http(e.into_error())),
+            },
+        }
+    };
+    let sent = tokio::select! {
+        r = sending => r,
+        () = ctx.activity.stalled(head, head) => {
+            let waited = head.max(ctx.activity.idle_or(Duration::ZERO));
+            let msg = format!("{} sent no response within {}", target.host, limits::spell(waited));
+            return Err(Stop::Fail(StatusCode::GATEWAY_TIMEOUT, msg));
+        }
+    };
+    ctx.activity.touch();
+    let resp = match sent {
+        Ok(r) => r,
+        Err(Unsent::Dial(DialError::Denied(reason))) => return Err(Stop::Deny(reason)),
+        Err(Unsent::Dial(DialError::Failed(msg))) => {
+            return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg));
+        }
+        Err(Unsent::Http(e)) => {
+            let msg = if is_too_large(&e) {
+                "request body exceeded the rule's size cap".to_string()
+            } else {
+                format!("upstream request failed: {e}")
+            };
+            return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg));
+        }
+    };
+    Ok(resp)
+}
+
+/// The upgraded connection piped between client and server in a task of its own, which holds
+/// its slot and, over HTTP/1.1, its place among the connections in use.
+fn pipe_upgrade(
+    ctx: &ConnCtx,
+    resp: &mut Response<Incoming>,
+    client_upgrade: hyper::upgrade::OnUpgrade,
+    h1: Option<(client1::SendRequest<Body>, OwnedSemaphorePermit)>,
+    rule_idle: Option<Duration>,
+    lim: Limits,
+) {
+    let server_upgrade = hyper::upgrade::on(resp);
+    let slot = ctx.slot();
+    // The upgraded connection keeps its place among those in use.
+    let permit = h1.map(|(_, permit)| permit);
+    tokio::spawn(async move {
+        let _held = (slot, permit);
+        if let (Ok(c), Ok(s)) = (client_upgrade.await, server_upgrade.await) {
+            let mut s = TokioIo::new(s);
+            let idle = rule_idle.unwrap_or(lim.tunnel_idle);
+            limits::pipe(TokioIo::new(c), &mut s, idle, std::future::pending()).await;
+        }
+    });
+}
+
+/// The response screened for the credentials the gate put on the request (`screen`), for as
+/// long as it keeps sending.
+async fn screened(
+    ctx: &ConnCtx,
+    rparts: &mut http::response::Parts,
+    mut rbody: Body,
+    placed: &[Zeroizing<String>],
+    target: &Target,
+    lim: Limits,
+) -> Result<Body, Stop> {
+    let idle = ctx.activity.idle_or(lim.idle);
+    let screened = tokio::select! {
+        r = screen(&mut rparts.headers, rbody, placed) => r,
+        () = ctx.activity.stalled(idle, idle) => {
+            let msg = format!("{} stopped sending for {}", target.host, limits::spell(idle));
+            return Err(Stop::Fail(StatusCode::GATEWAY_TIMEOUT, msg));
+        }
+    };
+    rbody = match screened {
+        Ok(b) => b,
+        Err(reason) => return Err(Stop::Fail(StatusCode::BAD_GATEWAY, reason)),
+    };
+    Ok(rbody)
 }
 
 fn boxed_parts(resp: Response<Incoming>) -> (http::response::Parts, Body) {
