@@ -15,6 +15,8 @@ release may break.
   `luoto.toml` gives it; `luoto agent rm` writes it for an agent the team's file gives.
 - Credentials several envs share are kept once in `config.toml`'s `[library.<name>]`; an env
   that names it in `uses` gets them under its own ([configuration](https://github.com/eetu/luoto/blob/main/docs/configuration.md)).
+- `luoto config show -e <env> --origin`: each setting the env applies, with the file it came
+  from, and what the env's file drops.
 - HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
   ignores the proxy or through a CONNECT.
 

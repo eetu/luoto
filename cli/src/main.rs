@@ -40,6 +40,7 @@ mod machine;
 mod names;
 mod needs;
 mod notify;
+mod origins;
 mod packages;
 mod paths;
 mod personal;
@@ -321,6 +322,11 @@ enum Cmd {
     Edit {
         #[command(flatten)]
         e: EnvArg,
+    },
+    /// Show the env's config as `luoto up` applies it.
+    Config {
+        #[command(subcommand)]
+        action: ConfigCmd,
     },
     /// Show, apply or ignore the project's luoto.toml, or draft one.
     ///
@@ -965,6 +971,22 @@ enum ProjectCmd {
     },
 }
 
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Each setting the env applies, from its own file, its luoto.toml, config.toml and the
+    /// libraries it uses, and what its file drops.
+    Show {
+        #[command(flatten)]
+        e: EnvArg,
+        /// Where each value comes from.
+        #[arg(long)]
+        origin: bool,
+        /// As JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum OnOff {
     On,
@@ -1129,6 +1151,9 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         }
         Cmd::Installs { e, json } => c::installs(&env(e.env)?, json),
         Cmd::Edit { e } => c::edit(&env(e.env)?),
+        Cmd::Config {
+            action: ConfigCmd::Show { e, origin, json },
+        } => c::config_show(&env(e.env)?, origin, json),
         Cmd::Project { e, action } => {
             let name = env(e.env)?;
             match action {

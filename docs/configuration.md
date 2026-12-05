@@ -152,7 +152,9 @@ for every env that has that agent; an env's own, and its `luoto.toml`'s, come on
 An env's own file drops what those give it with `-name` in `presets`, `agents` and its
 `[deps]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
 and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
-`luoto.toml` refuse a drop, having nothing under them.
+`luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env> --origin`
+lists each setting the env applies with where it came from (its file, its `luoto.toml`,
+`config.toml`, a library, the default), and what its file drops.
 
 ```toml
 presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives

@@ -581,6 +581,30 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
     );
     let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
     assert!(agents.contains("has no agents"), "{agents}");
+
+    // `config show --origin` says where each came from, and what the env's file drops.
+    let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
+    for line in [
+        "debian (env file)",
+        "npm (luoto.toml, dropped)",
+        "ripgrep (config.toml)",
+        "jq (config.toml, dropped)",
+        "claude (luoto.toml, dropped)",
+    ] {
+        assert!(shown.contains(line), "{line} in:\n{shown}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&h.ok(&["config", "show", "-e", "web", "--json"]).stdout).unwrap();
+    let npm = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == "presets" && r["value"] == "npm")
+        .expect("npm in --json");
+    assert_eq!(
+        (&npm["from"], &npm["dropped"]),
+        (&"project".into(), &true.into())
+    );
 }
 
 #[test]

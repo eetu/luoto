@@ -1967,6 +1967,20 @@ fn approve_push(
     Ok(ExitCode::SUCCESS)
 }
 
+/// `luoto config show`: the env's config as `up` applies it, each value with its layer when
+/// `origin` (`origins.rs`).
+pub fn config_show(name: &str, origin: bool, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let rows = crate::origins::of(&ctx, name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let text = crate::origins::text(name, &rows, origin, crate::text::columns());
+    block!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
 /// `luoto installs`: what the env installs, whether it holds each, and how its last installs
 /// ended.
 pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
