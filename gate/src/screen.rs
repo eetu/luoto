@@ -31,7 +31,7 @@ pub const CARRIED: &str = "the response carried the request's credential back";
 
 /// Whether a response's `headers` carry a credential the gate put on the request: what a
 /// websocket handshake (101) is screened by, its messages then passing unread.
-pub fn headers_carry(headers: &HeaderMap, placed: &[String]) -> bool {
+pub fn headers_carry(headers: &HeaderMap, placed: &[impl AsRef<str>]) -> bool {
     let placed = finders(placed);
     headers.values().any(|v| carries(&placed, v.as_bytes()))
 }
@@ -39,7 +39,7 @@ pub fn headers_carry(headers: &HeaderMap, placed: &[String]) -> bool {
 pub async fn screen(
     headers: &mut HeaderMap,
     body: Body,
-    placed: &[String],
+    placed: &[impl AsRef<str>],
 ) -> Result<Body, String> {
     let placed = finders(placed);
     if headers.values().any(|v| carries(&placed, v.as_bytes())) {
@@ -61,11 +61,12 @@ pub async fn screen(
     Ok(screened.boxed())
 }
 
-/// A searcher for each form of a credential, built once per response.
-fn finders(placed: &[String]) -> Vec<Finder<'static>> {
+/// A searcher for each form of a credential, built once per response. Each keeps a copy of
+/// its form, which memchr doesn't wipe.
+fn finders(placed: &[impl AsRef<str>]) -> Vec<Finder<'static>> {
     placed
         .iter()
-        .map(|p| Finder::new(p.as_bytes()).into_owned())
+        .map(|p| Finder::new(p.as_ref().as_bytes()).into_owned())
         .collect()
 }
 
@@ -418,7 +419,7 @@ mod tests {
             HeaderValue::from_str(&format!("/ws?key={TOKEN}")).unwrap(),
         );
         assert!(headers_carry(&h, &placed));
-        assert!(!headers_carry(&h, &[]));
+        assert!(!headers_carry(&h, &[] as &[&str]));
     }
 
     fn data(s: &str) -> Frame<Bytes> {
@@ -600,7 +601,7 @@ mod tests {
 
     #[test]
     fn json_is_read_again_only_for_an_escape_of_a_credentials_byte() {
-        let placed = finders(&["s3cr+t/tok=en".into(), "Bearer s3cr+t/tok=en".into()]);
+        let placed = finders(&["s3cr+t/tok=en", "Bearer s3cr+t/tok=en"]);
         let spells = |json: &str| escapes_spell(json.as_bytes(), &placed);
         let code = |hex: &str| format!(r#"{{"a":"x{}u{hex}"}}"#, '\\');
         for json in [
@@ -636,7 +637,7 @@ mod tests {
             "list":["Basic ZGV2OnNlY3JldHRva2Vu","ok"]}"#,
         )
         .unwrap();
-        let placed = finders(&["secrettoken".into(), "ZGV2OnNlY3JldHRva2Vu".into()]);
+        let placed = finders(&["secrettoken", "ZGV2OnNlY3JldHRva2Vu"]);
         let carries = |b: &[u8]| carries(&placed, b);
         redact(&mut v, &carries);
         let out = serde_json::to_string(&v).unwrap();

@@ -1,5 +1,7 @@
 //! Fetching credentials from luoto-vault and placing them on requests. The gate keeps only
-//! short-lived values in memory; root secrets stay in the vault.
+//! short-lived values in memory; root secrets stay in the vault. Its own copies of a value
+//! (and of the forms it is placed in) are wiped as they go; the request's headers and URI
+//! hold theirs in hyper's buffers.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -21,6 +23,7 @@ use luoto_shared::creds::{
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
+use zeroize::Zeroizing;
 
 use crate::body::{Body, full};
 use crate::state::lock;
@@ -38,7 +41,7 @@ struct Cached {
 
 /// A fetch of one binding's value under way, which every request that misses meanwhile waits
 /// on instead of asking the vault again.
-type Flight = Arc<tokio::sync::OnceCell<Result<String, CredentialError>>>;
+type Flight = Arc<tokio::sync::OnceCell<Result<Zeroizing<String>, CredentialError>>>;
 
 /// Connections to the vault kept between calls. On Apple each holds one of the few links the
 /// host keeps open to the gate (`uplink.rs`).
@@ -46,7 +49,7 @@ const KEPT: usize = 2;
 
 pub struct VaultClient {
     socket: PathBuf,
-    token: String,
+    token: Zeroizing<String>,
     cache: Mutex<HashMap<String, Cached>>,
     /// Bumped by every flush: a fetch that started before one isn't cached after it, so a
     /// changed credential can't come back from a request that was in flight.
@@ -60,7 +63,7 @@ impl VaultClient {
     pub fn new(socket: PathBuf, token: String) -> Self {
         VaultClient {
             socket,
-            token,
+            token: Zeroizing::new(token),
             cache: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             fetching: Mutex::new(HashMap::new()),
@@ -75,7 +78,7 @@ impl VaultClient {
         lock(&self.fetching).clear();
     }
 
-    pub async fn get(&self, binding: &str) -> Result<String, CredentialError> {
+    pub async fn get(&self, binding: &str) -> Result<Zeroizing<String>, CredentialError> {
         {
             let cache = lock(&self.cache);
             if let Some(c) = cache.get(binding) {
@@ -84,7 +87,7 @@ impl VaultClient {
                     None => c.fetched.elapsed() < STATIC_TTL,
                 };
                 if fresh {
-                    return Ok(c.value.value.clone());
+                    return Ok(Zeroizing::new(c.value.value.clone()));
                 }
             }
         }
@@ -104,13 +107,13 @@ impl VaultClient {
         got
     }
 
-    async fn fetch(&self, binding: &str) -> Result<String, CredentialError> {
+    async fn fetch(&self, binding: &str) -> Result<Zeroizing<String>, CredentialError> {
         let started = self.generation.load(Ordering::SeqCst);
         let request = CredentialRequest {
             binding: binding.to_string(),
         };
         let value: CredentialValue = self.call(VAULT_CREDENTIAL_PATH, &request).await?;
-        let secret = value.value.clone();
+        let secret = Zeroizing::new(value.value.clone());
         let mut cache = lock(&self.cache);
         if self.generation.load(Ordering::SeqCst) == started {
             cache.insert(
@@ -147,6 +150,9 @@ impl VaultClient {
     ) -> Result<Resp, CredentialError> {
         let failed = CredentialError::Failed;
         let body = serde_json::to_vec(req).unwrap_or_default();
+        let mut auth = HeaderValue::from_str(&joined(&["Bearer ", &self.token]))
+            .map_err(|_| failed("the vault token is not a valid header value".into()))?;
+        auth.set_sensitive(true);
         let mut tries = 0;
         let resp = loop {
             let kept = (tries < KEPT).then(|| self.take_kept()).flatten();
@@ -158,10 +164,7 @@ impl VaultClient {
             };
             let req = http::Request::post(path)
                 .header(http::header::HOST, "vault")
-                .header(
-                    http::header::AUTHORIZATION,
-                    format!("Bearer {}", self.token),
-                )
+                .header(http::header::AUTHORIZATION, auth.clone())
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .body(full(body.clone()))
                 .map_err(|e| failed(e.to_string()))?;
@@ -231,12 +234,23 @@ impl VaultClient {
 /// Place `secret` on the request as the injection says. Returns the forms it can come back
 /// in (the secret, and the value as placed), which the response must not carry
 /// ([`crate::handler`] screens it).
-pub fn apply(parts: &mut Parts, inj: &Injection, secret: &str) -> Result<Vec<String>, String> {
-    let mut placed = vec![secret.to_string()];
+pub fn apply(
+    parts: &mut Parts,
+    inj: &Injection,
+    secret: &str,
+) -> Result<Vec<Zeroizing<String>>, String> {
+    let mut placed = vec![joined(&[secret])];
     match &inj.place {
         Placement::Header { name, format } => {
             let name = HeaderName::try_from(name.as_str()).map_err(|e| e.to_string())?;
-            let formatted = format.replace("{secret}", secret);
+            let mut pieces = Vec::new();
+            for (i, piece) in format.split("{secret}").enumerate() {
+                if i > 0 {
+                    pieces.push(secret);
+                }
+                pieces.push(piece);
+            }
+            let formatted = joined(&pieces);
             let mut value = HeaderValue::from_str(&formatted)
                 .map_err(|_| "credential is not a valid header value".to_string())?;
             value.set_sensitive(true);
@@ -244,9 +258,9 @@ pub fn apply(parts: &mut Parts, inj: &Injection, secret: &str) -> Result<Vec<Str
             placed.push(formatted);
         }
         Placement::Basic { username } => {
-            let encoded =
-                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{secret}"));
-            let mut value = HeaderValue::from_str(&format!("Basic {encoded}"))
+            let pair = joined(&[username, ":", secret]);
+            let encoded = Zeroizing::new(base64::engine::general_purpose::STANDARD.encode(&*pair));
+            let mut value = HeaderValue::from_str(&joined(&["Basic ", &encoded]))
                 .map_err(|_| "credential is not a valid header value".to_string())?;
             value.set_sensitive(true);
             parts.headers.insert(http::header::AUTHORIZATION, value);
@@ -258,14 +272,14 @@ pub fn apply(parts: &mut Parts, inj: &Injection, secret: &str) -> Result<Vec<Str
             // The client's own, in any spelling the server reads as `param`, goes first.
             let kept = luoto_shared::creds::strip_query(query, &[param.as_str()])
                 .unwrap_or_else(|| query.to_string());
-            let ours = format!("{param}={}", urlencode(secret));
-            let query = if kept.is_empty() {
-                ours
+            let encoded = urlencode(secret);
+            let uri = if kept.is_empty() {
+                joined(&[&path, "?", param, "=", &encoded])
             } else {
-                format!("{kept}&{ours}")
+                joined(&[&path, "?", &kept, "&", param, "=", &encoded])
             };
-            placed.push(urlencode(secret));
-            parts.uri = format!("{path}?{query}")
+            placed.push(encoded);
+            parts.uri = uri
                 .parse()
                 .map_err(|e: http::uri::InvalidUri| e.to_string())?;
         }
@@ -273,15 +287,29 @@ pub fn apply(parts: &mut Parts, inj: &Injection, secret: &str) -> Result<Vec<Str
     Ok(placed)
 }
 
-fn urlencode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+/// `pieces` end to end, in a buffer sized for them: one that grew would leave its earlier
+/// copies unwiped.
+fn joined(pieces: &[&str]) -> Zeroizing<String> {
+    let mut s = Zeroizing::new(String::with_capacity(pieces.iter().map(|p| p.len()).sum()));
+    pieces.iter().for_each(|p| s.push_str(p));
+    s
+}
+
+fn urlencode(s: &str) -> Zeroizing<String> {
+    let unreserved = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
+    let len = s.bytes().map(|b| if unreserved(b) { 1 } else { 3 }).sum();
+    let mut out = Zeroizing::new(String::with_capacity(len));
+    for b in s.bytes() {
+        if unreserved(b) {
+            out.push(b as char);
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(HEX[usize::from(b >> 4)] as char);
+            out.push(HEX[usize::from(b & 15)] as char);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -353,6 +381,38 @@ mod tests {
         assert_eq!(p.uri.query(), Some("key=real"));
     }
 
+    #[test]
+    fn each_form_of_a_credential_is_built_in_a_buffer_its_size() {
+        let placements = [
+            Placement::Header {
+                name: "authorization".into(),
+                format: "Bearer {secret}, {secret}".into(),
+            },
+            Placement::Basic {
+                username: "dev".into(),
+            },
+            Placement::Query {
+                param: "key".into(),
+            },
+        ];
+        for place in placements {
+            let inj = Injection {
+                binding: "b".into(),
+                host: "h".into(),
+                port: None,
+                paths: vec![],
+                methods: Vec::new(),
+                ignore_case: false,
+                place,
+            };
+            let forms = apply(&mut parts("/p?a=1"), &inj, "s3cr+t/tok=en é").unwrap();
+            for form in forms {
+                // One that grew moved, leaving its earlier copy unwiped.
+                assert_eq!(form.capacity(), form.len(), "{}", *form);
+            }
+        }
+    }
+
     /// A vault answering value `v<n>` to the nth request, the first held until `release` is
     /// notified; how many requests it has had.
     fn slow_vault(
@@ -407,9 +467,9 @@ mod tests {
         }
         client.flush();
         release.notify_one();
-        assert_eq!(first.await.unwrap().unwrap(), "v1");
-        assert_eq!(client.get("b").await.unwrap(), "v2");
-        assert_eq!(client.get("b").await.unwrap(), "v2", "cached");
+        assert_eq!(first.await.unwrap().unwrap().as_str(), "v1");
+        assert_eq!(client.get("b").await.unwrap().as_str(), "v2");
+        assert_eq!(client.get("b").await.unwrap().as_str(), "v2", "cached");
         assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
@@ -472,7 +532,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         release.notify_one();
         for g in gets {
-            assert_eq!(g.await.unwrap().unwrap(), "v1");
+            assert_eq!(g.await.unwrap().unwrap().as_str(), "v1");
         }
         assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
@@ -485,10 +545,10 @@ mod tests {
         release.notify_one();
         let (asked, conns) = kept_alive_vault(&sock, release);
         let client = VaultClient::new(sock, "t".into());
-        assert_eq!(client.get("a").await.unwrap(), "v1");
-        assert_eq!(client.get("b").await.unwrap(), "v2");
+        assert_eq!(client.get("a").await.unwrap().as_str(), "v1");
+        assert_eq!(client.get("b").await.unwrap().as_str(), "v2");
         client.flush();
-        assert_eq!(client.get("a").await.unwrap(), "v3");
+        assert_eq!(client.get("a").await.unwrap().as_str(), "v3");
         let counts = (asked.load(Ordering::SeqCst), conns.load(Ordering::SeqCst));
         assert_eq!(counts, (3, 1));
     }

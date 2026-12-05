@@ -24,6 +24,7 @@ use luoto_shared::host::{canonical_path, split_authority};
 use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use zeroize::Zeroizing;
 
 use crate::body::{Body, Capped, Metered, boxed, finally, idle_limited, is_too_large, watched};
 use crate::creds::apply;
@@ -748,7 +749,7 @@ async fn handle_inner(
     };
 
     // What the response must not carry back: every form of a credential put on the request.
-    let mut placed: Vec<String> = Vec::new();
+    let mut placed: Vec<Zeroizing<String>> = Vec::new();
     let mut plain_to_this_machine = false;
     if policy.is_credentialed(&target.host, target.port) {
         // TRACE echoes the request, credential included.

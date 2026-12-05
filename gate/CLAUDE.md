@@ -30,7 +30,11 @@ sockets, then drops to uid 65534 (`system.rs`).
   address, dial) → metered response + event. `body.rs` holds the body types (capped,
   metered, replayed prefix). `screen.rs` keeps a credential the gate added from coming back:
   a JSON response read whole and the echo taken out, any other screened as it streams
-  (trailers too), holding back only a frame's end of 4+ bytes that starts a credential.
+  (trailers too), holding back only a frame's end of 4+ bytes that starts a credential. Both
+  are capped: a JSON body is read whole up to 1 MiB (`SCREEN_JSON`), any other screened for
+  its first 64 KiB (`SCREEN_HEAD`); past that a body passes unread. The gate's own copies of
+  a credential are `Zeroizing`; the request's headers and URI, and `screen.rs`'s searchers,
+  keep theirs in buffers of hyper and memchr that aren't wiped.
 - Intercepted TLS takes HTTP/2 first (ALPN `h2, http/1.1`): `serve_http2` runs each stream as
   one request with an `Activity` of its own, so its idle limits and the rule's `idle` are its
   own; the connection waits while a stream is open, unless one sits past its limit waiting for
