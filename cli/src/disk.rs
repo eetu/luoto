@@ -414,6 +414,38 @@ impl Seen {
         }
     }
 
+    /// The watcher's notifications of `s`, looked at `now` on the disk at `place`: free space
+    /// under a mark it wasn't under ([`Seen::crossed`]), and with `growth` (luoto's VM) a step
+    /// of growth ([`Seen::grew`]).
+    fn notes(&mut self, s: &Space, now: DateTime<Utc>, growth: bool, place: &str) -> Vec<Note> {
+        let me = names::instance();
+        let mut out = Vec::new();
+        if self.crossed(s).is_some() {
+            out.push(Note {
+                title: format!("{me}: {} free in {place}", human(s.free)),
+                body: "A full disk stops every env. `luoto list --size` shows what each takes; \
+                       `luoto prune` removes superseded images."
+                    .into(),
+            });
+        }
+        if growth && let Some(g) = self.grew(s, now) {
+            out.push(Note {
+                title: format!(
+                    "{me}: {place} grew by {} {}",
+                    human(g.bytes),
+                    over(now - g.since)
+                ),
+                body: format!(
+                    "{} used, {} free. `luoto list --size` shows what each env takes; `luoto \
+                     prune` removes superseded images.",
+                    human(s.used),
+                    human(s.free)
+                ),
+            });
+        }
+        out
+    }
+
     /// The mark free space in `s` fell under since last looked at, if it did. A mark counts
     /// as passed again only once free space has climbed [`REARM`] above it.
     fn crossed(&mut self, s: &Space) -> Option<u64> {
@@ -515,7 +547,7 @@ fn build_dirs(rt: &Runtime, env: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// After `up`, `down` or a session in `env`: when luoto's VM disk has grown a step since the
+/// After `up` or `down` of `env`: when luoto's VM disk has grown a step since the
 /// last hint (or the least it held since), say by how much and where to look. One call to the
 /// runtime; the env's build folders are measured only when the hint is due and its dev
 /// container runs.
@@ -556,21 +588,16 @@ pub fn hint_growth(ctx: &Ctx, env: &str) {
     crate::progress::note(&note);
 }
 
-/// For the watcher: a notification when free space has fallen under one of [`FREE_MARKS`]
-/// since it last looked, once per crossing.
-pub fn free_note(ctx: &Ctx) -> Option<Note> {
-    let s = space(&ctx.rt).ok()??;
-    Seen::update(&ctx.paths, |seen| seen.crossed(&s))?;
-    Some(Note {
-        title: format!(
-            "{}: {} free in {}",
-            names::instance(),
-            human(s.free),
-            place(&ctx.rt)
-        ),
-        body: "A full disk stops every env. `luoto list --size` shows what each takes; \
-               `luoto prune` removes superseded images."
-            .into(),
+/// For the watcher, from one call to the runtime: a notification when free space has fallen
+/// under one of [`FREE_MARKS`] since it last looked, once per crossing, and when luoto's VM
+/// disk has grown a step since the last hint (sessions in an env leave it to this).
+pub fn notes(ctx: &Ctx) -> Vec<Note> {
+    let Ok(Some(s)) = space(&ctx.rt) else {
+        return Vec::new();
+    };
+    let growth = machine::is_luoto(ctx.rt.connection.as_deref());
+    Seen::update(&ctx.paths, |seen| {
+        seen.notes(&s, Utc::now(), growth, place(&ctx.rt))
     })
 }
 
@@ -1642,6 +1669,27 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         // Straight past both: the lower one is named.
         let mut seen = Seen::default();
         assert_eq!(seen.crossed(&free(1_000_000_000)), Some(3_000_000_000));
+    }
+
+    #[test]
+    fn one_look_notes_free_space_under_a_mark_and_growth_on_luotos_vm() {
+        let t0 = Utc::now();
+        let mut seen = Seen::default();
+        assert!(
+            seen.notes(&space(40_000_000_000), t0, true, "VM")
+                .is_empty()
+        );
+        let both = seen.notes(&space(95_000_000_000), t0, true, "VM");
+        let titles: Vec<&str> = both.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(titles.len(), 2, "{titles:?}");
+        assert!(titles[0].ends_with("5.0 GB free in VM"), "{}", titles[0]);
+        assert!(titles[1].contains("VM grew by 55.0 GB"), "{}", titles[1]);
+        // Elsewhere only free space is noted.
+        let mut seen = Seen::default();
+        seen.notes(&space(40_000_000_000), t0, false, "disk");
+        let notes = seen.notes(&space(95_000_000_000), t0, false, "disk");
+        assert_eq!(notes.len(), 1);
+        assert_eq!(seen.base, None);
     }
 
     #[test]

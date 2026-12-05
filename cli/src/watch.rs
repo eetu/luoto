@@ -28,7 +28,7 @@ use crate::{autopull, azure_identity, events, idle, machine, names, notify, port
 const TICK: Duration = Duration::from_secs(2);
 const IDLE_EVERY: Duration = Duration::from_secs(60);
 const CREDS_EVERY: Duration = Duration::from_secs(30);
-/// How often free space is read (one call to the runtime), for `disk::free_note`.
+/// How often the disk is read (one call to the runtime), for `disk::notes`.
 const DISK_EVERY: Duration = Duration::from_secs(300);
 /// How soon a refused credential is read again: code in the sandbox can make an upstream
 /// refuse one at will.
@@ -462,7 +462,7 @@ pub fn watch() -> Result<ExitCode> {
         notices.flush(notifying);
         if disk_checked.is_none_or(|t| t.elapsed() >= DISK_EVERY) {
             disk_checked = Some(Instant::now());
-            if let Some(n) = crate::disk::free_note(&ctx) {
+            for n in crate::disk::notes(&ctx) {
                 if notifying {
                     notify::show_logged(&n);
                 } else {

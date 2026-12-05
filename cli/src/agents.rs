@@ -1429,7 +1429,6 @@ pub fn headless(
         }
         Err(e) => crate::progress::warn(&format!("no summary of the gate's denials ({e:#})")),
     }
-    crate::disk::hint_growth(&ctx, env_name);
     // What ends the run never changes its exit code: a problem here is a warning. An answer
     // that could be written nowhere fails the run only after its env is seen to.
     let mut pulled = None;

@@ -27,6 +27,23 @@ pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// [`ensure_running`], and when env `name`'s dev container started (empty where the runtime
+/// doesn't say), from the same one call.
+pub fn started(ctx: &Ctx, name: &str) -> Result<String> {
+    let dev = names::dev(name);
+    let Some((_, at)) = ctx
+        .rt
+        .starts(std::slice::from_ref(&dev))
+        .remove(&dev)
+        .filter(|(state, _)| state == "running")
+    else {
+        return Err(not_running(name));
+    };
+    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    crate::watch::spawn(ctx);
+    Ok(at)
+}
+
 /// `sh -c LOGIN <script>` runs the script in a bash (else sh) login shell, so
 /// /run/luoto/env.sh and profile.d are sourced.
 pub const LOGIN: &str =
@@ -48,16 +65,23 @@ fn terminal_env(term: &str) -> Vec<String> {
 
 /// Run `inner` with a login shell as the dev user.
 pub fn exec_login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    ensure_running(ctx, name)?;
-    login(ctx, name, inner)
+    let started = started(ctx, name)?;
+    login(ctx, name, inner, terminal(ctx, name, &started))
 }
 
 /// A session in the env (a shell, an agent): `inner` as [`exec_login`] runs it, then what the
 /// gate denied meanwhile, on stderr; what ran in it may not have said.
 pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    ensure_running(ctx, name)?;
-    let gate_at_start = crate::agents::GateMark::now(ctx, name);
-    let code = login(ctx, name, inner)?;
+    let started = started(ctx, name)?;
+    // Where the gate's log stands is read while the terminal is checked: each is a call into
+    // the env.
+    let (gate_at_start, terminal) = std::thread::scope(|s| {
+        let mark = s.spawn(|| crate::agents::GateMark::now(ctx, name));
+        let terminal = terminal(ctx, name, &started);
+        let mark = mark.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+        (mark, terminal)
+    });
+    let code = login(ctx, name, inner, terminal)?;
     if let Ok(evs) = gate_at_start.since(ctx, name) {
         crate::progress::summary(&crate::events::fmt_denials(
             name,
@@ -135,19 +159,19 @@ pub fn login_shell() -> String {
     format!(r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#)
 }
 
-fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let terminal = if tty {
-        Terminal::Here(crate::terminfo::term_for(ctx, name, UID))
+/// This terminal, named as env `name` (its dev container started at `started`) knows it, or
+/// none when this is no terminal.
+fn terminal(ctx: &Ctx, name: &str, started: &str) -> Terminal {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        Terminal::Here(crate::terminfo::term_for(ctx, name, UID, started))
     } else {
         Terminal::None
-    };
+    }
+}
+
+fn login(ctx: &Ctx, name: &str, inner: &str, terminal: Terminal) -> Result<ExitCode> {
     let args = session_argv(name, inner, &terminal);
     let status = ctx.rt.interactive(&args)?;
-    // A session (a shell, an agent) is where builds fill the disk.
-    if tty {
-        crate::disk::hint_growth(ctx, name);
-    }
     Ok(ExitCode::from(
         status.code().unwrap_or(1).clamp(0, 255) as u8
     ))
@@ -395,7 +419,7 @@ fn ensure_tool(
 /// servers, extensions, tasks and terminals run in the sandbox.
 pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    ensure_running(&ctx, name)?;
+    let started = started(&ctx, name)?;
     if !ssh::authorize(&ctx, name)? {
         bail!(
             "the env image has no OpenSSH server (/usr/sbin/sshd); install openssh-server in the image"
@@ -476,7 +500,7 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     }
     // What attaches a terminal over SSH sends its name along.
     let term = (editor.launch.is_empty() || editor.in_env())
-        .then(|| crate::terminfo::term_for(&ctx, name, &user));
+        .then(|| crate::terminfo::term_for(&ctx, name, &user, &started));
     if editor.launch.is_empty() {
         out!(
             "Connect to SSH host `{host}` as `{user}` and open /workspace \
