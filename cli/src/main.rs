@@ -29,6 +29,7 @@ mod env;
 mod events;
 mod feeds;
 mod format;
+mod history;
 #[cfg(unix)]
 mod hostdial;
 mod idle;

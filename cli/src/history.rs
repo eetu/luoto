@@ -1,6 +1,6 @@
-//! Event history for the UI: follow every running gate's (and the vault's) event stream into
-//! SQLite so egress history survives restarts and covers time the UI was closed, and
-//! broadcast new events to connected browsers.
+//! Event history: the watcher follows every running gate's (and the vault's) event stream into
+//! SQLite, so egress history survives restarts and covers time the UI was closed; `luoto ui`
+//! reads it, and hears of new events by the rows added since it last looked (`ui::live`).
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -8,25 +8,27 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use luoto_shared::events::{Event, SELFTEST_DOMAIN};
 use rusqlite::{Connection, params};
 use serde::Serialize;
-use tokio::sync::broadcast;
 
-use super::cache::Cache;
-use crate::env::Ctx;
-use crate::events::Mutes;
-use crate::{config, events, names};
+use crate::events::{self, Mutes};
+use crate::names;
+use crate::notify::Notices;
+use crate::paths::Paths;
+use crate::runtime::Runtime;
 
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
-    pub tx: broadcast::Sender<Event>,
 }
 
 /// History kept per env.
 const RETAIN_DAYS: i64 = 7;
+
+/// How often the writer drops what is older than [`RETAIN_DAYS`].
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
 
 /// Agents listed per env: code in the sandbox can report as any.
 const MAX_AGENTS: usize = 8;
@@ -57,6 +59,8 @@ pub struct AgentNow {
 }
 
 impl Store {
+    /// The store at `path`, made if missing. The watcher writes it and `luoto ui` reads it,
+    /// each through a connection of its own.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(p) = path.parent() {
             std::fs::create_dir_all(p)?;
@@ -78,10 +82,8 @@ impl Store {
              CREATE INDEX IF NOT EXISTS events_env_verdict_ts
                ON events(env, json_extract(json, '$.verdict'), ts);",
         )?;
-        let (tx, _) = broadcast::channel(1024);
         Ok(Store {
             conn: Arc::new(Mutex::new(conn)),
-            tx,
         })
     }
 
@@ -89,8 +91,8 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Store `events` in one transaction, those already stored left out; returns the new ones.
-    pub fn insert_all(&self, events: Vec<Event>) -> Vec<Event> {
+    /// Store `events` in one transaction, those already stored left out; how many were new.
+    pub fn insert_all(&self, events: Vec<Event>) -> usize {
         let rows: Vec<(Event, String, String, String)> = events
             .into_iter()
             .filter_map(|e| {
@@ -105,14 +107,14 @@ impl Store {
             .collect();
         let mut conn = self.lock();
         let Ok(tx) = conn.transaction() else {
-            return Vec::new();
+            return 0;
         };
-        let mut new = Vec::new();
+        let mut new = 0;
         {
             let Ok(mut insert) = tx.prepare_cached(
                 "INSERT OR IGNORE INTO events (env, source, run, seq, ts, host, json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
             ) else {
-                return Vec::new();
+                return 0;
             };
             for (e, source, ts, json) in rows {
                 let stored = insert
@@ -126,13 +128,11 @@ impl Store {
                         json
                     ])
                     .is_ok_and(|n| n > 0);
-                if stored {
-                    new.push(e);
-                }
+                new += usize::from(stored);
             }
         }
         if tx.commit().is_err() {
-            return Vec::new();
+            return 0;
         }
         new
     }
@@ -160,6 +160,36 @@ impl Store {
             .flatten()
             .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
             .map(|d| d.with_timezone(&Utc))
+    }
+
+    /// The newest row's id: where a look for what is stored next starts.
+    pub fn newest(&self) -> i64 {
+        newest(&self.lock())
+    }
+
+    /// The events stored after row `after`, in the order they were stored, at most `limit`,
+    /// and the row the next look starts after. A table whose rows end before `after` (its file
+    /// made anew) is looked at from its newest row.
+    pub fn after(&self, after: i64, limit: usize) -> (i64, Vec<Event>) {
+        let conn = self.lock();
+        let rows: Vec<(i64, String)> = conn
+            .prepare_cached(
+                "SELECT rowid, json FROM events WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map(params![after, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+        let Some(&(last, _)) = rows.last() else {
+            return (newest(&conn).min(after), Vec::new());
+        };
+        drop(conn);
+        let events = rows
+            .iter()
+            .filter_map(|(_, json)| serde_json::from_str(json).ok())
+            .collect();
+        (last, events)
     }
 
     pub fn query(
@@ -223,20 +253,39 @@ impl Store {
         out
     }
 
+    /// Drop what is older than [`RETAIN_DAYS`], but the newest row, so a row's id is never
+    /// given again to one stored later, which a look from it would miss.
     fn prune(&self) {
-        let cutoff = (Utc::now() - chrono::TimeDelta::days(RETAIN_DAYS)).to_rfc3339();
-        let _ = self
-            .lock()
-            .execute("DELETE FROM events WHERE ts < ?1", params![cutoff]);
+        let cutoff = (Utc::now() - TimeDelta::days(RETAIN_DAYS)).to_rfc3339();
+        let _ = self.lock().execute(
+            "DELETE FROM events WHERE ts < ?1 AND rowid < (SELECT max(rowid) FROM events)",
+            params![cutoff],
+        );
     }
 }
 
-/// Store what followers send, a batch at a time, and broadcast what was new once it is stored:
-/// a browser that reads on hearing of an event finds it.
-fn spawn_writer(store: Store, cache: Arc<Cache>) -> mpsc::Sender<Event> {
+fn newest(conn: &Connection) -> i64 {
+    conn.query_row("SELECT coalesce(max(rowid), 0) FROM events", [], |r| {
+        r.get(0)
+    })
+    .unwrap_or(0)
+}
+
+/// Store what followers send, a batch at a time, and drop what is past its days now and then.
+fn writer(store: Store) -> mpsc::Sender<Event> {
     let (tx, rx) = mpsc::channel::<Event>();
     std::thread::spawn(move || {
-        while let Ok(first) = rx.recv() {
+        let mut pruned: Option<Instant> = None;
+        loop {
+            if pruned.is_none_or(|t| t.elapsed() >= PRUNE_EVERY) {
+                store.prune();
+                pruned = Some(Instant::now());
+            }
+            let first = match rx.recv_timeout(PRUNE_EVERY) {
+                Ok(e) => e,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            };
             let until = Instant::now() + BATCH;
             let mut batch = vec![first];
             while let Some(left) = until.checked_duration_since(Instant::now()) {
@@ -245,76 +294,126 @@ fn spawn_writer(store: Store, cache: Arc<Cache>) -> mpsc::Sender<Event> {
                     Err(_) => break,
                 }
             }
-            for e in store.insert_all(batch) {
-                cache.heard(&e);
-                let _ = store.tx.send(e);
-            }
+            store.insert_all(batch);
         }
     });
     tx
 }
 
-/// Keep one log follower per running gate (and the vault); restart them as containers come
-/// and go.
-pub fn spawn_supervisor(store: Store, cache: Arc<Cache>) {
-    let writer = spawn_writer(store.clone(), cache.clone());
-    std::thread::spawn(move || {
-        let active: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
-        let mut ticks = 0u64;
-        loop {
-            // The runtime not answering leaves the followers as they are.
-            if let Ok(ctx) = Ctx::load()
-                && let Ok(states) = cache.states(&ctx)
-            {
-                let mut targets: Vec<(String, String, String)> = Vec::new();
-                for env in config::list_envs(&ctx.paths).unwrap_or_default() {
-                    targets.push((names::gate(&env), env, "gate".into()));
-                }
-                targets.push((names::vault(), String::new(), "vault".into()));
-                for (container, env, source) in targets {
-                    if !states.running(&container)
-                        || !active
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(container.clone())
-                    {
-                        continue;
-                    }
-                    let store = store.clone();
-                    let writer = writer.clone();
-                    let rt = ctx.rt.clone();
-                    let active = active.clone();
-                    std::thread::spawn(move || {
-                        let since = store
-                            .last_ts(&env, &source)
-                            .map(|t| t.timestamp().to_string())
-                            .unwrap_or_else(|| {
-                                (Utc::now() - chrono::TimeDelta::days(1))
-                                    .timestamp()
-                                    .to_string()
-                            });
-                        let _ = events::follow(&rt, &container, Some(&since), |ev| {
-                            writer.send(ev).is_ok()
-                        });
-                        active
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .remove(&container);
-                    });
-                }
+/// The watcher's follow of each running gate and the vault: one `logs -f` each (a gate's
+/// event file on Apple), every event into the store and a gate's to the notifications.
+#[derive(Clone)]
+pub struct Followers {
+    /// None when the store didn't open: notifications go on without it.
+    store: Option<(Store, mpsc::Sender<Event>)>,
+    notices: Notices,
+    /// The containers followed now.
+    following: Arc<Mutex<HashSet<String>>>,
+}
+
+impl Followers {
+    pub fn new(paths: &Paths, notices: Notices) -> Self {
+        let store = match Store::open(&paths.events_db()) {
+            Ok(s) => Some((s.clone(), writer(s))),
+            Err(e) => {
+                println!("{} egress history not kept: {e:#}", Utc::now());
+                None
             }
-            ticks += 1;
-            if ticks.is_multiple_of(720) {
-                store.prune();
-            }
-            std::thread::sleep(Duration::from_secs(5));
+        };
+        Followers {
+            store,
+            notices,
+            following: Arc::default(),
         }
-    });
+    }
+
+    /// Whether `container` is to be followed now: it isn't already.
+    fn take(&self, container: &str) -> bool {
+        self.following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(container.to_string())
+    }
+
+    fn done(&self, container: &str) {
+        self.following
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(container);
+    }
+
+    fn record(&self, ev: Event) {
+        if let Some((_, writer)) = &self.store {
+            let _ = writer.send(ev);
+        }
+    }
+
+    /// Follow `env`'s gate in the background, unless that runs already.
+    pub fn gate(&self, rt: &Runtime, env: &str) {
+        let container = names::gate(env);
+        if !self.take(&container) {
+            return;
+        }
+        let (me, rt, env) = (self.clone(), rt.clone(), env.to_string());
+        std::thread::spawn(move || {
+            me.read_gate(&rt, &env);
+            me.done(&container);
+        });
+    }
+
+    fn read_gate(&self, rt: &Runtime, env: &str) {
+        if !self.notices.seeded(env) {
+            // A day back at least, where requests filed and hosts denied are not news, and to
+            // what the store last holds of this gate.
+            let day = Utc::now() - TimeDelta::days(1);
+            let held = self
+                .store
+                .as_ref()
+                .and_then(|(s, _)| s.last_ts(env, "gate"));
+            let from = held.map_or(day, |t| t.min(day)).timestamp().to_string();
+            let Ok(history) = events::gate_events(rt, env, Some(&from)) else {
+                return;
+            };
+            self.notices.seed(env, &history);
+            for ev in history {
+                self.record(ev);
+            }
+        }
+        // A minute's overlap for the VM's clock; what was seen is skipped, and stored once.
+        let since = self.notices.last_seen(env).unwrap_or_else(Utc::now) - TimeDelta::minutes(1);
+        let since = since.timestamp().to_string();
+        let _ = events::follow(rt, &names::gate(env), Some(&since), |ev| {
+            self.notices.followed(env, &ev);
+            self.record(ev);
+            true
+        });
+    }
+
+    /// Follow the vault in the background, from what the store last holds of it, unless that
+    /// runs already or there is no store to follow it for.
+    pub fn vault(&self, rt: &Runtime) {
+        let Some((store, writer)) = self.store.clone() else {
+            return;
+        };
+        let container = names::vault();
+        if !self.take(&container) {
+            return;
+        }
+        let (me, rt) = (self.clone(), rt.clone());
+        std::thread::spawn(move || {
+            let since = store
+                .last_ts("", "vault")
+                .unwrap_or_else(|| Utc::now() - TimeDelta::days(1))
+                .timestamp()
+                .to_string();
+            let _ = events::follow(&rt, &container, Some(&since), |ev| writer.send(ev).is_ok());
+            me.done(&container);
+        });
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeDelta;
     use luoto_shared::events::Verdict;
 
     use super::*;
@@ -334,33 +433,64 @@ mod tests {
     fn a_batch_stores_each_event_once() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("events.db")).unwrap();
-        let new = store.insert_all(vec![event("r", 1), event("r", 2), event("r", 1)]);
-        assert_eq!(new.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        assert_eq!(
+            store.insert_all(vec![event("r", 1), event("r", 2), event("r", 1)]),
+            2
+        );
         // A follower that starts again reads what was stored before.
-        let new = store.insert_all(vec![event("r", 2), event("r", 3)]);
-        assert_eq!(new.iter().map(|e| e.seq).collect::<Vec<_>>(), [3]);
+        assert_eq!(store.insert_all(vec![event("r", 2), event("r", 3)]), 1);
         let since = Utc::now() - TimeDelta::minutes(1);
         assert_eq!(store.query("e", since, None, 10).len(), 3);
     }
 
     #[test]
-    fn an_event_is_stored_before_a_browser_hears_of_it() {
+    fn what_the_watcher_stores_the_ui_reads_once_in_the_order_it_was_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.db");
+        // Each process with a connection of its own.
+        let writer = writer(Store::open(&path).unwrap());
+        let ui = Store::open(&path).unwrap();
+        let mut after = ui.newest();
+        let mut heard = Vec::new();
+        let look = |after: &mut i64| {
+            let (next, evs) = ui.after(*after, 2);
+            *after = next;
+            evs.iter().map(|e| e.seq).collect::<Vec<_>>()
+        };
+        for seq in [1, 2, 1, 3] {
+            writer.send(event("r", seq)).unwrap();
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while heard.len() < 3 && Instant::now() < deadline {
+            heard.extend(look(&mut after));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(heard, [1, 2, 3]);
+        assert!(look(&mut after).is_empty());
+        // A file made anew, whose rows end before the look's: looks go on from its newest row.
+        let fresh = Store::open(&dir.path().join("fresh.db")).unwrap();
+        let (next, evs) = fresh.after(after, 10);
+        assert_eq!((next, evs.len()), (0, 0));
+        fresh.insert_all(vec![event("r2", 1)]);
+        assert_eq!(fresh.after(next, 10).1.len(), 1);
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_row_so_no_id_is_given_again() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("events.db")).unwrap();
-        let mut heard = store.tx.subscribe();
-        let writer = spawn_writer(store.clone(), Arc::default());
-        writer.send(event("r", 1)).unwrap();
-        writer.send(event("r", 1)).unwrap();
-        writer.send(event("r", 2)).unwrap();
-        let since = Utc::now() - TimeDelta::minutes(1);
-        for seq in [1, 2] {
-            assert_eq!(heard.blocking_recv().unwrap().seq, seq);
-            assert_eq!(store.query("e", since, None, 10).len() as u64, 2);
-        }
-        // What was stored already is no news.
-        writer.send(event("r", 2)).unwrap();
-        writer.send(event("r", 3)).unwrap();
-        assert_eq!(heard.blocking_recv().unwrap().seq, 3);
+        let old = |seq| Event {
+            ts: Some(Utc::now() - TimeDelta::days(RETAIN_DAYS + 1)),
+            ..event("r", seq)
+        };
+        store.insert_all(vec![event("r", 1), old(2), old(3)]);
+        let newest = store.newest();
+        store.prune();
+        let since = Utc::now() - TimeDelta::days(30);
+        assert_eq!(store.query("e", since, None, 10).len(), 2);
+        assert_eq!(store.newest(), newest);
+        store.insert_all(vec![event("r", 4)]);
+        assert_eq!(store.after(newest, 10).1[0].seq, 4);
     }
 
     #[test]
@@ -416,7 +546,7 @@ mod tests {
             ev(7, Some("old.example"), Verdict::Deny, 60),
             ev(8, Some("telemetry.example"), Verdict::Deny, 1),
         ] {
-            assert_eq!(store.insert_all(vec![e]).len(), 1);
+            assert_eq!(store.insert_all(vec![e]), 1);
         }
         let since = now - TimeDelta::minutes(15);
         let none = Mutes::default();
@@ -453,7 +583,7 @@ mod tests {
             ev("r", 5, Some("opencode"), "idle", 1),
             ev("r", 6, None, "done", 1),
         ] {
-            assert_eq!(store.insert_all(vec![e]).len(), 1);
+            assert_eq!(store.insert_all(vec![e]), 1);
         }
         let shown = |store: &Store| -> Vec<(Option<String>, String)> {
             store
@@ -477,13 +607,13 @@ mod tests {
             agent: None,
             ..ev("r2", 1, None, "", 0)
         };
-        assert_eq!(store.insert_all(vec![started]).len(), 1);
+        assert_eq!(store.insert_all(vec![started]), 1);
         assert!(shown(&store).is_empty());
 
         // Code in the sandbox can report as any agent: the list stays short.
         for i in 0..12 {
             let e = ev("r2", 2 + i, Some(&format!("a{i:02}")), "done", 0);
-            assert_eq!(store.insert_all(vec![e]).len(), 1);
+            assert_eq!(store.insert_all(vec![e]), 1);
         }
         assert_eq!(shown(&store).len(), MAX_AGENTS);
     }

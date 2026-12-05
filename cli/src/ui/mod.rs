@@ -8,7 +8,7 @@
 
 mod api;
 mod cache;
-mod ingest;
+mod live;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -20,10 +20,13 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use luoto_shared::events::Event;
 use rust_embed::RustEmbed;
 use subtle::ConstantTimeEq;
+use tokio::sync::broadcast;
 use tower_http::set_header::SetResponseHeaderLayer;
 
+use crate::history;
 use crate::paths::Paths;
 
 #[derive(RustEmbed)]
@@ -35,7 +38,10 @@ struct Spa;
 pub struct Ui {
     token: Arc<String>,
     port: u16,
-    pub store: ingest::Store,
+    /// The event store the watcher writes.
+    pub store: history::Store,
+    /// Each event as it is stored, for `/api/stream`.
+    pub events: broadcast::Sender<Event>,
     pub cache: Arc<cache::Cache>,
     pub terminals: crate::terminal::Terminals,
 }
@@ -72,13 +78,15 @@ async fn stopped() {
 
 async fn run(port: u16, open_browser: bool) -> Result<()> {
     let paths = Paths::get()?;
-    let store = ingest::Store::open(&paths.events_db())?;
+    let store = history::Store::open(&paths.events_db())?;
     let cache = Arc::new(cache::Cache::default());
-    ingest::spawn_supervisor(store.clone(), cache.clone());
+    let (events, _) = broadcast::channel(1024);
+    live::spawn(store.clone(), cache.clone(), events.clone(), paths);
     let ui = Ui {
         token: Arc::new(hex::encode(rand::random::<[u8; 24]>())),
         port,
         store,
+        events,
         cache,
         terminals: crate::terminal::Terminals::new(Paths::get()?),
     };
@@ -321,7 +329,8 @@ mod tests {
         Ui {
             token: Arc::new(BEARER.trim_start_matches("Bearer ").into()),
             port: PORT,
-            store: ingest::Store::open(&dir.path().join("events.db")).unwrap(),
+            store: history::Store::open(&dir.path().join("events.db")).unwrap(),
+            events: broadcast::channel(1).0,
             cache: Arc::default(),
             terminals: crate::terminal::Terminals::new(Paths {
                 config: dir.path().join("config"),

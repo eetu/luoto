@@ -126,7 +126,7 @@ struct EnvRow {
     /// Its egress is open (`luoto egress open`).
     open: Option<OpenEgress>,
     /// What its agents last reported, while it runs.
-    agents: Vec<crate::ui::ingest::AgentNow>,
+    agents: Vec<crate::history::AgentNow>,
     error: Option<String>,
 }
 
@@ -1120,7 +1120,7 @@ async fn vault_action(State(ui): State<Ui>, Path(action): Path<String>) -> ApiRe
 }
 
 async fn stream(State(ui): State<Ui>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let rx = ui.store.tx.subscribe();
+    let rx = ui.events.subscribe();
     let s = futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {

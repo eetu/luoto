@@ -30,6 +30,8 @@ release may break.
   less time.
 - `luoto ui` reads again only what an event changed, at most every 2 s, and polls nothing while
   its tab is hidden (but the overview browser notifications need) or for an env that is stopped.
+- With `luoto ui` open, each gate's events are read once instead of twice: the background
+  watcher keeps the egress history the UI shows, and the UI starts it while an env runs.
 - A new connection from the sandbox reuses one the gate already has to that server, skipping
   the DNS lookup, connect and TLS handshake; applying a policy closes them.
 - `luoto approve` makes 4 calls into luoto's VM instead of 9, and `luoto allow` and other rule

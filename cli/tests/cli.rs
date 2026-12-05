@@ -1885,6 +1885,164 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
     assert_eq!(code, 404);
 }
 
+/// A runtime where env `web` runs, its gate and the vault with it, each of which `logs -f`
+/// prints one event of, then follows until the home is gone. Every call goes to `calls`
+/// after the id of the process that made it.
+const FOLLOWED_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$PPID $*" >> "$here/calls"
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  ps) printf 'luoto-dev-web running\nluoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
+  container) [ "$2" = inspect ] && echo running ;;
+  logs)
+    case " $* " in *" -f "*) ;; *) exit 0 ;; esac
+    eval "c=\${$#}"
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    case "$c" in
+      *-gate) printf '{"seq":1,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"followed.example"}\n' "$now" ;;
+      *-vault) printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$now" ;;
+    esac
+    while [ -d "$here" ]; do sleep 1; done ;;
+  exec) exit 1 ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+impl Home {
+    /// Notifications off, so a watcher shows none.
+    fn quiet(&self) {
+        let config = self.dir.path().join("luoto/config/config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{text}notifications = false\n")).unwrap();
+    }
+
+    /// The stub's calls, each after the id of the process that made it.
+    fn calls(&self) -> Vec<String> {
+        self.stub_args("calls")
+    }
+
+    /// Stop the watcher this home started: it leaves once its lock is gone.
+    fn stop_watcher(&self) {
+        let _ = std::fs::remove_file(self.dir.path().join("luoto/data/watch.lock"));
+    }
+}
+
+impl Ui {
+    /// `/api/stream` as the page reads it, until its data names `text` (none: not within
+    /// `wait`), asking for the overview each second meanwhile as the page's poll does.
+    fn streamed(&self, text: &str, wait: Duration) -> Option<String> {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let req = format!(
+            "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
+            self.port, self.token
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let until = std::time::Instant::now() + wait;
+        let mut got = Vec::new();
+        while std::time::Instant::now() < until {
+            let (code, body) = self.send("GET", "/api/overview", true, "");
+            assert_eq!(code, 200, "{body}");
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf) {
+                got.extend_from_slice(&buf[..n]);
+            }
+            let said = String::from_utf8_lossy(&got);
+            if let Some(line) = said
+                .lines()
+                .find(|l| l.starts_with("data:") && l.contains(text))
+            {
+                return Some(line.to_string());
+            }
+        }
+        None
+    }
+}
+
+#[test]
+fn with_the_ui_and_the_watcher_running_each_gate_is_followed_once_and_the_ui_hears_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    let mut watcher = h
+        .command(&["watch"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ui = h.ui();
+    // The watcher follows the gate and stores its event; the UI hears of it from the store.
+    let heard = ui.streamed("followed.example", Duration::from_secs(30));
+    // A tick of the watcher more, for any follow started again.
+    std::thread::sleep(Duration::from_secs(3));
+    h.stop_watcher();
+    let _ = watcher.kill();
+    let _ = watcher.wait();
+    let calls = h.calls();
+    let heard = heard.unwrap_or_else(|| panic!("no event reached the stream: {calls:#?}"));
+    assert!(heard.contains(r#""env":"web""#), "{heard}");
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("followed.example"), "{body}");
+    let follows = |container: &str| {
+        calls
+            .iter()
+            .filter(|c| c.contains(" logs -f ") && c.ends_with(container))
+            .count()
+    };
+    assert_eq!(follows("luoto-dev-web-gate"), 1, "{calls:#?}");
+    assert_eq!(follows("luoto-dev-vault"), 1, "{calls:#?}");
+    let by_ui = format!("{} logs", ui.child.id());
+    assert!(!calls.iter().any(|c| c.starts_with(&by_ui)), "{calls:#?}");
+}
+
+#[test]
+fn the_ui_starts_the_watcher_while_an_env_runs() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    let ui = h.ui();
+    let lock = h.dir.path().join("luoto/data/watch.lock");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !lock.exists() {
+        assert!(std::time::Instant::now() < until, "no watcher started");
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    h.stop_watcher();
+}
+
+#[test]
+fn a_ui_whose_watcher_can_not_start_says_so_and_still_serves_its_history() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    // Where the watcher's log should be, a folder: nothing starts it.
+    std::fs::create_dir_all(h.dir.path().join("luoto/data/watch.log")).unwrap();
+    let ui = h.ui();
+    let errors = h.dir.path().join("ui.err");
+    let said = "the background watcher isn't running";
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !flat(&show(&errors)).contains(said) {
+        assert!(std::time::Instant::now() < until, "{}", show(&errors));
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let note = flat(&show(&errors));
+    assert!(note.contains("`luoto logs watcher` says why"), "{note}");
+    fits(&["ui"], &show(&errors));
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!((code, body.as_str()), (200, "[]"));
+}
+
 /// A runtime whose env runs on the helper of a release before `sandbox root`: it refuses
 /// `root` and `provision` as clap does, while the gate and the vault answer every request.
 const OLDER_HELPER_STUB: &str = r#"#!/bin/sh

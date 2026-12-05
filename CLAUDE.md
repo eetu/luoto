@@ -269,9 +269,12 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   folder's files are compared from the stopped volume (`autopull::unpulled_stopped`).
 - `watch.rs` is the one background process per config dir; port forwarding (`ports.rs`) goes
   through `exec … sandbox relay`, never a network path; on Apple it keeps the tun links and
-  the gates' vault links. Its desktop notifications
-  (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as arguments, never
-  inside a script.
+  the gates' vault links. It alone follows each running gate and the vault, once each
+  (`history::Followers`), into the event store (`history.rs`, `<data>/events.db`) and its
+  notifications; `luoto ui` follows nothing: it reads the store, hears of new rows by looking
+  every 250 ms (`ui/live.rs`), and starts a watcher while an env runs. Its desktop
+  notifications (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as
+  arguments, never inside a script.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
 - What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), which

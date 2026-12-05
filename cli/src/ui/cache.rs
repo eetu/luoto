@@ -1,6 +1,6 @@
-//! What the UI's routes and its event follower ask the runtime alike, asked once: every luoto
-//! container's state and the vault's status for a moment, each env's requests until its gate's
-//! events say they changed. Each read is a round trip into the VM.
+//! What the UI's routes ask the runtime alike, asked once: every luoto container's state and
+//! the vault's status for a moment, each env's requests until its gate's events say they
+//! changed. Each read is a round trip into the VM.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -17,11 +17,11 @@ use crate::runtime::States;
 use crate::{ctl, names, rules};
 
 /// How long a read of the containers' states or the vault's status stands: a refresh's routes
-/// and the follower's look all fall within one.
+/// all fall within one.
 const FRESH: Duration = Duration::from_secs(2);
 
-/// How long an env's requests stand without its gate's word: an event the follower missed (it
-/// starts a few seconds after the gate) changes them unseen.
+/// How long an env's requests stand without its gate's word: an event the watcher's follow
+/// missed (it starts a few seconds after the gate) changes them unseen.
 const REQUESTS_FRESH: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
@@ -54,6 +54,14 @@ impl Cache {
             }
         };
         got.map_err(|e| anyhow!(e))
+    }
+
+    /// The containers' states as last read, while that stands: never a read of its own.
+    pub fn states_held(&self) -> Option<States> {
+        match &*lock(&self.states) {
+            Some((at, Ok(states))) if at.elapsed() < FRESH => Some(states.clone()),
+            _ => None,
+        }
     }
 
     /// The vault's status, while it runs.
@@ -129,7 +137,7 @@ impl Cache {
         }
     }
 
-    /// Forget what event `e`, as the follower stores it, says changed: an env's requests on
+    /// Forget what event `e`, as the watcher stored it, says changed: an env's requests on
     /// its gate's request, resolution or start; the states on any start or stop; the vault's
     /// status on its own.
     pub fn heard(&self, e: &Event) {
@@ -195,16 +203,20 @@ mod tests {
             reads.set(reads.get() + 1);
             Ok(States::default())
         };
+        assert!(cache.states_held().is_none());
         cache.states_with(read).unwrap();
         cache.states_with(read).unwrap();
+        assert!(cache.states_held().is_some());
         assert_eq!(reads.get(), 1);
         cache.changed_states();
+        assert!(cache.states_held().is_none());
         cache.states_with(read).unwrap();
         assert_eq!(reads.get(), 2);
 
         let cache = Cache::default();
         let failed = cache.states_with(|| Err(anyhow!("cannot connect to the runtime")));
         assert!(failed.is_err());
+        assert!(cache.states_held().is_none());
         let again = cache.states_with(|| panic!("read again within the moment"));
         assert_eq!(
             again.unwrap_err().to_string(),

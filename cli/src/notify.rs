@@ -1,8 +1,8 @@
 //! Desktop notifications from the watcher, so an access request doesn't wait unseen: one for
 //! new requests, one for the first denial at each host, and one when an agent is done or
-//! waits on you. The watcher follows each running gate's events; the text shown came from the
-//! sandbox, so it is cleaned and capped, and reaches the OS's notifier as an argument, never
-//! inside a script.
+//! waits on you. The watcher's follow of each running gate (`history::Followers`) hands its
+//! events here; the text shown came from the sandbox, so it is cleaned and capped, and
+//! reaches the OS's notifier as an argument, never inside a script.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -10,12 +10,11 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use luoto_shared::events::{Event, EventKind, Verdict, is_selftest};
 
 use crate::events::Mutes;
-use crate::runtime::Runtime;
-use crate::{events, names, text};
+use crate::{names, text};
 
 /// Denied hosts remembered per env, the oldest forgotten first.
 const MAX_HOSTS: usize = 512;
@@ -299,14 +298,13 @@ fn agents_note(env: &str, agents: &BTreeMap<String, String>) -> Note {
 #[derive(Default)]
 struct Inner {
     envs: HashMap<String, EnvNews>,
-    following: HashSet<String>,
     /// Each env's `[[mute]]`s as its file last read.
     mutes: HashMap<String, Mutes>,
     /// The credentials upstreams refused (401) since the watcher last took them, by env.
     refused: HashMap<String, BTreeSet<String>>,
 }
 
-/// What the watcher has to tell, filled by one follower thread per running gate.
+/// What the watcher has to tell, filled by its follow of each running gate.
 #[derive(Clone, Default)]
 pub struct Notices(Arc<Mutex<Inner>>);
 
@@ -315,22 +313,33 @@ impl Notices {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Follow `env`'s gate events in the background, unless that runs already, hiding what
-    /// `mutes` hides from now on (none: its file didn't read, so the last ones stay).
-    pub fn follow(&self, rt: &Runtime, env: &str, mutes: Option<Mutes>) {
-        let mut inner = self.lock();
+    /// Hide what `mutes` hides of `env`'s events from now on (none: its file didn't read, so
+    /// the last ones stay).
+    pub fn mutes(&self, env: &str, mutes: Option<Mutes>) {
         if let Some(m) = mutes {
-            inner.mutes.insert(env.to_string(), m);
+            self.lock().mutes.insert(env.to_string(), m);
         }
-        if !inner.following.insert(env.to_string()) {
-            return;
+    }
+
+    /// Whether `env`'s history is taken in: what came before is known, not news.
+    pub fn seeded(&self, env: &str) -> bool {
+        self.lock().envs.get(env).is_some_and(|n| n.seeded)
+    }
+
+    /// Take in `env`'s history, none of it news.
+    pub fn seed(&self, env: &str, history: &[Event]) {
+        let mut inner = self.lock();
+        let news = inner.envs.entry(env.to_string()).or_default();
+        for ev in history {
+            news.take(ev, false);
         }
-        drop(inner);
-        let (me, rt, env) = (self.clone(), rt.clone(), env.to_string());
-        std::thread::spawn(move || {
-            me.read(&rt, &env);
-            me.lock().following.remove(&env);
-        });
+        news.seeded = true;
+    }
+
+    /// When the last event taken in of `env` happened: a follow that starts again starts
+    /// there.
+    pub fn last_seen(&self, env: &str) -> Option<DateTime<Utc>> {
+        self.lock().envs.get(env)?.last.as_ref()?.ts
     }
 
     /// The credentials upstreams refused since the last call, by env: their binding names.
@@ -338,8 +347,8 @@ impl Notices {
         std::mem::take(&mut self.lock().refused)
     }
 
-    /// Take in one event of `env`'s gate as it is followed.
-    fn followed(&self, env: &str, ev: &Event) {
+    /// Take in one event of `env`'s gate as it is followed, once its history is.
+    pub fn followed(&self, env: &str, ev: &Event) {
         let mut inner = self.lock();
         let Inner {
             envs,
@@ -358,37 +367,6 @@ impl Notices {
                 .or_default()
                 .extend(bindings.filter(|b| !b.is_empty()).map(str::to_string));
         }
-    }
-
-    fn read(&self, rt: &Runtime, env: &str) {
-        let seeded = self.lock().envs.get(env).is_some_and(|n| n.seeded);
-        if !seeded {
-            // A day back: requests filed then, and hosts denied then, are not news.
-            let from = (Utc::now() - TimeDelta::days(1)).timestamp().to_string();
-            let Ok(history) = events::gate_events(rt, env, Some(&from)) else {
-                return;
-            };
-            let mut inner = self.lock();
-            let news = inner.envs.entry(env.to_string()).or_default();
-            for ev in &history {
-                news.take(ev, false);
-            }
-            news.seeded = true;
-        }
-        // A minute's overlap for the VM's clock; what was seen is skipped.
-        let since = self
-            .lock()
-            .envs
-            .get(env)
-            .and_then(|n| n.last.as_ref())
-            .and_then(|m| m.ts)
-            .unwrap_or_else(Utc::now)
-            - TimeDelta::minutes(1);
-        let since = since.timestamp().to_string();
-        let _ = events::follow(rt, &names::gate(env), Some(&since), |ev| {
-            self.followed(env, &ev);
-            true
-        });
     }
 
     /// Post what is due, or drop it when `show` is off.
@@ -588,7 +566,7 @@ mod tests {
         // A restarted gate numbers its events anew.
         let later = Event {
             run: "r2".into(),
-            ts: Some(Utc::now() + TimeDelta::seconds(1)),
+            ts: Some(Utc::now() + chrono::TimeDelta::seconds(1)),
             ..request(1, "crates.io", "")
         };
         n.take(&later, true);
@@ -684,34 +662,35 @@ mod tests {
         assert_eq!(held[0].body.lines().count(), MAX_AGENTS);
     }
 
-    /// A follow that already runs, as the watcher's next tick finds it.
-    fn following(n: &Notices, env: &str) {
-        let mut inner = n.lock();
-        inner.following.insert(env.into());
-        inner.envs.entry(env.into()).or_default().seeded = true;
+    #[test]
+    fn what_a_follow_brings_counts_once_its_history_is_taken_in() {
+        let n = Notices::default();
+        n.followed("web", &denied(1, "early.example"));
+        assert!(!n.seeded("web"));
+        n.seed("web", &[denied(2, "old.example")]);
+        assert!(n.seeded("web"));
+        n.followed("web", &denied(2, "old.example"));
+        n.followed("web", &denied(3, "old.example"));
+        n.followed("web", &denied(4, "new.example"));
+        assert_eq!(n.lock().envs["web"].hosts.named, ["new.example"]);
+        assert!(n.last_seen("web").is_some() && n.last_seen("api").is_none());
     }
 
     #[test]
     fn a_mute_added_while_the_gate_is_followed_hides_its_host_from_then_on() {
         let n = Notices::default();
-        let rt = crate::runtime::Runtime {
-            bin: "/nonexistent/runtime".into(),
-            flavor: crate::runtime::Flavor::Podman,
-            connection: None,
-            api: None,
-        };
-        following(&n, "web");
-        n.follow(&rt, "web", Some(Mutes::default()));
+        n.seed("web", &[]);
+        n.mutes("web", Some(Mutes::default()));
         n.followed("web", &denied(1, "a.example"));
         let mute = luoto_shared::policy::Mute {
             host: "b.example".into(),
             paths: Vec::new(),
             note: None,
         };
-        n.follow(&rt, "web", Some(Mutes::new(&[mute])));
+        n.mutes("web", Some(Mutes::new(&[mute])));
         n.followed("web", &denied(2, "b.example"));
         // A file that didn't read keeps the mutes it had.
-        n.follow(&rt, "web", None);
+        n.mutes("web", None);
         n.followed("web", &denied(3, "b.example"));
         assert_eq!(n.lock().envs["web"].hosts.named, ["a.example"]);
     }
@@ -719,7 +698,7 @@ mod tests {
     #[test]
     fn a_refused_credential_is_taken_once_from_the_follow() {
         let n = Notices::default();
-        following(&n, "web");
+        n.seed("web", &[]);
         let refused = |seq: u64, binding: &str| Event {
             status: Some(401),
             binding: Some(binding.into()),

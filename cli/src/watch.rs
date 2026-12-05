@@ -1,15 +1,16 @@
-//! The background watcher: one per config dir, started by `up`, `down` and commands that work
-//! in an env. Every 2 s it lists luoto's containers, forwards the ports running envs listen
-//! on (see `ports`), on Apple joins their tun links and their gates' links to the vault (see
-//! `tunlink`), and posts desktop notifications (see `notify`); what an env listens on and
-//! what its gate logs come from one long-lived `exec` and one `logs -f` each, not a call per
-//! look. Every 30 s it reads again the credentials upstreams refused, from sources that need
-//! no one, and the Azure CLI's tokens the vault holds before they expire; every 5 minutes it
-//! looks at the disk; every minute it stops envs that have been idle for
-//! `idle_stop` (see `idle`), and luoto's VM once no env has run for that long. It exits when
-//! nothing is left to watch. A new luoto (its binary rebuilt, or a command run from another,
-//! as after a Homebrew upgrade) takes over: this one closes what runs through it and starts
-//! that one's watcher.
+//! The background watcher: one per config dir, started by `up`, `down`, commands that work
+//! in an env and `luoto ui` while an env runs. Every 2 s it lists luoto's containers,
+//! forwards the ports running envs listen on (see `ports`), on Apple joins their tun links and
+//! their gates' links to the vault (see `tunlink`), keeps the event store `luoto ui` reads
+//! (see `history`) and posts desktop notifications (see `notify`); what an env listens on and
+//! what its gate (and the vault) logs come from one long-lived `exec` and one `logs -f` each,
+//! not a call per look, and nothing else follows a gate. Every 30 s it reads again the
+//! credentials upstreams refused, from sources that need no one, and the Azure CLI's tokens
+//! the vault holds before they expire; every 5 minutes it looks at the disk; every minute it
+//! stops envs that have been idle for `idle_stop` (see `idle`), and luoto's VM once no env has
+//! run for that long. It exits when nothing is left to watch. A new luoto (its binary rebuilt,
+//! or a command run from another, as after a Homebrew upgrade) takes over: this one closes
+//! what runs through it and starts that one's watcher.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -25,7 +26,9 @@ use crate::env::{self, Ctx};
 use crate::paths::Paths;
 use crate::runtime::OlderHelper;
 use crate::state::EnvState;
-use crate::{autopull, azure_identity, events, idle, machine, names, notify, ports, secrets, sync};
+use crate::{
+    autopull, azure_identity, events, history, idle, machine, names, notify, ports, secrets, sync,
+};
 
 const TICK: Duration = Duration::from_secs(2);
 const IDLE_EVERY: Duration = Duration::from_secs(60);
@@ -121,12 +124,41 @@ fn settle_stops(paths: &Paths, stopping: &mut HashMap<String, Stopping>, notifyi
 /// Start the watcher in the background; a second one exits at once (it holds a lock). The
 /// running one is told which luoto this is, and gives way to it if it isn't that one.
 pub fn spawn(ctx: &Ctx) {
+    spawn_in(&ctx.paths);
+}
+
+/// [`spawn`], for the config dir `paths` names.
+pub fn spawn_in(paths: &Paths) {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
-    let _ = std::fs::create_dir_all(&ctx.paths.data);
-    let _ = std::fs::write(exe_file(&ctx.paths), exe.to_string_lossy().as_bytes());
-    start(&ctx.paths, &exe);
+    let _ = std::fs::create_dir_all(&paths.data);
+    let _ = std::fs::write(exe_file(paths), exe.to_string_lossy().as_bytes());
+    start(paths, &exe);
+}
+
+/// Start the luoto that should watch unless a watcher runs, leaving which one that is as the
+/// latest command named it; whether one ran.
+pub fn keep_running(paths: &Paths) -> bool {
+    if running(paths) {
+        return true;
+    }
+    if let Some((exe, _)) = wanted(paths) {
+        start(paths, &exe);
+    }
+    false
+}
+
+/// The envs whose dev container runs: what the watcher watches, and runs for.
+fn running_envs(envs: Vec<String>, states: &crate::runtime::States) -> Vec<String> {
+    envs.into_iter()
+        .filter(|e| states.running(&names::dev(e)))
+        .collect()
+}
+
+/// Whether a watcher has something to watch in `states`: an env runs.
+pub fn needed(paths: &Paths, states: &crate::runtime::States) -> bool {
+    config::list_envs(paths).is_ok_and(|envs| !running_envs(envs, states).is_empty())
 }
 
 /// Where `spawn` names the luoto the latest command ran from.
@@ -326,9 +358,12 @@ struct Watcher {
     older: Older,
     refused: HashSet<(String, u16)>,
     recorded: Option<BTreeMap<String, ports::Watched>>,
-    /// Follows each running gate's events: what notifications tell, and the credentials
-    /// upstreams refused.
+    /// What the gates' events have to tell: notifications, and the credentials upstreams
+    /// refused.
     notices: notify::Notices,
+    /// Follows each running gate's events and the vault's, into the event store and
+    /// `notices`.
+    followers: history::Followers,
     idle_since: HashMap<String, Instant>,
     idle_checked: Instant,
     no_env_since: Option<Instant>,
@@ -350,6 +385,7 @@ struct Watcher {
 
 impl Watcher {
     fn new(paths: &Paths) -> Self {
+        let notices = notify::Notices::default();
         Watcher {
             forwards: HashMap::new(),
             live: crate::liverelay::Relays::default(),
@@ -370,7 +406,8 @@ impl Watcher {
             older: Older::default(),
             refused: HashSet::new(),
             recorded: None,
-            notices: notify::Notices::default(),
+            notices: notices.clone(),
+            followers: history::Followers::new(paths, notices),
             idle_since: HashMap::new(),
             idle_checked: Instant::now(),
             no_env_since: None,
@@ -427,10 +464,7 @@ impl Watcher {
             Err(_) => return None,
         };
         self.failing = None;
-        let running: Vec<String> = envs
-            .into_iter()
-            .filter(|e| states.running(&names::dev(e)))
-            .collect();
+        let running = running_envs(envs, &states);
         self.recover(&ctx.paths, &running);
         let cfgs = config::configs(&ctx.paths, &running);
         self.live.keep(&ctx, &running, &cfgs);
@@ -454,7 +488,7 @@ impl Watcher {
             return self.no_envs(&ctx);
         }
         self.no_env_since = None;
-        self.notify(&t);
+        self.follow(&t);
         self.look_at_disk(&t);
         self.forward(&t);
         self.close_open_egress(&t);
@@ -566,13 +600,18 @@ impl Watcher {
         None
     }
 
-    /// Follow each running gate's events, hiding what its mutes hide, and post what is due.
-    fn notify(&mut self, t: &Tick) {
+    /// Follow each running gate's events and the vault's into the event store, a gate's
+    /// notifications hiding what its mutes hide, and post what is due.
+    fn follow(&mut self, t: &Tick) {
         for name in t.gates() {
             let mutes = t
                 .cfg(name)
                 .map(|c| events::Mutes::new(&t.ctx.global.mutes_for(c)));
-            self.notices.follow(&t.ctx.rt, name, mutes);
+            self.notices.mutes(name, mutes);
+            self.followers.gate(&t.ctx.rt, name);
+        }
+        if t.states.running(&names::vault()) {
+            self.followers.vault(&t.ctx.rt);
         }
         self.notices.flush(t.notifying);
     }
