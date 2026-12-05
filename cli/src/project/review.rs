@@ -11,7 +11,7 @@ use super::show::{
 };
 use super::{FILE, Source, State, Status, source};
 use crate::config::EnvFile;
-use crate::env::{Ctx, UpOptions};
+use crate::env::{Ctx, Env, UpOptions};
 use crate::paths::write_private;
 use crate::runtime::exec;
 use crate::text::display;
@@ -202,18 +202,19 @@ fn accepts_unasked(state: State, old: impl FnOnce() -> Option<String>, text: &st
 
 pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
     let running = ctx.rt.container_state(&names::dev(env)).as_deref() == Some("running");
-    status_of(ctx, env, running)
+    status_of(&Env::new(ctx, env), running)
 }
 
-/// [`status`], knowing whether the dev container is `running`.
-fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
-    let cfg = crate::env::own(ctx, env)?;
+/// [`status`] of `e`, knowing whether its dev container is `running`.
+pub fn status_of(e: &Env, running: bool) -> Result<Status> {
+    let (ctx, env) = (e.ctx, e.name);
+    let cfg = e.own()?;
     let public = crate::repos::declined(ctx, env);
-    let missing = |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, &cfg, &public);
-    let old = accepted(ctx, env);
+    let missing = |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, cfg, &public);
+    let old = e.accepted();
     let mut s = Status {
         state: State::None,
-        accepted: old.as_ref().map(|(_, p)| summary(p)).unwrap_or_default(),
+        accepted: old.map(|(_, p)| summary(p)).unwrap_or_default(),
         current: Vec::new(),
         diff: Vec::new(),
         error: None,
@@ -226,7 +227,7 @@ fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
         Source::Host(d) => read_host(&d),
         Source::Unread => {
             s.state = State::Unread;
-            if let Some((_, p)) = &old {
+            if let Some((_, p)) = old {
                 s.needs = missing(p);
             }
             return Ok(s);
@@ -236,7 +237,7 @@ fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
     let text = match text {
         Ok(Some(text)) => text,
         Ok(None) => {
-            if let Some((_, p)) = &old {
+            if let Some((_, p)) = old {
                 s.state = State::Removed;
                 s.needs = missing(p);
             }
@@ -262,7 +263,7 @@ fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
     s.current = summary_under(&new, &baseline);
     s.needs = missing(&new);
     let none = ProjectConfig::default();
-    let changed_from = match &old {
+    let changed_from = match old {
         Some((t, p)) if *t == text || *p == new => None,
         Some((_, p)) => Some(p),
         None => Some(&none),
@@ -270,12 +271,12 @@ fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
     if let Some(before) = changed_from {
         s.diff = diff(before, &new);
         s.diff.extend(left_out_added(&baseline, before, &new));
-        if let Ok(plan) = crate::env::plan(ctx, env) {
+        if let Ok(plan) = e.plan() {
             s.diff
                 .extend(credentials_reached(&plan.compiled.policy, before, &new));
         }
     }
-    s.state = state_of(old.as_ref(), &text, &new, || declined(ctx, env, &text));
+    s.state = state_of(old, &text, &new, || declined(ctx, env, &text));
     s.sha = Some(sha(&text));
     s.text = Some(text);
     Ok(s)
@@ -618,7 +619,7 @@ pub fn taken_intact(took: Option<&str>, read: Option<&str>) -> bool {
 pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
     take_from_folder(ctx, env, Take::Asking)?;
     // `up` reviews once its dev container runs.
-    let st = status_of(ctx, env, true)?;
+    let st = status_of(&Env::new(ctx, env), true)?;
     let text = st.text.as_deref().unwrap_or_default();
     match st.state {
         State::Invalid => crate::progress::warn(&format!(

@@ -576,12 +576,10 @@ pub struct Listed {
 
 /// The env's repos as `up` applies them: its own, then the accepted luoto.toml's it doesn't
 /// name.
-pub fn listed(ctx: &Ctx, env: &str) -> Result<Vec<Listed>> {
-    let own = EnvFile::load(&ctx.paths, env)?.cfg.workspace.repos;
-    let layered = env::workspace(ctx, env)?.repos;
-    let done = EnvState::load(&ctx.paths, env)?
-        .map(|s| s.repos)
-        .unwrap_or_default();
+pub fn listed(e: &env::Env) -> Result<Vec<Listed>> {
+    let own = &e.file()?.workspace.repos;
+    let layered = e.workspace()?.repos;
+    let done = e.state()?.map(|s| s.repos.clone()).unwrap_or_default();
     Ok(layered
         .into_iter()
         .map(|(name, r)| Listed {
@@ -2419,7 +2417,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
 /// `luoto repo list`.
 pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    let repos = listed(&ctx, env_name)?;
+    let repos = listed(&env::Env::new(&ctx, env_name))?;
     if repos.is_empty() {
         let none = format!(
             "env `{env_name}` has no repos besides its folder (`luoto repo add -e {env_name} \

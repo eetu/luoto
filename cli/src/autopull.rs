@@ -506,7 +506,12 @@ impl Pending {
 
 /// Whether the env's own file sets pull-on-stop.
 pub fn on(paths: &Paths, env: &str) -> bool {
-    EnvFile::load(paths, env).is_ok_and(|f| f.cfg.workspace.dangerously_pull_on_stop)
+    EnvFile::load(paths, env).is_ok_and(|f| sets(&f.cfg))
+}
+
+/// Whether `file`, an env's own, sets pull-on-stop.
+pub fn sets(file: &crate::config::EnvConfig) -> bool {
+    file.workspace.dangerously_pull_on_stop
 }
 
 /// `up` started an env with pull-on-stop: from here a stop it doesn't see (a crash, a
