@@ -579,7 +579,7 @@ async fn env_detail(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult
             ports::EnvPorts::default()
         };
         let isolation = init::isolation_text(
-            ctx.rt.flavor == crate::runtime::Flavor::Apple,
+            ctx.rt.flavor,
             p.cfg.isolation,
             ctx.global.gvisor.is_some(),
             &p.cfg.baseline,

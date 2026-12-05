@@ -860,6 +860,59 @@ fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there
 }
 
 #[test]
+fn the_organization_baselines_gvisor_starts_no_env_on_docker_and_init_takes_no_container() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "gvisor = true\nany_host = false\n").unwrap();
+    let docker = "which luoto sets up on podman, not Docker: `luoto setup --runtime podman`";
+
+    let up = h.run(&["up", "-e", "web"]);
+    assert_eq!(up.code, 1, "{}", up.all());
+    assert!(
+        flat(&up.stderr).contains(&format!(
+            "env `web` can't start: the organization baseline runs every env on gVisor, {docker}"
+        )),
+        "{}",
+        up.stderr
+    );
+
+    for (asks, says) in [
+        ("--isolation", "leave out `--isolation container`"),
+        ("--open", "leave out `--open`"),
+    ] {
+        let mut args = vec!["init", "--virtual", "--name", "api", "--yes", asks];
+        if asks == "--isolation" {
+            args.push("container");
+        }
+        let refused = h.run(&args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.all());
+        assert!(flat(&refused.stderr).contains(says), "{}", refused.stderr);
+        assert!(!h.env_file("api").exists(), "{args:?}");
+    }
+
+    let doctor = h.run(&["doctor"]);
+    assert_ne!(doctor.code, 0, "{}", doctor.all());
+    assert!(
+        flat(&doctor.stdout).contains(&format!(
+            "gVisor: no env starts: the organization baseline runs every env on gVisor, {docker}"
+        )),
+        "{}",
+        doctor.stdout
+    );
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).stdout);
+    assert!(status.contains(docker), "{status}");
+    // JSON's strings don't wrap.
+    let json = h
+        .command(&["status", "-e", "web", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["baseline"]["gvisor"], true, "{json}");
+}
+
+#[test]
 fn commands_that_need_a_yes_end_declined_with_the_command_that_skips_it() {
     let h = Home::new();
     h.write_env("web", ENV);

@@ -1117,7 +1117,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         (
             "isolation",
             crate::init::isolation_text(
-                ctx.rt.flavor == crate::runtime::Flavor::Apple,
+                ctx.rt.flavor,
                 f.cfg.isolation,
                 ctx.global.gvisor.is_some(),
                 &baseline,

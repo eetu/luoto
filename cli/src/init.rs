@@ -196,8 +196,8 @@ pub struct Proposal {
     pub project_error: Option<String>,
     /// gVisor is set up, so it is the default isolation.
     pub gvisor: bool,
-    /// The runtime is Apple's `container`: each container a VM of its own.
-    pub apple: bool,
+    /// The runtime setup chose, podman before it chose one.
+    pub flavor: crate::runtime::Flavor,
     /// The env's user gets no way to root (`--no-sudo`, config.toml or the luoto.toml).
     pub sudo_off: bool,
     /// The folder is missing (`make_folder` creates it) or empty: nothing to detect.
@@ -351,14 +351,12 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         ..Default::default()
     };
     let global = config::load_global(paths)?;
-    let flavor = crate::setup::configured(&global);
-    let apple = flavor == Some(crate::runtime::Flavor::Apple);
-    if o.no_sudo && apple {
+    let flavor = crate::setup::configured(&global).unwrap_or(crate::runtime::Flavor::Podman);
+    if o.no_sudo && flavor == crate::runtime::Flavor::Apple {
         bail!("{}", crate::env::SUDO_OFF_ON_APPLE);
     }
     if let Some(i) = o.isolation
-        && let Some(why) =
-            baseline.refuses_isolation(flavor.unwrap_or(crate::runtime::Flavor::Podman), i)
+        && let Some(why) = baseline.refuses_isolation(flavor, i)
     {
         bail!("{why}: leave out `--isolation container`");
     }
@@ -379,7 +377,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         project,
         project_error,
         gvisor: global.gvisor.is_some(),
-        apple,
+        flavor,
         sudo_off,
         new_folder,
         open: o
@@ -543,7 +541,7 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
     row!(
         "  isolation  {}",
-        isolation_text(p.apple, p.cfg.isolation, p.gvisor, &p.baseline)
+        isolation_text(p.flavor, p.cfg.isolation, p.gvisor, &p.baseline)
     );
     if p.sudo_off {
         row!("  sudo       off: no root for the env's user");
@@ -630,25 +628,25 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
 }
 
-/// How an env is separated from luoto's VM, as `init`, `status` and the UI say it. `apple`:
-/// the runtime is Apple's `container`, where `isolation` doesn't apply.
+/// How an env is separated from luoto's VM, as `init`, `status` and the UI say it, on runtime
+/// `flavor` (on Apple's `container`, `isolation` doesn't apply).
 pub fn isolation_text(
-    apple: bool,
+    flavor: crate::runtime::Flavor,
     chosen: Option<config::Isolation>,
     gvisor: bool,
     baseline: &crate::baseline::Baseline,
 ) -> String {
+    let apple = flavor == crate::runtime::Flavor::Apple;
     if baseline.gvisor && !apple {
+        if let Some(why) = baseline.refuses_start(flavor, gvisor) {
+            return format!("can't start: {why}");
+        }
         let why = if chosen == Some(config::Isolation::Container) {
             "the organization baseline requires it; the env asks for a container"
         } else {
             "the organization baseline requires it"
         };
-        return if gvisor {
-            format!("gVisor: its own user-space kernel ({why})")
-        } else {
-            format!("gVisor, not set up yet: run `luoto setup` ({why})")
-        };
+        return format!("gVisor: its own user-space kernel ({why})");
     }
     // podman and Docker have a VM around them on macOS and Windows only.
     let vm = crate::machine::supported();
