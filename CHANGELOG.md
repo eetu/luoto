@@ -30,6 +30,8 @@ release may break.
   its tab is hidden (but the overview browser notifications need) or for an env that is stopped.
 - A new connection from the sandbox reuses one the gate already has to that server, skipping
   the DNS lookup, connect and TLS handshake; applying a policy closes them.
+- `luoto approve` makes 4 calls into luoto's VM instead of 9, and `luoto allow` and other rule
+  changes 2 instead of 6.
 
 ### Fixed
 

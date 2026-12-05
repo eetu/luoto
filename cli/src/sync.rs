@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use luoto_shared::ctl::{GateCtl, VaultCtl, VaultStatus};
 use luoto_shared::policy::Rule;
 use luoto_shared::provision::{Outcome, Step};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -20,10 +20,59 @@ use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::{ctl, names, provision, secrets};
 
+/// What [`reapply`] last had the vault and the dev container hold, each with the start of the
+/// container holding it: one started since holds none of it. What else binds, loads or writes
+/// there clears it first ([`bind_vault`], [`lock_all`], [`runtime_env_input`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Applied {
+    /// The env's bindings, as the vault took them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound: Option<Held>,
+    /// The refs they need, all loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded: Option<Held>,
+    /// The runtime env's sum, as written in the dev container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_env: Option<Held>,
+}
+
+impl Applied {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A sum of what a container holds, and when that container started.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub sum: String,
+    pub started: String,
+}
+
+impl Held {
+    /// None where the runtime doesn't say when the container started: then nothing is held.
+    fn new(sum: String, started: &str) -> Option<Held> {
+        (!started.is_empty()).then(|| Held {
+            sum,
+            started: started.to_string(),
+        })
+    }
+}
+
+/// Change the env's [`Applied`] with `f`.
+fn record(ctx: &Ctx, env: &str, f: impl FnOnce(&mut Applied)) -> Result<()> {
+    EnvState::update(&ctx.paths, env, |s| f(&mut s.applied))
+}
+
+fn sum_of(text: &str) -> String {
+    hex::encode(Sha256::digest(text.as_bytes()))
+}
+
 /// Register the env's bindings with the vault. With a running gate this comes before
 /// `apply_policy`: applying flushes the gate's credential cache, and whatever the gate fetches
 /// after that must come from the new bindings, not refill the cache with the old value.
 pub fn bind_vault(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -> Result<()> {
+    record(ctx, env, |a| a.bound = None)?;
     ctl::vault::<bool>(
         &ctx.rt,
         &VaultCtl::Bind {
@@ -40,6 +89,9 @@ pub fn bind_vault(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -
 /// have expired); `whose` names them for the user. Each loads on its own: one that doesn't
 /// resolve (a typo in its reference) leaves the others working, and the error names it.
 pub fn load_secrets(ctx: &Ctx, refs: &BTreeSet<String>, whose: &str, renew: bool) -> Result<()> {
+    if refs.is_empty() {
+        return Ok(());
+    }
     let status = ctl::vault_status(&ctx.rt)?;
     let missing: BTreeSet<String> = refs
         .iter()
@@ -104,30 +156,57 @@ pub fn apply_policy(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()> {
 /// Bring a running env in line with its config without recreating anything: gate policy,
 /// vault bindings, and the sandbox's runtime env when what it should hold has changed.
 /// Image, port and workspace changes still need `up --recreate`. `None` when the env is down.
+/// Of the vault and the dev container, only what differs from what they hold ([`Applied`]) is
+/// asked or sent: a rule change is the policy alone.
 pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
     let p = env::plan(ctx, env)?;
     let Some(state) = &p.state else {
         return Ok(None);
     };
-    let running = |c: String| ctx.rt.is_running(&c);
-    if !running(names::gate(env)) || !running(names::dev(env)) {
+    let (vault, gate, dev) = (names::vault(), names::gate(env), names::dev(env));
+    let starts = ctx.rt.starts(&[vault.clone(), gate.clone(), dev.clone()]);
+    let started = |c: &str| {
+        starts
+            .get(c)
+            .filter(|(state, _)| state == "running")
+            .map(|(_, at)| at.as_str())
+    };
+    let (Some(_), Some(dev_at)) = (started(&gate), started(&dev)) else {
         return Ok(None);
-    }
+    };
+    let vault_at = started(&vault).unwrap_or_default();
+    let held = &state.applied;
+    let bindings = Held::new(bindings_sum(state, &p.compiled), vault_at);
     // The policy lands even when the vault can't be reached.
-    let bound = bind_vault(ctx, env, state, &p.compiled);
+    let bound = if bindings.is_some() && held.bound == bindings {
+        Ok(())
+    } else {
+        bind_vault(ctx, env, state, &p.compiled)
+            .and_then(|()| record(ctx, env, |a| a.bound = bindings))
+    };
     apply_policy(ctx, env, &p.compiled)?;
     bound?;
-    load_secrets(ctx, &p.compiled.vault_refs(), &format!("`{env}`"), false)?;
-    let applied = ctx
-        .rt
-        .run(
-            exec(&names::dev(env))
-                .root()
-                .argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]),
-        )
-        .unwrap_or_default();
-    if applied.trim() != runtime_env_sum(&p.compiled) {
-        write_runtime_env(ctx, env, &p.compiled)?;
+    let refs = p.compiled.vault_refs();
+    let loaded = Held::new(refs_sum(&refs), vault_at);
+    if loaded.is_none() || held.loaded != loaded {
+        load_secrets(ctx, &refs, &format!("`{env}`"), false)?;
+        record(ctx, env, |a| a.loaded = loaded)?;
+    }
+    let sum = runtime_env_sum(&p.compiled);
+    let written = Held::new(sum.clone(), dev_at);
+    if written.is_none() || held.runtime_env != written {
+        let applied = ctx
+            .rt
+            .run(
+                exec(&dev)
+                    .root()
+                    .argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]),
+            )
+            .unwrap_or_default();
+        if applied.trim() != sum {
+            write_runtime_env(ctx, env, &p.compiled)?;
+        }
+        record(ctx, env, |a| a.runtime_env = written)?;
     }
     // The agents' options and model servers, as the config has them now.
     crate::agents::configure(ctx, env, &p.cfg, None, crate::agents::Write::Changed)?;
@@ -137,6 +216,9 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
 /// Wipe credentials from the vault and from every running gate's cache. Best effort: one
 /// failure must not leave the others holding credentials. Returns what failed.
 pub fn lock_all(ctx: &Ctx) -> Result<Vec<String>> {
+    for env in config::list_envs(&ctx.paths)? {
+        record(ctx, &env, |a| a.loaded = None)?;
+    }
     let mut failed = Vec::new();
     if let Err(e) = ctl::vault::<bool>(&ctx.rt, &VaultCtl::Lock) {
         failed.push(format!("vault: {e:#}"));
@@ -367,6 +449,18 @@ fn runtime_env(ctx: &Ctx, compiled: &Compiled) -> Result<BTreeMap<String, String
 const RUN_DIR: &str = "/run/luoto";
 const ENV_SUM: &str = "env.sum";
 
+/// The sum of what [`bind_vault`] gives the vault: the env's token and bindings (refs, never
+/// values).
+fn bindings_sum(state: &EnvState, compiled: &Compiled) -> String {
+    let bindings = serde_json::to_string(&compiled.bindings).unwrap_or_default();
+    sum_of(&format!("{}\n{bindings}", state.vault_token))
+}
+
+/// The sum of the refs the env's bindings need.
+fn refs_sum(refs: &BTreeSet<String>) -> String {
+    sum_of(&refs.iter().map(|r| format!("{r}\n")).collect::<String>())
+}
+
 /// Fingerprint of what the runtime env should hold: variable names, placeholders and secret
 /// refs, never resolved values. Kept beside env.sh so `reapply` resolves secrets only when it
 /// has to rewrite, and a restarted container (empty tmpfs) never looks current.
@@ -449,6 +543,7 @@ pub fn runtime_env_written(o: Outcome) -> Result<()> {
 /// system configs init.sh writes read them from here), the shells' env and last its fingerprint.
 /// It goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
 pub fn runtime_env_input(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<Zeroizing<Vec<u8>>> {
+    record(ctx, env, |a| a.runtime_env = None)?;
     let mut vars = runtime_env(ctx, compiled)?;
     let shells = vars_sum(compiled);
     let (script, fish) = env_scripts(&vars, &shells);
@@ -490,7 +585,7 @@ fn runtime_tar(files: &[(&str, &[u8])]) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A context on `rt` with no config, and an empty compile.
@@ -550,6 +645,93 @@ mod tests {
             })
             .unwrap();
         assert!(env_sh.contains("export TOKEN=s3cr3t\n"), "{env_sh}");
+    }
+
+    /// Env `e` with a credential and a state, on a scripted runtime: its vault, gate and dev
+    /// container run, started as the files `vault.at` and `dev.at` in `dir` say, and the dev
+    /// container holds the runtime env its config compiles to.
+    #[cfg(unix)]
+    pub(crate) fn running_env(dir: &std::path::Path, more: &str) -> Ctx {
+        let (vault, gate, dev) = (names::vault(), names::gate("e"), names::dev("e"));
+        let d = dir.display();
+        std::fs::write(dir.join("vault.at"), "v1").unwrap();
+        std::fs::write(dir.join("dev.at"), "d1").unwrap();
+        let status = r#"{"version":"t","started":"2026-12-01T00:00:00Z","locked":false,"loaded_refs":["env:API_TOKEN"],"envs":[]}"#;
+        let answers = format!(
+            "*'container inspect'*) printf '{vault}\\trunning\\t%s\\n{gate}\\trunning\\tg\\n\
+             {dev}\\trunning\\t%s\\n' \"$(cat '{d}/vault.at')\" \"$(cat '{d}/dev.at')\" ;;\n\
+             *env.sum*) cat '{d}/env.sum' ;;\n\
+             *'\"op\":\"status\"'*) echo '{{\"ok\":true,\"data\":{status}}}' ;;\n\
+             *'\"op\":\"bind\"'*|*'\"op\":\"lock\"'*) echo '{{\"ok\":true,\"data\":true}}' ;;\n\
+             *'\"op\":\"apply_policy\"'*) echo '{{\"ok\":true,\"data\":0}}' ;;\n{more}"
+        );
+        let (ctx, _) = bare(dir, crate::runtime::scripted(dir, &answers));
+        std::fs::create_dir_all(ctx.paths.envs_dir()).unwrap();
+        std::fs::write(
+            ctx.paths.env_config("e"),
+            format!(
+                "version = {}\n[credentials.custom.api]\nhost = \"api.example.com\"\n\
+                 secret = \"env:API_TOKEN\"\n",
+                crate::format::CURRENT
+            ),
+        )
+        .unwrap();
+        std::fs::create_dir_all(ctx.paths.env_state("e")).unwrap();
+        EnvState::fresh(1, None).save(&ctx.paths, "e").unwrap();
+        let sum = runtime_env_sum(&env::plan(&ctx, "e").unwrap().compiled);
+        std::fs::write(dir.join("env.sum"), sum).unwrap();
+        ctx
+    }
+
+    /// The calls a [`running_env`]'s runtime took since the last look, by what they asked.
+    #[cfg(unix)]
+    pub(crate) fn asked(dir: &std::path::Path) -> Vec<String> {
+        crate::runtime::calls(dir)
+            .iter()
+            .map(|c| {
+                if c.contains("container inspect") {
+                    "inspect".into()
+                } else if c.contains("env.sum") {
+                    "cat".into()
+                } else if let Some((_, op)) = c.split_once(r#"{"op":""#) {
+                    op.split('"').next().unwrap_or_default().into()
+                } else {
+                    c.clone()
+                }
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_change_reaches_the_gate_alone_until_a_container_starts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        let again = || {
+            assert!(reapply(&ctx, "e").unwrap().is_some());
+            asked(d)
+        };
+        assert_eq!(
+            again(),
+            ["inspect", "bind", "apply_policy", "status", "cat"]
+        );
+        assert_eq!(again(), ["inspect", "apply_policy"]);
+        std::fs::write(d.join("vault.at"), "v2").unwrap();
+        assert_eq!(again(), ["inspect", "bind", "apply_policy", "status"]);
+        std::fs::write(d.join("dev.at"), "d2").unwrap();
+        assert_eq!(again(), ["inspect", "apply_policy", "cat"]);
+        assert_eq!(again(), ["inspect", "apply_policy"]);
+        // What else binds or locks leaves it to be done again.
+        let p = env::plan(&ctx, "e").unwrap();
+        bind_vault(&ctx, "e", p.state.as_ref().unwrap(), &p.compiled).unwrap();
+        lock_all(&ctx).unwrap();
+        asked(d);
+        assert_eq!(again(), ["inspect", "bind", "apply_policy", "status"]);
+        // A runtime that doesn't say when a container started holds nothing.
+        std::fs::write(d.join("dev.at"), "").unwrap();
+        assert_eq!(again(), ["inspect", "apply_policy", "cat"]);
+        assert_eq!(again(), ["inspect", "apply_policy", "cat"]);
     }
 
     #[cfg(unix)]

@@ -800,6 +800,31 @@ impl Runtime {
         state_label(&out)
     }
 
+    /// Each of `names` that is there: its state and when it last started (empty where the
+    /// runtime doesn't say), from one call; none when the runtime doesn't answer. A container
+    /// started again has another start.
+    pub fn starts(&self, names: &[String]) -> HashMap<String, (String, String)> {
+        if self.flavor == Flavor::Apple {
+            return self
+                .run(["ls", "-a", "--format", "json"])
+                .map(|out| apple_starts(&out, names))
+                .unwrap_or_default();
+        }
+        let mut args: Vec<String> = [
+            "container",
+            "inspect",
+            "--format",
+            "{{.Name}}\t{{.State.Status}}\t{{.State.StartedAt}}",
+        ]
+        .map(String::from)
+        .into();
+        args.extend(names.iter().cloned());
+        // One that isn't there fails the call, and the others are printed all the same.
+        self.call(&args, None)
+            .map(|o| parse_starts(&o.stdout, names))
+            .unwrap_or_default()
+    }
+
     /// The image IDs of `images`, in their order; `None` unless every one is there.
     pub fn image_ids(&self, images: &[String]) -> Option<Vec<String>> {
         if self.flavor == Flavor::Apple {
@@ -1499,6 +1524,38 @@ fn apple_states(out: &str) -> Result<HashMap<String, String>> {
         .collect())
 }
 
+/// [`Runtime::starts`] from `container inspect`'s `name<TAB>state<TAB>started` lines (Docker
+/// puts a `/` before a name).
+fn parse_starts(out: &str, names: &[String]) -> HashMap<String, (String, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.trim_end_matches('\r').splitn(3, '\t');
+            let name = f.next()?.trim_start_matches('/');
+            let state = f.next()?.to_string();
+            let started = f.next().unwrap_or_default().to_string();
+            names
+                .iter()
+                .any(|n| n == name)
+                .then(|| (name.to_string(), (state, started)))
+        })
+        .collect()
+}
+
+/// [`Runtime::starts`] from Apple's `ls -a --format json`.
+fn apple_starts(out: &str, names: &[String]) -> HashMap<String, (String, String)> {
+    json_array(out)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let id = c["id"]
+                .as_str()
+                .filter(|id| names.iter().any(|n| n == id))?;
+            let field = |k: &str| c["status"][k].as_str().unwrap_or_default().to_string();
+            Some((id.to_string(), (field("state"), field("startedDate"))))
+        })
+        .collect()
+}
+
 /// State and one label (empty when unset) of the container `inspect` printed.
 fn apple_inspect(out: &str, label: &str) -> Option<(String, String)> {
     let c = json_array(out).ok()?.into_iter().next()?;
@@ -1591,9 +1648,67 @@ pub fn recording(dir: &std::path::Path, reply: &str) -> Runtime {
     }
 }
 
+/// A runtime whose binary, a script in `dir`, appends each call to `calls.log` as a line (its
+/// arguments, ` <`, and the start of its stdin: a control request's `op`) and answers as
+/// `answers` says, the arms of a shell `case` over that line.
+#[cfg(all(test, unix))]
+pub fn scripted(dir: &std::path::Path, answers: &str) -> Runtime {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("runtime");
+    let d = dir.display();
+    let script = format!(
+        "#!/bin/sh\nin=$(head -c 40 | tr -d '\\000\\n'; cat >/dev/null)\nline=\"$* <$in\"\n\
+         printf '%s\\n' \"$line\" >> '{d}/calls.log'\ncase \"$line\" in\n{answers}\nesac\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        bin: bin.display().to_string(),
+        flavor: Flavor::Podman,
+        connection: None,
+        api: None,
+    }
+}
+
+/// The calls a [`scripted`] runtime in `dir` has taken since the last look, and none after.
+#[cfg(all(test, unix))]
+pub fn calls(dir: &std::path::Path) -> Vec<String> {
+    let log = dir.join("calls.log");
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    text.lines().map(str::to_string).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_are_read_by_name_from_each_runtimes_listing() {
+        let names = ["luoto-vault".to_string(), "luoto-web".to_string()];
+        let inspect = "/luoto-vault\trunning\t2026-12-01T10:00:00.1Z\nluoto-web\texited\t\nother\trunning\tx\n";
+        let got = parse_starts(inspect, &names);
+        assert_eq!(
+            got.get("luoto-vault"),
+            Some(&("running".into(), "2026-12-01T10:00:00.1Z".into()))
+        );
+        assert_eq!(
+            got.get("luoto-web"),
+            Some(&("exited".into(), String::new()))
+        );
+        assert_eq!(got.len(), 2);
+        let ls = r#"[{"id":"luoto-vault","status":{"state":"running","startedDate":"2026-12-01T10:00:00Z"}},{"id":"luoto-web","status":{"state":"stopped"}},{"id":"x","status":{"state":"running"}}]"#;
+        let got = apple_starts(ls, &names);
+        assert_eq!(
+            got.get("luoto-vault"),
+            Some(&("running".into(), "2026-12-01T10:00:00Z".into()))
+        );
+        assert_eq!(
+            got.get("luoto-web"),
+            Some(&("stopped".into(), String::new()))
+        );
+        assert_eq!(got.len(), 2);
+    }
 
     #[cfg(unix)]
     #[test]

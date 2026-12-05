@@ -281,10 +281,21 @@ pub fn add_rule_checked(ctx: &Ctx, name: &str, rule: Rule, force: bool) -> Resul
     add_checked(ctx, name, rule, force, Asked::Allow(name))
 }
 
-fn add_checked(ctx: &Ctx, name: &str, mut rule: Rule, force: bool, asked: Asked) -> Result<Rule> {
+fn add_checked(ctx: &Ctx, name: &str, rule: Rule, force: bool, asked: Asked) -> Result<Rule> {
+    add_planned(ctx, name, &env::plan(ctx, name)?, rule, force, asked)
+}
+
+/// [`add_checked`] in an env whose config compiles to `p`.
+fn add_planned(
+    ctx: &Ctx,
+    name: &str,
+    p: &env::Plan,
+    mut rule: Rule,
+    force: bool,
+    asked: Asked,
+) -> Result<Rule> {
     rule.id.get_or_insert_with(new_rule_id);
     normalize(&mut rule)?;
-    let p = env::plan(ctx, name)?;
     let risks = risks(&p.compiled.policy, &p.cfg.baseline, &rule, asked)?;
     if !risks.is_empty() && !force {
         return Err(Risks(risks).into());
@@ -455,21 +466,24 @@ pub fn requests(ctx: &Ctx, name: &str, states: &States) -> Result<Vec<AccessRequ
     ctl::gate(&ctx.rt, name, &GateCtl::Requests)
 }
 
-/// The env's gate runs, holding its requests.
-fn gate_running(ctx: &Ctx, name: &str) -> Result<()> {
+/// `ctl` of the env's gate, which holds its requests; a gate that doesn't answer for not running
+/// says so as every command does.
+fn ask_gate<T: serde::de::DeserializeOwned>(ctx: &Ctx, name: &str, ctl: &GateCtl) -> Result<T> {
     crate::config::validate_name(name)?;
     if !ctx.paths.env_config(name).exists() {
         return Err(crate::config::no_env(name));
     }
-    if !ctx.rt.is_running(&names::gate(name)) {
-        return Err(crate::connect::not_running(name));
-    }
-    Ok(())
+    ctl::gate(&ctx.rt, name, ctl).map_err(|e| {
+        if ctx.rt.is_running(&names::gate(name)) {
+            e
+        } else {
+            crate::connect::not_running(name)
+        }
+    })
 }
 
 pub fn request(ctx: &Ctx, name: &str, id: u64) -> Result<AccessRequest> {
-    gate_running(ctx, name)?;
-    ctl::gate::<Vec<AccessRequest>>(&ctx.rt, name, &GateCtl::Requests)?
+    ask_gate::<Vec<AccessRequest>>(ctx, name, &GateCtl::Requests)?
         .into_iter()
         .find(|r| r.id == id)
         .with_context(|| format!("no request #{id} in `{name}`"))
@@ -635,11 +649,12 @@ pub fn approve(
             },
         );
     }
-    let policy = env::plan(ctx, name)?.compiled.policy;
-    let mut rule = granted(&policy, req, narrow, private)?;
+    let p = env::plan(ctx, name)?;
+    let policy = &p.compiled.policy;
+    let mut rule = granted(policy, req, narrow, private)?;
     rule.expires = ttl.map(parse_duration).transpose()?.map(|d| Utc::now() + d);
     rule.note = Some(format!("approved request #{}", req.id));
-    let rule = add_checked(ctx, name, rule, force, Asked::Approve(name, req.id))?;
+    let rule = add_planned(ctx, name, &p, rule, force, Asked::Approve(name, req.id))?;
     // The sandbox reads the note: it learns what it got, if less or more than it asked for.
     let mut notes = Vec::new();
     if !narrow.is_empty() {
@@ -870,9 +885,8 @@ fn take_back(paths: &crate::paths::Paths, env: &str, w: &Written) -> Result<()> 
 }
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
-    gate_running(ctx, name)?;
-    let req: AccessRequest = ctl::gate(
-        &ctx.rt,
+    let req: AccessRequest = ask_gate(
+        ctx,
         name,
         &GateCtl::Resolve {
             id,
@@ -888,6 +902,60 @@ pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<Ac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the env as `up` left it, an approval is the gate's three answers: the request, the
+    /// policy with its rule, and the request approved.
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_asks_the_gate_for_the_request_its_policy_and_its_answer() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let pending = AccessRequest {
+            id: 1,
+            host: "docs.rs".into(),
+            port: None,
+            mode: None,
+            access: AccessLevel::Read,
+            paths: Vec::new(),
+            private: false,
+            ws: false,
+            reason: "docs".into(),
+            status: RequestStatus::Pending,
+            created: Utc::now(),
+            resolved: None,
+            note: None,
+            install: None,
+        };
+        let json = serde_json::to_string(&pending).unwrap();
+        let ctx = running_env(
+            d,
+            &format!(
+                "*'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[{json}]}}' ;;\n\
+                 *'\"op\":\"resolve\"'*) echo '{{\"ok\":true,\"data\":{json}}}' ;;"
+            ),
+        );
+        sync::reapply(&ctx, "e").unwrap();
+        asked(d);
+        let req = request(&ctx, "e", 1).unwrap();
+        let approved = approve(&ctx, "e", &req, None, &Narrowing::default(), false, false);
+        assert!(matches!(approved.unwrap(), Approved::Rule(r) if r.host == "docs.rs"));
+        assert_eq!(asked(d), ["requests", "inspect", "apply_policy", "resolve"]);
+        let f = EnvFile::load(&ctx.paths, "e").unwrap();
+        assert_eq!(f.cfg.allow.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_doesnt_answer_for_not_running_is_said_so_as_every_command_does() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its requests go unanswered, and the inspect after that doesn't find it running.
+        let ctx = crate::sync::tests::running_env(dir.path(), "*) exit 1 ;;");
+        let e = format!("{:#}", request(&ctx, "e", 1).unwrap_err());
+        assert_eq!(e, "env `e` is not running: `luoto up -e e` starts it");
+        let e = format!("{:#}", reject(&ctx, "nope", 1, None).unwrap_err());
+        assert!(e.contains("no env `nope`"), "{e}");
+    }
 
     fn allowed(args: &[&str]) -> Result<Rule> {
         #[derive(clap::Parser)]
