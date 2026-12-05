@@ -134,8 +134,9 @@ impl ConnCtx {
     }
 
     /// A connection to send a request for `t` on: HTTP/2 where the client speaks it and the
-    /// server takes it, shared by the client's streams; otherwise HTTP/1.1, one request at a
-    /// time, at most `H1_UPSTREAMS` of them in use, kept between requests.
+    /// server takes it (over plain HTTP, h2c as the client spoke it, which gRPC needs end to
+    /// end), shared by the client's streams; otherwise HTTP/1.1, one request at a time, at
+    /// most `H1_UPSTREAMS` of them in use, kept between requests.
     async fn sender(
         &self,
         state: &State,
@@ -145,7 +146,6 @@ impl ConnCtx {
     ) -> Result<Sender, DialError> {
         let up = &self.upstreams;
         let dest = Dest::of(t);
-        let h2 = h2 && t.tls;
         if h2 && !up.h1_only(&dest) {
             if let Some(s) = up.kept_h2(&dest, reach) {
                 return Ok(Sender::H2(s));
@@ -344,20 +344,28 @@ where
     }
 }
 
-/// Serve HTTP/2 from the sandbox on `io`, every stream a request to `target` with limits of
-/// its own, as an HTTP/1.1 connection has, so a quiet stream or a denial ends no other. The
-/// connection closes once no byte has moved for `limits.idle` with no stream open.
-pub async fn serve_http2<IO>(io: IO, state: Arc<State>, ctx: Arc<ConnCtx>, target: Target)
+/// Serve HTTP/2 from the sandbox on `io`, every stream a request to the target `route` finds
+/// for it (none: the stream names no host), with limits of its own, as an HTTP/1.1
+/// connection has, so a quiet stream or a denial ends no other. The connection closes once no
+/// byte has moved for `limits.idle` with no stream open.
+pub async fn serve_http2<IO, R>(io: IO, state: Arc<State>, ctx: Arc<ConnCtx>, route: R)
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    R: Fn(&Request<Incoming>) -> Option<Target> + Send + 'static,
 {
     let limits = state.cfg.limits;
     let activity = ctx.activity.clone();
     let watched = Watched::new(io, activity.clone());
     let streams = ctx.clone();
     let service = service_fn(move |req| {
-        let (state, ctx, target) = (state.clone(), ctx.clone(), target.clone());
-        async move { Ok::<_, Infallible>(stream(state, &ctx, req, target).await) }
+        let (state, ctx, target) = (state.clone(), ctx.clone(), route(&req));
+        async move {
+            let Some(target) = target else {
+                let missing = "luoto gate: request without :authority\n";
+                return Ok(respond::plain(StatusCode::BAD_REQUEST, missing));
+            };
+            Ok::<_, Infallible>(stream(state, &ctx, req, target).await)
+        }
     });
     let conn = http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
@@ -1006,7 +1014,7 @@ fn boxed_parts(resp: Response<Incoming>) -> (http::response::Parts, Body) {
 /// parts, so the path can't run into the authority (`OPTIONS *`).
 fn absolute(target: &Target, pq: &str) -> Option<Uri> {
     Uri::builder()
-        .scheme("https")
+        .scheme(if target.tls { "https" } else { "http" })
         .authority(target.authority())
         .path_and_query(pq)
         .build()
@@ -1108,6 +1116,15 @@ mod tests {
         let star = absolute(&target, "*").unwrap();
         assert_eq!(star.authority().unwrap(), "api.example:8443");
         assert_eq!(star.path(), "*");
+        let plain = Target {
+            host: "grpc.example".into(),
+            port: 50051,
+            tls: false,
+        };
+        assert_eq!(
+            absolute(&plain, "/a.B/C").unwrap().to_string(),
+            "http://grpc.example:50051/a.B/C"
+        );
     }
 
     #[test]

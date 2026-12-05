@@ -328,14 +328,15 @@ fn cannot_connect(host: &str, port: u16, failed: &[String], timed_out: Timeout) 
     msg
 }
 
-/// A dialed upstream connection, and whether its server took HTTP/2.
+/// A dialed upstream connection, and whether it speaks HTTP/2.
 pub struct Dialed {
     pub io: Box<dyn Io>,
     pub h2: bool,
 }
 
-/// Dial `host`, offering HTTP/2 over TLS where `h2` (the client speaks it); otherwise, and
-/// over plain HTTP, the connection speaks HTTP/1.1.
+/// Dial `host` for HTTP/2 where `h2` (the client speaks it), else HTTP/1.1. Over TLS, HTTP/2
+/// is offered (ALPN) and the server may choose HTTP/1.1; over plain HTTP it is spoken with
+/// prior knowledge (h2c), and a server that doesn't speak it fails the request.
 pub async fn dial(
     state: &State,
     host: &str,
@@ -346,7 +347,7 @@ pub async fn dial(
 ) -> Result<Dialed, DialError> {
     let tcp = dial_tcp_to(state, host, port, reach.private, reach.private_only).await?;
     if !tls {
-        return Ok(Dialed { io: tcp, h2: false });
+        return Ok(Dialed { io: tcp, h2 });
     }
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| DialError::Failed(format!("invalid TLS name {host}")))?;

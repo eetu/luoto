@@ -13,6 +13,13 @@ release may break.
   system packages come only through installs you approve. Podman and Docker ([sudo](https://github.com/eetu/luoto/blob/main/docs/configuration.md#sudo)).
 - `-name` in an env's `presets`, `agents` or `[deps]` lists drops what `config.toml` or its
   `luoto.toml` gives it; `luoto agent rm` writes it for an agent the team's file gives.
+- HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
+  ignores the proxy or through a CONNECT.
+
+### Fixed
+
+- A client that spoke neither TLS nor HTTP/2 inside a CONNECT, or sent nothing, was dropped with
+  no denial shown; `luoto egress` and the UI show it, with the tunnel rule that lets it through.
 
 ### Security
 

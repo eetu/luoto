@@ -26,6 +26,7 @@ mod relay;
 mod requests;
 mod respond;
 mod screen;
+mod sniff;
 mod state;
 #[cfg(target_os = "linux")]
 mod system;

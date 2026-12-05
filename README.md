@@ -220,8 +220,7 @@ agent's answer, for a cron job or a CI step:
   `[credentials.ssh]` hosts leave an env. Run databases inside the dev container. Open egress
   covers HTTP(S) only.
 - No Docker-in-docker inside envs.
-- HTTP/2 without TLS (h2c) needs a tunnel rule; over TLS the gate inspects HTTP/2, gRPC
-  included, as it does HTTP/1.1.
+- The gate inspects HTTP/2, gRPC included, as it does HTTP/1.1, over TLS or without (h2c).
 - The gate holds up to 1024 connections per env, and 100 streams on each HTTP/2 connection.
   It closes a request whose response hasn't started 10 minutes after it was sent, a response
   that sends nothing for 5 minutes, and a tunnel or websocket after an hour without traffic;

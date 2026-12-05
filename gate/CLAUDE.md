@@ -4,10 +4,13 @@ The only egress of an env. Runs as root just long enough to drop the default rou
 gives it through itself (the env network's `--route`), install iptables redirects and bind its
 sockets, then drops to uid 65534 (`system.rs`).
 
-- `proxy.rs` explicit proxy on gate:3128 (CONNECT → `mitm.rs` or an opaque tunnel for
-  tunnel-mode rules; absolute-form HTTP; origin-form → `api.rs`, the in-sandbox API).
-- `transparent.rs` catch-all on :15001 for TCP that bypassed the proxy; destination name from
-  the fake-IP map (`dns.rs`) or SNI/Host. Never dials the address the client connected to; an
+- `proxy.rs` explicit proxy on gate:3128 (CONNECT → an opaque tunnel for tunnel-mode rules,
+  else by its first bytes (`sniff.rs`): TLS to `mitm.rs`, h2c served to the CONNECT
+  authority, anything else a `not_http` event; absolute-form HTTP; origin-form → `api.rs`,
+  the in-sandbox API).
+- `transparent.rs` catch-all on :15001 for TCP that bypassed the proxy: TLS, HTTP/1.1 or h2c,
+  told by their first bytes (`sniff.rs`); destination name from the fake-IP map (`dns.rs`), or
+  each request's SNI, `:authority` or Host. Never dials the address the client connected to; an
   IP named as the host (no SNI, `Host: <ip>`) is dialed only where the policy allows it. A connection
   whose name and port have a tunnel rule passes through unread before any byte is sniffed
   (any protocol, server-first ones and pinned TLS too; SSH under `[credentials.ssh]`, whose
@@ -37,7 +40,9 @@ sockets, then drops to uid 65534 (`system.rs`).
   that speaks it: one HTTP/2 connection shared by the client's streams, else at most
   `H1_UPSTREAMS` HTTP/1.1 ones (`handler::Upstreams`). A gRPC request (`application/grpc*`)
   gets `tunnel_idle`, and a refusal or failure as `grpc-status` (`respond::grpc`). A client
-  offering no protocol the gate speaks is a `protocol_not_spoken` event; h2c is not served.
+  offering no protocol the gate speaks is a `protocol_not_spoken` event. h2c is served alike
+  to a plain `Target` and goes upstream as h2c with prior knowledge, never downgraded: a
+  server without it fails the stream.
 - `redirects.rs` keeps the permits a redirect opens: a GET or HEAD whose response, where
   `Policy::redirect_targets` names hosts, redirects to one of them lets that exact URL (scheme,
   host, port, canonical path, the query compared pair by pair with each piece decoded)

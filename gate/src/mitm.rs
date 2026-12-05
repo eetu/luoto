@@ -120,7 +120,7 @@ pub async fn serve<IO>(
         tls: true,
     };
     if tls.get_ref().1.alpn_protocol() == Some(b"h2") {
-        serve_http2(tls, state, ctx, target).await;
+        serve_http2(tls, state, ctx, move |_| Some(target.clone())).await;
         return;
     }
     let (activity, lim) = (ctx.activity.clone(), state.cfg.limits);

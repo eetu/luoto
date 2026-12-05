@@ -15,7 +15,7 @@ env's name and its current rules.
   fetching a page or calling an API from here only works for allowed hosts, and a model API
   request that has the provider fetch a URL or call an MCP server is refused unless the user
   allowed server tools. A websocket needs the user's `luoto allow -e <env> <host> --ws`.
-  gRPC goes through the gate like any HTTPS: every call is a POST to
+  gRPC, with TLS or without, goes through the gate like any HTTP: every call is a POST to
   `/<package.Service>/<Method>`, so request write access to those paths (`--write --path
   '/<package.Service>/*'`); a refused call comes back as `PERMISSION_DENIED` with the gate's
   explanation as its message.
