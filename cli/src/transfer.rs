@@ -823,6 +823,31 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             "not in it: `up` makes a new one, and installs agents and toolchains".into(),
         );
     }
+    workspace_lines(cfg, shares, &mut line);
+    secret_lines(head, name, cfg, &mut line);
+    reach_lines(cfg, &mut line);
+    container_lines(cfg, &mut line);
+    policy_lines(cfg, &mut line);
+    if head.project.is_some() {
+        line(
+            "luoto.toml",
+            "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
+                .into(),
+        );
+    }
+    line(
+        "becomes",
+        format!(
+            "env `{name}` of {}, with a CA and vault token of its own",
+            names::instance()
+        ),
+    );
+    out
+}
+
+/// The archive's workspace and repos as written, and what of it stays behind: a pull at every
+/// stop, its shares.
+fn workspace_lines(cfg: &EnvConfig, shares: usize, line: &mut impl FnMut(&str, String)) {
     let ws = &cfg.workspace;
     match (&ws.dir, &ws.url) {
         (Some(d), _) => line(
@@ -871,6 +896,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{shares} from the machine it came from, left out (`luoto share add` here)"),
         );
     }
+}
+
+/// The secrets `up` reads here, where the gate sends each credential, and the secrets the
+/// sandbox holds itself.
+fn secret_lines(head: &Head, name: &str, cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     let refs = crate::format::quietly(&head.config)
         .map(|up| secret_refs(&up.text))
         .unwrap_or_default();
@@ -919,6 +949,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             ),
         );
     }
+}
+
+/// What reaches past the gate: git hosts' private addresses, CAs and storage, credentials
+/// lent by `[library]`, model servers.
+fn reach_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     for g in &cfg.credentials.git {
         if g.private {
             line(
@@ -981,6 +1016,10 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{} at {} ({place}{token})", display(n), display(&s.url)),
         );
     }
+}
+
+/// How the dev container runs: isolation, sudo, runtime, image, published ports.
+fn container_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     match cfg.isolation {
         Some(config::Isolation::Container) => line(
             "isolation",
@@ -1018,6 +1057,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{p} (published on 127.0.0.1 on this machine)"),
         );
     }
+}
+
+/// What the env opens, trusts and runs: egress, presets, rules, mutes, deps, CAs and its
+/// commands.
+fn policy_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     match cfg.egress.open_at(chrono::Utc::now()) {
         Ok(None) => {}
         Ok(Some(until)) => line(
@@ -1090,21 +1134,6 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("`{}` (a command the env runs on `up`)", display(c)),
         );
     }
-    if head.project.is_some() {
-        line(
-            "luoto.toml",
-            "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
-                .into(),
-        );
-    }
-    line(
-        "becomes",
-        format!(
-            "env `{name}` of {}, with a CA and vault token of its own",
-            names::instance()
-        ),
-    );
-    out
 }
 
 /// Clear what an import of `name` cut short left; refuse a name something else holds.
