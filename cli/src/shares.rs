@@ -477,9 +477,8 @@ pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
         out!("env `{env}` has no share (`luoto share add -e {env} <folder or env>`)");
         return Ok(ExitCode::SUCCESS);
     }
-    if !ctx.rt.is_running(&crate::names::dev(env)) {
-        bail!("env `{env}` is not running (`luoto up -e {env}`)");
-    }
+    // The watcher lists it: one runs from here on.
+    crate::connect::ensure_running(&ctx, env)?;
     for n in cfg.shares.keys().filter(|n| name.is_none_or(|w| w == *n)) {
         crate::liverelay::request_rescan(&ctx.paths, env, n)?;
         out!("asked luoto's watcher to list share `{n}` again");

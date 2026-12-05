@@ -462,7 +462,7 @@ fn gate_running(ctx: &Ctx, name: &str) -> Result<()> {
         return Err(crate::config::no_env(name));
     }
     if !ctx.rt.is_running(&names::gate(name)) {
-        bail!("env `{name}` is not running: `luoto up -e {name}` starts it");
+        return Err(crate::connect::not_running(name));
     }
     Ok(())
 }

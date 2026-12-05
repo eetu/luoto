@@ -351,7 +351,11 @@ fn a_share_of_a_folder_is_added_listed_and_removed() {
     );
     let sync = h.run(&["share", "sync", "-e", "web"]);
     assert_eq!(sync.code, 1, "{}", sync.all());
-    assert!(sync.stderr.contains("`luoto up -e web`"), "{}", sync.stderr);
+    assert!(
+        flat(&sync.stderr).contains("env `web` is not running: `luoto up -e web` starts it"),
+        "{}",
+        sync.stderr
+    );
     h.ok(&["share", "rm", "-e", "web", "data"]);
     assert!(!h.read_env("web").contains("[shares.data]"));
 }

@@ -13,9 +13,14 @@ use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::{names, ssh};
 
+/// What a command that needs env `name` running says when it isn't.
+pub fn not_running(name: &str) -> anyhow::Error {
+    anyhow::anyhow!("env `{name}` is not running: `luoto up -e {name}` starts it")
+}
+
 pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
     if !ctx.rt.is_running(&names::dev(name)) {
-        bail!("env `{name}` is not running: `luoto up -e {name}` starts it");
+        return Err(not_running(name));
     }
     // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
     crate::watch::spawn(ctx);
