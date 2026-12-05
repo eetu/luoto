@@ -127,7 +127,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`cli/src/azure_identity.rs`) and are only the Azure bindings' (`compile` refuses them
   elsewhere), and the watcher renews them before they expire, into a vault that holds them.
   An env's own file is the only place for it.
-- `project.rs`: a repo's `luoto.toml` is untrusted. It layers in (`env::plan`) only as the
+- `project/`: a repo's `luoto.toml` is untrusted. It layers in (`env::plan`) only as the
   exact text the user accepted (kept in the env's state); changes need a fresh accept. Never
   let it carry secret refs or mutes or skip `RuleOrigin::Sandbox` validation, and print its
   strings through `text::display`.
@@ -313,7 +313,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   alone keeps no env from its idle stop (`idle.rs`). The WebSocket's upgrade carries the token
   in its `bearer.` subprotocol and needs the UI's own Origin.
 - `ui/api.rs` holds no policy logic: its routes call the core the CLI uses (`rules.rs`,
-  `init.rs`, `project.rs`, `sync.rs`, `credentials.rs`), so the two can't drift.
+  `init.rs`, `project/`, `sync.rs`, `credentials.rs`), so the two can't drift.
   `credentials.rs` lists an env's credentials as people see them (what for, the ref through
   `secrets::shown_ref`, hosts, vault state, the command that changes it), never a value.
 - Gate, vault and `sandbox` are Linux binaries; Linux-only modules are `cfg(target_os =
