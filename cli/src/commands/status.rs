@@ -1,0 +1,867 @@
+//! `list`, `status`, `config show`, `installs` and `logs`.
+
+use std::process::ExitCode;
+
+use anyhow::Result;
+use luoto_shared::events::Verdict;
+use luoto_shared::policy::Mode;
+
+use super::states;
+use super::vault::{LOCKED, shown_refs};
+use crate::config::{self, EnvFile};
+use crate::env::{self, Ctx};
+use crate::{ctl, disk, egress, events, names, ports, project};
+
+pub fn list(size: bool, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let envs = config::list_envs(&ctx.paths)?;
+    if envs.is_empty() && json {
+        println!("[]");
+        return Ok(ExitCode::SUCCESS);
+    }
+    if envs.is_empty() {
+        out!("no envs yet: `luoto init` in a project folder, or `luoto init <new-folder>`");
+        return Ok(ExitCode::SUCCESS);
+    }
+    let states = states(&ctx)?;
+    if states.vm_stopped && !json {
+        out!("luoto's VM is stopped; `luoto up` starts it with the env\n");
+    }
+    let sizes = if size && !states.vm_stopped {
+        crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt))
+            .map_err(|e| crate::progress::warn(&format!("sizes not read: {e:#}")))
+            .ok()
+    } else {
+        None
+    };
+    let size_of = |e: &str| {
+        let d = sizes.as_ref().map(|s| s.env(e));
+        match d {
+            Some(d) if !d.parts.is_empty() => disk::human(d.total),
+            _ => "-".into(),
+        }
+    };
+    let rows: Vec<(String, String, String, String)> = envs
+        .iter()
+        .map(|e| match EnvFile::load(&ctx.paths, e) {
+            Ok(f) => (
+                e.clone(),
+                from(&f.cfg.workspace),
+                env::env_image(&ctx, &f.cfg),
+                f.cfg.presets.join(","),
+            ),
+            Err(_) => (
+                e.clone(),
+                String::new(),
+                "(invalid config)".into(),
+                String::new(),
+            ),
+        })
+        .collect();
+    let now = chrono::Utc::now();
+    if json {
+        let listed: Vec<ListedEnv> = rows
+            .into_iter()
+            .map(|(env, from, image, presets)| {
+                let (dev, gate) = states.env(&env);
+                let running = states.running(&names::dev(&env));
+                ListedEnv {
+                    last_used: match running {
+                        true => Some(now),
+                        false => crate::used::of(&ctx.paths, &env).time(),
+                    },
+                    size: sizes.as_ref().map(|s| s.env(&env).total),
+                    presets: presets
+                        .split(',')
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string)
+                        .collect(),
+                    env,
+                    dev,
+                    gate,
+                    from,
+                    image,
+                }
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&listed)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let rows: Vec<ListRow> = rows
+        .into_iter()
+        .map(|(env, from, image, presets)| {
+            let (dev, gate) = states.env(&env);
+            let running = states.running(&names::dev(&env));
+            ListRow {
+                used: match running {
+                    true => "now".into(),
+                    false => crate::used::of(&ctx.paths, &env).shown(now),
+                },
+                size: size.then(|| size_of(&env)),
+                env,
+                dev,
+                gate,
+                from,
+                image,
+                presets,
+            }
+        })
+        .collect();
+    let style = crate::style::out();
+    for (i, line) in list_lines(&rows, crate::text::columns()).iter().enumerate() {
+        // The heading, and each env's presets under it, step back for the envs.
+        if i == 0 || line.starts_with(' ') {
+            println!("{}", style.dim(line));
+        } else {
+            println!("{line}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// An env in `luoto list --json`.
+#[derive(serde::Serialize)]
+struct ListedEnv {
+    env: String,
+    dev: String,
+    gate: String,
+    /// Bytes on disk, with `--size`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    size: Option<u64>,
+    /// When it was last used: now while it runs; none without a record.
+    last_used: Option<chrono::DateTime<chrono::Utc>>,
+    from: String,
+    image: String,
+    presets: Vec<String>,
+}
+
+/// An env in `luoto list`.
+struct ListRow {
+    env: String,
+    dev: String,
+    gate: String,
+    /// With `--size`.
+    size: Option<String>,
+    /// When it was last used (`used.rs`): `now` while it runs.
+    used: String,
+    from: String,
+    image: String,
+    presets: String,
+}
+
+/// `luoto list`: a heading, then each env on a line, its columns as wide as what they hold,
+/// and its presets on the lines under it, wrapped to `width`.
+fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
+    let wide = |head: &str, of: &dyn Fn(&ListRow) -> &str| {
+        rows.iter()
+            .map(|r| of(r).chars().count())
+            .fold(head.len(), usize::max)
+    };
+    let (env_w, dev_w, gate_w, from_w) = (
+        wide("ENV", &|r| &r.env),
+        wide("DEV", &|r| &r.dev),
+        wide("GATE", &|r| &r.gate),
+        wide("FROM", &|r| &r.from),
+    );
+    let size_w = wide("SIZE", &|r| r.size.as_deref().unwrap_or(""));
+    let used_w = wide("USED", &|r| &r.used);
+    let sized = rows.iter().any(|r| r.size.is_some());
+    let line =
+        |env: &str, dev: &str, gate: &str, size: &str, used: &str, from: &str, image: &str| {
+            let size = if sized {
+                format!("{size:<size_w$}  ")
+            } else {
+                String::new()
+            };
+            format!(
+                "{env:<env_w$}  {dev:<dev_w$}  {gate:<gate_w$}  {size}{used:<used_w$}  \
+             {from:<from_w$}  {image}"
+            )
+            .trim_end()
+            .to_string()
+        };
+    let mut out = vec![line("ENV", "DEV", "GATE", "SIZE", "USED", "FROM", "IMAGE")];
+    for r in rows {
+        out.push(line(
+            &r.env,
+            &r.dev,
+            &r.gate,
+            r.size.as_deref().unwrap_or(""),
+            &r.used,
+            &r.from,
+            &r.image,
+        ));
+        if !r.presets.is_empty() {
+            let presets = r.presets.replace(',', ", ");
+            out.extend(
+                crate::text::hang("  presets  ", &presets, width)
+                    .lines()
+                    .map(String::from),
+            );
+        }
+    }
+    out
+}
+
+/// Where an env's workspace comes from, for `list`: its folder (`~` for home), or the remote
+/// cloned in it.
+fn from(ws: &config::Workspace) -> String {
+    match (&ws.dir, &ws.url) {
+        (Some(d), _) => crate::ssh::tilde(std::path::Path::new(d)),
+        (None, Some(u)) => crate::text::display(u),
+        (None, None) => match ws.repos.len() {
+            1 => "1 repo".into(),
+            n => format!("{n} repos"),
+        },
+    }
+}
+
+/// How `luoto status` prints.
+pub enum StatusAs {
+    Text,
+    /// What the text says, as JSON.
+    Json,
+    /// The compiled policy the gate gets.
+    PolicyJson,
+}
+
+pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    if let StatusAs::PolicyJson = shape {
+        let p = env::plan(&ctx, name)?;
+        println!("{}", serde_json::to_string_pretty(&p.compiled.policy)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let json = matches!(shape, StatusAs::Json);
+    let mut j = serde_json::Map::new();
+    let f = EnvFile::load(&ctx.paths, name)?;
+    let baseline = crate::baseline::load()?;
+    let states = states(&ctx)?;
+    let (dev, gate) = if states.vm_stopped {
+        (
+            "stopped (luoto's VM is off)".to_string(),
+            "stopped".to_string(),
+        )
+    } else {
+        states.env(name)
+    };
+    let mut rows: Vec<(&str, String)> = vec![
+        ("config", f.path.display().to_string()),
+        ("dev", dev.clone()),
+        ("gate", gate.clone()),
+        (
+            "isolation",
+            crate::init::isolation_text(
+                ctx.rt.flavor,
+                f.cfg.isolation,
+                ctx.global.gvisor.is_some(),
+                &baseline,
+            ),
+        ),
+        (
+            "idle",
+            match crate::idle::limit(&ctx.global, &f.cfg) {
+                Some(d) => format!(
+                    "stops after {} min with no shell, editor, agent or server running",
+                    d.as_secs() / 60
+                ),
+                None => "never stops on its own".into(),
+            },
+        ),
+    ];
+    j.insert("env".into(), name.into());
+    j.insert("config".into(), f.path.display().to_string().into());
+    j.insert("dev".into(), dev.clone().into());
+    j.insert("gate".into(), gate.clone().into());
+    j.insert("isolation".into(), rows[3].1.clone().into());
+    // What the config says, and whether the dev container was made otherwise.
+    let sudo = env::layered(&ctx, name).map_or(true, |c| c.sudo(&ctx.global));
+    let recreate = env::made_without_sudo(&ctx.rt, name) == Some(sudo);
+    let mut sudo_text = if sudo {
+        "on"
+    } else {
+        "off: no root for its user"
+    }
+    .to_string();
+    if recreate {
+        sudo_text.push_str(&format!(" after `luoto up -e {name} --recreate`"));
+    }
+    rows.insert(4, ("sudo", sudo_text));
+    j.insert("sudo".into(), sudo.into());
+    j.insert("sudo_needs_recreate".into(), recreate.into());
+    // The organization baseline, when this machine has one: `null` without.
+    if let Some(path) = &baseline.path {
+        rows.push((
+            "baseline",
+            format!("{}: {}", path.display(), baseline.describe()),
+        ));
+        j.insert("baseline".into(), serde_json::to_value(&baseline)?);
+    } else {
+        j.insert("baseline".into(), serde_json::Value::Null);
+    }
+    j.insert(
+        "idle_stop".into(),
+        crate::idle::limit(&ctx.global, &f.cfg)
+            .map(|d| serde_json::json!({ "seconds": d.as_secs() }))
+            .unwrap_or_default(),
+    );
+    let open = f
+        .cfg
+        .egress
+        .open_at(chrono::Utc::now())?
+        .filter(|_| baseline.refuses_open().is_none());
+    // Open: `{"until": null}` with no end.
+    j.insert(
+        "egress_open".into(),
+        open.map(|until| serde_json::json!({ "until": until }))
+            .unwrap_or_default(),
+    );
+    if let Some(until) = open {
+        let width = crate::text::columns().saturating_sub(STATUS_KEYS);
+        rows.push(("egress", egress::state_line(name, until, width)));
+    }
+    let ws = &f.cfg.workspace;
+    j.insert(
+        "workspace".into(),
+        serde_json::json!({
+            "folder": ws.dir,
+            "remote": ws.url,
+            "branch": ws.branch,
+            "repos": ws.repos.keys().collect::<Vec<_>>(),
+        }),
+    );
+    j.insert("pull_on_stop".into(), ws.dangerously_pull_on_stop.into());
+    rows.push(match (&ws.dir, &ws.url) {
+        (None, Some(url)) => (
+            "workspace",
+            format!(
+                "cloned from {}{} in the env; nothing on this machine (work leaves by git push, \
+                 or `luoto pull -e {name} --to <new folder>`)",
+                crate::text::display(url),
+                ws.branch
+                    .as_deref()
+                    .map(|b| format!(" ({})", crate::text::display(b)))
+                    .unwrap_or_default()
+            ),
+        ),
+        (None, None) => (
+            "workspace",
+            if ws.repos.values().any(|r| r.dir.is_some()) {
+                format!(
+                    "virtual: no folder of its own; /workspace holds its repos (`luoto pull -e \
+                     {name}` brings each copied from a folder back to it)"
+                )
+            } else if ws.repos.is_empty() {
+                "virtual: no folder of its own, nothing from this machine; `luoto repo add` adds \
+                 repos"
+                    .to_string()
+            } else {
+                "virtual: no folder of its own; /workspace holds its clones, whose work leaves by \
+                 git push"
+                    .to_string()
+            },
+        ),
+        (Some(dir), _) => (
+            "folder",
+            format!("{dir} (copied in; `luoto pull -e {name}` brings changes back)"),
+        ),
+    });
+    if f.cfg.workspace.dangerously_pull_on_stop {
+        rows.push((
+            "pull",
+            format!(
+                "at every stop, with nobody reviewing it (`luoto pull --on-stop off -e {name}` \
+                 ends that)"
+            ),
+        ));
+    }
+    let ca_dir = ctx.paths.env_state(name);
+    if let Some(n) = crate::ca::notice(&ca_dir, name) {
+        rows.push(("CA", n));
+    }
+    let plan = env::plan(&ctx, name);
+    if dev == "running" {
+        let published = plan.as_ref().map_or(&f.cfg.ports, |p| &p.cfg.ports);
+        let p = ports::of_env(&ctx.paths, name, published, gate == "running");
+        let urls: Vec<String> = p.open().into_iter().map(ports::url).collect();
+        j.insert("ports".into(), urls.into());
+        rows.push(("ports", ports_text(name, &p)));
+    }
+    if !f.cfg.servers.is_empty() {
+        let lines = crate::servers::lines(&f.cfg);
+        j.insert("servers".into(), lines.clone().into());
+        rows.push(("servers", lines.join("\n")));
+    }
+    if !f.cfg.shares.is_empty() {
+        // Text and JSON from one list: every share, however it is doing.
+        let listed = crate::shares::listed(&ctx.paths, name, &f.cfg, dev == "running");
+        let lines: Vec<String> = listed
+            .iter()
+            .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
+            .collect();
+        j.insert(
+            "shares".into(),
+            serde_json::to_value(&listed).unwrap_or_default(),
+        );
+        rows.push(("shares", lines.join("\n")));
+    }
+    let sent = crate::shares::sent_from(&ctx.paths, name);
+    if !sent.is_empty() {
+        let to: Vec<String> = sent.iter().map(|(e, n)| format!("{n} to {e}")).collect();
+        j.insert("shares_to".into(), to.clone().into());
+        rows.push(("shares to", to.join(", ")));
+    }
+    if gate == "running" {
+        let s = ctl::gate_status(&ctx.rt, name)?;
+        let current = crate::ca::load(&ca_dir).ok().flatten();
+        let ca = match (&s.ca_pem_sha256, current) {
+            _ if !s.ca_installed => "missing".to_string(),
+            (Some(gate), Some(c)) if *gate != c.pem_sha256() => {
+                format!("outdated (`luoto up -e {name}` installs the current one)")
+            }
+            _ => "ok".to_string(),
+        };
+        j.insert(
+            "policy".into(),
+            serde_json::json!({
+                "rules": s.rules,
+                "ca": ca,
+                "vault_configured": s.vault_configured,
+                "pending_requests": s.pending_requests,
+            }),
+        );
+        rows.push((
+            "policy",
+            format!(
+                "{} rules, CA {ca}, vault {}, {} pending request(s)",
+                s.rules,
+                if s.vault_configured {
+                    "configured"
+                } else {
+                    "not configured"
+                },
+                s.pending_requests
+            ),
+        ));
+    }
+    if let Ok(v) = ctl::vault_status(&ctx.rt) {
+        j.insert("vault_locked".into(), v.locked.into());
+        rows.push((
+            "vault",
+            if v.locked { LOCKED } else { "unlocked" }.to_string(),
+        ));
+        if let Some(e) = v.envs.iter().find(|e| e.env == name) {
+            j.insert("credentials".into(), e.bindings.clone().into());
+            j.insert(
+                "missing_secrets".into(),
+                e.missing
+                    .iter()
+                    .map(|r| crate::secrets::shown_ref(r))
+                    .collect::<Vec<_>>()
+                    .into(),
+            );
+            if !e.bindings.is_empty() {
+                rows.push(("credentials", e.bindings.join(", ")));
+            }
+            if !e.missing.is_empty() {
+                rows.push(("missing secrets", shown_refs(&e.missing)));
+            }
+        }
+    }
+    // Last of the rows: the runtime walks every volume for it.
+    if size && !states.vm_stopped {
+        let disk = match crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt)) {
+            Ok(s) => {
+                j.insert("size".into(), s.env(name).total.into());
+                s.env(name).describe()
+            }
+            Err(e) => format!("not read ({e:#})"),
+        };
+        rows.push(("disk", disk));
+    }
+    if json {
+        let plan = plan?;
+        j.insert("warnings".into(), plan.compiled.notes().into());
+        let policy = serde_json::to_value(&plan.compiled.policy)?;
+        j.insert("rules".into(), policy["rules"].clone());
+        println!("{}", serde_json::to_string_pretty(&j)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    block!(
+        "{}",
+        crate::prompt::rows(&format!("env {name}"), &rows, crate::text::columns())
+    );
+    let plan = plan?;
+    for w in plan.compiled.notes() {
+        crate::progress::warn(&w);
+    }
+    print_rules(&plan);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// The columns before a status row's value.
+const STATUS_KEYS: usize = 2 + "missing secrets".len() + 3;
+
+/// The env's forwarded ports, and a line for each taken here.
+fn ports_text(name: &str, p: &ports::EnvPorts) -> String {
+    let open: Vec<String> = p.open().into_iter().map(ports::url).collect();
+    let mut out = if open.is_empty() {
+        "none forwarded".to_string()
+    } else {
+        open.join(", ")
+    };
+    match p.temporary.len() {
+        0 => {}
+        1 => out.push_str(", and 1 port picked for a server"),
+        n => out.push_str(&format!(", and {n} ports picked for servers")),
+    }
+    for port in &p.taken {
+        out.push_str(&format!(
+            "\n{port} is taken on this machine: `luoto forward -e {name} <port>:{port}`"
+        ));
+    }
+    out
+}
+
+fn print_rules(p: &env::Plan) {
+    let rows: Vec<RuleRow> = p
+        .compiled
+        .policy
+        .rules
+        .iter()
+        .map(|r| RuleRow {
+            id: r.id.clone(),
+            host: match r.rule.port {
+                Some(port) => format!("{}:{port}", r.rule.host),
+                None => r.rule.host.clone(),
+            },
+            access: match (&r.rule.mode, &r.rule.access) {
+                (Mode::Tunnel, _) => "tunnel (any)".into(),
+                (
+                    _,
+                    luoto_shared::policy::Access::Level(luoto_shared::policy::AccessLevel::Read),
+                ) => READ_ONLY.into(),
+                (_, a) => a.describe(),
+            },
+            origin: r.origin.to_string(),
+            more: [
+                (!r.rule.paths.is_empty()).then(|| format!("paths {}", r.rule.paths.join(", "))),
+                r.rule.idle.as_ref().map(|i| format!("idle {i}")),
+                r.rule
+                    .expires
+                    .map(|e| format!("until {}", egress::at_text(e))),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        })
+        .collect();
+    let style = crate::style::out();
+    println!();
+    for (i, line) in rule_lines(&rows, crate::text::columns()).iter().enumerate() {
+        // The heading, the origins and what narrows a rule (indented by four) step back for
+        // the rules.
+        let narrows = line.starts_with("    ") && !line[4..].starts_with(' ');
+        let rule = line.starts_with("  ") && !narrows;
+        if i > 0 && rule {
+            println!("{line}");
+        } else {
+            println!("{}", style.dim(line));
+        }
+    }
+    if !p.compiled.policy.injections.is_empty() {
+        head!("\ncredentials injected by the gate:");
+        for i in &p.compiled.policy.injections {
+            println!("  {:<38} binding {}", i.host, i.binding);
+        }
+    }
+    if !p.cfg.deny.is_empty() {
+        head!("\ndenied whatever allows them:");
+        for d in &p.cfg.deny {
+            println!("  {}", project::deny_line(d));
+        }
+    }
+    if !p.cfg.mute.is_empty() {
+        head!("\nmuted (still denied; `luoto egress --all` shows them):");
+        for m in &p.cfg.mute {
+            let paths = if m.paths.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", m.paths.join(" "))
+            };
+            println!("  {}{paths}", m.host);
+        }
+    }
+    let fixed = p
+        .compiled
+        .policy
+        .denies
+        .len()
+        .saturating_sub(p.cfg.deny.len());
+    if fixed > 0 {
+        println!("\nfixed denies: {fixed}");
+    }
+}
+
+/// A rule in `luoto status`.
+struct RuleRow {
+    id: String,
+    host: String,
+    access: String,
+    origin: String,
+    /// What narrows it: its paths, its idle limit, its expiry.
+    more: Vec<String>,
+}
+
+/// Read access in the rules table; a line under the table says which methods it is.
+const READ_ONLY: &str = "read-only";
+
+/// The rules of `luoto status`, in the policy's order: a heading, each origin on a line
+/// before the run of rules it made, each rule under it (id, host, access, in columns as wide
+/// as what they hold, but a host too long for `width` with its access on the line under it), and
+/// what narrows a rule on the lines under it, wrapped to `width`.
+fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
+    let id_w = rows
+        .iter()
+        .map(|r| r.id.chars().count())
+        .fold("RULE".len(), usize::max);
+    let access_w = rows
+        .iter()
+        .map(|r| r.access.chars().count())
+        .fold("ACCESS".len(), usize::max);
+    let room = width.saturating_sub(id_w + access_w + 6);
+    let host_w = rows
+        .iter()
+        .map(|r| r.host.chars().count())
+        .filter(|w| *w <= room)
+        .fold("HOST".len(), usize::max);
+    let mut out = vec![format!("  {:<id_w$}  {:<host_w$}  ACCESS", "RULE", "HOST")];
+    let mut origin = None;
+    for r in rows {
+        if origin != Some(&r.origin) {
+            out.push(r.origin.clone());
+            origin = Some(&r.origin);
+        }
+        if r.host.chars().count() > host_w {
+            out.push(format!("  {:<id_w$}  {}", r.id, r.host));
+            out.push(format!("  {:<id_w$}  {:<host_w$}  {}", "", "", r.access));
+        } else {
+            out.push(format!(
+                "  {:<id_w$}  {:<host_w$}  {}",
+                r.id, r.host, r.access
+            ));
+        }
+        for m in &r.more {
+            out.extend(
+                crate::text::hang("    ", m, width)
+                    .lines()
+                    .map(String::from),
+            );
+        }
+    }
+    if rows.iter().any(|r| r.access == READ_ONLY) {
+        out.push(format!("{READ_ONLY}: GET, HEAD, OPTIONS"));
+    }
+    out
+}
+
+/// `luoto config show`: the env's config as `up` applies it, each value with its layer when
+/// `origin` (`origins.rs`).
+pub fn config_show(name: &str, origin: bool, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let rows = crate::origins::of(&ctx, name)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&rows)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let text = crate::origins::text(name, &rows, origin, crate::text::columns());
+    block!("{text}");
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `luoto installs`: what the env installs, whether it holds each, and how its last installs
+/// ended.
+pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let i = crate::progress::wait("reading what the env holds", || {
+        crate::installs::status(&ctx, name)
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&i)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    for b in crate::installs::lines(name, &i, chrono::Utc::now(), crate::text::columns()) {
+        block!("{b}");
+    }
+    if !i.read {
+        out!("env `{name}` is not running, so what it holds is unknown: `luoto up -e {name}`");
+    } else if i.missing() {
+        out!("`luoto up -e {name}` installs what is missing");
+    }
+    if i.last.parts().any(|(_, e)| e.failed.is_some()) {
+        out!("`luoto logs installs -e {name}` has what the installs printed");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `all`: also the denials the env's mutes hide.
+pub fn logs(
+    name: &str,
+    follow: bool,
+    denied: bool,
+    all: bool,
+    since: Option<&str>,
+) -> Result<ExitCode> {
+    let ctx = Ctx::load()?;
+    let mutes = if all {
+        events::Mutes::default()
+    } else {
+        env::mutes(&ctx, name)?
+    };
+    let show = |e: &luoto_shared::events::Event| {
+        (!denied || e.verdict == Some(Verdict::Deny)) && !mutes.hides(e)
+    };
+    if follow {
+        events::follow(&ctx.rt, &names::gate(name), since, |e| {
+            if show(&e) {
+                println!("{}", events::fmt_event_local(&e));
+            }
+            true
+        })?;
+    } else {
+        for e in events::gate_events(&ctx.rt, name, since)? {
+            if show(&e) {
+                println!("{}", events::fmt_event_local(&e));
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::commands::tests::fits;
+
+    #[test]
+    fn list_puts_an_envs_presets_under_it() {
+        let row = |env: &str, used: &str, presets: &str| ListRow {
+            env: env.into(),
+            dev: "running".into(),
+            gate: "running".into(),
+            size: None,
+            used: used.into(),
+            from: "~/src/web".into(),
+            image: "localhost/luoto-base:dev".into(),
+            presets: presets.into(),
+        };
+        let lines = list_lines(
+            &[
+                row(
+                    "web",
+                    "now",
+                    "debian,github,github-releases,toolchains,crates,npm,pypi,go,ruby",
+                ),
+                row("api", "45d ago", ""),
+                row("old", "unknown", ""),
+            ],
+            79,
+        );
+        assert_eq!(
+            lines,
+            [
+                "ENV  DEV      GATE     USED     FROM       IMAGE",
+                "web  running  running  now      ~/src/web  localhost/luoto-base:dev",
+                "  presets  debian, github, github-releases, toolchains, crates, npm, pypi, go,",
+                "           ruby",
+                "api  running  running  45d ago  ~/src/web  localhost/luoto-base:dev",
+                "old  running  running  unknown  ~/src/web  localhost/luoto-base:dev",
+            ]
+        );
+        fits(&lines);
+    }
+
+    #[test]
+    fn rules_stand_under_their_origin_with_what_narrows_them() {
+        let row = |id: &str, host: &str, access: &str, origin: &str, more: &[&str]| RuleRow {
+            id: id.into(),
+            host: host.into(),
+            access: access.into(),
+            origin: origin.into(),
+            more: more.iter().map(|m| m.to_string()).collect(),
+        };
+        let lines = rule_lines(
+            &[
+                row(
+                    "github-releases-0",
+                    "github.com",
+                    READ_ONLY,
+                    "preset:github-releases",
+                    &[
+                        "paths /*/*/releases, /*/*/releases/**, /*/*/info/refs, /*/*.git/info/refs, /x",
+                    ],
+                ),
+                row(
+                    "github-releases-1",
+                    "release-assets.githubusercontent.com",
+                    READ_ONLY,
+                    "preset:github-releases",
+                    &[],
+                ),
+                row("r1", "a.example:8443", "POST", "host", &["until 14:05"]),
+            ],
+            79,
+        );
+        fits(&lines);
+        assert_eq!(
+            lines,
+            [
+                "  RULE               HOST                                  ACCESS",
+                "preset:github-releases",
+                "  github-releases-0  github.com                            read-only",
+                "    paths /*/*/releases, /*/*/releases/**, /*/*/info/refs, /*/*.git/info/refs,",
+                "    /x",
+                "  github-releases-1  release-assets.githubusercontent.com  read-only",
+                "host",
+                "  r1                 a.example:8443                        POST",
+                "    until 14:05",
+                "read-only: GET, HEAD, OPTIONS",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_host_too_long_for_its_column_gives_its_access_the_line_under_it() {
+        let long = "a-rather-long-host-name.internal-services.corp.example.com";
+        let row = |id: &str, host: &str, access: &str| RuleRow {
+            id: id.into(),
+            host: host.into(),
+            access: access.into(),
+            origin: "user".into(),
+            more: vec!["until 14:05".into()],
+        };
+        let lines = rule_lines(
+            &[
+                row("provider-openai", "api.openai.com", "any method"),
+                row("r1a2b3c", long, READ_ONLY),
+            ],
+            79,
+        );
+        fits(&lines);
+        let cols = |id: &str, host: &str, access: &str| format!("  {id:<15}  {host:<14}  {access}");
+        assert_eq!(
+            lines,
+            [
+                cols("RULE", "HOST", "ACCESS"),
+                "user".into(),
+                cols("provider-openai", "api.openai.com", "any method"),
+                "    until 14:05".into(),
+                format!("  {:<15}  {long}", "r1a2b3c"),
+                cols("", "", READ_ONLY),
+                "    until 14:05".into(),
+                "read-only: GET, HEAD, OPTIONS".into(),
+            ]
+        );
+    }
+}
