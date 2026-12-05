@@ -434,7 +434,7 @@ to one of these changes the test named for it, on purpose, and this list with it
 - A change carries the cheapest test that fails without it:
   - a rule: a unit test beside it; over many inputs (paths, hosts, configs, frames), a
     property from a fixed seed with no regressions files (`PROPTEST_RNG_SEED=<n>` explores),
-    and a failure it finds becomes a named test beside its fix. `compile_props.rs` checks
+    and a failure it finds becomes a named test beside its fix. `compile/props.rs` checks
     what `compile` makes of servers and credentials against a `Model` built from the config
     and the data files, never from `compile`'s output: a new credential kind, provider or API
     joins its generators and the model. `relay_sim.rs` runs a share in one thread (the real
