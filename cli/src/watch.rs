@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::config;
@@ -216,7 +216,10 @@ pub fn running(paths: &Paths) -> bool {
 /// Take the watcher's lock. `running` holds it shared for an instant, so a watcher starting
 /// then tries again before leaving it to the one that runs.
 fn take_lock(path: &Path) -> Result<Option<File>> {
-    let lock = File::create(path)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let lock = File::create(path).with_context(|| format!("create {}", path.display()))?;
     for _ in 0..3 {
         if lock.try_lock().is_ok() {
             return Ok(Some(lock));

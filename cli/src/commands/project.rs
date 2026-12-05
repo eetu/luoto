@@ -51,8 +51,12 @@ pub fn project(
     match st.state {
         project::State::None => println!("the project has no luoto.toml"),
         project::State::Invalid => println!(
-            "the project's luoto.toml is not applied: {}",
-            st.error.as_deref().unwrap_or("")
+            "{}",
+            crate::text::hang(
+                "the project's luoto.toml is not applied: ",
+                st.error.as_deref().unwrap_or(""),
+                crate::text::columns()
+            )
         ),
         project::State::Removed => {
             println!("the project no longer has luoto.toml; these accepted settings still apply:");
