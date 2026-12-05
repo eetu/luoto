@@ -2093,6 +2093,28 @@ fn the_ui_starts_the_watcher_while_an_env_runs() {
 }
 
 #[test]
+fn project_asks_the_runtime_once_whether_an_env_with_a_folder_runs() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}[workspace]\ndir = '{}'\n", dir.display()),
+    );
+    // Its dev container runs, and its workspace holds no luoto.toml.
+    h.stub(
+        "#!/bin/sh\necho \"$PPID $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$1\" in\n  \
+         --version) echo 'Docker version 27.0.0' ;;\n  container) echo running ;;\n  \
+         exec) echo - ;;\nesac\n",
+    );
+    let out = h.ok(&["project", "-e", "web"]);
+    assert!(out.stdout.contains("has no luoto.toml"), "{}", out.all());
+    let calls = h.calls();
+    let looks = calls.iter().filter(|c| c.contains(" container inspect "));
+    assert_eq!(looks.count(), 1, "{calls:#?}");
+}
+
+#[test]
 fn a_ui_with_no_env_running_starts_no_watcher_and_says_nothing_of_one() {
     let h = Home::new();
     h.write_env("web", ENV);

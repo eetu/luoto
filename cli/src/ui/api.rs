@@ -470,19 +470,22 @@ async fn project_status(
     State(ui): State<Ui>,
     Path(name): Path<String>,
 ) -> ApiResult<project::Status> {
-    blocking(move || {
-        let ctx = Ctx::load()?;
-        project::status_of(&Env::new(&ctx, &name), dev_running(&ui, &ctx, &name))
-    })
-    .await
-    .map(Json)
+    blocking(move || project_status_of(&Ctx::load()?, &ui.cache, &name))
+        .await
+        .map(Json)
 }
 
-/// Whether the env's dev container runs, as the overview says it (the UI's cache).
-fn dev_running(ui: &Ui, ctx: &Ctx, env: &str) -> bool {
-    ui.cache
+/// The env's project status, whether its dev container runs as the overview says it (the
+/// UI's cache).
+fn project_status_of(
+    ctx: &Ctx,
+    cache: &super::cache::Cache,
+    name: &str,
+) -> anyhow::Result<project::Status> {
+    let running = cache
         .states(ctx)
-        .is_ok_and(|s| s.running(&names::dev(env)))
+        .is_ok_and(|s| s.running(&names::dev(name)));
+    project::status_of(&Env::new(ctx, name), running)
 }
 
 #[derive(Deserialize)]
@@ -502,7 +505,7 @@ async fn project_action(
         let ctx = Ctx::load()?;
         match a.action.as_str() {
             "accept" => {
-                let st = project::status_of(&Env::new(&ctx, &name), dev_running(&ui, &ctx, &name))?;
+                let st = project_status_of(&ctx, &ui.cache, &name)?;
                 let pending = st.pending();
                 let text = st
                     .text
@@ -514,7 +517,7 @@ async fn project_action(
             "forget" => project::ignore(&ctx, &name)?,
             other => anyhow::bail!("unknown action `{other}`"),
         }
-        project::status_of(&Env::new(&ctx, &name), dev_running(&ui, &ctx, &name))
+        project_status_of(&ctx, &ui.cache, &name)
     })
     .await
     .map(Json)
@@ -1241,5 +1244,75 @@ mod tests {
         overview_of(&ctx, &cache, &store).unwrap();
         assert!(asked(d).is_empty());
         assert_eq!(reads::take(), once);
+    }
+
+    /// The env page's routes after the overview: whether the dev container runs is the
+    /// cache's, and each reads the env's file once.
+    #[cfg(unix)]
+    #[test]
+    fn the_env_page_takes_what_runs_from_the_overviews_look() {
+        use crate::reads::{self, Reads};
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let (gate, dev, vault) = (names::gate("e"), names::dev("e"), names::vault());
+        let ctx = running_env(
+            d,
+            &format!(
+                "\"ps \"*) printf '{dev} running\\n{gate} running\\n{vault} running\\n' ;;\n\
+                 *'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[]}}' ;;"
+            ),
+        );
+        // A folder, so the project's luoto.toml is read in the running env.
+        let folder = d.join("web");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = ctx.paths.env_config("e");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ws = format!("{text}[workspace]\ndir = '{}'\n", folder.display());
+        std::fs::write(&path, ws).unwrap();
+        let cache = super::super::cache::Cache::default();
+        let store = crate::history::Store::open(&d.join("events.db")).unwrap();
+        overview_of(&ctx, &cache, &store).unwrap();
+        asked(d);
+        reads::take();
+
+        let st = project_status_of(&ctx, &cache, "e").unwrap();
+        assert_eq!(st.state, project::State::None);
+        // Only the read of its luoto.toml in the env (a script of many lines).
+        let calls = asked(d);
+        let execs = calls.iter().filter(|c| c.starts_with("exec ")).count();
+        assert!(
+            execs == 1 && !calls.contains(&"inspect".into()),
+            "{calls:?}"
+        );
+        // The file once, and the state only where the env is compiled.
+        let file = |compiled| Reads {
+            file: 1,
+            accepted: 1,
+            state: compiled,
+            compile: compiled,
+        };
+        assert_eq!(reads::take(), file(0));
+
+        let detail = env_detail_of(&ctx, &cache, "e".into()).unwrap();
+        assert_eq!((detail.dev.as_str(), detail.error), ("running", None));
+        // The gate's status, and the label its dev container was made with (`sudo`).
+        let calls = crate::runtime::calls(d);
+        let looks: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.contains("container inspect"))
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].contains(r#"{"op":"status""#), "{calls:?}");
+        assert!(
+            looks.len() == 1 && looks[0].contains(names::LABEL_SUDO),
+            "{calls:?}"
+        );
+        assert_eq!(reads::take(), file(1));
+
+        let since = Utc::now() - TimeDelta::days(1);
+        egress_of(&ctx, &store, "e", since).unwrap();
+        assert!(asked(d).is_empty());
+        assert_eq!(reads::take(), file(1));
     }
 }

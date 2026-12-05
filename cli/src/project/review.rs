@@ -929,6 +929,43 @@ mod tests {
         ));
     }
 
+    /// An env with a folder: whether it runs is asked once, by the caller, and `up`'s review
+    /// (its dev container just started) asks the runtime only for the env's copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_review_reads_the_envs_copy_without_asking_whether_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = crate::sync::tests::running_env(d, "");
+        let folder = d.join("web");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = "presets = [\"npm\"]\n";
+        std::fs::write(folder.join(FILE), text).unwrap();
+        let path = ctx.paths.env_config("e");
+        let cfg = std::fs::read_to_string(&path).unwrap();
+        let ws = format!("{cfg}[workspace]\ndir = '{}'\n", folder.display());
+        std::fs::write(&path, ws).unwrap();
+        crate::runtime::calls(d);
+        let mut asked = 0;
+        let copy = folder_copy(&ctx, "e", || {
+            asked += 1;
+            true
+        });
+        // The env holds no copy yet.
+        assert_eq!(copy.unwrap(), FolderCopy::Newer(text.into()));
+        assert_eq!(asked, 1);
+        // Each read in the env is a script of many lines.
+        let reads = |n: usize| {
+            let calls = crate::runtime::calls(d);
+            let execs = calls.iter().filter(|c| c.starts_with("exec ")).count();
+            let looks = calls.iter().any(|c| c.contains("container inspect"));
+            assert!(execs == n && !looks, "{calls:?}");
+        };
+        reads(1);
+        review(&ctx, "e").unwrap();
+        reads(2);
+    }
+
     #[test]
     fn a_changed_luoto_toml_needs_a_fresh_yes_unless_it_sets_what_was_accepted() {
         let a = "presets = [\"npm\"]\n";
