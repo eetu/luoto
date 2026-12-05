@@ -971,6 +971,51 @@ fn the_ui_answers_only_with_its_token() {
 }
 
 #[test]
+fn the_ui_says_the_runtime_didnt_answer_rather_than_that_nothing_runs() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    std::fs::write(
+        h.dir.path().join("bin/docker"),
+        "#!/bin/sh\ncase \"$1\" in\n  --version|version) echo \"Docker version 27.0.0\" ;;\n  \
+         ps) echo \"Cannot connect to the Docker daemon\" >&2; exit 1 ;;\n  \
+         *) echo \"Error: No such object\" >&2; exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    let ui = h.ui();
+    let get = |path: &str| {
+        let (code, body) = ui.send("GET", path, true, "");
+        (
+            code,
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        )
+    };
+    let (code, overview) = get("/api/overview");
+    assert_eq!(code, 200, "{overview}");
+    let error = overview["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("Cannot connect to the Docker daemon"),
+        "{overview}"
+    );
+    assert!(error.contains("`luoto doctor`"), "{overview}");
+    assert_eq!(overview["envs"][0]["dev"], "unknown", "{overview}");
+    let (code, detail) = get("/api/envs/web");
+    assert_eq!(code, 200, "{detail}");
+    assert_eq!(detail["gate"], "unknown", "{detail}");
+    assert!(
+        detail["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Docker daemon"))
+    );
+    let (code, requests) = get("/api/envs/web/requests");
+    assert_eq!(code, 400, "{requests}");
+    assert!(
+        requests["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Docker daemon"))
+    );
+}
+
+#[test]
 fn the_ui_makes_an_env_only_with_the_luoto_toml_it_showed() {
     let h = Home::new();
     let proj = h.home().join("proj");

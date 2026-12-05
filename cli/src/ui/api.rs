@@ -138,24 +138,47 @@ struct Overview {
     runtime: String,
     envs: Vec<EnvRow>,
     vault: Option<VaultStatus>,
+    /// The runtime didn't say what runs: each env's containers are `unknown`.
+    error: Option<String>,
+}
+
+/// What the UI says when the runtime didn't say what runs.
+fn runtime_error(e: &anyhow::Error) -> String {
+    format!("the runtime didn't answer (`luoto doctor` checks it): {e:#}")
+}
+
+/// An env's dev and gate states, `unknown` when the runtime didn't say.
+fn env_states(states: Option<&crate::runtime::States>, name: &str) -> (String, String) {
+    states.map_or_else(|| ("unknown".into(), "unknown".into()), |s| s.env(name))
 }
 
 async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
-    let store = ui.store.clone();
     blocking(move || {
         let ctx = Ctx::load()?;
-        let states = ctx.rt.states().unwrap_or_default();
+        let (states, runtime) = match ui.cache.states(&ctx) {
+            Ok(s) => (Some(s), None),
+            Err(e) => (None, Some(runtime_error(&e))),
+        };
         let since = Utc::now() - TimeDelta::minutes(15);
         // Open egress the organization baseline leaves out is not open.
         let may_open = crate::baseline::load().is_ok_and(|b| b.refuses_open().is_none());
         let mut envs = Vec::new();
         for name in config::list_envs(&ctx.paths)? {
-            let (dev, gate) = states.env(&name);
-            let pending = rules::requests(&ctx, &name, &states).map_or(0, |r| {
-                r.iter()
-                    .filter(|r| r.status == RequestStatus::Pending)
-                    .count()
-            });
+            let (dev, gate) = env_states(states.as_ref(), &name);
+            let (pending, requests_error) = match states
+                .as_ref()
+                .map(|s| ui.cache.requests(&ctx, &name, s))
+                .transpose()
+            {
+                Ok(r) => (
+                    r.unwrap_or_default()
+                        .iter()
+                        .filter(|r| r.status == RequestStatus::Pending)
+                        .count(),
+                    None,
+                ),
+                Err(e) => (0, Some(format!("its requests didn't read: {e:#}"))),
+            };
             let (ws, mutes, open, error) = match EnvFile::load(&ctx.paths, &name) {
                 Ok(f) => (
                     f.cfg.workspace.clone(),
@@ -175,13 +198,15 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
                     Some(format!("{e:#}")),
                 ),
             };
-            let denied_recent = store.denied_since(&name, since, &events::Mutes::new(&mutes));
+            let denied_recent = ui
+                .store
+                .denied_since(&name, since, &events::Mutes::new(&mutes));
             let (repos, error) = match crate::repos::listed(&ctx, &name) {
-                Ok(r) => (r, error),
+                Ok(r) => (r, error.or(requests_error)),
                 Err(e) => (Vec::new(), error.or(Some(format!("{e:#}")))),
             };
             let agents = if dev == "running" {
-                store.agents(&name, Utc::now() - TimeDelta::days(1))
+                ui.store.agents(&name, Utc::now() - TimeDelta::days(1))
             } else {
                 Vec::new()
             };
@@ -200,16 +225,14 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
                 error,
             });
         }
-        let vault = states
-            .running(&names::vault())
-            .then(|| ctl::vault_status(&ctx.rt).ok())
-            .flatten();
+        let vault = states.as_ref().and_then(|s| ui.cache.vault(&ctx, s));
         Ok(Overview {
             instance: names::instance(),
             desktop_notifications: crate::notify::desktop(ctx.global.notifications),
             runtime: setup::runtime_line(&ctx.rt),
             envs,
             vault,
+            error: runtime,
         })
     })
     .await
@@ -408,9 +431,10 @@ struct CreatedEnv {
     name: String,
 }
 
-async fn create_env(Json(n): Json<NewEnv>) -> ApiResult<CreatedEnv> {
+async fn create_env(State(ui): State<Ui>, Json(n): Json<NewEnv>) -> ApiResult<CreatedEnv> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = Changed(&ui, "");
         if non_empty(n.dir.clone()).is_none() {
             anyhow::bail!("choose the project's folder (a new one is created)");
         }
@@ -532,17 +556,23 @@ struct EnvDetail {
     shares: Vec<String>,
     /// Where its folders are shared, as `<share> to <env>`.
     shares_to: Vec<String>,
+    /// The runtime didn't say what runs: its containers are `unknown`.
+    error: Option<String>,
 }
 
-async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
+async fn env_detail(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<EnvDetail> {
     blocking(move || {
         let ctx = Ctx::load()?;
         let p = env::plan(&ctx, &name)?;
-        let (dev, gate) = ctx.rt.states().unwrap_or_default().env(&name);
+        let (states, error) = match ui.cache.states(&ctx) {
+            Ok(s) => (Some(s), None),
+            Err(e) => (None, Some(runtime_error(&e))),
+        };
+        let (dev, gate) = env_states(states.as_ref(), &name);
         let gate_status = (gate == "running")
             .then(|| ctl::gate_status(&ctx.rt, &name).ok())
             .flatten();
-        let vault = ctl::vault_status(&ctx.rt).ok();
+        let vault = states.as_ref().and_then(|s| ui.cache.vault(&ctx, s));
         let ports = if dev == "running" {
             ports::of_env(&ctx.paths, &name, &p.cfg.ports, gate == "running")
         } else {
@@ -584,6 +614,7 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             dev,
             gate,
             gate_status,
+            error,
         })
     })
     .await
@@ -703,10 +734,14 @@ async fn terminal_end(
     })
 }
 
-async fn requests(Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {
+async fn requests(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {
     blocking(move || {
         let ctx = Ctx::load()?;
-        rules::requests(&ctx, &name, &ctx.rt.states().unwrap_or_default())
+        let states = ui
+            .cache
+            .states(&ctx)
+            .map_err(|e| anyhow::anyhow!(runtime_error(&e)))?;
+        ui.cache.requests(&ctx, &name, &states)
     })
     .await
     .map(Json)
@@ -739,6 +774,26 @@ struct Decision {
     stop: bool,
 }
 
+/// Dropped as an action that may start or stop an env's containers ends, however it ends:
+/// what the cache read of them, and of its requests, goes.
+struct Changed<'a>(&'a Ui, &'a str);
+
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        self.0.cache.changed_states();
+        self.0.cache.changed_env(self.1);
+    }
+}
+
+/// [`Changed`] for the vault: unlocking may start it.
+struct ChangedVault<'a>(&'a Ui);
+
+impl Drop for ChangedVault<'_> {
+    fn drop(&mut self) {
+        self.0.cache.changed_vault();
+    }
+}
+
 /// The request with `id`, if it is the one filed at `created`.
 fn shown(ctx: &Ctx, name: &str, id: u64, created: DateTime<Utc>) -> anyhow::Result<AccessRequest> {
     let req = rules::request(ctx, name, id)?;
@@ -758,43 +813,50 @@ fn filed_at(req: &AccessRequest, created: DateTime<Utc>) -> anyhow::Result<()> {
 }
 
 async fn approve(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(d): Json<Decision>,
 ) -> ApiResult<rules::Approved> {
     blocking(move || {
-        let ctx = Ctx::load()?;
-        let req = shown(&ctx, &name, id, d.created)?;
-        if let Some(value) = d.var {
-            let installed = crate::vars::approve_with(&ctx, &name, &req, value)?;
-            return Ok(rules::Approved::Installed { installed });
-        }
-        if req.install.is_some() && (d.stop || !d.install_hosts.is_empty()) {
-            rules::no_access_to_install(&req, &d.narrow, d.private)?;
-            // Hosts denied again are the panel's to ask about: the request stays pending.
-            let mut later = |_: &[String]| crate::deps::Answer::Later;
-            return rules::approve_install(
-                &ctx,
-                &name,
-                &req,
-                rules::Installing {
-                    allow: d.install_hosts,
-                    stop: d.stop,
-                    on_denied: &mut later,
-                },
-            );
-        }
-        rules::approve(
-            &ctx,
-            &name,
-            &req,
-            d.ttl.as_deref(),
-            &d.narrow,
-            d.private,
-            d.force,
-        )
+        let done = approve_shown(&Ctx::load()?, &name, id, d);
+        // Answered, or tried: the UI reads the requests again after.
+        ui.cache.changed_env(&name);
+        done
     })
     .await
     .map(Json)
+}
+
+fn approve_shown(ctx: &Ctx, name: &str, id: u64, d: Decision) -> anyhow::Result<rules::Approved> {
+    let req = shown(ctx, name, id, d.created)?;
+    if let Some(value) = d.var {
+        let installed = crate::vars::approve_with(ctx, name, &req, value)?;
+        return Ok(rules::Approved::Installed { installed });
+    }
+    if req.install.is_some() && (d.stop || !d.install_hosts.is_empty()) {
+        rules::no_access_to_install(&req, &d.narrow, d.private)?;
+        // Hosts denied again are the panel's to ask about: the request stays pending.
+        let mut later = |_: &[String]| crate::deps::Answer::Later;
+        return rules::approve_install(
+            ctx,
+            name,
+            &req,
+            rules::Installing {
+                allow: d.install_hosts,
+                stop: d.stop,
+                on_denied: &mut later,
+            },
+        );
+    }
+    rules::approve(
+        ctx,
+        name,
+        &req,
+        d.ttl.as_deref(),
+        &d.narrow,
+        d.private,
+        d.force,
+    )
 }
 
 /// What approving push request `id` pushes, brought to this machine and read here: a fetch from
@@ -838,12 +900,15 @@ const OUTPUT_LINES: usize = 1000;
 /// What approving a request as `d` would ask to confirm (its `ttl`, `force`, `var`,
 /// `install_hosts` and `stop` play no part); an error says why it would be refused.
 async fn approval_risks(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(d): Json<Decision>,
 ) -> ApiResult<Vec<String>> {
     blocking(move || {
         let ctx = Ctx::load()?;
-        let req = shown(&ctx, &name, id, d.created)?;
+        // Asked as each choice changes: the request as the UI read it, not the gate again.
+        let req = ui.cache.request(&ctx, &name, id, d.created)?;
+        filed_at(&req, d.created)?;
         rules::approval_risks(&ctx, &name, &req, &d.narrow, d.private)
     })
     .await
@@ -860,6 +925,7 @@ struct Rejection {
 }
 
 async fn reject(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(r): Json<Rejection>,
 ) -> ApiResult<AccessRequest> {
@@ -870,7 +936,9 @@ async fn reject(
             .note
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty());
-        rules::reject(&ctx, &name, id, note)
+        let done = rules::reject(&ctx, &name, id, note);
+        ui.cache.changed_env(&name);
+        done
     })
     .await
     .map(Json)
@@ -904,9 +972,14 @@ async fn delete_rule(Path((name, id)): Path<(String, String)>) -> ApiResult<usiz
         .map(Json)
 }
 
-async fn env_action(Path((name, action)): Path<(String, String)>) -> ApiResult<Value> {
+async fn env_action(
+    State(ui): State<Ui>,
+    Path((name, action)): Path<(String, String)>,
+) -> ApiResult<Value> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        // Whatever came of it, its containers may have started or stopped.
+        let _changed = Changed(&ui, &name);
         match action.as_str() {
             "up" => env::up(
                 &ctx,
@@ -953,9 +1026,10 @@ struct Downed {
     pull: Option<crate::autopull::Summary>,
 }
 
-async fn env_down(Path(name): Path<String>) -> ApiResult<Downed> {
+async fn env_down(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<Downed> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = Changed(&ui, &name);
         let stopped = crate::autopull::stop(&ctx, &name, crate::autopull::Why::Ui, false)?;
         Ok(Downed {
             pull: stopped.report.map(|r| r.summary()),
@@ -977,12 +1051,18 @@ struct VaultView {
     errors: Vec<String>,
 }
 
-async fn vault_view() -> ApiResult<VaultView> {
-    blocking(|| {
+async fn vault_view(State(ui): State<Ui>) -> ApiResult<VaultView> {
+    blocking(move || {
         let ctx = Ctx::load()?;
-        let status = ctl::vault_status(&ctx.rt).ok();
         let mut credentials = Vec::new();
         let mut errors = Vec::new();
+        let status = match ui.cache.states(&ctx) {
+            Ok(states) => ui.cache.vault(&ctx, &states),
+            Err(e) => {
+                errors.push(runtime_error(&e));
+                None
+            }
+        };
         for name in crate::config::list_envs(&ctx.paths)? {
             match env::plan(&ctx, &name) {
                 Ok(p) => credentials.extend(crate::credentials::of(
@@ -1009,9 +1089,10 @@ async fn vault_view() -> ApiResult<VaultView> {
     .map(Json)
 }
 
-async fn vault_action(Path(action): Path<String>) -> ApiResult<Value> {
+async fn vault_action(State(ui): State<Ui>, Path(action): Path<String>) -> ApiResult<Value> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = ChangedVault(&ui);
         match action.as_str() {
             "unlock" => {
                 let n = sync::unlock_all(&ctx)?;

@@ -7,6 +7,7 @@
 //! on a terminal's WebSocket, and a strict CSP.
 
 mod api;
+mod cache;
 mod ingest;
 
 use std::process::ExitCode;
@@ -35,6 +36,7 @@ pub struct Ui {
     token: Arc<String>,
     port: u16,
     pub store: ingest::Store,
+    pub cache: Arc<cache::Cache>,
     pub terminals: crate::terminal::Terminals,
 }
 
@@ -71,11 +73,13 @@ async fn stopped() {
 async fn run(port: u16, open_browser: bool) -> Result<()> {
     let paths = Paths::get()?;
     let store = ingest::Store::open(&paths.events_db())?;
-    ingest::spawn_supervisor(store.clone());
+    let cache = Arc::new(cache::Cache::default());
+    ingest::spawn_supervisor(store.clone(), cache.clone());
     let ui = Ui {
         token: Arc::new(hex::encode(rand::random::<[u8; 24]>())),
         port,
         store,
+        cache,
         terminals: crate::terminal::Terminals::new(Paths::get()?),
     };
     if Spa::get("index.html").is_none() {
@@ -318,6 +322,7 @@ mod tests {
             token: Arc::new(BEARER.trim_start_matches("Bearer ").into()),
             port: PORT,
             store: ingest::Store::open(&dir.path().join("events.db")).unwrap(),
+            cache: Arc::default(),
             terminals: crate::terminal::Terminals::new(Paths {
                 config: dir.path().join("config"),
                 data: dir.path().join("data"),

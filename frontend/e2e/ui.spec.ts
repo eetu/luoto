@@ -144,6 +144,33 @@ test("open egress shows on the env and its hosts, kept until revoked", async ({ 
   expect((writes[0].body as { rule: { expires?: string } }).rule.expires).toBeUndefined();
 });
 
+test("a runtime that didn't answer is said beside the envs and on the env", async ({ page }) => {
+  await mockApi(page);
+  const error = "the runtime didn't answer (`luoto doctor` checks it): cannot connect";
+  const overview = fixture("overview");
+  await page.route(
+    (url) => url.pathname === "/api/overview",
+    (route) =>
+      route.fulfill({
+        json: {
+          ...overview,
+          error,
+          envs: overview.envs.map((e) => ({ ...e, dev: "unknown", gate: "unknown" })),
+        },
+      }),
+  );
+  await page.route(
+    (url) => url.pathname === "/api/envs/web",
+    (route) =>
+      route.fulfill({ json: { ...fixture("env"), dev: "unknown", gate: "unknown", error } }),
+  );
+  await open(page);
+  await expect(page.getByRole("alert").filter({ hasText: "didn't answer" })).toHaveText(error);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(page.getByText("dev unknown, gate unknown")).toBeVisible();
+  await expect(page.locator(".panel .warn").filter({ hasText: error })).toBeVisible();
+});
+
 test("the env panel shows how to connect", async ({ page }) => {
   await mockApi(page);
   await open(page);

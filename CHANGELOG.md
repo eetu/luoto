@@ -33,6 +33,8 @@ release may break.
   no denial shown; `luoto egress` and the UI show it, with the tunnel rule that lets it through.
 - `luoto egress` kept offering `luoto allow` for a host a rule allows since; it says so, as
   `luoto ui` does, and adds `--private` for a name the gate found on a private address.
+- A runtime that didn't answer showed in `luoto ui` as every env's containers absent and no
+  requests; the UI says it didn't answer.
 
 ### Security
 

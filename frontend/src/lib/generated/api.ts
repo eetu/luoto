@@ -194,6 +194,8 @@ export type EnvDetail = {
   shares: string[];
   /** Where its folders are shared, as `<share> to <env>`. */
   shares_to: string[];
+  /** The runtime didn't say what runs: its containers are `unknown`. */
+  error: string | null;
 };
 
 /** One env's disk use. */
@@ -500,6 +502,8 @@ export type Overview = {
   runtime: string;
   envs: EnvRow[];
   vault: VaultStatus | null;
+  /** The runtime didn't say what runs: each env's containers are `unknown`. */
+  error: string | null;
 };
 
 /** A system package the env asks for. */

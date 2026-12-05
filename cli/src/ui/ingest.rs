@@ -14,6 +14,7 @@ use rusqlite::{Connection, params};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
+use super::cache::Cache;
 use crate::env::Ctx;
 use crate::events::Mutes;
 use crate::{config, events, names};
@@ -232,7 +233,7 @@ impl Store {
 
 /// Store what followers send, a batch at a time, and broadcast what was new once it is stored:
 /// a browser that reads on hearing of an event finds it.
-fn spawn_writer(store: Store) -> mpsc::Sender<Event> {
+fn spawn_writer(store: Store, cache: Arc<Cache>) -> mpsc::Sender<Event> {
     let (tx, rx) = mpsc::channel::<Event>();
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
@@ -245,6 +246,7 @@ fn spawn_writer(store: Store) -> mpsc::Sender<Event> {
                 }
             }
             for e in store.insert_all(batch) {
+                cache.heard(&e);
                 let _ = store.tx.send(e);
             }
         }
@@ -254,14 +256,16 @@ fn spawn_writer(store: Store) -> mpsc::Sender<Event> {
 
 /// Keep one log follower per running gate (and the vault); restart them as containers come
 /// and go.
-pub fn spawn_supervisor(store: Store) {
-    let writer = spawn_writer(store.clone());
+pub fn spawn_supervisor(store: Store, cache: Arc<Cache>) {
+    let writer = spawn_writer(store.clone(), cache.clone());
     std::thread::spawn(move || {
         let active: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
         let mut ticks = 0u64;
         loop {
-            if let Ok(ctx) = Ctx::load() {
-                let states = ctx.rt.states().unwrap_or_default();
+            // The runtime not answering leaves the followers as they are.
+            if let Ok(ctx) = Ctx::load()
+                && let Ok(states) = cache.states(&ctx)
+            {
                 let mut targets: Vec<(String, String, String)> = Vec::new();
                 for env in config::list_envs(&ctx.paths).unwrap_or_default() {
                     targets.push((names::gate(&env), env, "gate".into()));
@@ -344,7 +348,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("events.db")).unwrap();
         let mut heard = store.tx.subscribe();
-        let writer = spawn_writer(store.clone());
+        let writer = spawn_writer(store.clone(), Arc::default());
         writer.send(event("r", 1)).unwrap();
         writer.send(event("r", 1)).unwrap();
         writer.send(event("r", 2)).unwrap();

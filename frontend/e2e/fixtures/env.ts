@@ -260,4 +260,5 @@ export default {
   shares: [],
   shares_to: [],
   last_pull: null,
+  error: null,
 } satisfies EnvDetail;

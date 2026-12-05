@@ -26,6 +26,7 @@
       <p class="muted small">
         dev {d.dev}, gate {d.gate}{d.gate_status ? `, ${d.gate_status.rules} rules` : ""}
       </p>
+      {#if d.error}<p class="warn">{d.error}</p>{/if}
       {#if app.overview?.runtime}
         <p class="muted small">runtime: {app.overview.runtime}</p>
       {/if}

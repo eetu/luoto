@@ -84,7 +84,7 @@ pub struct RunSpec {
 }
 
 /// The state (`running`, `exited`, …) of every luoto container, read in one call.
-#[derive(Default)]
+#[derive(Debug, Default, Clone)]
 pub struct States {
     by_name: HashMap<String, String>,
     /// luoto's VM is stopped: nothing in it runs or can be asked about.

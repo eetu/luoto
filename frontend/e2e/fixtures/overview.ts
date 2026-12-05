@@ -29,4 +29,5 @@ export default {
     swap_max: "0",
     version: "0.1.0",
   },
+  error: null,
 } satisfies Overview;

@@ -157,6 +157,9 @@
       >
     {/if}
   </div>
+  {#if app.overview?.error}
+    <p class="small error runtime" role="alert">{app.overview.error}</p>
+  {/if}
   {#each app.overview?.envs ?? [] as env (env.name)}
     {@const agents = agentsPill(env.agents)}
     <button
@@ -331,6 +334,11 @@
   .empty {
     margin: 4px 8px;
     font-size: 13px;
+  }
+
+  .runtime {
+    margin: 0 8px 6px;
+    overflow-wrap: anywhere;
   }
 
   /* Sticky, so the list's X stays in reach as it scrolls; flush with the list's top, whose
