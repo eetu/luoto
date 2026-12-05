@@ -3,7 +3,7 @@
 //! env's gate and vault in line with its config; `state` is what the host keeps of it.
 
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -394,10 +394,11 @@ pub fn plan(ctx: &Ctx, env: &str) -> Result<Plan> {
 }
 
 /// One env as a command reads it: its file, [`own`], its accepted luoto.toml, [`layered`], its
-/// state and [`plan`], each read (or compiled) once, from what it read before. A write through
-/// it ([`Env::edit`]) clears what depends on what it wrote, and the borrow checker keeps a
-/// value read before from being used after; a write elsewhere, by a helper given the env's
-/// name, is followed by the `changed_*` that matches it. Others may write while the user
+/// state, [`plan`] and its containers' states, each read (or compiled) once, from what it read
+/// before. A write through it ([`Env::edit`]) clears what depends on what it wrote, and the
+/// borrow checker keeps a value read before from being used after; a write elsewhere, by a
+/// helper given the env's name, is followed by the `changed_*` that matches it, and a
+/// container started or stopped by [`Env::changed`]. Others may write while the user
 /// answers a question, so a handle never lives across one. A read that fails is not kept:
 /// asked again, it fails again, as it did.
 pub struct Env<'a> {
@@ -409,6 +410,7 @@ pub struct Env<'a> {
     layered: OnceCell<EnvConfig>,
     state: OnceCell<Option<EnvState>>,
     plan: OnceCell<Plan>,
+    containers: OnceCell<HashMap<String, (String, String)>>,
 }
 
 /// The value `cell` holds, or `make`'s, kept there when it succeeds.
@@ -431,6 +433,7 @@ impl<'a> Env<'a> {
             layered: OnceCell::new(),
             state: OnceCell::new(),
             plan: OnceCell::new(),
+            containers: OnceCell::new(),
         }
     }
 
@@ -483,6 +486,24 @@ impl<'a> Env<'a> {
     /// [`plan`]: what its config compiles to.
     pub fn plan(&self) -> Result<&Plan> {
         memo(&self.plan, || self.compile_plan())
+    }
+
+    /// Its dev container, its gate and the vault, each that is there: its state and when it
+    /// last started (`Runtime::starts`), from one call; none when the runtime didn't answer.
+    pub fn containers(&self) -> &HashMap<String, (String, String)> {
+        self.containers.get_or_init(|| {
+            let name = self.name;
+            self.ctx
+                .rt
+                .starts(&[names::vault(), names::gate(name), names::dev(name)])
+        })
+    }
+
+    /// Whether `container`, one of [`Env::containers`], runs.
+    pub fn runs(&self, container: &str) -> bool {
+        self.containers()
+            .get(container)
+            .is_some_and(|(state, _)| state == "running")
     }
 
     fn compile_plan(&self) -> Result<Plan> {
@@ -2190,11 +2211,14 @@ pub fn down(ctx: &Ctx, env: &str) -> Result<bool> {
 
 /// [`down`] by a caller that has just asked the env's repos what they hold (`work`).
 pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Result<bool> {
-    crate::used::stopping(ctx, env, work);
+    // One look at its containers serves every step: nothing here starts one.
+    let e = Env::new(ctx, env);
+    let (dev, gate) = (names::dev(env), names::gate(env));
+    crate::used::stopping(ctx, env, e.runs(&dev), work);
     let _waiting = crate::progress::waiting(&format!("stopping `{env}`"));
     // `luoto ui`'s terminal sessions hang up as a terminal closing would, so their shells
     // save what they keep; the stop would kill them outright. An older helper has none.
-    if ctx.rt.is_running(&names::dev(env)) {
+    if e.runs(&dev) {
         let _ = ctx.rt.run_limited(
             crate::connect::pty_argv(env, &["close", "--all"]),
             std::time::Duration::from_secs(10),
@@ -2202,8 +2226,8 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
         );
     }
     let mut was = false;
-    for c in [names::dev(env), names::gate(env)] {
-        was |= ctx.rt.stop(&c)?;
+    for c in [dev, gate] {
+        was |= e.runs(&c) && ctx.rt.stop_running(&c)?;
     }
     if ctx.rt.flavor == Flavor::Apple {
         // An Apple network's DNS can stay silent after its containers start again, and only a
@@ -2358,6 +2382,32 @@ mod tests {
             compile: 0,
         };
         assert_eq!(reads::take(), again);
+    }
+
+    /// One look at the env's containers serves every step of a stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_asks_the_runtime_once_what_runs() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        assert!(down(&ctx, "e").unwrap());
+        let calls = asked(d);
+        let inspects = calls.iter().filter(|c| *c == "inspect").count();
+        assert_eq!((calls[0].as_str(), inspects), ("inspect", 1), "{calls:?}");
+        assert!(
+            calls.iter().any(|c| c.contains("pty close --all")),
+            "{calls:?}"
+        );
+        let stops: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.starts_with("stop "))
+            .map(String::as_str)
+            .collect();
+        let (dev, gate) = (names::dev("e"), names::gate("e"));
+        let stopped = [format!("stop -t 5 {dev} <"), format!("stop -t 5 {gate} <")];
+        assert_eq!(stops, stopped);
     }
 
     #[test]

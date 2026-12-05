@@ -209,7 +209,7 @@ pub fn reapply_with(e: &mut Env) -> Result<Option<Plan>> {
         return Ok(None);
     };
     let (vault, gate, dev) = (names::vault(), names::gate(env), names::dev(env));
-    let starts = ctx.rt.starts(&[vault.clone(), gate.clone(), dev.clone()]);
+    let starts = e.containers();
     let started = |c: &str| {
         starts
             .get(c)

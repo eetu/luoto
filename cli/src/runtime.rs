@@ -1386,6 +1386,11 @@ impl Runtime {
         if !self.is_running(name) {
             return Ok(false);
         }
+        self.stop_running(name)
+    }
+
+    /// [`Runtime::stop`] of a container just seen running.
+    pub fn stop_running(&self, name: &str) -> Result<bool> {
         if let Err(e) = self.run(["stop", "-t", "5", name])
             && self.is_running(name)
         {

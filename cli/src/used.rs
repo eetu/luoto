@@ -10,7 +10,6 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::env::Ctx;
-use crate::names;
 use crate::paths::{Paths, write_private};
 use crate::repos::Unpushed;
 use crate::state::EnvState;
@@ -126,10 +125,10 @@ impl Work {
     }
 }
 
-/// The env is about to stop: while its dev container still runs, keep what its repos hold
-/// that no remote has; `known` when the caller has just asked them.
-pub fn stopping(ctx: &Ctx, env: &str, known: Option<Work>) {
-    if !ctx.rt.is_running(&names::dev(env)) {
+/// The env is about to stop: while its dev container still runs (`running`), keep what its
+/// repos hold that no remote has; `known` when the caller has just asked them.
+pub fn stopping(ctx: &Ctx, env: &str, running: bool, known: Option<Work>) {
+    if !running {
         return;
     }
     let work = known.unwrap_or_else(|| {
