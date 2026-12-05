@@ -1,11 +1,13 @@
 //! `luoto config show`: an env's config as `up` applies it, one row per setting and list item,
 //! each with the layer it came from (`--origin`): the env's own file, its accepted luoto.toml,
 //! config.toml, a `[library]` it uses, or luoto's default. What the env's file drops (`-name`)
-//! shows as dropped where a layer under it gives it.
+//! shows as dropped where a layer under it gives it; what the organization baseline refuses
+//! (`Baseline::refuses`), and a rule past its `expires`, as left out.
 
 use anyhow::Result;
 use serde::Serialize;
 
+use crate::baseline::Baseline;
 use crate::config::{Credentials, EnvConfig, GlobalConfig};
 use crate::env::{self, Ctx};
 use crate::project::{self, ProjectConfig};
@@ -50,6 +52,46 @@ pub struct Row {
     /// The env's own file drops it (`-name`): `up` leaves it out.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// Why `up` leaves out what a layer gives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_out: Option<LeftOut>,
+}
+
+/// Why `up` leaves out a value its layer gives.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftOut {
+    /// The organization baseline refuses it.
+    Baseline,
+    /// A rule past its `expires`.
+    Expired,
+}
+
+impl std::fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            LeftOut::Baseline => "left out by the organization baseline",
+            LeftOut::Expired => "expired",
+        })
+    }
+}
+
+/// The rows as they are made.
+#[derive(Default)]
+struct Rows(Vec<Row>);
+
+impl Rows {
+    /// A row of `key`, `value` from `from`, to mark further.
+    fn add(&mut self, key: &str, value: String, from: From) -> &mut Row {
+        self.0.push(Row {
+            key: key.into(),
+            value,
+            from,
+            dropped: false,
+            left_out: None,
+        });
+        self.0.last_mut().expect("a row was just added")
+    }
 }
 
 /// The rows of env `env`.
@@ -70,15 +112,7 @@ fn rows(
     layered: &EnvConfig,
     image: &str,
 ) -> Vec<Row> {
-    let mut out = Vec::new();
-    let mut row = |key: &str, value: String, from: From| {
-        out.push(Row {
-            key: key.into(),
-            value,
-            from,
-            dropped: false,
-        })
-    };
+    let mut out = Rows::default();
     let empty = ProjectConfig::default();
     let p = project.unwrap_or(&empty);
     let first = |pairs: &[(bool, From)]| {
@@ -89,7 +123,7 @@ fn rows(
     };
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
 
-    row(
+    out.add(
         "image",
         display(image),
         first(&[
@@ -97,7 +131,7 @@ fn rows(
             (p.image.is_some(), From::Project),
         ]),
     );
-    row(
+    out.add(
         "isolation",
         format!("{:?}", layered.isolation(global)).to_lowercase(),
         first(&[
@@ -105,7 +139,7 @@ fn rows(
             (own.isolation.is_some(), From::Env),
         ]),
     );
-    row(
+    out.add(
         "sudo",
         on(layered.sudo(global)),
         first(&[
@@ -114,7 +148,7 @@ fn rows(
             (global.sudo.is_some(), From::Global),
         ]),
     );
-    row(
+    out.add(
         "shell",
         own.shell
             .as_deref()
@@ -125,7 +159,7 @@ fn rows(
             (global.shell.is_some(), From::Global),
         ]),
     );
-    row(
+    out.add(
         "idle_stop",
         own.idle_stop
             .as_deref()
@@ -137,7 +171,7 @@ fn rows(
             (global.idle_stop.is_some(), From::Global),
         ]),
     );
-    row(
+    out.add(
         "auto_forward",
         on(own.auto_forward.or(global.auto_forward).unwrap_or(true)),
         first(&[
@@ -145,16 +179,16 @@ fn rows(
             (global.auto_forward.is_some(), From::Global),
         ]),
     );
-    row(
+    out.add(
         "transparent",
         on(own.transparent.unwrap_or(true)),
         first(&[(own.transparent.is_some(), From::Env)]),
     );
     if let Some(d) = &own.workspace.dir {
-        row("workspace", display(d), From::Env);
+        out.add("workspace", display(d), From::Env);
     }
     if let Some(u) = &own.workspace.url {
-        row("workspace", display(u), From::Env);
+        out.add("workspace", display(u), From::Env);
     }
     for (name, r) in &layered.workspace.repos {
         let at = r.url.as_deref().or(r.dir.as_deref()).unwrap_or_default();
@@ -163,7 +197,7 @@ fn rows(
         } else {
             From::Project
         };
-        row("repo", format!("{} {}", display(name), display(at)), from);
+        out.add("repo", format!("{} {}", display(name), display(at)), from);
     }
 
     // A list item: the env's own, else the luoto.toml's, else config.toml's.
@@ -173,21 +207,21 @@ fn rows(
         _ => From::Global,
     };
     for x in &layered.presets {
-        row(
+        out.add(
             "presets",
             display(x),
             item(own.presets.contains(x), p.presets.contains(x)),
         );
     }
     for x in layered.agents.names() {
-        row(
+        out.add(
             "agents",
             display(x),
             item(own.agents.contains(x), p.agents.contains(x)),
         );
     }
     for x in &layered.ports {
-        row(
+        out.add(
             "ports",
             x.to_string(),
             item(own.ports.contains(x), p.ports.contains(x)),
@@ -210,7 +244,7 @@ fn rows(
     ];
     for (key, all, mine, team) in deps {
         for x in all {
-            row(key, display(x), item(mine.contains(x), team.contains(x)));
+            out.add(key, display(x), item(mine.contains(x), team.contains(x)));
         }
     }
     let mut tools: Vec<(&String, &toml::Value, From)> = global
@@ -223,8 +257,9 @@ fn rows(
     tools.sort_by(|a, b| a.0.cmp(b.0));
     for (k, v, from) in tools {
         let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
-        row("tools", format!("{} {}", display(k), display(&v)), from);
+        out.add("tools", format!("{} {}", display(k), display(&v)), from);
     }
+    let now = chrono::Utc::now();
     for r in &layered.allow {
         let project_rule = r.id.as_deref().is_some_and(|i| i.starts_with("project-"));
         let from = if project_rule {
@@ -232,11 +267,12 @@ fn rows(
         } else {
             From::Env
         };
-        row(
-            "allow",
-            format!("{} {}", display(&r.host), project::rule_line(r)),
-            from,
-        );
+        // As `compile` leaves them out.
+        out.add("allow", project::rule_line(r), from).left_out = if r.expired(now) {
+            Some(LeftOut::Expired)
+        } else {
+            layered.baseline.refuses(r).map(|_| LeftOut::Baseline)
+        };
     }
     for d in &layered.deny {
         let note = d.note.as_deref().unwrap_or_default();
@@ -247,7 +283,7 @@ fn rows(
         } else {
             From::Env
         };
-        row("deny", display(&d.host), from);
+        out.add("deny", display(&d.host), from);
     }
     for m in &layered.mute {
         let from = if own.mute.contains(m) {
@@ -255,37 +291,37 @@ fn rows(
         } else {
             From::Global
         };
-        row("mute", display(&m.host), from);
+        out.add("mute", display(&m.host), from);
     }
     for name in layered.cas.keys() {
-        row("cas", display(name), From::Env);
+        out.add("cas", display(name), From::Env);
     }
     for f in &global.cas {
-        row("cas", format!("{} (every host)", display(f)), From::Global);
+        out.add("cas", format!("{} (every host)", display(f)), From::Global);
     }
     for u in &own.uses {
-        row("uses", display(u), From::Env);
+        out.add("uses", display(u), From::Env);
     }
-    credentials(&own.credentials, own, &mut row);
+    credentials(&own.credentials, own, &layered.baseline, &mut out);
     for (name, s) in &own.servers {
-        row(
+        out.add(
             "servers",
             format!("{} {}", display(name), display(&s.url)),
             From::Env,
         );
     }
     for (name, s) in &own.shares {
-        row(
+        out.add(
             "shares",
             format!("{} from {}", display(name), display(&s.from)),
             From::Env,
         );
     }
     for name in own.env.keys() {
-        row("env", display(name), From::Env);
+        out.add("env", display(name), From::Env);
     }
     for name in own.sandbox_secrets.keys() {
-        row("sandbox_secrets", display(name), From::Env);
+        out.add("sandbox_secrets", display(name), From::Env);
     }
 
     // What the env's file drops, where a layer under it gives it.
@@ -326,19 +362,15 @@ fn rows(
             } else {
                 continue;
             };
-            out.push(Row {
-                key: key.into(),
-                value: display(x),
-                from,
-                dropped: true,
-            });
+            out.add(key, display(x), from).dropped = true;
         }
     }
-    out
+    out.0
 }
 
-/// A row per credential of `creds`, from the env's file or the library `cfg.lent` names.
-fn credentials(creds: &Credentials, cfg: &EnvConfig, row: &mut impl FnMut(&str, String, From)) {
+/// A row per credential of `creds`, from the env's file or the library `cfg.lent` names, with
+/// what `baseline` leaves out.
+fn credentials(creds: &Credentials, cfg: &EnvConfig, baseline: &Baseline, out: &mut Rows) {
     use crate::library::key;
     let from = |k: String| {
         cfg.lent
@@ -354,7 +386,7 @@ fn credentials(creds: &Credentials, cfg: &EnvConfig, row: &mut impl FnMut(&str, 
     };
     for (provider, entries) in &creds.providers {
         let kinds: Vec<String> = entries.keys().cloned().collect();
-        row(
+        out.add(
             "credentials",
             format!("{} {}", display(provider), list(&kinds)),
             from(key("provider", provider)),
@@ -368,42 +400,43 @@ fn credentials(creds: &Credentials, cfg: &EnvConfig, row: &mut impl FnMut(&str, 
             .chain(&g.feeds)
             .cloned()
             .collect();
-        row(
+        out.add(
             "credentials",
             format!("github {}", list(&repos)),
             from(key("github", i)),
         );
     }
     for (i, g) in creds.git.iter().enumerate() {
-        row(
+        out.add(
             "credentials",
             format!("git {}", display(&g.host)),
             from(key("git", i)),
         );
     }
     if let Some(a) = &creds.azure_devops {
-        row(
+        out.add(
             "credentials",
             format!("azure_devops {}", list(&a.repos)),
             from(key("azure_devops", "")),
         );
     }
     if let Some(a) = &creds.azure {
-        row(
+        out.add(
             "credentials",
             format!("azure {}", list(&a.subscriptions)),
             From::Env,
         );
     }
     if let Some(s) = &creds.ssh {
-        row(
+        out.add(
             "credentials",
             format!("ssh {}", list(&s.hosts)),
             from(key("ssh", "")),
-        );
+        )
+        .left_out = baseline.refuses_ssh().map(|_| LeftOut::Baseline);
     }
     for name in creds.custom.keys() {
-        row(
+        out.add(
             "credentials",
             format!("custom {}", display(name)),
             from(key("custom", name)),
@@ -412,16 +445,23 @@ fn credentials(creds: &Credentials, cfg: &EnvConfig, row: &mut impl FnMut(&str, 
 }
 
 /// The text `luoto config show` prints: a heading, then a row per value, with its layer when
-/// `origin`.
+/// `origin`, and what `up` leaves out of it.
 pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
     let lines: Vec<(&str, String)> = rows
         .iter()
         .map(|r| {
-            let value = match (origin, r.dropped) {
-                (false, false) => r.value.clone(),
-                (false, true) => format!("{} (dropped)", r.value),
-                (true, false) => format!("{} ({})", r.value, r.from),
-                (true, true) => format!("{} ({}, dropped)", r.value, r.from),
+            let said: Vec<String> = [
+                origin.then(|| r.from.to_string()),
+                r.dropped.then(|| "dropped".to_string()),
+                r.left_out.map(|l| l.to_string()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let value = if said.is_empty() {
+                r.value.clone()
+            } else {
+                format!("{} ({})", r.value, said.join(", "))
             };
             (r.key.as_str(), value)
         })
@@ -510,5 +550,59 @@ mod tests {
             "{shown}"
         );
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
+
+        // What the organization baseline refuses, and a rule past its `expires`, as `up`
+        // leaves them out.
+        let own = crate::config::EnvFile::parse(
+            "web.toml".into(),
+            "[[allow]]\nhost = \"db.example.com\"\nport = 5432\nmode = \"tunnel\"\n\n\
+             [[allow]]\nhost = \"docs.rs\"\nexpires = \"2000-01-01T00:00:00Z\"\n\n\
+             [[allow]]\nhost = \"crates.io\"\n\n\
+             [credentials.ssh]\nkey = \"op://k\"\nhosts = [\"github.com\"]\n",
+        )
+        .unwrap()
+        .cfg;
+        let mut held = own.clone();
+        held.baseline = crate::baseline::parse("tunnels = false\n").unwrap();
+        let rows = super::rows(&own, None, &global, &held, "luoto-base");
+        let left = |key: &str, value: &str| {
+            rows.iter()
+                .find(|r| r.key == key && r.value.starts_with(value))
+                .unwrap_or_else(|| panic!("no {key} {value} in {rows:?}"))
+                .left_out
+        };
+        assert_eq!(left("allow", "db.example.com"), Some(LeftOut::Baseline));
+        assert_eq!(left("allow", "docs.rs"), Some(LeftOut::Expired));
+        assert_eq!(left("allow", "crates.io"), None);
+        assert_eq!(left("credentials", "ssh"), Some(LeftOut::Baseline));
+        let json = serde_json::to_value(&rows).unwrap();
+        let allows: Vec<&serde_json::Value> = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["key"] == "allow")
+            .collect();
+        assert_eq!(
+            allows.iter().map(|r| &r["left_out"]).collect::<Vec<_>>(),
+            [
+                &"baseline".into(),
+                &"expired".into(),
+                &serde_json::Value::Null
+            ],
+            "{json}"
+        );
+        assert!(allows[2].get("left_out").is_none(), "{json}");
+        let shown = text("web", &rows, false, 80);
+        assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
+        let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        for want in [
+            "db.example.com (read, port 5432, TUNNEL: not inspected) (left out by the \
+             organization baseline)",
+            "(expired)",
+            "allow crates.io (read) credentials",
+            "ssh github.com (left out by the organization baseline)",
+        ] {
+            assert!(shown.contains(want), "{want}\n{shown}");
+        }
     }
 }

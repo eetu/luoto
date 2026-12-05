@@ -16,7 +16,7 @@ release may break.
 - Credentials several envs share are kept once in `config.toml`'s `[library.<name>]`; an env
   that names it in `uses` gets them under its own ([configuration](https://github.com/eetu/luoto/blob/main/docs/configuration.md)).
 - `luoto config show -e <env> --origin`: each setting the env applies, with the file it came
-  from, and what the env's file drops.
+  from, and what it leaves out: the env's file's drops, what the organization baseline refuses.
 - HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
   ignores the proxy or through a CONNECT.
 - An organization baseline, a file of the machine's, holds every env to no `*` rule or open

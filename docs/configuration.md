@@ -154,8 +154,8 @@ An env's own file drops what those give it with `-name` in `presets`, `agents` a
 and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
 `luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env> --origin`
 lists each setting the env applies with where it came from (its file, its `luoto.toml`,
-`config.toml`, a library, the organization baseline, the default), and what its file
-drops.
+`config.toml`, a library, the organization baseline, the default), and what `luoto up`
+leaves out: what its file drops, what the baseline refuses, a rule past its `expires`.
 
 ```toml
 presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
