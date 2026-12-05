@@ -201,7 +201,7 @@ fn answer(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
     }
     // `/echo` says the whole target back, a query token included; the rest only the path.
     let said = if target.starts_with("/echo") {
-        target.clone()
+        target
     } else {
         target.split('?').next().unwrap_or_default().to_string()
     };

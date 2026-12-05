@@ -1343,7 +1343,7 @@ mod tests {
         assert!(e.contains("`luoto approve -e web 3`"), "{e}");
         let done = AccessRequest {
             status: RequestStatus::Approved,
-            ..libgbm1.clone()
+            ..libgbm1
         };
         assert!(check(&done, &[], false).is_err());
 

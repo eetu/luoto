@@ -229,7 +229,7 @@ mod tests {
                 .after(0),
             Step::user("dev", login_sh("command -v claude")).stdin(),
         ];
-        let mut sized = steps.clone();
+        let mut sized = steps;
         sized[0].input = Some(6);
         sized[2].input = Some(0);
         let inputs: [&[u8]; 3] = [b"secret", b"", b""];

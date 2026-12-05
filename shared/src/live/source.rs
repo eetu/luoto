@@ -825,7 +825,7 @@ impl Source {
         } else {
             // Changed while read: what was sent is dropped; its event brings the new one.
             self.dirty
-                .entry(s.path.clone())
+                .entry(s.path)
                 .or_insert((Instant::now(), Instant::now()));
             Msg::Abort
         };
@@ -1655,7 +1655,7 @@ mod tests {
             s.want("a.txt".into(), sha.clone());
         }
         s.want("a.txt".into(), "f".repeat(64));
-        s.want("unlisted.txt".into(), sha.clone());
+        s.want("unlisted.txt".into(), sha);
         assert_eq!(s.wants.len(), 1);
     }
 

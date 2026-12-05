@@ -507,7 +507,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
             "held back",
             "what tools here run by themselves, and files you changed too".to_string(),
         ),
-        ("review", pull.clone()),
+        ("review", pull),
         ("turn off", format!("luoto pull --on-stop off -e {name}")),
     ];
     if unbased {

@@ -303,7 +303,7 @@ secret = "op://Dev/billing/key"
         // A locked vault, or an env the vault doesn't know yet.
         let locked = VaultStatus {
             locked: true,
-            ..vault.clone()
+            ..vault
         };
         let all = |v: Option<&VaultStatus>, s: CredState| {
             of("web", &cfg, &c, v).iter().all(|r| r.state == s)

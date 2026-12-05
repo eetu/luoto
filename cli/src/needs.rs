@@ -716,7 +716,7 @@ fn ask_custom(
         env,
         &format!("credentials.custom.{}", display(name)),
         vec![
-            ("host", host.clone()),
+            ("host", host),
             ("credential", crate::secrets::shown_ref(&r)),
         ],
     );

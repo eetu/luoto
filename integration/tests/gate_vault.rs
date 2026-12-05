@@ -3604,7 +3604,7 @@ mod http2_and_grpc {
         }
     }
 
-    async fn grpc_env(server: &H2Server, server_ca: &TestCa, env_ca: &TestCa) -> Env {
+    fn grpc_env(server: &H2Server, server_ca: &TestCa, env_ca: &TestCa) -> Env {
         let env = Env::start(&[("grpc.test", server.addr)])
             .with_cas(upstream_cas(&[("grpc.test", server_ca)]));
         env_ca.install(&env);
@@ -3617,7 +3617,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.credentials(
             &[(
                 "t.key",
@@ -3699,7 +3699,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![write("bidi", "grpc.test", &["/test.Echo/Bidi"])],
             ..Default::default()
@@ -3830,7 +3830,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![write("grpc", "grpc.test", &[])],
             ..Default::default()
@@ -3944,7 +3944,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![read("read", "grpc.test")],
             ..Default::default()
@@ -4020,7 +4020,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.credentials(
             &[(
                 "t.key",

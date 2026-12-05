@@ -1044,7 +1044,7 @@ mod tests {
         let api = marked.iter().find(|h| h.host == "api.example").unwrap();
         assert_eq!((api.denied, api.muted), (1, 1));
 
-        let mut evs = all.clone();
+        let mut evs = all;
         assert_eq!(mutes.hide(&mut evs), 4);
         let seqs: Vec<u64> = evs.iter().map(|e| e.seq).collect();
         // A path mute leaves the host's lookups while it has other traffic.

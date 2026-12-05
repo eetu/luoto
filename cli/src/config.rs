@@ -2517,7 +2517,7 @@ oauth_token = "op://Private/claude/token"
         let f = EnvFile::create(&paths, "web", &EnvConfig::default()).unwrap();
         assert_eq!(f.cfg.version, Some(crate::format::CURRENT));
         let newer = format!("version = {}\n", crate::format::CURRENT + 1);
-        assert!(EnvFile::parse(f.path.clone(), &newer).is_err());
+        assert!(EnvFile::parse(f.path, &newer).is_err());
     }
 
     #[test]
@@ -2608,7 +2608,7 @@ oauth_token = "op://Private/claude/token"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.toml");
         std::fs::write(&path, text).unwrap();
-        let mut f = EnvFile::parse(path.clone(), text).unwrap();
+        let mut f = EnvFile::parse(path, text).unwrap();
         f.set_list("presets", &["debian".into(), "github".into(), "npm".into()])
             .unwrap();
         assert_eq!(f.cfg.presets, ["debian", "github", "npm"]);
@@ -3254,7 +3254,7 @@ host = "telemetry.example"
         assert!(toml::from_str::<EnvConfig>("[agents.claude]\nmodle = \"x\"").is_err());
 
         // luoto.toml's agents join; config.toml's give options, never agents.
-        let mut own = tables.agents.clone();
+        let mut own = tables.agents;
         own.layer_under(&Agents(vec![(
             "claude".into(),
             AgentOpts {

@@ -812,8 +812,8 @@ mod tests {
         let config_shown = config.to_string_lossy().into_owned();
         assert!(checked(&p, "cfg", &config_shown).is_ok());
         let own = Paths {
-            config: config.clone(),
-            data: p.data.clone(),
+            config,
+            data: p.data,
         };
         assert!(checked(&own, "audio", &folder).is_err());
         assert!(checked(&own, "cfg", &config_shown).is_err());

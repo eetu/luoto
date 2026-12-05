@@ -570,7 +570,7 @@ impl Probe {
             format!("{} API", titles.join(" and "))
         };
         match self.models.len() {
-            0 => apis.to_string(),
+            0 => apis,
             1 => format!("{apis}, 1 model"),
             n => format!("{apis}, {n} models"),
         }
@@ -1614,7 +1614,7 @@ mod tests {
             s.paths = vec![bad.into()];
             assert!(check("ocr", &s).is_err(), "{bad}");
         }
-        let mut s = any.clone();
+        let mut s = any;
         s.methods = vec!["GET POST".into()];
         assert!(check("ocr", &s).is_err());
         let model = server("http://localhost:8000", &["openai"], None);
@@ -1758,7 +1758,7 @@ mod tests {
             said.contains("vector stores") && said.contains("model pulls"),
             "{said}"
         );
-        let mut all = both.clone();
+        let mut all = both;
         all.paths = vec!["/**".into()];
         assert_eq!(closed(&all), None);
         assert_eq!(closed(&server("http://localhost:9000", &[], None)), None);

@@ -3411,7 +3411,7 @@ mod tests {
         let e = pull_targets(&repo_above_home, None, None, &present).unwrap_err();
         assert!(format!("{e:#}").contains("home folder"), "{e:#}");
         assert!(pull_targets(&repo_above_home, None, Some("api"), &present).is_err());
-        assert!(pull_targets(&at_home, Some(home.clone()), None, &present).is_err());
+        assert!(pull_targets(&at_home, Some(home), None, &present).is_err());
     }
 
     #[test]

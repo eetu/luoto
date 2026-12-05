@@ -1875,7 +1875,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         // The source build: local builds, their superseded ones and older build cache.
         let local = set(&["localhost/luoto-gate", "localhost/luoto-base"]);
         let p = select(
-            images.clone(),
+            images,
             &local,
             true,
             &set(&["localhost/luoto-gate:dev"]),

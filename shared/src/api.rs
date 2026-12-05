@@ -862,7 +862,7 @@ mod tests {
         assert!(tunnel.grant(&paths(&["/x"])).is_err());
         let inspected = Narrowing {
             inspect: true,
-            ..read.clone()
+            ..read
         };
         let rule = tunnel.grant(&inspected).unwrap();
         assert_eq!(

@@ -305,7 +305,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     // The folder and the host folders of its repos, each repo's files under its name.
     let mut roots: Vec<(String, std::path::PathBuf)> = Vec::new();
     if !new_folder && !remote && !virtual_ws {
-        roots.push((String::new(), dir.clone()));
+        roots.push((String::new(), dir));
     }
     roots.extend(
         workspace

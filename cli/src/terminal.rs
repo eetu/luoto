@@ -390,7 +390,7 @@ impl Terminals {
                 let argv = t
                     .attach_argv(&env, &id, size)?
                     .context("no such terminal: open another")?;
-                Ok((ctx.rt.clone(), argv))
+                Ok((ctx.rt, argv))
             })
             .await
         };

@@ -1396,10 +1396,7 @@ mod tests {
             "the bytes didn't hash"
         );
 
-        assert_eq!(
-            c.frame(&Frame::Msg(Msg::Bytes(e.clone()))),
-            Verdict::Forward
-        );
+        assert_eq!(c.frame(&Frame::Msg(Msg::Bytes(e))), Verdict::Forward);
         assert_eq!(
             c.frame(&Frame::Data(b"print(1) and more")),
             Verdict::Abort,
@@ -1597,9 +1594,7 @@ mod tests {
         };
         assert!(on_receiver(done, &control, &status, &delivery));
         assert_eq!(delivery.lock().unwrap().delivered.len(), 1);
-        dec.push(&encode(&Msg::Gone {
-            path: e.path.clone(),
-        }));
+        dec.push(&encode(&Msg::Gone { path: e.path }));
         from_source(&mut dec, &mut check, &status, &delivery).unwrap();
         let d = delivery.lock().unwrap();
         assert!(d.delivered.is_empty() && d.inflight.is_empty());
