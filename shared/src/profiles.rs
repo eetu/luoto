@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::policy::Rule;
-use crate::{embed, load};
+use crate::{Builtin, embed};
 
 /// How a model API credential is injected by the gate.
 #[derive(Debug, Clone, Deserialize)]
@@ -360,13 +360,18 @@ const AGENTS: &[(&str, &str)] = embed!("agents"; "claude", "opencode", "codex", 
 const EDITORS: &[(&str, &str)] =
     embed!("editors"; "zed", "code", "cursor", "ssh", "herdr", "zellij", "tmux", "claude-squad");
 
+static PARSED_PROVIDERS: Builtin<Provider> =
+    Builtin::new(PROVIDERS, |p: &mut Provider| &mut p.name);
+static PARSED_AGENTS: Builtin<Agent> = Builtin::new(AGENTS, |a: &mut Agent| &mut a.name);
+static PARSED_EDITORS: Builtin<Editor> = Builtin::new(EDITORS, |e: &mut Editor| &mut e.name);
+
 /// Editors in the order `luoto open` tries them when none is configured.
 pub fn editor_names() -> impl Iterator<Item = &'static str> {
     EDITORS.iter().map(|(n, _)| *n)
 }
 
 pub fn editor(name: &str) -> Option<Editor> {
-    load(EDITORS, name, |e: &mut Editor| &mut e.name)
+    PARSED_EDITORS.get(name)
 }
 
 pub fn provider_names() -> impl Iterator<Item = &'static str> {
@@ -378,11 +383,11 @@ pub fn agent_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn provider(name: &str) -> Option<Provider> {
-    load(PROVIDERS, name, |p: &mut Provider| &mut p.name)
+    PARSED_PROVIDERS.get(name)
 }
 
 pub fn agent(name: &str) -> Option<Agent> {
-    load(AGENTS, name, |a: &mut Agent| &mut a.name)
+    PARSED_AGENTS.get(name)
 }
 
 #[cfg(test)]

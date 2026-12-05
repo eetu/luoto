@@ -359,7 +359,7 @@ pub struct Plan {
 /// The env's own file with the credentials of the libraries it `uses` (`library::lend`): what
 /// it has, as a check for a credential reads it. A change is written to its file alone.
 pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
-    let mut cfg = EnvFile::load(&ctx.paths, env)?.cfg;
+    let mut cfg = EnvConfig::load(&ctx.paths, env)?;
     crate::library::lend(&ctx.global, env, &mut cfg)?;
     Ok(cfg)
 }
@@ -382,7 +382,7 @@ pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
 
 /// What the env's egress views leave out.
 pub fn mutes(ctx: &Ctx, env: &str) -> Result<Mutes> {
-    let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
+    let cfg = EnvConfig::load(&ctx.paths, env)?;
     Ok(Mutes::new(&ctx.global.mutes_for(&cfg)))
 }
 

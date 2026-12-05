@@ -1197,6 +1197,37 @@ pub fn no_env(name: &str) -> anyhow::Error {
     anyhow::anyhow!("no env `{name}` (`luoto list` lists them)")
 }
 
+impl EnvConfig {
+    /// Env `name`'s config as [`EnvFile::load`] reads it, for a caller that changes nothing:
+    /// a file in the current format is parsed once.
+    pub fn load(paths: &Paths, name: &str) -> Result<Self> {
+        validate_name(name)?;
+        let path = paths.env_config(name);
+        if !path.exists() {
+            return Err(no_env(name));
+        }
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        Self::parse(path, &text)
+    }
+
+    /// `text`, the file at `path`, as [`EnvFile::parse`] reads it.
+    pub fn parse(path: PathBuf, text: &str) -> Result<Self> {
+        match toml::from_str::<EnvConfig>(text) {
+            Ok(cfg) if cfg.version == Some(crate::format::CURRENT) => cfg.finished(&path),
+            // An older format, a newer one, or an error said as the full read says it.
+            _ => EnvFile::parse(path, text).map(|f| f.cfg),
+        }
+    }
+
+    /// What every read does to a parsed file: its `-name` drops taken out, its shares checked.
+    fn finished(mut self, path: &Path) -> Result<Self> {
+        self.drops = Drops::take(&mut self).with_context(|| path.display().to_string())?;
+        crate::shares::check_config(&self.shares).with_context(|| path.display().to_string())?;
+        Ok(self)
+    }
+}
+
 impl EnvFile {
     pub fn load(paths: &Paths, name: &str) -> Result<Self> {
         validate_name(name)?;
@@ -1211,17 +1242,12 @@ impl EnvFile {
 
     pub fn parse(path: PathBuf, text: &str) -> Result<Self> {
         let up = crate::format::upgrade(&path, text)?;
-        let mut cfg: EnvConfig =
-            toml::from_str(&up.text).with_context(|| format!("parse {}", path.display()))?;
-        cfg.drops = Drops::take(&mut cfg).with_context(|| path.display().to_string())?;
-        crate::shares::check_config(&cfg.shares).with_context(|| path.display().to_string())?;
-        let doc: DocumentMut = up
-            .text
-            .parse()
-            .with_context(|| format!("parse {}", path.display()))?;
+        let cfg = toml::from_str::<EnvConfig>(&up.text)
+            .with_context(|| format!("parse {}", path.display()))?
+            .finished(&path)?;
         Ok(EnvFile {
             path,
-            doc,
+            doc: up.doc,
             cfg,
             from: up.from,
             upgraded: !up.notes.is_empty(),

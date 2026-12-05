@@ -5,7 +5,7 @@
 
 use serde::Deserialize;
 
-use crate::{embed, load};
+use crate::{Builtin, embed};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -38,12 +38,14 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     APIS.iter().map(|(n, _)| *n)
 }
 
+static PARSED: Builtin<Api> = Builtin::new(APIS, |a: &mut Api| &mut a.name);
+
 pub fn get(name: &str) -> Option<Api> {
-    load(APIS, name, |a: &mut Api| &mut a.name)
+    PARSED.get(name)
 }
 
 pub fn all() -> impl Iterator<Item = Api> {
-    names().filter_map(get)
+    PARSED.all().iter().cloned()
 }
 
 #[cfg(test)]

@@ -48,6 +48,8 @@ fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
 #[derive(Debug)]
 pub struct Upgraded {
     pub text: String,
+    /// `text`, parsed.
+    pub doc: DocumentMut,
     /// The format the file was in.
     pub from: u32,
     /// What the upgrade changed, for the user; empty when it changed nothing but `version`.
@@ -174,6 +176,7 @@ fn upgrade_with(path: &Path, text: &str, steps: &[Step]) -> Result<Upgraded> {
     if from == current {
         return Ok(Upgraded {
             text: text.to_string(),
+            doc,
             from,
             notes: Vec::new(),
         });
@@ -185,12 +188,18 @@ fn upgrade_with(path: &Path, text: &str, steps: &[Step]) -> Result<Upgraded> {
     let had_version = doc.contains_key("version");
     doc["version"] = toml_edit::value(i64::from(current));
     let text = doc.to_string();
+    let text = if had_version {
+        text
+    } else {
+        opening_comments_first(&text)
+    };
+    // Read back as written, so an edit of it renders as an edit of the file would.
+    let doc = text
+        .parse()
+        .with_context(|| format!("parse {} as upgraded", path.display()))?;
     Ok(Upgraded {
-        text: if had_version {
-            text
-        } else {
-            opening_comments_first(&text)
-        },
+        text,
+        doc,
         from,
         notes,
     })
@@ -339,7 +348,37 @@ mod tests {
     fn a_current_file_is_read_as_written() {
         let text = format!("# kept\nversion = {CURRENT}\nshell = \"zsh\"\n");
         let up = upgrade(Path::new("x.toml"), &text).unwrap();
+        assert_eq!(up.doc.to_string(), text);
         assert_eq!((up.from, up.text), (CURRENT, text));
+    }
+
+    #[test]
+    fn a_config_read_only_refuses_what_an_edit_refuses() {
+        use crate::config::EnvConfig;
+        let p = || std::path::PathBuf::from("/read-only/web.toml");
+        let newer = format!("version = {}\n", CURRENT + 1);
+        let e = format!("{:#}", EnvConfig::parse(p(), &newer).unwrap_err());
+        assert!(e.contains("newer luoto"), "{e}");
+        let unknown = format!("version = {CURRENT}\nshel = \"zsh\"\n");
+        let e = format!("{:#}", EnvConfig::parse(p(), &unknown).unwrap_err());
+        assert!(e.contains("shel"), "{e}");
+        let drops = format!("version = {CURRENT}\npresets = [\"npm\", \"-go\"]\n");
+        let read = EnvConfig::parse(p(), &drops).unwrap();
+        assert_eq!(
+            (read.presets.clone(), read.drops.presets.clone()),
+            (vec!["npm".into()], vec!["go".into()])
+        );
+        assert_eq!(
+            read,
+            crate::config::EnvFile::parse(p(), &drops).unwrap().cfg
+        );
+        let old = "[model_servers.m]\nurl = \"http://localhost:1\"\napi = [\"openai\"]\n";
+        assert!(
+            EnvConfig::parse(p(), old)
+                .unwrap()
+                .servers
+                .contains_key("m")
+        );
     }
 
     /// Env files as released versions wrote them (`cli/tests/fixtures/upgrade/<version>/*.toml`,
@@ -362,6 +401,8 @@ mod tests {
 
                 let loaded = crate::config::EnvFile::parse(file.clone(), &text)
                     .unwrap_or_else(|e| panic!("{at}: {e:#}"));
+                let read = crate::config::EnvConfig::parse(file.clone(), &text).unwrap();
+                assert_eq!(read, loaded.cfg, "{at}: read only as for editing");
                 let up = upgrade_with(&file, &text, MIGRATIONS).unwrap();
                 let again = upgrade_with(&file, &up.text, MIGRATIONS).unwrap();
                 assert_eq!(again.text, up.text, "{at}: the same twice");
@@ -390,6 +431,8 @@ mod tests {
                 }
                 let back = crate::config::EnvFile::parse(saved.clone(), &written).unwrap();
                 assert_eq!(back.cfg, loaded.cfg, "{at}: reloads to what it loaded as");
+                let current = crate::config::EnvConfig::parse(saved.clone(), &written).unwrap();
+                assert_eq!(current, loaded.cfg, "{at}: read only once saved");
 
                 let fixed = tmp.path().join("fixed.toml");
                 std::fs::write(&fixed, &text).unwrap();

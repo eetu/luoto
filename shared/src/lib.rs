@@ -134,16 +134,71 @@ macro_rules! embed {
 }
 pub(crate) use embed;
 
-/// The built-in file `name` among `files`, parsed, with `name_of` set to its name. The tests
-/// parse every one, so a built-in file that doesn't is a bug caught before release.
-pub(crate) fn load<T: serde::de::DeserializeOwned>(
-    files: &[(&str, &str)],
-    name: &str,
+/// Built-in files (`embed!`), parsed once a process when first asked for, each with `name_of`
+/// set to its name. The tests parse every one, so a built-in file that doesn't is a bug caught
+/// before release.
+pub(crate) struct Builtin<T> {
+    files: &'static [(&'static str, &'static str)],
     name_of: fn(&mut T) -> &mut String,
-) -> Option<T> {
-    let (n, src) = files.iter().find(|(n, _)| *n == name)?;
-    let mut item: T =
-        toml::from_str(src).unwrap_or_else(|e| panic!("built-in `{n}.toml` does not parse: {e}"));
-    *name_of(&mut item) = (*n).to_string();
-    Some(item)
+    parsed: std::sync::OnceLock<Vec<T>>,
+}
+
+impl<T: serde::de::DeserializeOwned + Clone> Builtin<T> {
+    pub(crate) const fn new(
+        files: &'static [(&'static str, &'static str)],
+        name_of: fn(&mut T) -> &mut String,
+    ) -> Self {
+        Builtin {
+            files,
+            name_of,
+            parsed: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Every file, parsed, in their order.
+    pub(crate) fn all(&self) -> &[T] {
+        self.parsed.get_or_init(|| {
+            self.files
+                .iter()
+                .map(|(n, src)| {
+                    let mut item: T = toml::from_str(src)
+                        .unwrap_or_else(|e| panic!("built-in `{n}.toml` does not parse: {e}"));
+                    *(self.name_of)(&mut item) = (*n).to_string();
+                    item
+                })
+                .collect()
+        })
+    }
+
+    /// File `name`, parsed.
+    pub(crate) fn get(&self, name: &str) -> Option<T> {
+        let i = self.files.iter().position(|(n, _)| *n == name)?;
+        self.all().get(i).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, serde::Deserialize)]
+    struct Named {
+        #[serde(default)]
+        name: String,
+        n: u32,
+    }
+
+    static FILES: Builtin<Named> =
+        Builtin::new(&[("a", "n = 1"), ("b", "n = 2")], |f: &mut Named| {
+            &mut f.name
+        });
+
+    #[test]
+    fn built_in_files_are_parsed_once_and_named() {
+        let first = FILES.all();
+        assert!(std::ptr::eq(first, FILES.all()), "parsed again");
+        let b = FILES.get("b").unwrap();
+        assert_eq!((b.name.as_str(), b.n), ("b", 2));
+        assert!(FILES.get("c").is_none());
+    }
 }
