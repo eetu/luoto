@@ -8,9 +8,10 @@
 //! credentials upstreams refused, from sources that need no one, and the Azure CLI's tokens
 //! the vault holds before they expire; every 5 minutes it looks at the disk; every minute it
 //! stops envs that have been idle for `idle_stop` (see `idle`), and luoto's VM once no env has
-//! run for that long. It exits when nothing is left to watch. A new luoto (its binary rebuilt,
-//! or a command run from another, as after a Homebrew upgrade) takes over: this one closes
-//! what runs through it and starts that one's watcher.
+//! run for that long. It exits when nothing is left to watch, once what the gates logged as
+//! they stopped is stored. A new luoto (its binary rebuilt, or a command run from another, as
+//! after a Homebrew upgrade) takes over: this one closes what runs through it and starts that
+//! one's watcher.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
@@ -289,12 +290,19 @@ pub fn watch() -> Result<ExitCode> {
         }
         if let Some(exe) = w.newer(&ctx.paths) {
             println!("{} handing over to {}", Utc::now(), exe.display());
+            w.followers.flush();
             drop(w);
             drop(lock);
             start(&ctx.paths, &exe);
             return Ok(ExitCode::SUCCESS);
         }
         if let Some(done) = w.tick() {
+            // What the gates log as they stop is stored, while a watcher started meanwhile
+            // takes the lock.
+            let followers = w.followers.clone();
+            drop(w);
+            drop(lock);
+            followers.finish();
             return done;
         }
     }

@@ -1887,15 +1887,22 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
 
 /// A runtime where env `web` runs, its gate and the vault with it, each followed by `logs -f`
 /// until the home is gone: the vault's prints one event at once, the gate's one once the file
-/// `go` is beside it. Every call goes to `calls` after the id of the process that made it.
+/// `go` is beside it. Once the file `stopped` is there too, `ps` lists no dev container, and
+/// the gate's follow prints one more event as that listing is read, then ends. Every call goes
+/// to `calls` after the id of the process that made it.
 const FOLLOWED_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$PPID $*" >> "$here/calls"
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 wait_for() { until [ -f "$here/$1" ]; do [ -d "$here" ] || exit 0; sleep 0.1; done; }
+gate_event() {
+  printf '{"seq":%s,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"%s"}\n' "$1" "$(now)" "$2"
+}
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
-  ps) printf 'luoto-dev-web running\nluoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
+  ps)
+    if [ -f "$here/stopped" ]; then touch "$here/stop-seen"; else echo 'luoto-dev-web running'; fi
+    printf 'luoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
   container) [ "$2" = inspect ] && echo running ;;
   logs)
     case " $* " in *" -f "*) ;; *) exit 0 ;; esac
@@ -1903,10 +1910,13 @@ case "$1" in
     case "$c" in
       *-gate)
         wait_for go
-        printf '{"seq":1,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"followed.example"}\n' "$(now)" ;;
-      *-vault) printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$(now)" ;;
-    esac
-    while [ -d "$here" ]; do sleep 1; done ;;
+        gate_event 1 followed.example
+        wait_for stop-seen
+        gate_event 2 stopping.example ;;
+      *-vault)
+        printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$(now)"
+        while [ -d "$here" ]; do sleep 1; done ;;
+    esac ;;
   exec) exit 1 ;;
   inspect|image|volume|network)
     case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
@@ -2021,6 +2031,47 @@ fn with_the_ui_and_the_watcher_running_each_gate_is_followed_once_and_the_ui_hea
     assert_eq!(follows("luoto-dev-vault"), 1, "{calls:#?}");
     let by_ui = format!("{} logs", ui.child.id());
     assert!(!calls.iter().any(|c| c.starts_with(&by_ui)), "{calls:#?}");
+}
+
+#[test]
+fn the_watcher_leaving_with_the_last_env_stores_what_its_gate_logged_as_it_stopped() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    h.stub_file("go");
+    let mut watcher = h.watcher();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let following = |h: &Home| {
+        h.calls()
+            .iter()
+            .any(|c| c.contains(" logs -f ") && c.ends_with("luoto-dev-web-gate"))
+    };
+    while !following(&h) {
+        assert!(
+            std::time::Instant::now() < until,
+            "the gate was not followed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The env stops: the tick that finds it stopped is the one its gate logs its last event in.
+    h.stub_file("stopped");
+    let status = loop {
+        if let Some(s) = watcher.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() >= until {
+            let _ = watcher.kill();
+            panic!("the watcher did not leave");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "{status}");
+    let ui = h.ui();
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("followed.example"), "{body}");
+    assert!(body.contains("stopping.example"), "{body}");
 }
 
 #[test]

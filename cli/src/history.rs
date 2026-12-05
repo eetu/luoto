@@ -271,9 +271,16 @@ fn newest(conn: &Connection) -> i64 {
     .unwrap_or(0)
 }
 
+/// What followers send the writer.
+enum Sent {
+    Event(Box<Event>),
+    /// Store what was sent before it now, then answer.
+    Flush(mpsc::Sender<()>),
+}
+
 /// Store what followers send, a batch at a time, and drop what is past its days now and then.
-fn writer(store: Store) -> mpsc::Sender<Event> {
-    let (tx, rx) = mpsc::channel::<Event>();
+fn writer(store: Store) -> mpsc::Sender<Sent> {
+    let (tx, rx) = mpsc::channel::<Sent>();
     std::thread::spawn(move || {
         let mut pruned: Option<Instant> = None;
         loop {
@@ -282,30 +289,40 @@ fn writer(store: Store) -> mpsc::Sender<Event> {
                 pruned = Some(Instant::now());
             }
             let first = match rx.recv_timeout(PRUNE_EVERY) {
-                Ok(e) => e,
+                Ok(s) => s,
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             let until = Instant::now() + BATCH;
-            let mut batch = vec![first];
-            while let Some(left) = until.checked_duration_since(Instant::now()) {
-                match rx.recv_timeout(left) {
-                    Ok(e) => batch.push(e),
-                    Err(_) => break,
-                }
+            let mut batch = Vec::new();
+            let mut sent = Some(first);
+            while let Some(Sent::Event(e)) = sent {
+                batch.push(*e);
+                sent = until
+                    .checked_duration_since(Instant::now())
+                    .and_then(|left| rx.recv_timeout(left).ok());
             }
-            store.insert_all(batch);
+            if !batch.is_empty() {
+                store.insert_all(batch);
+            }
+            if let Some(Sent::Flush(done)) = sent {
+                let _ = done.send(());
+            }
         }
     });
     tx
 }
+
+/// How long the watcher, leaving, waits for the follows of gates that stopped to end (past a
+/// gate's own stop), and then for what they read to be stored.
+const FINISH_WAIT: Duration = Duration::from_secs(5);
 
 /// The watcher's follow of each running gate and the vault: one `logs -f` each (a gate's
 /// event file on Apple), every event into the store and a gate's to the notifications.
 #[derive(Clone)]
 pub struct Followers {
     /// None when the store didn't open: notifications go on without it.
-    store: Option<(Store, mpsc::Sender<Event>)>,
+    store: Option<(Store, mpsc::Sender<Sent>)>,
     notices: Notices,
     /// The containers followed now.
     following: Arc<Mutex<HashSet<String>>>,
@@ -344,8 +361,40 @@ impl Followers {
 
     fn record(&self, ev: Event) {
         if let Some((_, writer)) = &self.store {
-            let _ = writer.send(ev);
+            let _ = writer.send(Sent::Event(Box::new(ev)));
         }
+    }
+
+    /// Store what the follows have read so far, within [`FINISH_WAIT`].
+    pub fn flush(&self) {
+        let Some((_, writer)) = &self.store else {
+            return;
+        };
+        let (done, stored) = mpsc::channel();
+        if writer.send(Sent::Flush(done)).is_ok() {
+            let _ = stored.recv_timeout(FINISH_WAIT);
+        }
+    }
+
+    /// The watcher is leaving: let the follows of gates end within [`FINISH_WAIT`] (theirs
+    /// stopped, or are stopping), then store what they read. The vault's goes on.
+    pub fn finish(&self) {
+        if self.store.is_none() {
+            return;
+        }
+        let vault = names::vault();
+        let until = Instant::now() + FINISH_WAIT;
+        while Instant::now() < until
+            && self
+                .following
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|c| *c != vault)
+        {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        self.flush();
     }
 
     /// Follow `env`'s gate in the background, unless that runs already.
@@ -406,7 +455,9 @@ impl Followers {
                 .unwrap_or_else(|| Utc::now() - TimeDelta::days(1))
                 .timestamp()
                 .to_string();
-            let _ = events::follow(&rt, &container, Some(&since), |ev| writer.send(ev).is_ok());
+            let _ = events::follow(&rt, &container, Some(&since), |ev| {
+                writer.send(Sent::Event(Box::new(ev))).is_ok()
+            });
             me.done(&container);
         });
     }
@@ -458,7 +509,7 @@ mod tests {
             evs.iter().map(|e| e.seq).collect::<Vec<_>>()
         };
         for seq in [1, 2, 1, 3] {
-            writer.send(event("r", seq)).unwrap();
+            writer.send(Sent::Event(Box::new(event("r", seq)))).unwrap();
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while heard.len() < 3 && Instant::now() < deadline {
