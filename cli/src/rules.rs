@@ -940,7 +940,10 @@ mod tests {
         let req = request(&ctx, "e", 1).unwrap();
         let approved = approve(&ctx, "e", &req, None, &Narrowing::default(), false, false);
         assert!(matches!(approved.unwrap(), Approved::Rule(r) if r.host == "docs.rs"));
-        assert_eq!(asked(d), ["requests", "inspect", "apply_policy", "resolve"]);
+        assert_eq!(
+            asked(d),
+            ["requests", "inspect", "apply_policy", "status", "resolve"]
+        );
         let f = EnvFile::load(&ctx.paths, "e").unwrap();
         assert_eq!(f.cfg.allow.len(), 1);
     }
