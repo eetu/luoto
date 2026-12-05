@@ -622,10 +622,9 @@ async fn egress(
         let mut evs = ui.store.query(&name, since, None, 50_000);
         mutes.hide(&mut evs);
         let mut hosts = events::summarize(&evs, &mutes);
-        // A config that doesn't compile only leaves the denials as they were.
-        if let Ok(p) = env::plan(&ctx, &name) {
-            events::mark_allowed_now(&mut hosts, &p.compiled.policy);
-        }
+        // A config that doesn't compile leaves each denial as it was.
+        let plan = env::plan(&ctx, &name).ok();
+        events::judge(&mut hosts, plan.as_ref().map(|p| &p.compiled.policy));
         Ok(hosts)
     })
     .await

@@ -13,7 +13,9 @@ test("a host a rule allows since it was blocked reads as allowed", async ({ page
   await page.route(
     (url) => url.pathname === "/api/envs/web/egress",
     (route) =>
-      route.fulfill({ json: [{ ...blocked, allowed: 1, last_rule: "r1", allowed_now: "r1" }] }),
+      route.fulfill({
+        json: [{ ...blocked, allowed: 1, last_rule: "r1", fix: { kind: "allowed_now", rule: "r1" } }],
+      }),
   );
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
@@ -115,6 +117,7 @@ test("open egress shows on the env and its hosts, kept until revoked", async ({ 
       last_reason: null,
       last_message: null,
       last_rule: "open",
+      fix: { kind: "keep" as const },
     },
     ...rest,
   ];
@@ -275,7 +278,9 @@ test("a TLS reject hints at a tunnel without choosing one", async ({ page }) => 
   await page.route(
     (url) => url.pathname === "/api/envs/web/egress",
     (route) =>
-      route.fulfill({ json: [{ ...blocked, host: "pinned.example", tls_rejected: true }] }),
+      route.fulfill({
+        json: [{ ...blocked, host: "pinned.example", tls_rejected: true, fix: { kind: "pinned" } }],
+      }),
   );
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
@@ -338,7 +343,7 @@ test("a rule without the private address reads as blocked, naming the rule", asy
             ...blocked,
             host: "kb.example",
             last_reason: "private_address",
-            allowed_not_private: "r1",
+            fix: { kind: "not_private", rule: "r1", target: "kb.example" },
           },
         ],
       }),

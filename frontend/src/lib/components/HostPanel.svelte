@@ -135,18 +135,18 @@
         Something in the sandbox looked this name up but never connected. Nothing left the sandbox.
       </p>
     {/if}
-    {#if summary.allowed_now}
+    {#if summary.fix.kind === "allowed_now"}
       <!-- What was blocked a rule allows now: the denials are history, not the state. -->
       <p class="muted small">
-        allowed now by rule <code>{summary.allowed_now}</code>, blocked {summary.denied === 1
+        allowed now by rule <code>{summary.fix.rule}</code>, blocked {summary.denied === 1
           ? "once"
           : `${summary.denied} times`} before it
       </p>
     {:else}
-      {#if summary.allowed_not_private}
+      {#if summary.fix.kind === "not_private"}
         <p class="why">
-          Rule <code>{summary.allowed_not_private}</code> allows this host, not the private address it
-          resolves to. Allow it again with "allow private address" on.
+          Rule <code>{summary.fix.rule}</code> allows this host, not the private address it resolves to.
+          Allow it again with "allow private address" on.
         </p>
       {:else if summary.last_message && summary.denied > 0}
         <p class="why">{summary.last_message}</p>

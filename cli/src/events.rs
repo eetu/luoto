@@ -229,8 +229,10 @@ pub struct HostSummary {
     #[serde(skip)]
     pub last_denied_at: Option<(String, u16)>,
     /// The rule that allows the last denial now: it was added since, so the denial is history.
+    #[serde(skip)]
     pub allowed_now: Option<String>,
     /// The rule that allows the host but not the private address its last denial was for.
+    #[serde(skip)]
     pub allowed_not_private: Option<String>,
     pub last_rule: Option<String>,
     pub bytes_up: u64,
@@ -239,6 +241,137 @@ pub struct HostSummary {
     pub last_seen: Option<DateTime<Utc>>,
     pub wants_write: bool,
     pub tls_rejected: bool,
+    /// What its egress calls for, decided once for `luoto egress` and the UI (`judge`).
+    pub fix: Fix,
+}
+
+/// What a host's egress calls for, as `luoto egress` and the UI show it.
+#[derive(Debug, Clone, Serialize, PartialEq, Default)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Fix {
+    /// Looked up, never connected: nothing left the sandbox.
+    LookedUp,
+    /// Each denial is one a mute hides.
+    Muted,
+    /// The client rejected the gate's CA (it pins certificates): only a tunnel reaches it.
+    Pinned,
+    /// A rule allows the last denial now: it was added since, so the denials are history.
+    AllowedNow { rule: String },
+    /// `rule` allows the host but not the private address its last denial was for.
+    NotPrivate { rule: String, target: String },
+    /// No rule opens it (an explicit deny, an address the gate never dials): the denial's
+    /// message says what does, if anything.
+    Refused,
+    /// A private package feed: a rule alone gets its 401; the env's token opens it.
+    Feed { service: String },
+    /// Other paths of the host are open: allowing all of it would undo that.
+    Path { glob: Option<String>, write: bool },
+    /// A rule for `target` (the host, on its port when not 80 or 443).
+    Allow {
+        target: String,
+        how: Option<How>,
+        /// It is on the user's machine or network.
+        private: bool,
+    },
+    /// Reached only through open egress.
+    Keep,
+    /// Allowed by `rule`.
+    Rule { rule: String },
+    /// Allowed, by no rule it names.
+    #[default]
+    Nothing,
+}
+
+/// How a rule must allow a host beyond reading it over HTTP(S).
+#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    /// What isn't HTTP: an uninspected tunnel.
+    Tunnel,
+    /// Websockets too.
+    Ws,
+    /// Any method.
+    Write,
+}
+
+impl HostSummary {
+    /// What its egress calls for, decided once for `luoto egress` and the UI: after
+    /// [`mark_allowed_now`] has asked the policy about its last denial.
+    pub fn fix(&self) -> Fix {
+        let denied = self.denied > 0;
+        let reason = self.last_reason.as_deref();
+        let ip = self.host.parse::<std::net::IpAddr>().ok();
+        let private = self.host.ends_with(".internal")
+            || ip.is_some_and(luoto_shared::host::is_private)
+            || reason == Some(luoto_shared::policy::DenyReason::PrivateAddress.code());
+        // A rule without a port covers 80 and 443.
+        let target = || {
+            let port = self.last_denied_at.as_ref().map(|(_, p)| *p);
+            luoto_shared::api::target(&self.host, port.filter(|p| *p != 80 && *p != 443))
+        };
+        if self.dns_only {
+            Fix::LookedUp
+        } else if denied && self.muted == self.denied {
+            Fix::Muted
+        } else if self.tls_rejected {
+            Fix::Pinned
+        } else if let Some(rule) = &self.allowed_now {
+            Fix::AllowedNow { rule: rule.clone() }
+        } else if let Some(rule) = &self.allowed_not_private {
+            Fix::NotPrivate {
+                rule: rule.clone(),
+                target: target(),
+            }
+        } else if denied
+            && (reason == Some("explicit") || ip.is_some_and(luoto_shared::host::is_never_dialed))
+        {
+            Fix::Refused
+        } else if let Some(service) = denied
+            .then(|| crate::packages::service_of(&self.host, self.last_denied_path.as_deref()))
+            .flatten()
+        {
+            Fix::Feed {
+                service: service.into(),
+            }
+        } else if denied && reason == Some("path_not_allowed") {
+            Fix::Path {
+                glob: self
+                    .last_denied_path
+                    .as_deref()
+                    .and_then(luoto_shared::host::path_glob),
+                write: self.wants_write,
+            }
+        } else if denied {
+            let how = match reason {
+                Some("not_http") => Some(How::Tunnel),
+                Some("websocket_not_allowed") => Some(How::Ws),
+                _ if self.wants_write => Some(How::Write),
+                _ => None,
+            };
+            Fix::Allow {
+                target: target(),
+                how,
+                private,
+            }
+        } else if self.opened > 0 {
+            Fix::Keep
+        } else if let Some(rule) = &self.last_rule {
+            Fix::Rule { rule: rule.clone() }
+        } else {
+            Fix::Nothing
+        }
+    }
+}
+
+/// Decide each host's [`Fix`], asking `policy` (the env's, when it compiles) about its last
+/// denial first.
+pub fn judge(hosts: &mut [HostSummary], policy: Option<&luoto_shared::policy::Policy>) {
+    if let Some(policy) = policy {
+        mark_allowed_now(hosts, policy);
+    }
+    for h in hosts {
+        h.fix = h.fix();
+    }
 }
 
 pub fn summarize(events: &[Event], mutes: &Mutes) -> Vec<HostSummary> {
@@ -346,7 +479,7 @@ pub fn summarize(events: &[Event], mutes: &Mutes) -> Vec<HostSummary> {
 /// request, an allow since) gets that rule in `allowed_now`. Open egress doesn't count, nor
 /// does a rule without `allow_private` for a denial of a private address: the gate refuses
 /// that after the policy allows.
-pub fn mark_allowed_now(summaries: &mut [HostSummary], policy: &luoto_shared::policy::Policy) {
+fn mark_allowed_now(summaries: &mut [HostSummary], policy: &luoto_shared::policy::Policy) {
     use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
     let private = DenyReason::PrivateAddress.code();
     for s in summaries.iter_mut() {
@@ -743,6 +876,75 @@ mod tests {
         let kb = s.iter().find(|x| x.host == "kb.example").unwrap();
         assert_eq!(kb.allowed_not_private.as_deref(), Some("r3"));
         assert_eq!(at("db.example").as_deref(), Some("r4"));
+    }
+
+    #[test]
+    fn each_host_gets_the_one_fix_its_egress_calls_for() {
+        let denied = |host: &str, reason: &str| HostSummary {
+            host: host.into(),
+            denied: 1,
+            last_reason: Some(reason.into()),
+            last_denied_at: Some(("GET".into(), 443)),
+            ..Default::default()
+        };
+        let mut hosts = [
+            HostSummary {
+                dns_only: true,
+                ..denied("looked.example", "no_rule")
+            },
+            HostSummary {
+                muted: 1,
+                ..denied("muted.example", "no_rule")
+            },
+            HostSummary {
+                tls_rejected: true,
+                ..denied("pinned.example", "no_rule")
+            },
+            denied("169.254.169.254", "no_rule"),
+            denied("deny.example", "explicit"),
+            denied("npm.pkg.github.com", "no_rule"),
+            HostSummary {
+                last_denied_path: Some("/relay/a/b".into()),
+                wants_write: true,
+                ..denied("relay.example", "path_not_allowed")
+            },
+            HostSummary {
+                allowed: 2,
+                opened: 2,
+                last_rule: Some(OPEN_RULE.into()),
+                ..Default::default()
+            },
+            HostSummary {
+                allowed: 1,
+                last_rule: Some("npm-0".into()),
+                ..Default::default()
+            },
+            HostSummary::default(),
+        ];
+        judge(&mut hosts, None);
+        let fixes: Vec<Fix> = hosts.into_iter().map(|h| h.fix).collect();
+        assert_eq!(
+            fixes,
+            [
+                Fix::LookedUp,
+                Fix::Muted,
+                Fix::Pinned,
+                Fix::Refused,
+                Fix::Refused,
+                Fix::Feed {
+                    service: "GitHub Packages".into()
+                },
+                Fix::Path {
+                    glob: Some("/relay/a/**".into()),
+                    write: true
+                },
+                Fix::Keep,
+                Fix::Rule {
+                    rule: "npm-0".into()
+                },
+                Fix::Nothing,
+            ]
+        );
     }
 
     #[test]

@@ -31,6 +31,8 @@ release may break.
 
 - A client that spoke neither TLS nor HTTP/2 inside a CONNECT, or sent nothing, was dropped with
   no denial shown; `luoto egress` and the UI show it, with the tunnel rule that lets it through.
+- `luoto egress` kept offering `luoto allow` for a host a rule allows since; it says so, as
+  `luoto ui` does, and adds `--private` for a name the gate found on a private address.
 
 ### Security
 

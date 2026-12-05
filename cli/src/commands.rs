@@ -2037,39 +2037,57 @@ pub enum Only {
     Opened,
 }
 
-/// The `luoto allow` that lets a host's last denial through: on its port (a rule without one
-/// covers 80 and 443), as a tunnel for what isn't HTTP, with upgrades, writes or private
-/// access where it needed them.
-fn allow_hint(name: &str, s: &events::HostSummary) -> String {
-    let private = s.host.ends_with(".internal")
-        || s.host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(luoto_shared::host::is_private);
-    let host = if s.host.contains(':') {
-        format!("[{}]", s.host)
-    } else {
-        s.host.clone()
-    };
-    let target = match s.last_denied_at.as_ref().map(|(_, p)| *p) {
-        Some(p) if p != 80 && p != 443 => format!("{host}:{p}"),
-        _ => s.host.clone(),
-    };
-    let how = match s.last_reason.as_deref() {
-        Some("not_http") => " --tunnel",
-        Some("websocket_not_allowed") => " --ws",
-        _ if s.wants_write => " --write",
-        _ => "",
-    };
-    format!(
-        "{}{} → luoto allow -e {name} {target}{how}{}",
-        s.last_message.clone().unwrap_or_default(),
-        if private {
-            " (--private exposes a service on your machine or network)"
-        } else {
-            ""
-        },
-        if private { " --private" } else { "" }
-    )
+/// A host's line under it in `luoto egress`: what happened, and after ` → ` the command its
+/// [`events::Fix`] calls for.
+fn egress_hint(name: &str, s: &events::HostSummary) -> String {
+    use events::{Fix, How};
+    const PRIVATE: &str = " (--private exposes a service on your machine or network)";
+    let message = s.last_message.clone().unwrap_or_default();
+    match &s.fix {
+        Fix::LookedUp => "looked up, never connected".into(),
+        Fix::Muted => format!("muted: {message}"),
+        Fix::Pinned => format!(
+            "client rejected our CA → luoto allow -e {name} {} --tunnel",
+            s.host
+        ),
+        Fix::AllowedNow { rule } => format!("blocked before rule {rule}, which allows it now"),
+        Fix::NotPrivate { rule, target } => format!(
+            "rule {rule} doesn't allow its private address{PRIVATE} → luoto allow -e {name} \
+             {target} --private"
+        ),
+        Fix::Refused => message,
+        Fix::Feed { service } => {
+            let a = if service.starts_with('A') { "an" } else { "a" };
+            format!("{message} → {a} {service} feed: luoto feed add -e {name} <feed URL>")
+        }
+        Fix::Path { glob, write } => format!(
+            "{message} → luoto allow -e {name} {} --path '{}'{}",
+            s.host,
+            glob.as_deref().unwrap_or("<path glob>"),
+            if *write { " --write" } else { "" },
+        ),
+        Fix::Allow {
+            target,
+            how,
+            private,
+        } => {
+            let how = match how {
+                Some(How::Tunnel) => " --tunnel",
+                Some(How::Ws) => " --ws",
+                Some(How::Write) => " --write",
+                None => "",
+            };
+            let (note, flag) = if *private {
+                (PRIVATE, " --private")
+            } else {
+                ("", "")
+            };
+            format!("{message}{note} → luoto allow -e {name} {target}{how}{flag}")
+        }
+        Fix::Keep => format!("open egress → luoto egress keep -e {name}"),
+        Fix::Rule { rule } => format!("rule {rule}"),
+        Fix::Nothing => String::new(),
+    }
 }
 
 /// `all`: also the denials the env's mutes hide.
@@ -2085,6 +2103,9 @@ pub fn egress(
     let mut evs = events::gate_events(&ctx.rt, name, since)?;
     let hidden = if all { 0 } else { mutes.hide(&mut evs) };
     let mut summary = events::summarize(&evs, &mutes);
+    // A config that doesn't compile leaves each denial as it was.
+    let plan = env::plan(&ctx, name).ok();
+    events::judge(&mut summary, plan.as_ref().map(|p| &p.compiled.policy));
     match only {
         Only::All => {}
         Only::Denied => summary.retain(|s| s.denied > 0 || s.dns_only),
@@ -2141,58 +2162,7 @@ pub fn egress(
     for s in summary {
         let methods: Vec<&str> = s.methods.iter().map(String::as_str).collect();
         let via: Vec<&str> = s.intakes.iter().map(String::as_str).collect();
-        let hint = if s.dns_only {
-            "looked up, never connected".to_string()
-        } else if s.denied > 0 && s.muted == s.denied {
-            format!("muted: {}", s.last_message.clone().unwrap_or_default())
-        } else if s.tls_rejected {
-            format!(
-                "client rejected our CA → luoto allow -e {name} {} --tunnel",
-                s.host
-            )
-        } else if s.denied > 0
-            && (s.last_reason.as_deref() == Some("explicit")
-                || s.host
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(luoto_shared::host::is_never_dialed))
-        {
-            // No rule opens these (the metadata service, the gate's own ranges): the message
-            // says what does, if anything.
-            s.last_message.clone().unwrap_or_default()
-        } else if let Some(service) = (s.denied > 0)
-            .then(|| crate::packages::service_of(&s.host, s.last_denied_path.as_deref()))
-            .flatten()
-        {
-            // A private feed: a rule alone gets its 401; the env's token opens it.
-            let a = if service.starts_with('A') { "an" } else { "a" };
-            format!(
-                "{} → {a} {service} feed: luoto feed add -e {name} <feed URL>",
-                s.last_message.clone().unwrap_or_default()
-            )
-        } else if s.denied > 0 && s.last_reason.as_deref() == Some("path_not_allowed") {
-            // Other paths of the host are open (a relay may be open only for some): allowing
-            // all of it would undo that.
-            let glob = s
-                .last_denied_path
-                .as_deref()
-                .and_then(luoto_shared::host::path_glob)
-                .unwrap_or_else(|| "<path glob>".into());
-            format!(
-                "{} → luoto allow -e {name} {} --path '{glob}'{}",
-                s.last_message.clone().unwrap_or_default(),
-                s.host,
-                if s.wants_write { " --write" } else { "" },
-            )
-        } else if s.denied > 0 {
-            allow_hint(name, &s)
-        } else if s.opened > 0 {
-            format!("open egress → luoto egress keep -e {name}")
-        } else {
-            s.last_rule
-                .clone()
-                .map(|r| format!("rule {r}"))
-                .unwrap_or_default()
-        };
+        let hint = egress_hint(name, &s);
         rows.push((
             crate::text::display(&s.host),
             s.allowed,
@@ -2844,25 +2814,84 @@ mod tests {
 
     #[test]
     fn an_egress_hint_allows_what_the_denial_needed() {
-        let denied = |reason: &str, port: u16| events::HostSummary {
-            host: "db.example.com".into(),
-            denied: 1,
-            last_reason: Some(reason.into()),
-            last_denied_at: Some(("GET".into(), port)),
-            ..Default::default()
+        let denied = |host: &str, reason: &str, port: u16| {
+            let mut s = [events::HostSummary {
+                host: host.into(),
+                denied: 1,
+                last_reason: Some(reason.into()),
+                last_message: Some("denied".into()),
+                last_denied_at: Some(("GET".into(), port)),
+                ..Default::default()
+            }];
+            events::judge(&mut s, None);
+            egress_hint("web", &s[0])
         };
-        for (reason, port, fix) in [
-            ("not_http", 5432, "db.example.com:5432 --tunnel"),
-            ("no_rule", 443, "db.example.com"),
-            ("no_rule", 8443, "db.example.com:8443"),
-            ("websocket_not_allowed", 5173, "db.example.com:5173 --ws"),
+        for (host, reason, port, fix) in [
+            (
+                "db.example.com",
+                "not_http",
+                5432,
+                "db.example.com:5432 --tunnel",
+            ),
+            ("db.example.com", "no_rule", 443, "db.example.com"),
+            ("db.example.com", "no_rule", 8443, "db.example.com:8443"),
+            (
+                "db.example.com",
+                "websocket_not_allowed",
+                5173,
+                "db.example.com:5173 --ws",
+            ),
+            (
+                "2606:4700::1111",
+                "not_http",
+                22,
+                "[2606:4700::1111]:22 --tunnel",
+            ),
+            ("2606:4700::1111", "no_rule", 443, "2606:4700::1111"),
+            ("kb.example", "private_address", 443, "kb.example --private"),
         ] {
-            let hint = allow_hint("web", &denied(reason, port));
+            let hint = denied(host, reason, port);
             assert!(
-                hint.ends_with(&format!("luoto allow -e web {fix}")),
+                hint.ends_with(&format!("→ luoto allow -e web {fix}")),
                 "{hint}"
             );
         }
+    }
+
+    #[test]
+    fn an_egress_hint_after_an_approval_says_the_rule_allows_it_now() {
+        let denied = |host: &str, reason: &str| events::HostSummary {
+            host: host.into(),
+            denied: 1,
+            last_reason: Some(reason.into()),
+            last_message: Some(format!("no rule allows {host}")),
+            last_denied_at: Some(("GET".into(), 443)),
+            ..Default::default()
+        };
+        let mut hosts = [
+            denied("docs.example", "no_rule"),
+            denied("kb.example", "private_address"),
+            denied("other.example", "no_rule"),
+        ];
+        let cfg: crate::config::EnvConfig = toml::from_str(
+            "[[allow]]\nid = \"r1\"\nhost = \"docs.example\"\n\
+             [[allow]]\nid = \"r2\"\nhost = \"kb.example\"\n",
+        )
+        .unwrap();
+        let c = crate::compile::compile("web", &cfg, None, &[]).unwrap();
+        events::judge(&mut hosts, Some(&c.policy));
+        let hints: Vec<String> = hosts.iter().map(|s| egress_hint("web", s)).collect();
+        assert_eq!(hints[0], "blocked before rule r1, which allows it now");
+        assert!(
+            hints[1].starts_with("rule r2 doesn't allow its private address")
+                && hints[1].ends_with("→ luoto allow -e web kb.example --private"),
+            "{}",
+            hints[1]
+        );
+        assert_eq!(
+            hints[2],
+            "no rule allows other.example → luoto allow -e web other.example"
+        );
     }
 
     #[test]

@@ -391,6 +391,16 @@ pub struct AccessRequest {
 pub const MAX_PENDING_REQUESTS: usize = 5;
 pub const MAX_REASON_LEN: usize = 500;
 
+/// Where a request or a rule goes: the host, or `host:port` (an IPv6 address bracketed) with a
+/// port.
+pub fn target(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(port) if host.contains(':') => format!("[{host}]:{port}"),
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
+}
+
 /// Whether a request with `port` and `mode` asks for a tunnel: as its mode says, else (a
 /// request that names none) whenever it names a port.
 pub fn asks_tunnel(port: Option<u16>, mode: Option<Mode>) -> bool {
@@ -523,13 +533,9 @@ impl AccessRequest {
         self.install.is_none() && asks_tunnel(self.port, self.mode)
     }
 
-    /// Where it asks to go: the host, or `host:port` (an IPv6 address bracketed) with a port.
+    /// Where it asks to go ([`target`]).
     pub fn target(&self) -> String {
-        match self.port {
-            Some(port) if self.host.contains(':') => format!("[{}]:{port}", self.host),
-            Some(port) => format!("{}:{port}", self.host),
-            None => self.host.clone(),
-        }
+        target(&self.host, self.port)
     }
 
     /// The rule granting the request, narrowed by `n`; refused if `n` would grant anything
