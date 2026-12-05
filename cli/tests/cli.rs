@@ -233,6 +233,25 @@ impl Drop for Ui {
 const ENV: &str = "version = 2\npresets = [\"debian\"]\n";
 
 #[test]
+fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let down = "#!/bin/sh\n[ \"$1\" = --version ] && { echo \"Docker version 27.0.0\"; exit 0; }\n\
+                echo 'Cannot connect to the Docker daemon' >&2\nexit 1\n";
+    std::fs::write(h.dir.path().join("bin/docker"), down).unwrap();
+    for args in [&["list"][..], &["status", "-e", "web"], &["requests"]] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "luoto {args:?}:\n{}", out.all());
+        let said = flat(&out.stderr);
+        assert!(
+            said.contains("didn't list luoto's containers") && said.contains("Cannot connect"),
+            "luoto {args:?}:\n{}",
+            out.all()
+        );
+    }
+}
+
+#[test]
 fn a_server_is_added_listed_and_removed_and_the_file_loads_each_time() {
     let h = Home::new();
     h.write_env("web", ENV);

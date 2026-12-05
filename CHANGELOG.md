@@ -45,6 +45,8 @@ release may break.
   gate lets it run about eight times as fast.
 - `luoto status` and the UI could show a share's old state after the watcher failed to save
   it once; the watcher tries again.
+- `luoto list`, `status` and `requests` showed every container absent and no requests when the
+  runtime didn't answer; they fail with the runtime's error.
 
 ### Security
 

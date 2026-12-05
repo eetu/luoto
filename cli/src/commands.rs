@@ -869,6 +869,14 @@ pub fn reset_home(name: &str, yes: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Every luoto container's state, luoto's stopped VM reading as stopped; a runtime that doesn't
+/// answer is an error, never containers that aren't there.
+fn states(ctx: &Ctx) -> Result<crate::runtime::States> {
+    ctx.rt
+        .states()
+        .context("the runtime didn't list luoto's containers (`luoto doctor` checks it)")
+}
+
 pub fn list(size: bool, json: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let envs = config::list_envs(&ctx.paths)?;
@@ -880,7 +888,7 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
         out!("no envs yet: `luoto init` in a project folder, or `luoto init <new-folder>`");
         return Ok(ExitCode::SUCCESS);
     }
-    let states = ctx.rt.states().unwrap_or_default();
+    let states = states(&ctx)?;
     if states.vm_stopped && !json {
         out!("luoto's VM is stopped; `luoto up` starts it with the env\n");
     }
@@ -1093,7 +1101,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     let mut j = serde_json::Map::new();
     let f = EnvFile::load(&ctx.paths, name)?;
     let baseline = crate::baseline::load()?;
-    let states = ctx.rt.states().unwrap_or_default();
+    let states = states(&ctx)?;
     let (dev, gate) = if states.vm_stopped {
         (
             "stopped (luoto's VM is off)".to_string(),
@@ -1645,7 +1653,7 @@ fn pending(ctx: &Ctx, name: Option<&str>) -> Result<Vec<(String, AccessRequest)>
         Some(n) => vec![n.to_string()],
         None => config::list_envs(&ctx.paths)?,
     };
-    let states = ctx.rt.states().unwrap_or_default();
+    let states = states(ctx)?;
     let mut out = Vec::new();
     for e in envs {
         for r in rules::requests(ctx, &e, &states)? {
