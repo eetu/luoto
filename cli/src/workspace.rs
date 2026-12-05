@@ -404,6 +404,9 @@ for f; do
   fi
 done"#;
 
+/// How long [`read_files`] waits on the env: the UI asks for its luoto.toml unprompted.
+const READ_LIMIT: Duration = Duration::from_secs(15);
+
 /// What [`read_files`] does with a file larger than its cap.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Oversize {
@@ -435,19 +438,18 @@ pub fn read_files(
         .user(UID)
         .argv(["sh", "-c", READ_FILES, &limit_arg]);
     args.extend(rels.iter().cloned());
+    // Each file's length line, then its bytes: what the env may print and no more.
+    let most = rels.len() * (limit + 24);
     let out = ctx
         .rt
-        .command()
-        .args(&args)
-        .output()
-        .context("read the workspace's files in the env")?;
-    if !out.status.success() {
-        bail!(
-            "reading the workspace's files failed: {}",
-            crate::text::display(String::from_utf8_lossy(&out.stderr).trim())
-        );
-    }
-    let files = framed(rels, &out.stdout, limit);
+        .run_limited_bytes(&args, READ_LIMIT, most)
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "reading the workspace's files failed: {}",
+                crate::text::display(&format!("{e:#}"))
+            )
+        })?;
+    let files = framed(rels, &out, limit);
     if let Some((rel, _)) = files.iter().find(|(_, b)| b.len() > cap) {
         bail!("{} is larger than {cap} bytes", crate::text::display(rel));
     }
@@ -2384,6 +2386,47 @@ pub fn apply_pulls(ctx: &Ctx, name: &str, digest: &str, include_risky: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A context whose runtime is `script` (a shell body), whatever it is asked.
+    #[cfg(unix)]
+    fn ctx_running(dir: &Path, script: &str) -> Ctx {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("runtime");
+        std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Ctx {
+            paths: Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            },
+            global: Default::default(),
+            rt: crate::runtime::Runtime {
+                bin: bin.display().to_string(),
+                flavor: crate::runtime::Flavor::Podman,
+                connection: None,
+                api: None,
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_workspaces_files_are_read_as_bytes_and_no_more_than_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let rels = ["a".to_string(), "b".to_string()];
+        let ctx = ctx_running(dir.path(), r"printf '3\n\377\376x-\n'");
+        let files = read_files(&ctx, "e", &rels, 10, Oversize::Refuse).unwrap();
+        assert_eq!(files["a"], b"\xff\xfex");
+        assert!(!files.contains_key("b"));
+
+        // An env that writes without end is cut off, not read into memory.
+        let ctx = ctx_running(dir.path(), "exec yes");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_files(&ctx, "e", &rels, 10, Oversize::Refuse).is_err());
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+    }
 
     fn plan_of(raw: &[u8], dest: &Path, skip: &[String]) -> PullPlan {
         let read = TarRead {

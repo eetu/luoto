@@ -35,6 +35,8 @@ release may break.
   `luoto ui` does, and adds `--private` for a name the gate found on a private address.
 - A runtime that didn't answer showed in `luoto ui` as every env's containers absent and no
   requests; the UI says it didn't answer.
+- `luoto ui` waited without end for the project status of an env that didn't answer; it gives
+  up after 15 s.
 
 ### Security
 

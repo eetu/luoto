@@ -494,6 +494,21 @@ impl Runtime {
         S: AsRef<std::ffi::OsStr>,
     {
         self.limited(args, None, limit, cap)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// [`run_limited`](Self::run_limited) for output that may not be text: its bytes.
+    pub fn run_limited_bytes<I, S>(
+        &self,
+        args: I,
+        limit: std::time::Duration,
+        cap: usize,
+    ) -> Result<Vec<u8>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.limited(args, None, limit, cap)
     }
 
     /// [`run_stdin`](Self::run_stdin) given up on (and killed) once `limit` passes after
@@ -511,6 +526,7 @@ impl Runtime {
         S: AsRef<std::ffi::OsStr>,
     {
         self.limited(args, Some(input), limit, cap)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
     fn limited<I, S>(
@@ -519,7 +535,7 @@ impl Runtime {
         input: Option<&[u8]>,
         limit: std::time::Duration,
         cap: usize,
-    ) -> Result<String>
+    ) -> Result<Vec<u8>>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -529,7 +545,7 @@ impl Runtime {
         use std::sync::atomic::{AtomicBool, Ordering};
         let args: Vec<std::ffi::OsString> =
             args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-        traced(&args, || -> Result<String> {
+        traced(&args, || -> Result<Vec<u8>> {
             let mut child = self
                 .command()
                 .args(&args)
@@ -604,7 +620,7 @@ impl Runtime {
                     String::from_utf8_lossy(&err[..err.len().min(cap)]).trim()
                 );
             }
-            Ok(String::from_utf8_lossy(&out).into_owned())
+            Ok(out)
         })
     }
 
