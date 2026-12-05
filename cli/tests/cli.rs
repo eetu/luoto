@@ -1885,12 +1885,14 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
     assert_eq!(code, 404);
 }
 
-/// A runtime where env `web` runs, its gate and the vault with it, each of which `logs -f`
-/// prints one event of, then follows until the home is gone. Every call goes to `calls`
-/// after the id of the process that made it.
+/// A runtime where env `web` runs, its gate and the vault with it, each followed by `logs -f`
+/// until the home is gone: the vault's prints one event at once, the gate's one once the file
+/// `go` is beside it. Every call goes to `calls` after the id of the process that made it.
 const FOLLOWED_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$PPID $*" >> "$here/calls"
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+wait_for() { until [ -f "$here/$1" ]; do [ -d "$here" ] || exit 0; sleep 0.1; done; }
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
   ps) printf 'luoto-dev-web running\nluoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
@@ -1898,10 +1900,11 @@ case "$1" in
   logs)
     case " $* " in *" -f "*) ;; *) exit 0 ;; esac
     eval "c=\${$#}"
-    now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     case "$c" in
-      *-gate) printf '{"seq":1,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"followed.example"}\n' "$now" ;;
-      *-vault) printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$now" ;;
+      *-gate)
+        wait_for go
+        printf '{"seq":1,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"followed.example"}\n' "$(now)" ;;
+      *-vault) printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$(now)" ;;
     esac
     while [ -d "$here" ]; do sleep 1; done ;;
   exec) exit 1 ;;
@@ -1928,12 +1931,28 @@ impl Home {
     fn stop_watcher(&self) {
         let _ = std::fs::remove_file(self.dir.path().join("luoto/data/watch.lock"));
     }
+
+    /// Put the file `name` beside the stub runtime.
+    fn stub_file(&self, name: &str) {
+        std::fs::write(self.dir.path().join("bin").join(name), "").unwrap();
+    }
+
+    /// `luoto watch` here, as `spawn` starts it once its folder is there.
+    fn watcher(&self) -> Child {
+        std::fs::create_dir_all(self.dir.path().join("luoto/data")).unwrap();
+        self.command(&["watch"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
 }
 
 impl Ui {
     /// `/api/stream` as the page reads it, until its data names `text` (none: not within
-    /// `wait`), asking for the overview each second meanwhile as the page's poll does.
-    fn streamed(&self, text: &str, wait: Duration) -> Option<String> {
+    /// `wait`), asking for the overview each second meanwhile as the page's poll does. `heard`
+    /// runs once the stream has answered: what it makes happen from then on is heard.
+    fn streamed(&self, text: &str, wait: Duration, heard: impl FnOnce()) -> Option<String> {
         let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         let req = format!(
@@ -1943,6 +1962,7 @@ impl Ui {
         s.write_all(req.as_bytes()).unwrap();
         let until = std::time::Instant::now() + wait;
         let mut got = Vec::new();
+        let mut heard = Some(heard);
         while std::time::Instant::now() < until {
             let (code, body) = self.send("GET", "/api/overview", true, "");
             assert_eq!(code, 200, "{body}");
@@ -1951,6 +1971,12 @@ impl Ui {
                 got.extend_from_slice(&buf[..n]);
             }
             let said = String::from_utf8_lossy(&got);
+            if said.starts_with("HTTP/1.1 200")
+                && said.contains("\r\n\r\n")
+                && let Some(f) = heard.take()
+            {
+                f();
+            }
             if let Some(line) = said
                 .lines()
                 .find(|l| l.starts_with("data:") && l.contains(text))
@@ -1968,15 +1994,12 @@ fn with_the_ui_and_the_watcher_running_each_gate_is_followed_once_and_the_ui_hea
     h.write_env("web", ENV);
     h.quiet();
     h.stub(FOLLOWED_STUB);
-    let mut watcher = h
-        .command(&["watch"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut watcher = h.watcher();
     let ui = h.ui();
-    // The watcher follows the gate and stores its event; the UI hears of it from the store.
-    let heard = ui.streamed("followed.example", Duration::from_secs(30));
+    // The watcher follows the gate and stores its event, which the gate logs only once the
+    // stream listens; the UI hears of it from the store.
+    let go = || h.stub_file("go");
+    let heard = ui.streamed("followed.example", Duration::from_secs(30), go);
     // A tick of the watcher more, for any follow started again.
     std::thread::sleep(Duration::from_secs(3));
     h.stop_watcher();
