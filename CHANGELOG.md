@@ -22,6 +22,11 @@ release may break.
 - An organization baseline, a file of the machine's, holds every env to no `*` rule or open
   egress, no tunnels, or gVisor ([baseline](https://github.com/eetu/luoto/blob/main/docs/configuration.md#organization-baseline)).
 
+### Changed
+
+- An unchanged `luoto up` makes 3 calls into the env instead of up to 14, and takes about a third
+  less time.
+
 ### Fixed
 
 - A client that spoke neither TLS nor HTTP/2 inside a CONNECT, or sent nothing, was dropped with

@@ -3,47 +3,100 @@
 //! the trusted direction; nothing is read back.
 
 use std::collections::HashSet;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
+use luoto_shared::provision::{Outcome, Step, sh_with};
+use zeroize::Zeroizing;
 
 use crate::config::EnvConfig;
 use crate::env::{Ctx, UID};
-use crate::names;
-use crate::runtime::exec;
+use crate::provision::{self, Batch, Ix, Ran};
 
-/// Into the dev user's `home`. Returns how many files from the home folder were copied.
-pub fn apply(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str, quiet: bool) -> usize {
-    if let Some(shell) = preferred_shell(ctx, cfg) {
-        match set_shell(ctx, env, &shell) {
-            Ok(Some(path)) if !quiet => {
+/// What `up` sets in the dev user's `home` ([`steps`]), to report once its batch ran.
+pub struct Planned {
+    /// The shell asked for and its step, or why it can't be set.
+    shell: Option<Result<(String, Ix), String>>,
+    git: Option<Ix>,
+    /// The home files' step and how many files it copies, or why they weren't packed.
+    home: Option<Result<(Ix, usize), String>>,
+}
+
+/// The login shell, the git identity and the home files into the dev user's `home`, as steps
+/// of `b` that run after step `after`.
+pub fn steps(ctx: &Ctx, cfg: &EnvConfig, home: &str, b: &mut Batch, after: Ix) -> Planned {
+    let shell = preferred_shell(ctx, cfg).map(|shell| {
+        if !valid_shell(&shell) {
+            return Err(format!("`{shell}` is not a shell name or path"));
+        }
+        let ix = b.add(set_shell_step(&shell).after(after));
+        Ok((shell, ix))
+    });
+    let git = git_identity_step().map(|s| b.add(s.after(after)));
+    let home = match home_input(ctx) {
+        Ok(None) => None,
+        Ok(Some((tar, n))) => Some(Ok((b.add_input(home_step(home).after(after), tar), n))),
+        Err(e) => Some(Err(format!("{e:#}"))),
+    };
+    Planned { shell, git, home }
+}
+
+impl Planned {
+    /// The step that copies the home files, if any are copied.
+    pub fn home(&self) -> Option<Ix> {
+        match self.home {
+            Some(Ok((ix, _))) => Some(ix),
+            _ => None,
+        }
+    }
+
+    /// Say what changed (`quiet`: only what failed). A shell root's PATH lacks is set by the path
+    /// the user finds it at, on execs of their own.
+    pub fn report(self, ctx: &Ctx, env: &str, ran: &mut Ran, quiet: bool) {
+        match self.shell.map(|s| {
+            let (shell, ix) = s.map_err(anyhow::Error::msg)?;
+            let mut first = Some(ended(ran.take(ix)));
+            set_shell_with(
+                &shell,
+                |shell| match first.take() {
+                    Some(e) => Ok(e),
+                    None => Ok(ended(provision::run(
+                        ctx,
+                        env,
+                        &set_shell_step(shell),
+                        None,
+                    ))),
+                },
+                |shell| {
+                    let lookup = Step::user(UID, sh_with(r#"command -v "$1""#, [shell]));
+                    provision::output(provision::run(ctx, env, &lookup, None)).ok()
+                },
+            )
+        }) {
+            Some(Ok(Some(path))) if !quiet => {
                 crate::progress::say(|| println!("login shell: {}", crate::text::display(&path)))
             }
-            Ok(_) => {}
-            Err(e) => crate::progress::warn(&format!("login shell not changed ({e:#})")),
+            Some(Err(e)) => crate::progress::warn(&format!("login shell not changed ({e:#})")),
+            _ => {}
         }
-    }
-    if let Err(e) = git_identity(ctx, env) {
-        crate::progress::warn(&format!("git identity not set in the env ({e:#})"));
-    }
-    match copy_home(ctx, env, home) {
-        Ok(0) => 0,
-        Ok(n) => {
-            if !quiet {
-                crate::progress::say(|| {
-                    println!(
-                        "copied {n} file(s) from {} into the env's home",
-                        crate::ssh::tilde(&ctx.paths.home_files())
-                    )
-                });
-            }
-            n
+        if let Some(ix) = self.git
+            && let Err(e) = provision::output(ran.take(ix))
+        {
+            crate::progress::warn(&format!("git identity not set in the env ({e:#})"));
         }
-        Err(e) => {
-            crate::progress::warn(&format!("home files not copied ({e:#})"));
-            0
+        let copied = self.home.map(|h| {
+            let (ix, n) = h.map_err(anyhow::Error::msg)?;
+            provision::output(ran.take(ix)).map(|_| n)
+        });
+        match copied {
+            Some(Ok(n)) if !quiet => crate::progress::say(|| {
+                println!(
+                    "copied {n} file(s) from {} into the env's home",
+                    crate::ssh::tilde(&ctx.paths.home_files())
+                )
+            }),
+            Some(Err(e)) => crate::progress::warn(&format!("home files not copied ({e:#})")),
+            _ => {}
         }
     }
 }
@@ -103,33 +156,20 @@ awk -F: -v OFS=: -v u="$2" -v s="$s" '$3==u{$7=s}1' /etc/passwd >/etc/passwd.luo
 /// How `SET_SHELL` ended: its exit code, stdout and stderr.
 type Ended = (Option<i32>, String, String);
 
-fn set_shell(ctx: &Ctx, env: &str, shell: &str) -> Result<Option<String>> {
-    let dev = names::dev(env);
-    set_shell_with(
-        shell,
-        |shell| {
-            let out = ctx
-                .rt
-                .command()
-                .args(exec(&dev).user("0").sh_with(SET_SHELL, [shell, UID]))
-                .output()
-                .context("run the runtime")?;
-            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-            Ok((out.status.code(), text(&out.stdout), text(&out.stderr)))
-        },
-        |shell| {
-            ctx.rt
-                .run(exec(&dev).user(UID).sh_with(r#"command -v "$1""#, [shell]))
-                .ok()
-        },
-    )
+fn ended(o: Outcome) -> Ended {
+    (o.code, o.stdout, o.stderr)
+}
+
+/// Root sets the dev user's login shell to `shell` (`SET_SHELL`).
+fn set_shell_step(shell: &str) -> Step {
+    Step::root(sh_with(SET_SHELL, [shell, UID]))
 }
 
 /// `set` (root's `SET_SHELL`) sets `shell`, looking on root's PATH; a bare name it doesn't find
 /// is looked up as the image's user finds it (`lookup`), and set by that path.
 fn set_shell_with(
     shell: &str,
-    set: impl Fn(&str) -> Result<Ended>,
+    mut set: impl FnMut(&str) -> Result<Ended>,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>> {
     if !valid_shell(shell) {
@@ -164,13 +204,13 @@ pub fn host_git(key: &str) -> Option<String> {
 }
 
 /// The host's git author identity as system config, so commits made in the env are yours and
-/// a `~/.gitconfig` in the env's home still overrides it.
-fn git_identity(ctx: &Ctx, env: &str) -> Result<()> {
+/// a `~/.gitconfig` in the env's home still overrides it. None without one.
+fn git_identity_step() -> Option<Step> {
     let (name, email) = (host_git("user.name"), host_git("user.email"));
     if name.is_none() && email.is_none() {
-        return Ok(());
+        return None;
     }
-    ctx.rt.run(exec(&names::dev(env)).user("0").sh_with(
+    Some(Step::root(sh_with(
         r#"command -v git >/dev/null || exit 0
 [ -z "$1" ] || git config --system user.name "$1"
 [ -z "$2" ] || git config --system user.email "$2""#,
@@ -178,8 +218,7 @@ fn git_identity(ctx: &Ctx, env: &str) -> Result<()> {
             name.as_deref().unwrap_or(""),
             email.as_deref().unwrap_or(""),
         ],
-    ))?;
-    Ok(())
+    )))
 }
 
 struct Entry {
@@ -227,31 +266,23 @@ fn collect(src: &Path) -> Result<Vec<Entry>> {
     Ok(out)
 }
 
-fn copy_home(ctx: &Ctx, env: &str, home: &str) -> Result<usize> {
+/// The dev user extracts the home files into `home`.
+fn home_step(home: &str) -> Step {
+    Step::user(UID, ["tar", "-x", "-f", "-", "-C", home]).stdin()
+}
+
+/// The home files as a tar for [`home_step`], and how many files it holds; none without any.
+fn home_input(ctx: &Ctx) -> Result<Option<(Zeroizing<Vec<u8>>, usize)>> {
     let src = ctx.paths.home_files();
     if !src.is_dir() {
-        return Ok(0);
+        return Ok(None);
     }
     let entries = collect(&src)?;
     let files = entries.iter().filter(|e| !e.dir).count();
     if files == 0 {
-        return Ok(0);
+        return Ok(None);
     }
-    let mut child = ctx
-        .rt
-        .command()
-        .args(
-            exec(&names::dev(env))
-                .stdin()
-                .user(UID)
-                .argv(["tar", "-x", "-f", "-", "-C", home]),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("start tar in the env")?;
-    let mut builder = tar::Builder::new(child.stdin.take().context("stdin")?);
+    let mut builder = tar::Builder::new(Vec::new());
     for e in &entries {
         if e.dir {
             builder.append_dir(&e.rel, &e.path)?;
@@ -259,12 +290,7 @@ fn copy_home(ctx: &Ctx, env: &str, home: &str) -> Result<usize> {
             builder.append_path_with_name(&e.path, &e.rel)?;
         }
     }
-    builder.into_inner()?.flush()?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(files)
+    Ok(Some((Zeroizing::new(builder.into_inner()?), files)))
 }
 
 #[cfg(test)]

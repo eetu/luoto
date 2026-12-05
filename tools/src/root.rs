@@ -15,16 +15,8 @@ use anyhow::{Context, Result, bail};
 
 /// Run `argv` as described above, with `set` (`NAME=value`) added; returns only when it can't.
 pub fn run(set: &[String], argv: &[String]) -> Result<ExitCode> {
-    let Some((program, args)) = argv.split_first() else {
-        bail!("nothing to run");
-    };
-    let e = std::process::Command::new(program)
-        .args(args)
-        .env_clear()
-        .envs(environment(std::env::vars_os(), set, others_write)?)
-        .current_dir("/")
-        .exec();
-    eprintln!("sandbox: run {program}: {e}");
+    let e = command(set, argv)?.exec();
+    eprintln!("sandbox: run {}: {e}", argv[0]);
     // As a shell answers: 127 for a program that isn't there, 126 for one that can't run.
     Ok(ExitCode::from(
         if e.kind() == std::io::ErrorKind::NotFound {
@@ -33,6 +25,19 @@ pub fn run(set: &[String], argv: &[String]) -> Result<ExitCode> {
             126
         },
     ))
+}
+
+/// `argv` as described above, with `set` added (`sandbox provision` runs root's steps so).
+pub fn command(set: &[String], argv: &[String]) -> Result<std::process::Command> {
+    let Some((program, args)) = argv.split_first() else {
+        bail!("nothing to run");
+    };
+    let mut c = std::process::Command::new(program);
+    c.args(args)
+        .env_clear()
+        .envs(environment(std::env::vars_os(), set, others_write)?)
+        .current_dir("/");
+    Ok(c)
 }
 
 /// Root's environment from the container's (`from`): the variables luoto sets, then PATH,

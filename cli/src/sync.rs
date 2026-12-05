@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use luoto_shared::ctl::{GateCtl, VaultCtl, VaultStatus};
 use luoto_shared::policy::Rule;
+use luoto_shared::provision::{Outcome, Step};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -17,7 +18,7 @@ use crate::config::{self, EnvFile};
 use crate::env::{self, Ctx, Plan};
 use crate::runtime::exec;
 use crate::state::EnvState;
-use crate::{ctl, names, secrets};
+use crate::{ctl, names, provision, secrets};
 
 /// Register the env's bindings with the vault. With a running gate this comes before
 /// `apply_policy`: applying flushes the gate's credential cache, and whatever the gate fetches
@@ -430,6 +431,24 @@ fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
 }
 
 pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()> {
+    let input = runtime_env_input(ctx, env, compiled)?;
+    runtime_env_written(provision::run(ctx, env, &runtime_env_step(), Some(&input)))
+}
+
+/// The step that writes the runtime env, [`runtime_env_input`] on its stdin.
+pub fn runtime_env_step() -> Step {
+    Step::root(["tar", "-x", "-m", "-f", "-", "-C", RUN_DIR]).stdin()
+}
+
+/// Whether [`runtime_env_step`] wrote it.
+pub fn runtime_env_written(o: Outcome) -> Result<()> {
+    provision::output(o).map(drop)
+}
+
+/// What [`runtime_env_step`] extracts: git's remote rewrites and SSH's pinned host keys (the
+/// system configs init.sh writes read them from here), the shells' env and last its fingerprint.
+/// It goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
+pub fn runtime_env_input(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<Zeroizing<Vec<u8>>> {
     let mut vars = runtime_env(ctx, compiled)?;
     let shells = vars_sum(compiled);
     let (script, fish) = env_scripts(&vars, &shells);
@@ -439,11 +458,8 @@ pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()
     }
     let script = Zeroizing::new(script);
     let fish = Zeroizing::new(fish);
-    // Git's remote rewrites and SSH's pinned host keys (the system configs init.sh writes read
-    // them from here), the shells' env and last its fingerprint, in one extraction. The tar
-    // goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
     let live = crate::shares::view_json(&ctx.paths, env);
-    let tar = Zeroizing::new(runtime_tar(&[
+    Ok(Zeroizing::new(runtime_tar(&[
         ("live.json", live.as_bytes()),
         ("gitconfig", compiled.git_config.as_bytes()),
         ("ssh_known_hosts", compiled.known_hosts.as_bytes()),
@@ -452,15 +468,7 @@ pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()
         ("env.sh", script.as_bytes()),
         (VARS_SUM, vars_sum_line(&shells).as_bytes()),
         (ENV_SUM, runtime_env_sum(compiled).as_bytes()),
-    ])?);
-    ctx.rt.run_stdin(
-        exec(&names::dev(env))
-            .stdin()
-            .user("0")
-            .argv(["tar", "-x", "-m", "-f", "-", "-C", RUN_DIR]),
-        &tar,
-    )?;
-    Ok(())
+    ])?))
 }
 
 /// `files` as a tar of root-owned files readable by all, built in memory. No times: `tar -m`

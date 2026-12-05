@@ -95,4 +95,3 @@ Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --f
 ## Internals
 
 - Windows verified end to end, on podman's Hyper-V and WSL2 VMs and Docker Desktop.
-- `sandbox provision`: one call into the env instead of the 26 an unchanged `up` makes.

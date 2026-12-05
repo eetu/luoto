@@ -7,6 +7,7 @@ mod gate;
 mod live;
 mod mcp;
 mod net;
+mod provision;
 mod pty;
 mod root;
 mod selftest;
@@ -165,6 +166,9 @@ enum Cmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// Run the steps `luoto up` sends on stdin, each as its user, and print how each ended.
+    #[command(hide = true)]
+    Provision,
     /// `luoto ui`'s terminal sessions, held here past any one viewer.
     #[command(hide = true)]
     Pty {
@@ -249,6 +253,7 @@ fn main() -> ExitCode {
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Root { set, argv } => root::run(&set, &argv),
+        Cmd::Provision => provision::run(),
         Cmd::Pty { cmd } => pty::run(cmd),
         Cmd::Selftest {
             json,

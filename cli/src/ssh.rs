@@ -5,6 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use luoto_shared::provision::{Outcome, Step, sh};
+use zeroize::Zeroizing;
 
 use crate::env::{Ctx, UID};
 use crate::paths::Paths;
@@ -123,9 +125,27 @@ const AUTHORIZE: &str = "[ -x /usr/sbin/sshd ] || { cat >/dev/null; exit 0; }; \
 /// Install luoto's public key for the env's user and pin the env's host key. No-op (false)
 /// when the image has no sshd.
 pub fn authorize(ctx: &Ctx, env: &str) -> Result<bool> {
+    let (step, pubkey) = authorize_step(ctx)?;
+    authorized(
+        ctx,
+        env,
+        crate::provision::run(ctx, env, &step, Some(&pubkey)),
+    )
+}
+
+/// [`authorize`]'s step and its stdin, luoto's public key (made if missing).
+pub fn authorize_step(ctx: &Ctx) -> Result<(Step, Zeroizing<Vec<u8>>)> {
     let key = ensure_key(ctx)?;
     let pubkey = std::fs::read(key.with_extension("pub"))?;
-    let out = ctx.rt.pipe_sh(&names::dev(env), UID, AUTHORIZE, &pubkey)?;
+    Ok((
+        Step::user(UID, sh(AUTHORIZE)).stdin(),
+        Zeroizing::new(pubkey),
+    ))
+}
+
+/// Pin the host key [`authorize_step`] printed; false when it found no sshd.
+pub fn authorized(ctx: &Ctx, env: &str, o: Outcome) -> Result<bool> {
+    let out = crate::provision::output(o)?;
     if out.trim().is_empty() {
         return Ok(false);
     }

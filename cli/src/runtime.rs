@@ -10,6 +10,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+use luoto_shared::provision::{As, Outcome, Step};
+
 use crate::config::GlobalConfig;
 use crate::names;
 
@@ -407,6 +409,48 @@ impl Runtime {
             );
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Run with `input` on stdin (none: no stdin), its stdout and stderr read as they come while
+    /// the input is written: how it ended, whatever its exit. An error only when the runtime
+    /// can't be started.
+    pub fn call<I, S>(&self, args: I, input: Option<&[u8]>) -> Result<Outcome>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let args: Vec<std::ffi::OsString> =
+            args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+        traced(&args, || -> Result<Outcome> {
+            let mut child = self
+                .command()
+                .args(&args)
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("run {}", self.bin))?;
+            let out = std::thread::scope(|s| {
+                if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+                    // A command that ends without reading it all only closes the pipe early.
+                    s.spawn(move || {
+                        let _ = stdin.write_all(input);
+                    });
+                }
+                child.wait_with_output()
+            })?;
+            Ok(Outcome {
+                ran: true,
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                ..Default::default()
+            })
+        })
     }
 
     /// Start with stdin, stdout and stderr piped (a terminal of `luoto ui`), in a process group
@@ -1262,7 +1306,7 @@ impl Exec {
 
     /// `script` in `sh -c`.
     pub fn sh(self, script: &str) -> Vec<String> {
-        self.argv(["sh", "-c", script])
+        self.argv(luoto_shared::provision::sh(script))
     }
 
     /// `script` in `sh -c`, `args` its `$1`, `$2`, … (`$0` is `sh`): values never pasted into
@@ -1272,19 +1316,49 @@ impl Exec {
         script: &str,
         args: impl IntoIterator<Item = S>,
     ) -> Vec<String> {
-        let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
-        self.argv(
-            ["sh", "-c", script, "sh"]
-                .into_iter()
-                .map(str::to_string)
-                .chain(args),
-        )
+        self.argv(luoto_shared::provision::sh_with(script, args))
     }
 
     /// `script` in a login `sh` (`sh -lc`: the login PATH, with mise shims and ~/.local/bin).
     pub fn login_sh(self, script: &str) -> Vec<String> {
-        self.argv(["sh", "-lc", script])
+        self.argv(luoto_shared::provision::login_sh(script))
     }
+}
+
+/// A step of `sandbox provision` run on an exec of its own, as the helper would run it.
+pub fn step_args(container: &str, step: &Step) -> Vec<String> {
+    let mut e = exec(container);
+    if step.input.is_some() {
+        e = e.stdin();
+    }
+    e = match &step.user {
+        As::Root => e.root(),
+        As::User(u) => match &step.cwd {
+            Some(dir) => e.user(u).cwd(dir),
+            None => e.user(u),
+        },
+    };
+    for var in &step.env {
+        e = e.env(var);
+    }
+    e.argv(&step.argv)
+}
+
+/// `sandbox provision` in `container`: as root in the image's environment and folder, which it
+/// gives the steps a user runs, while root's run as `sandbox root` runs them. `sandbox` is
+/// static, so no loader variable of the image's reaches it.
+pub fn provision_args(container: &str) -> Vec<String> {
+    [
+        "exec",
+        "-i",
+        "-u",
+        "0",
+        container,
+        luoto_shared::SANDBOX,
+        "provision",
+    ]
+    .map(str::to_string)
+    .to_vec()
 }
 
 /// `container run`'s arguments. Apple's CLI has no hostname, extra hosts, sysctls, security

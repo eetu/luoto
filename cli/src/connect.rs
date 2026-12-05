@@ -205,8 +205,19 @@ impl Facts {
     /// The facts of `env`, as its `user` sees them: one exec. `None` where the env doesn't
     /// answer, and then nothing is held against an editor.
     pub fn of(ctx: &Ctx, env: &str, user: &str) -> Option<Facts> {
-        let script = crate::runtime::exec(&names::dev(env)).user(user).sh(FACTS);
-        ctx.rt.run(script).ok().map(|out| Facts::read(&out))
+        Facts::from(crate::provision::run(ctx, env, &Facts::step(user), None))
+    }
+
+    /// The step that reads them as `user`.
+    pub fn step(user: &str) -> luoto_shared::provision::Step {
+        luoto_shared::provision::Step::user(user, luoto_shared::provision::sh(FACTS))
+    }
+
+    /// What [`Facts::step`] read, where it answered.
+    pub fn from(o: luoto_shared::provision::Outcome) -> Option<Facts> {
+        crate::provision::output(o)
+            .ok()
+            .map(|out| Facts::read(&out))
     }
 
     fn read(output: &str) -> Facts {

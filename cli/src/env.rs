@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use luoto_shared::ctl::{GateCtl, VaultStatus};
+use luoto_shared::provision::Step;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,6 +18,7 @@ use crate::compile::{Compiled, compile};
 use crate::config::{self, EnvConfig, EnvFile, GlobalConfig, Isolation};
 use crate::events::Mutes;
 use crate::paths::Paths;
+use crate::provision::Batch;
 use crate::runtime::{Flavor, RunSpec, Runtime, exec};
 use crate::state::{self, EnvState};
 use crate::{
@@ -642,8 +644,8 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
 
     // On Apple the dev container's only link is the tun device to its gate: no env network.
     let apple = rt.flavor == Flavor::Apple;
-    if !apple
-        && !rt.network_exists(&names::internal_net(env))
+    let new_net = !apple && !rt.network_exists(&names::internal_net(env));
+    if new_net
         && let Some((holder, _)) = rt
             .subnets()
             .unwrap_or_default()
@@ -657,7 +659,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             a.subnet
         );
     }
-    if !apple {
+    if new_net {
         rt.create_internal_network(
             &names::internal_net(env),
             &a.subnet,
@@ -813,8 +815,6 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             ));
         }
     }
-    // Shares removed while the env was stopped: their folders go.
-    crate::liverelay::prune(ctx, env, &p.cfg);
     let seeded = if copy_folders {
         repos::seed(ctx, env, &p.cfg, &seeded_repos)
     } else {
@@ -866,22 +866,49 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             }
         }
     }
+    // What the rest of `up` reads in the env, in one exec: what the installs decide on, and
+    // the facts its last lines offer editors by.
+    let user =
+        EnvState::load(&ctx.paths, env)?.map_or_else(|| "dev".into(), |s| s.login().to_string());
+    let agents: Vec<String> = p.cfg.agents.names().cloned().collect();
+    let brief = opts.quiet || opts.brief;
+    let mut b = Batch::default();
+    let mut reads = Vec::new();
     if install {
-        if let Err(e) = deps::ensure(
+        let deps = deps::reads(ctx, env, &p.cfg, state.home(), deps::Scope::All);
+        reads.extend(deps.into_iter().map(|s| b.add(s)));
+    }
+    let deps_reads = reads.len();
+    if install && let Some(s) = crate::agents::missing_step(&agents) {
+        reads.push(b.add(s));
+    }
+    if !brief {
+        reads.push(b.add(crate::connect::Facts::step(&user)));
+    }
+    let mut ran = b.run(ctx, env);
+    let mut ahead = ran.ahead(&reads[deps_reads..]);
+    if install {
+        let installed = deps::ensure_with(
             ctx,
             env,
             &p.cfg,
             state.home(),
             deps::Scope::All,
             &mut deps::ask_terminal(env, deps::Answer::Stop),
-        ) {
+            ran.ahead(&reads[..deps_reads]),
+        )
+        .unwrap_or_else(|e| {
             crate::progress::warn(&format!(
                 "deps not installed ({e:#}); {}; `luoto up -e {env}` retries",
                 crate::logs::InstallLog::hint(env)
             ));
+            true
+        });
+        // What an install ran may have changed what was read after it.
+        if installed {
+            ahead.clear();
         }
-        let agents: Vec<String> = p.cfg.agents.names().cloned().collect();
-        if let Err(e) = crate::agents::ensure(ctx, env, &agents, opts.quiet) {
+        if let Err(e) = crate::agents::ensure(ctx, env, &agents, opts.quiet, &mut ahead) {
             crate::progress::warn(&format!(
                 "agents not installed ({e:#}); `luoto up -e {env}` retries"
             ));
@@ -959,9 +986,8 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         };
         next("shell:", format!("luoto shell -e {env}"), String::new());
         // Only what this env can open: a launchpad's /workspace is no git repository.
-        let user = EnvState::load(&ctx.paths, env)?
-            .map_or_else(|| "dev".into(), |s| s.login().to_string());
-        let facts = crate::connect::Facts::of(ctx, env, &user);
+        let facts =
+            crate::connect::Facts::from(ahead.run(ctx, env, &crate::connect::Facts::step(&user)));
         for (key, command, also) in crate::connect::offers(env, facts) {
             next(key, command, also);
         }
@@ -1663,7 +1689,7 @@ fn start_dev(
 }
 
 /// Once both containers run: the self-test when `selftest`, then the runtime env, the login
-/// name, home files and SSH access.
+/// name, home files, agents' setup, SSH access and the shares' folders, in one exec.
 fn after_start(
     ctx: &Ctx,
     env: &str,
@@ -1677,16 +1703,24 @@ fn after_start(
         crate::progress::wait("checking the env's isolation", || check_isolation(ctx, env))?;
     }
     let _waiting = crate::progress::waiting("setting up the env");
-    sync::write_runtime_env(ctx, env, &p.compiled)?;
+    // Nothing runs without the runtime env, as nothing did when it was written on its own.
+    let mut b = Batch::default();
+    let runtime_env = b.add_input(
+        sync::runtime_env_step(),
+        sync::runtime_env_input(ctx, env, &p.compiled)?,
+    );
+    let login = b.add(Step::root(["cat", "/run/luoto/user"]).after(runtime_env));
+    let personal = personal::steps(ctx, &p.cfg, state.home(), &mut b, runtime_env);
+    let agents =
+        crate::agents::configure_steps(ctx, env, &p.cfg, &mut b, runtime_env, personal.home())?;
+    let ssh = ssh::authorize_step(ctx).map(|(s, key)| b.add_input(s.after(runtime_env), key));
+    // Shares removed while the env was stopped: their folders go (best effort).
+    b.add(crate::liverelay::prune_step(&p.cfg).after(runtime_env));
+    let mut ran = b.run(ctx, env);
+    sync::runtime_env_written(ran.take(runtime_env))?;
     // The login name is read back from the sandbox and ends up in the ssh_config the user
     // includes, so only a plain POSIX user name is kept.
-    let reported = ctx
-        .rt
-        .run(
-            exec(&names::dev(env))
-                .root()
-                .argv(["cat", "/run/luoto/user"]),
-        )
+    let reported = crate::provision::output(ran.take(login))
         .ok()
         .map(|u| u.trim().to_string());
     let user = reported
@@ -1699,16 +1733,11 @@ fn after_start(
     if state.user != user {
         EnvState::update(&ctx.paths, env, |s| s.user = user)?;
     }
+    personal.report(ctx, env, &mut ran, quiet);
     // Home files may have replaced an agent's config, and with it luoto's entries there; an
     // agent with options gets them on every start.
-    let copied = personal::apply(ctx, env, &p.cfg, state.home(), quiet) > 0;
-    let write = if copied {
-        crate::agents::Write::All
-    } else {
-        crate::agents::Write::Set
-    };
-    crate::agents::configure(ctx, env, &p.cfg, None, write)?;
-    if let Err(e) = ssh::authorize(ctx, env) {
+    agents.report(ctx, env, &mut ran)?;
+    if let Err(e) = ssh.and_then(|ix| ssh::authorized(ctx, env, ran.take(ix))) {
         crate::progress::warn(&format!("SSH access not set up ({e:#})"));
     }
     ssh::write_config(ctx)?;

@@ -1270,23 +1270,20 @@ fn prune_script(keep: &[&str]) -> String {
     )
 }
 
-/// Remove the folders in env `env`'s `/shares` its config doesn't name (shares removed while
-/// it was stopped, or while no watcher ran): best effort, as the env's user.
-pub fn prune(ctx: &Ctx, env: &str, cfg: &crate::config::EnvConfig) {
+/// The step that removes the folders in an env's `/shares` its config `cfg` doesn't name (shares
+/// removed while it was stopped, or while no watcher ran), as the env's user. `up` runs it
+/// best effort.
+pub fn prune_step(cfg: &crate::config::EnvConfig) -> luoto_shared::provision::Step {
     let keep: Vec<&str> = cfg
         .shares
         .keys()
         .map(String::as_str)
         .filter(|n| crate::shares::valid_name(n))
         .collect();
-    let script = prune_script(&keep);
-    let _ = ctx.rt.run(exec(&crate::names::dev(env)).user(UID).argv([
-        "sh",
-        "-c",
-        &script,
-        "sh",
-        crate::shares::IN_ENV,
-    ]));
+    luoto_shared::provision::Step::user(
+        UID,
+        luoto_shared::provision::sh_with(&prune_script(&keep), [crate::shares::IN_ENV]),
+    )
 }
 
 fn status_path(paths: &Paths) -> std::path::PathBuf {

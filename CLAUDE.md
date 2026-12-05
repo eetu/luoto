@@ -17,7 +17,8 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state, net, pty, live-watch and live-apply) + init.sh + AGENTS.md
+             agent-setup, state, net, pty, live-watch and live-apply, provision) + init.sh +
+             AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -204,7 +205,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   removes a folder only once empty. Nothing is read back for the source. A removed share's
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
-  (`liverelay::prune`).
+  (`liverelay::prune_step`).
   `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
   receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
@@ -281,6 +282,13 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   finds it (mise, a shell) is looked up as the user. With `sudo = false`
   (`no-new-privileges`, no sudo rule; `env::sudo_off_enforced` says where) that is all that
   keeps the user from root, and the self-test's `no_root` checks what it can.
+- `up`'s calls into a running dev container go as one `sandbox provision` exec per batch
+  (`cli/src/provision.rs`, `luoto_shared::provision`, `tools/src/provision.rs`): a module
+  builds a step once, for a batch or an exec of its own (`provision::run`, what a step the
+  helper didn't answer gets). The helper starts as root and runs root's steps as `sandbox root`
+  does, a user's as that user (never uid 0), each only once the steps it is `after` succeeded;
+  inputs are read into exact-size `Zeroizing` buffers, each wiped after its step. A read run
+  ahead (`Ahead`) is taken only by the same step, and a write that makes it stale clears it.
 - Control of gate/vault is only via the ctl unix socket reached through the runtime's exec.
 - Gates share no network with each other or the vault: a gate reaches the vault on a unix
   socket of its env's (`luoto_shared::VAULT_SOCKET`), and the vault takes a token only on its

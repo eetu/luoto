@@ -958,6 +958,12 @@ fn accepts_unasked(state: State, old: impl FnOnce() -> Option<String>, text: &st
 }
 
 pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
+    let running = ctx.rt.container_state(&names::dev(env)).as_deref() == Some("running");
+    status_of(ctx, env, running)
+}
+
+/// [`status`], knowing whether the dev container is `running`.
+fn status_of(ctx: &Ctx, env: &str, running: bool) -> Result<Status> {
     let cfg = crate::env::own(ctx, env)?;
     let public = crate::repos::declined(ctx, env);
     let missing = |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, &cfg, &public);
@@ -972,7 +978,6 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
         sha: None,
         text: None,
     };
-    let running = ctx.rt.container_state(&names::dev(env)).as_deref() == Some("running");
     let text = match source(running, &cfg.workspace) {
         Source::Env => read_env(ctx, env),
         Source::Host(d) => read_host(&d),
@@ -1369,7 +1374,8 @@ pub fn taken_intact(took: Option<&str>, read: Option<&str>) -> bool {
 /// without a yes on a terminal. Whether the user applied a change.
 pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
     take_from_folder(ctx, env, Take::Asking)?;
-    let st = status(ctx, env)?;
+    // `up` reviews once its dev container runs.
+    let st = status_of(ctx, env, true)?;
     let text = st.text.as_deref().unwrap_or_default();
     match st.state {
         State::Invalid => crate::progress::warn(&format!(

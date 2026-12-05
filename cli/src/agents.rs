@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use chrono::TimeDelta;
 use luoto_shared::profiles;
+use luoto_shared::provision::{Step, login_sh};
 
 use crate::config::{EnvConfig, EnvFile, ProviderValue, Server};
 use crate::connect::session;
 use crate::env::{self, Ctx, UID};
 use crate::logs::InstallLog;
+use crate::provision::{self, Ahead, Batch, Ix, Ran};
 use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::text::sh_quote;
@@ -394,16 +396,20 @@ pub fn login_inside_unless_set(ctx: &Ctx, env_name: &str) -> Result<()> {
     credentials(ctx, env_name, &lacking, false)
 }
 
-/// Install each of `agents` that the env lacks (one call finds them) and say whether it can
-/// sign in, unless `quiet`.
-pub fn ensure(ctx: &Ctx, env_name: &str, agents: &[String], quiet: bool) -> Result<()> {
-    let wanted: Vec<(&String, profiles::Agent)> = agents
+/// The agents of `agents` that install, as `ensure` looks for them.
+fn installable(agents: &[String]) -> Vec<(&String, profiles::Agent)> {
+    agents
         .iter()
         .filter_map(|n| Some((n, profiles::agent(n)?)))
         .filter(|(_, a)| !a.install.is_empty())
-        .collect();
+        .collect()
+}
+
+/// The step that prints the command of each of `agents` the env lacks; none when none installs.
+pub fn missing_step(agents: &[String]) -> Option<Step> {
+    let wanted = installable(agents);
     if wanted.is_empty() {
-        return Ok(());
+        return None;
     }
     let script = wanted
         .iter()
@@ -414,12 +420,25 @@ pub fn ensure(ctx: &Ctx, env_name: &str, agents: &[String], quiet: bool) -> Resu
         .collect::<Vec<_>>()
         .join("; ")
         + "; true";
-    let dev = names::dev(env_name);
     // A login shell, for the PATH agents install to (~/.local/bin, mise shims).
-    let out = ctx
-        .rt
-        .run(exec(&dev).user(UID).login_sh(&script))
-        .context("look for the env's agents")?;
+    Some(Step::user(UID, login_sh(&script)))
+}
+
+/// Install each of `agents` that the env lacks (one call finds them, or it was read `ahead` in
+/// a batch) and say whether it can sign in, unless `quiet`.
+pub fn ensure(
+    ctx: &Ctx,
+    env_name: &str,
+    agents: &[String],
+    quiet: bool,
+    ahead: &mut Ahead,
+) -> Result<()> {
+    let wanted = installable(agents);
+    let Some(step) = missing_step(agents) else {
+        return Ok(());
+    };
+    let out =
+        provision::output(ahead.run(ctx, env_name, &step)).context("look for the env's agents")?;
     let missing: Vec<&str> = out.lines().map(str::trim).collect();
     let cfg = env::own(ctx, env_name)?;
     // One agent that fails to install leaves the others to try.
@@ -669,27 +688,26 @@ fn register(
     a: &profiles::Agent,
     sets: &[profiles::JsonSet],
 ) -> Result<()> {
-    let mut args = exec(&names::dev(env_name))
-        .user(UID)
-        .argv([luoto_shared::SANDBOX, "agent-setup"]);
+    provision::output(provision::run(ctx, env_name, &register_step(a, sets), None)).map(drop)
+}
+
+/// [`register`]'s step: `sandbox agent-setup` as the dev user.
+fn register_step(a: &profiles::Agent, sets: &[profiles::JsonSet]) -> Step {
+    let mut argv = vec![luoto_shared::SANDBOX.to_string(), "agent-setup".into()];
     if let Some(kind) = &a.mcp {
-        args.push("--mcp".into());
-        args.push(kind.clone());
+        argv.push("--mcp".into());
+        argv.push(kind.clone());
     }
     for b in &a.briefing {
-        args.push("--briefing".into());
-        args.push(b.clone());
+        argv.push("--briefing".into());
+        argv.push(b.clone());
     }
-    for set in a.first_run.iter().chain(&a.status) {
-        args.push("--set".into());
-        args.push(serde_json::to_string(set)?);
+    // A JSON value of plain data always serializes.
+    for set in a.first_run.iter().chain(&a.status).chain(sets) {
+        argv.push("--set".into());
+        argv.push(serde_json::to_string(set).unwrap_or_default());
     }
-    for set in sets {
-        args.push("--set".into());
-        args.push(serde_json::to_string(set)?);
-    }
-    ctx.rt.run(&args)?;
-    Ok(())
+    Step::user(UID, argv)
 }
 
 /// What luoto writes in agent `a`'s config for the env `cfg`: the removals of what it wrote
@@ -738,23 +756,13 @@ pub fn configure(
     only: Option<&str>,
     write: Write,
 ) -> Result<()> {
-    let state = EnvState::load(&ctx.paths, env_name)?;
-    let mut done = Configured {
-        written: state
-            .as_ref()
-            .map(|s| s.agent_servers.clone())
-            .unwrap_or_default(),
-        sums: state.map(|s| s.agent_sets).unwrap_or_default(),
-    };
+    let mut done = Configured::of(EnvState::load(&ctx.paths, env_name)?);
     done.configure(cfg, only, write, |a, sets| {
         register(ctx, env_name, a, sets).inspect_err(|e| {
             crate::progress::warn(&format!("{} not set up for luoto ({e:#})", a.description));
         })
     });
-    EnvState::update(&ctx.paths, env_name, |s| {
-        s.agent_servers = done.written;
-        s.agent_sets = done.sums;
-    })
+    done.save(ctx, env_name)
 }
 
 /// What [`configure`] keeps in the env's state, by agent: what it has written for model
@@ -765,7 +773,35 @@ struct Configured {
     sums: BTreeMap<String, String>,
 }
 
+/// What [`configure`] would write for one agent.
+struct Wanted {
+    name: String,
+    agent: profiles::Agent,
+    sets: Vec<profiles::JsonSet>,
+    /// What it will have written for model servers.
+    now: servers::Written,
+    sum: String,
+}
+
 impl Configured {
+    /// What the env's state has recorded.
+    fn of(state: Option<EnvState>) -> Self {
+        Configured {
+            written: state
+                .as_ref()
+                .map(|s| s.agent_servers.clone())
+                .unwrap_or_default(),
+            sums: state.map(|s| s.agent_sets).unwrap_or_default(),
+        }
+    }
+
+    fn save(self, ctx: &Ctx, env_name: &str) -> Result<()> {
+        EnvState::update(&ctx.paths, env_name, |s| {
+            s.agent_servers = self.written;
+            s.agent_sets = self.sums;
+        })
+    }
+
     /// [`configure`] with `register` setting an agent up: an agent it fails for keeps what was
     /// recorded for it, as its config does.
     fn configure(
@@ -775,33 +811,109 @@ impl Configured {
         write: Write,
         mut register: impl FnMut(&profiles::Agent, &[profiles::JsonSet]) -> Result<()>,
     ) {
+        for w in self.wanted(cfg, only) {
+            if !self.writes(&w, write) || register(&w.agent, &w.sets).is_err() {
+                continue;
+            }
+            self.record(w);
+        }
+    }
+
+    /// What each agent `cfg` lists (`only` that one) gets written.
+    fn wanted(&self, cfg: &EnvConfig, only: Option<&str>) -> Vec<Wanted> {
+        let mut out = Vec::new();
         for (name, opts) in &cfg.agents.0 {
             if only.is_some_and(|o| o != name) {
                 continue;
             }
-            let Some(a) = profiles::agent(name) else {
+            let Some(agent) = profiles::agent(name) else {
                 continue;
             };
             let before = self.written.get(name).cloned().unwrap_or_default();
-            let (sets, now) = settings(&a, opts, cfg, &before);
+            let (sets, now) = settings(&agent, opts, cfg, &before);
             let sum = hex::encode(Sha256::digest(
                 serde_json::to_vec(&sets).unwrap_or_default(),
             ));
-            let skip = match write {
-                Write::All => false,
-                Write::Set => sets.is_empty(),
-                Write::Changed => sets.is_empty() || self.sums.get(name) == Some(&sum),
-            };
-            if skip || register(&a, &sets).is_err() {
+            out.push(Wanted {
+                name: name.clone(),
+                agent,
+                sets,
+                now,
+                sum,
+            });
+        }
+        out
+    }
+
+    /// Whether `write` sets agent `w` up.
+    fn writes(&self, w: &Wanted, write: Write) -> bool {
+        match write {
+            Write::All => true,
+            Write::Set => !w.sets.is_empty(),
+            Write::Changed => !w.sets.is_empty() && self.sums.get(&w.name) != Some(&w.sum),
+        }
+    }
+
+    /// Agent `w` was set up.
+    fn record(&mut self, w: Wanted) {
+        if w.now.is_empty() {
+            self.written.remove(&w.name);
+        } else {
+            self.written.insert(w.name.clone(), w.now);
+        }
+        self.sums.insert(w.name, w.sum);
+    }
+}
+
+/// The agents' setups `up` runs in its batch ([`configure_steps`]), to record once it ran.
+pub struct Configuring {
+    done: Configured,
+    steps: Vec<(Wanted, Ix)>,
+}
+
+/// [`configure`] for `up`, as steps of `b` after step `after`: an agent with something to write
+/// is set up; one without, only once the home files (`home`) are copied, which may have
+/// replaced its config.
+pub fn configure_steps(
+    ctx: &Ctx,
+    env_name: &str,
+    cfg: &EnvConfig,
+    b: &mut Batch,
+    after: Ix,
+    home: Option<Ix>,
+) -> Result<Configuring> {
+    let done = Configured::of(EnvState::load(&ctx.paths, env_name)?);
+    let mut steps = Vec::new();
+    for w in done.wanted(cfg, None) {
+        let step = register_step(&w.agent, &w.sets).after(after);
+        let ix = match home {
+            _ if done.writes(&w, Write::Set) => b.add(step),
+            Some(home) => b.add(step.after(home)),
+            None => continue,
+        };
+        steps.push((w, ix));
+    }
+    Ok(Configuring { done, steps })
+}
+
+impl Configuring {
+    /// Record the agents set up, and warn of those that failed.
+    pub fn report(mut self, ctx: &Ctx, env_name: &str, ran: &mut Ran) -> Result<()> {
+        for (w, ix) in self.steps {
+            let o = ran.take(ix);
+            // The home files weren't copied: as `Write::Set`, it has nothing to write.
+            if !o.ran {
                 continue;
             }
-            if now.is_empty() {
-                self.written.remove(name);
-            } else {
-                self.written.insert(name.clone(), now);
+            match provision::output(o) {
+                Ok(_) => self.done.record(w),
+                Err(e) => crate::progress::warn(&format!(
+                    "{} not set up for luoto ({e:#})",
+                    w.agent.description
+                )),
             }
-            self.sums.insert(name.clone(), sum);
         }
+        self.done.save(ctx, env_name)
     }
 }
 
@@ -1935,6 +2047,55 @@ mod tests {
         done.configure(&cfg, None, Write::All, |_, _| Ok(()));
         assert_eq!(done.written["claude"].default.as_deref(), Some("local"));
         assert_ne!(done.sums["claude"], "old sum");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn up_sets_up_an_agent_with_options_and_the_others_only_once_home_files_are_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx {
+            paths: crate::paths::Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            global: Default::default(),
+            rt: crate::runtime::recording(dir.path(), ""),
+        };
+        let mut cfg = claude_env(&on_server(), true);
+        for name in profiles::agent_names().filter(|n| *n != "claude") {
+            cfg.agents.0.push((name.into(), Default::default()));
+        }
+        let with_options: Vec<String> = Configured::default()
+            .wanted(&cfg, None)
+            .into_iter()
+            .filter(|w| !w.sets.is_empty())
+            .map(|w| w.name)
+            .collect();
+        assert!(with_options.contains(&"claude".into()));
+        assert!(with_options.len() < cfg.agents.0.len(), "{with_options:?}");
+
+        for home in [Some(1), None] {
+            let mut b = Batch::default();
+            let env = b.add(Step::root(["true"]));
+            if home.is_some() {
+                b.add(Step::user(UID, ["true"]).after(env));
+            }
+            let setups = configure_steps(&ctx, "web", &cfg, &mut b, env, home).unwrap();
+            for (w, ix) in &setups.steps {
+                let after = &b.steps()[*ix].after;
+                if with_options.contains(&w.name) {
+                    assert_eq!(after, &[env], "{}", w.name);
+                } else {
+                    assert_eq!(after, &[env, 1], "{}", w.name);
+                }
+            }
+            let expected = if home.is_some() {
+                cfg.agents.0.len()
+            } else {
+                with_options.len()
+            };
+            assert_eq!(setups.steps.len(), expected);
+        }
     }
 
     #[test]
