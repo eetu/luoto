@@ -951,6 +951,77 @@ mod tests {
         assert_eq!(f.cfg.allow.len(), 1);
     }
 
+    /// The UI's rule edit: the new rule under a new id in the file and the gate, the old one
+    /// gone; a refused rule leaves the file as it was.
+    #[cfg(unix)]
+    #[test]
+    fn an_edited_rule_replaces_the_old_under_a_new_id_and_a_refused_one_changes_nothing() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        let old = add_rule_checked(
+            &mut Env::new(&ctx, "e"),
+            allowed(&["docs.rs"]).unwrap(),
+            false,
+        )
+        .unwrap();
+        let old_id = old.id.clone().unwrap();
+        let policies = || -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .filter(|f| f.file_name().to_string_lossy().starts_with("stdin."))
+                .filter_map(|f| {
+                    let text = std::fs::read_to_string(f.path()).ok();
+                    std::fs::remove_file(f.path()).unwrap();
+                    text
+                })
+                .filter(|t| t.contains(r#""op":"apply_policy""#))
+                .collect()
+        };
+        policies();
+        asked(d);
+        crate::reads::take();
+
+        let new = allowed(&["crates.io"]).unwrap();
+        let new = replace(&mut Env::new(&ctx, "e"), &old_id, new, false).unwrap();
+        // One plan checked, one applied after the write; the file read for each, the rest once.
+        let reads = crate::reads::Reads {
+            file: 2,
+            accepted: 1,
+            state: 1,
+            compile: 2,
+        };
+        assert_eq!(crate::reads::take(), reads);
+        assert_eq!(asked(d), ["inspect", "apply_policy", "status"]);
+        // The gate gets the policy as edited.
+        let sent = policies();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("crates.io") && !sent[0].contains("docs.rs"));
+        let new_id = new.id.unwrap();
+        assert_ne!(new_id, old_id);
+        let f = EnvFile::load(&ctx.paths, "e").unwrap();
+        let ids: Vec<(&str, Option<&str>)> = f
+            .cfg
+            .allow
+            .iter()
+            .map(|r| (r.host.as_str(), r.id.as_deref()))
+            .collect();
+        assert_eq!(ids, [("crates.io", Some(new_id.as_str()))]);
+
+        // `*` with any method, not accepted: refused, and the file is as it was.
+        let before = std::fs::read(ctx.paths.env_config("e")).unwrap();
+        let every = allowed(&["*", "--write"]).unwrap();
+        let e = replace(&mut Env::new(&ctx, "e"), &new_id, every, false).unwrap_err();
+        assert!(e.downcast_ref::<Risks>().is_some(), "{e:#}");
+        assert_eq!(std::fs::read(ctx.paths.env_config("e")).unwrap(), before);
+        assert!(!asked(d).contains(&"apply_policy".to_string()));
+
+        let e = replace(&mut Env::new(&ctx, "e"), "nope", old, false).unwrap_err();
+        assert!(format!("{e:#}").contains("`luoto status -e e`"), "{e:#}");
+    }
+
     /// An env left running across an upgrade keeps the helper it started with, which can't run
     /// root's steps: the rule lands in the file and the gate, and the error names the `up` that
     /// updates the helper.
