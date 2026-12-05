@@ -246,12 +246,33 @@ impl std::fmt::Display for NoAnswer {
 impl std::error::Error for NoAnswer {}
 
 fn which(bin: &str) -> bool {
-    Command::new(bin)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    version_of(bin).is_some()
+}
+
+/// What `bin --version` prints, asked once a process: the watcher and `luoto ui` load their
+/// context again on every look. A binary of another name (a runtime changed in config.toml)
+/// is asked anew; one that failed is asked again.
+fn version_of(bin: &str) -> Option<String> {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(v) = SEEN.lock().ok().and_then(|m| m.get(bin).cloned()) {
+        return Some(v);
+    }
+    let args = [std::ffi::OsString::from("--version")];
+    let out = traced(&args, || {
+        Command::new(bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    })
+    .ok()
+    .filter(|o| o.status.success())?;
+    let v = String::from_utf8_lossy(&out.stdout).into_owned();
+    if let Ok(mut m) = SEEN.lock() {
+        m.insert(bin.to_string(), v.clone());
+    }
+    Some(v)
 }
 
 impl Runtime {
@@ -287,11 +308,7 @@ impl Runtime {
         if base.is_some_and(|b| b == "container") {
             return Flavor::Apple;
         }
-        let version = Command::new(bin)
-            .arg("--version")
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-            .unwrap_or_default();
+        let version = version_of(bin).unwrap_or_default().to_lowercase();
         if version.contains("podman") {
             Flavor::Podman
         } else if version.contains("container cli") {
@@ -714,7 +731,9 @@ impl Runtime {
     }
 
     pub fn version(&self) -> Result<String> {
-        Ok(self.run(["--version"])?.trim().to_string())
+        version_of(&self.bin)
+            .map(|v| v.trim().to_string())
+            .with_context(|| format!("`{} --version` failed", self.bin))
     }
 
     /// Every luoto container's state from one `ps`, for what asks about many containers
@@ -1575,6 +1594,29 @@ pub fn recording(dir: &std::path::Path, reply: &str) -> Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_is_asked_its_version_once_a_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("docker");
+        let log = dir.path().join("asked");
+        let script = format!(
+            "#!/bin/sh\necho >> '{}'\necho 'Docker version 27.0.0'\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut global = GlobalConfig::default();
+        global.runtime = Some(bin.display().to_string());
+        for _ in 0..3 {
+            let rt = Runtime::from_config(&global).unwrap();
+            assert_eq!(rt.flavor, Flavor::Docker);
+            assert_eq!(rt.version().unwrap(), "Docker version 27.0.0");
+        }
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
 
     #[cfg(unix)]
     #[test]
