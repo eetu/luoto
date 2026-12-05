@@ -345,7 +345,8 @@ gvisor = true      # every env on gVisor; Apple's container, a VM per container,
 `luoto allow`, `luoto approve`, `luoto egress open`, `luoto init` and the UI refuse what it
 holds, naming what it allows instead: one host, or a tunnel's host inspected. What an env has
 already is left out when its config applies, and `luoto up` and `luoto status` say so, each
-with the command that removes it; a `luoto.toml`'s review shows its rules left out. Under
+with the command that removes it; a `luoto.toml`'s rules left out show in its review and in
+`luoto status`. Under
 `gvisor = true` an env with `isolation = "container"` runs on gVisor, and none starts on a
 runtime without it (Docker, or podman before `luoto setup`). A file that doesn't load stops
 every command that applies a config, with its cause. `luoto status` and `luoto doctor` show

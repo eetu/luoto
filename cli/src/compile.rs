@@ -68,9 +68,11 @@ pub struct Compiled {
     /// The `azcli:` ref whose token's tenant (`tid`) the env's `ARM_TENANT_ID` and
     /// `AZURE_TENANT_ID` name, when `[credentials.azure]` names no tenant.
     pub tenant_from: Option<String>,
+    /// What `status`, `edit` and the UI warn of, not `up`: what follows from choices made
+    /// already, an accepted luoto.toml's rule the organization baseline leaves out among them.
     pub warnings: Vec<String>,
     /// What the organization baseline leaves out of the config, a line each with the command
-    /// that removes it.
+    /// that removes it: `up` says it too.
     pub left_out: Vec<String>,
     /// The CA certificates (PEM, one each) the dev container trusts besides the public roots
     /// and the env's own CA: what config.toml's `cas` and the env's `[cas]` name.
@@ -204,10 +206,20 @@ pub fn compile(
     if ssh.is_some()
         && let Some(why) = cfg.baseline.refuses_ssh()
     {
-        left_out.push(format!(
-            "[credentials.ssh] is left out: {why}, as SSH sessions are (remotes go over HTTPS \
-             where they can); `luoto edit -e {env}` removes it"
-        ));
+        let why = format!("{why}, as SSH sessions are (remotes go over HTTPS where they can)");
+        left_out.push(match cfg.lent.get(&crate::library::key("ssh", "")) {
+            Some(lib) => {
+                let lib = crate::text::display(lib);
+                format!(
+                    "[credentials.ssh] of config.toml's [library.{lib}] is left out: {why}; it \
+                     goes from [library.{lib}], or `{lib}` from the env's `uses` (`luoto edit -e \
+                     {env}`)"
+                )
+            }
+            None => {
+                format!("[credentials.ssh] is left out: {why}; `luoto edit -e {env}` removes it")
+            }
+        });
         ssh = None;
     }
     let (ssh_hosts, known_hosts) = compile_ssh(&mut b, ssh)?;
@@ -265,15 +277,16 @@ pub fn compile(
         }
         if let Some(why) = cfg.baseline.refuses(r) {
             let host = crate::text::display(&r.host);
-            left_out.push(match r.id.as_deref() {
-                Some(id) if id.starts_with("project-") => {
-                    format!("luoto.toml's rule for `{host}` is left out: {why}")
-                }
-                named => format!(
+            match r.id.as_deref() {
+                // Nothing of the developer's removes it: its review said so, and `status` does.
+                Some(id) if id.starts_with("project-") => b
+                    .warnings
+                    .push(format!("luoto.toml's rule for `{host}` is left out: {why}")),
+                named => left_out.push(format!(
                     "rule for `{host}` is left out: {why}; `luoto revoke -e {env} {}` removes it",
                     crate::text::sh_quote(named.unwrap_or(&host))
-                ),
-            });
+                )),
+            }
             continue;
         }
         let id = r.id.clone().unwrap_or_else(|| format!("user-{i}"));
@@ -2438,13 +2451,19 @@ hosts = ["github.com"]
                 "`luoto edit -e t` removes it",
                 "`luoto revoke -e t '*'` removes it",
                 "`luoto revoke -e t r1` removes it",
-                "",
                 "`luoto egress close -e t` removes it",
             ],
             "{:?}",
             held.left_out
         );
-        assert!(held.left_out[3].starts_with("luoto.toml's rule for `cache.example.com`"));
+        // Nothing of the env's removes a luoto.toml's: `status` says it, `up` doesn't.
+        assert_eq!(
+            held.warnings,
+            [
+                "luoto.toml's rule for `cache.example.com` is left out: the organization \
+                 baseline refuses uninspected tunnels"
+            ]
+        );
         assert_eq!(held.policy.open, None);
         assert!(!held.bindings.contains_key("ssh"));
         let hosts: Vec<&str> = held
@@ -2460,6 +2479,29 @@ hosts = ["github.com"]
                 .any(|h| ["*", "db.example.com", "github.com"].contains(h)),
             "{hosts:?}"
         );
+    }
+
+    #[test]
+    fn an_ssh_key_a_library_lends_that_the_baseline_leaves_out_names_the_library() {
+        let global = crate::config::parse_global(
+            "[library.work.credentials.ssh]\nkey = \"op://k\"\nhosts = [\"github.com\"]\n",
+        )
+        .unwrap();
+        let mut c = cfg("uses = [\"work\"]\n");
+        crate::library::lend(&global, "t", &mut c).unwrap();
+        c.baseline = crate::baseline::parse("tunnels = false\n").unwrap();
+        let held = compile("t", &c, GATE, &[]).unwrap();
+        let [line] = held.left_out.as_slice() else {
+            panic!("{:?}", held.left_out);
+        };
+        for want in [
+            "[credentials.ssh] of config.toml's [library.work] is left out",
+            "it goes from [library.work], or `work` from the env's `uses` (`luoto edit -e t`)",
+        ] {
+            assert!(line.contains(want), "{want}: {line}");
+        }
+        assert!(!line.contains("`luoto edit -e t` removes it"), "{line}");
+        assert!(!held.bindings.contains_key("ssh"));
     }
 
     #[test]
