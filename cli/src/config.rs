@@ -135,8 +135,10 @@ impl GlobalConfig {
         self.mute.iter().chain(&cfg.mute).cloned().collect()
     }
 
-    /// Put these denies, mutes and CAs under an env's, each deny noting where it came from.
+    /// Put these denies, mutes, CAs and `[deps]` under an env's, each deny noting where it
+    /// came from.
     pub fn layer_under(&self, cfg: &mut EnvConfig) {
+        cfg.deps = crate::deps::merged(&self.deps, &cfg.deps);
         let mut deny: Vec<Deny> = self
             .deny
             .iter()
@@ -201,6 +203,119 @@ pub struct Deps {
     /// Extra hosts readable only while deps and toolchains install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+}
+
+/// What an env's own file drops of what config.toml and its accepted luoto.toml give it:
+/// `-name` in its `presets`, `agents` and `[deps]` lists, taken out of them as it loads
+/// (`EnvFile::parse`) and applied once the layers are merged (`env::layered`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Drops {
+    pub presets: Vec<String>,
+    pub agents: Vec<String>,
+    pub system: Vec<String>,
+    pub run: Vec<String>,
+    pub hosts: Vec<String>,
+}
+
+impl Drops {
+    /// Take the `-name` entries out of `cfg`'s own lists.
+    fn take(cfg: &mut EnvConfig) -> Result<Drops> {
+        fn split(key: &str, list: &mut Vec<String>) -> Result<Vec<String>> {
+            let (drops, keep): (Vec<String>, Vec<String>) =
+                list.drain(..).partition(|n| n.starts_with('-'));
+            *list = keep;
+            let drops: Vec<String> = drops.iter().map(|n| n[1..].trim().to_string()).collect();
+            for d in &drops {
+                if d.is_empty() {
+                    bail!("{key}: `-` names nothing to drop");
+                }
+                if list.contains(d) {
+                    bail!("{key}: `{d}` both added and dropped (`-{d}`)");
+                }
+            }
+            Ok(drops)
+        }
+        if let Some((n, _)) = cfg
+            .agents
+            .0
+            .iter()
+            .find(|(n, o)| n.starts_with('-') && !o.is_empty())
+        {
+            bail!("agents.{n}: a drop takes no options");
+        }
+        let mut agents: Vec<String> = cfg.agents.names().cloned().collect();
+        let dropped_agents = split("agents", &mut agents)?;
+        cfg.agents.0.retain(|(n, _)| !n.starts_with('-'));
+        let drops = Drops {
+            presets: split("presets", &mut cfg.presets)?,
+            agents: dropped_agents,
+            system: split("deps.system", &mut cfg.deps.system)?,
+            run: split("deps.run", &mut cfg.deps.run)?,
+            hosts: split("deps.hosts", &mut cfg.deps.hosts)?,
+        };
+        if let Some(p) = drops
+            .presets
+            .iter()
+            .find(|p| luoto_shared::presets::get(p).is_none())
+        {
+            bail!("presets: `-{p}` drops no preset luoto has");
+        }
+        if let Some(a) = drops
+            .agents
+            .iter()
+            .find(|a| luoto_shared::profiles::agent(a).is_none())
+        {
+            bail!("agents: `-{a}` drops no agent luoto has");
+        }
+        Ok(drops)
+    }
+
+    /// Drop what these name from `cfg`, its layers merged.
+    pub fn apply(&self, cfg: &mut EnvConfig) {
+        let keep = |list: &mut Vec<String>, drops: &[String]| list.retain(|n| !drops.contains(n));
+        keep(&mut cfg.presets, &self.presets);
+        cfg.agents.0.retain(|(n, _)| !self.agents.contains(n));
+        keep(&mut cfg.deps.system, &self.system);
+        keep(&mut cfg.deps.run, &self.run);
+        keep(&mut cfg.deps.hosts, &self.hosts);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Drops::default()
+    }
+
+    /// What these drop, as the env's file writes it (`-npm`).
+    pub fn names(&self) -> Vec<String> {
+        [
+            &self.presets,
+            &self.agents,
+            &self.system,
+            &self.run,
+            &self.hosts,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|n| format!("-{n}"))
+        .collect()
+    }
+}
+
+/// Refuse a drop (`-name`) in `file`, which isn't an env's own: only that file has layers
+/// under it.
+pub fn no_drops<'a>(
+    file: &str,
+    lists: impl IntoIterator<Item = (&'a str, &'a Vec<String>)>,
+) -> Result<()> {
+    for (key, list) in lists {
+        if let Some(d) = list.iter().find(|n| n.starts_with('-')) {
+            bail!(
+                "{file}: `{}` in {key} drops what a layer under it gives, which only an env's \
+                 own file (envs/<env>.toml) does",
+                crate::text::display(d)
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -649,6 +764,9 @@ pub struct EnvConfig {
     /// config.toml's `cas`, trusted for every host; set by `GlobalConfig::layer_under`.
     #[serde(skip)]
     pub every_host_cas: Vec<String>,
+    /// The `-name` entries of the env's own file (`EnvFile::parse`).
+    #[serde(skip)]
+    pub drops: Drops,
 }
 
 /// `[cas.<name>]`: a CA trusted for the hosts it names, from `pem` or `file`.
@@ -982,6 +1100,14 @@ pub fn parse_global(text: &str) -> Result<GlobalConfig> {
             bail!("{key}: an `azcli:` ref is only for [credentials.azure], which writes its own");
         }
     }
+    no_drops(
+        "config.toml",
+        [
+            ("[deps] system", &cfg.deps.system),
+            ("[deps] run", &cfg.deps.run),
+            ("[deps] hosts", &cfg.deps.hosts),
+        ],
+    )?;
     // Model servers are each env's own, and so is which one an agent starts on.
     if let Some((name, _)) = cfg.agents.0.iter().find(|(_, o)| o.model_server.is_some()) {
         bail!(
@@ -1051,8 +1177,9 @@ impl EnvFile {
 
     pub fn parse(path: PathBuf, text: &str) -> Result<Self> {
         let up = crate::format::upgrade(&path, text)?;
-        let cfg: EnvConfig =
+        let mut cfg: EnvConfig =
             toml::from_str(&up.text).with_context(|| format!("parse {}", path.display()))?;
+        cfg.drops = Drops::take(&mut cfg).with_context(|| path.display().to_string())?;
         crate::shares::check_config(&cfg.shares).with_context(|| path.display().to_string())?;
         let doc: DocumentMut = up
             .text
@@ -1092,8 +1219,11 @@ impl EnvFile {
         let text = self.doc.to_string();
         // Re-validate what we are about to write: a file that wouldn't load again is never
         // written.
-        self.cfg = toml::from_str(&text).context("edited env config no longer parses")?;
-        crate::shares::check_config(&self.cfg.shares).context("edited env config")?;
+        let mut cfg: EnvConfig =
+            toml::from_str(&text).context("edited env config no longer parses")?;
+        cfg.drops = Drops::take(&mut cfg).context("edited env config")?;
+        crate::shares::check_config(&cfg.shares).context("edited env config")?;
+        self.cfg = cfg;
         // Writing upgrades the file to the current format; an old one the upgrade changed stays
         // beside it.
         let kept = if self.upgraded {
@@ -1810,11 +1940,11 @@ impl EnvFile {
         self.save()
     }
 
-    /// Add `name` to the env's agents, in the form the file writes them.
     /// Set (or, for `None`, remove) options of agent `name` under `[agents.<name>]`, the
     /// agent listed if it wasn't; an `agents = [...]` list becomes tables for it.
     pub fn set_agent_opts(&mut self, name: &str, opts: &[(&str, Option<&str>)]) -> Result<()> {
         let path = self.path.display().to_string();
+        self.undrop(&["agents"], name);
         let listed: Option<Vec<String>> =
             self.doc.get("agents").and_then(|i| i.as_array()).map(|a| {
                 a.iter()
@@ -1912,8 +2042,28 @@ impl EnvFile {
         self.save()
     }
 
+    /// Take `-name` out of the list (or tables) at `path`: adding a thing undoes its drop.
+    fn undrop(&mut self, path: &[&str], name: &str) {
+        let drop = format!("-{name}");
+        // Through `TableLike::get_mut`: `Item::get_mut` makes the keys it misses.
+        let mut item = self.doc.as_item_mut();
+        for k in path {
+            match item.as_table_like_mut().and_then(|t| t.get_mut(k)) {
+                Some(i) => item = i,
+                None => return,
+            }
+        }
+        if let Some(arr) = item.as_array_mut() {
+            arr.retain(|v| v.as_str() != Some(&drop));
+        } else if let Some(t) = item.as_table_like_mut() {
+            t.remove(&drop);
+        }
+    }
+
+    /// Add `name` to the env's agents, in the form the file writes them.
     pub fn add_agent(&mut self, name: &str) -> Result<()> {
         let path = self.path.display().to_string();
+        self.undrop(&["agents"], name);
         match self.doc.get_mut("agents") {
             None => {
                 let mut arr = toml_edit::Array::new();
@@ -1937,9 +2087,23 @@ impl EnvFile {
         self.save()
     }
 
+    /// Set the list at `key` to `values`, its drops (`-name`) kept unless `values` adds the
+    /// thing again.
     pub fn set_list(&mut self, key: &str, values: &[String]) -> Result<()> {
+        let drops: Vec<String> = self
+            .doc
+            .get(key)
+            .and_then(|i| i.as_array())
+            .into_iter()
+            .flat_map(|a| a.iter().filter_map(|v| v.as_str()))
+            .filter(|v| {
+                v.strip_prefix('-')
+                    .is_some_and(|n| !values.iter().any(|x| x == n))
+            })
+            .map(String::from)
+            .collect();
         let mut arr = toml_edit::Array::new();
-        for v in values {
+        for v in values.iter().chain(&drops) {
             arr.push(v.as_str());
         }
         self.doc[key] = toml_edit::value(arr);
@@ -2035,6 +2199,7 @@ impl EnvFile {
 
     /// Add a package to `[deps] system`.
     pub fn add_system_package(&mut self, name: &str) -> Result<()> {
+        self.undrop(&["deps", "system"], name);
         if !self.doc.contains_key("deps") {
             self.doc["deps"] = toml_edit::table();
         }
@@ -2056,6 +2221,9 @@ impl EnvFile {
 
     /// Add hosts to `[deps] hosts` (readable only while installs run).
     pub fn add_install_hosts(&mut self, hosts: &[String]) -> Result<()> {
+        for h in hosts {
+            self.undrop(&["deps", "hosts"], h);
+        }
         if !self.doc.contains_key("deps") {
             self.doc["deps"] = toml_edit::table();
         }
@@ -2305,6 +2473,91 @@ oauth_token = "op://Private/claude/token"
         assert_eq!(f.cfg.allow.len(), 2);
         assert_eq!(f.remove_rules("r1").unwrap(), 1);
         assert_eq!(f.cfg.allow.len(), 1);
+    }
+
+    #[test]
+    fn an_envs_drops_come_out_of_its_lists_and_leave_out_what_layers_under_it_give() {
+        let text = "presets = [\"debian\", \"-npm\"]\nagents = [\"claude\", \"-codex\"]\n\n\
+                    [deps]\nsystem = [\"-jq\", \"git\"]\nrun = [\"-make setup\"]\n\
+                    hosts = [\"-dl.example\"]\n";
+        let f = EnvFile::parse("t.toml".into(), text).unwrap();
+        assert_eq!(f.cfg.presets, ["debian"]);
+        assert_eq!(f.cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
+        assert_eq!(f.cfg.deps.system, ["git"]);
+        assert_eq!(
+            f.cfg.drops.names(),
+            ["-npm", "-codex", "-jq", "-make setup", "-dl.example"]
+        );
+
+        let mut cfg = f.cfg.clone();
+        cfg.presets.push("npm".into());
+        cfg.agents.push("codex");
+        cfg.deps = Deps {
+            system: vec!["jq".into(), "git".into(), "ripgrep".into()],
+            run: vec!["make setup".into(), "make db".into()],
+            hosts: vec!["dl.example".into()],
+        };
+        f.cfg.drops.apply(&mut cfg);
+        assert_eq!(cfg.presets, ["debian"]);
+        assert_eq!(cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
+        assert_eq!(cfg.deps.system, ["git", "ripgrep"]);
+        assert_eq!(cfg.deps.run, ["make db"]);
+        assert!(cfg.deps.hosts.is_empty());
+
+        // Tables drop as lists do, and a drop takes no options.
+        let tables = EnvFile::parse("t.toml".into(), "[agents.claude]\n[agents.-codex]\n").unwrap();
+        assert_eq!(tables.cfg.drops.agents, ["codex"]);
+        for (text, says) in [
+            ("presets = [\"-\"]", "names nothing"),
+            ("presets = [\"npm\", \"-npm\"]", "both added and dropped"),
+            ("presets = [\"-nmp\"]", "drops no preset luoto has"),
+            ("agents = [\"-cladue\"]", "drops no agent luoto has"),
+            ("[agents.-codex]\nmodel = \"x\"", "a drop takes no options"),
+        ] {
+            let Err(e) = EnvFile::parse("t.toml".into(), text) else {
+                panic!("{text} loaded");
+            };
+            assert!(format!("{e:#}").contains(says), "{text}: {e:#}");
+        }
+    }
+
+    #[test]
+    fn a_drop_is_refused_where_nothing_lies_under_it() {
+        let e = parse_global("[deps]\nsystem = [\"-jq\"]\n").unwrap_err();
+        assert!(
+            format!("{e:#}").contains("only an env's own file (envs/<env>.toml)"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
+    fn editing_a_list_keeps_its_drops_and_adding_a_thing_undoes_its_drop() {
+        let text = "presets = [\"debian\", \"-npm\", \"-pypi\"]\nagents = [\"-codex\"]\n\n\
+                    [deps]\nsystem = [\"-jq\"]\nhosts = [\"-dl.example\"]\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.toml");
+        std::fs::write(&path, text).unwrap();
+        let mut f = EnvFile::parse(path.clone(), text).unwrap();
+        f.set_list("presets", &["debian".into(), "github".into(), "npm".into()])
+            .unwrap();
+        assert_eq!(f.cfg.presets, ["debian", "github", "npm"]);
+        assert_eq!(f.cfg.drops.presets, ["pypi"]);
+        f.add_agent("codex").unwrap();
+        f.add_system_package("jq").unwrap();
+        f.add_install_hosts(&["dl.example".into()]).unwrap();
+        assert!(f.cfg.agents.contains("codex"));
+        assert_eq!(f.cfg.deps.system, ["jq"]);
+        assert_eq!(f.cfg.deps.hosts, ["dl.example"]);
+        assert_eq!(f.cfg.drops.names(), ["-pypi"]);
+        // An agent's options undo its drop as adding it does.
+        f.add_agent("-claude").unwrap();
+        f.set_agent_opts("claude", &[("model", Some("opus"))])
+            .unwrap();
+        assert_eq!(
+            f.cfg.agents.get("claude").unwrap().model.as_deref(),
+            Some("opus")
+        );
+        assert!(f.cfg.drops.agents.is_empty());
     }
 
     #[test]

@@ -1754,18 +1754,21 @@ fn relay(
     }
 }
 
-/// `luoto agent rm`: drop the agent from the env's config, and its hosts from the policy of a
-/// running env. Its install and sessions stay in the env's home.
+/// `luoto agent rm`: drop the agent from the env's config (one the team's luoto.toml gives as
+/// `-<agent>` in it), and its hosts from the policy of a running env. Its install and sessions
+/// stay in the env's home.
 pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let a = profile(agent)?;
     let mut f = EnvFile::load(&ctx.paths, env_name)?;
     if !f.cfg.agents.contains(agent) {
         if env::layered(&ctx, env_name)?.agents.contains(agent) {
-            bail!(
-                "{agent} comes from the team's luoto.toml; `luoto project ignore -e \
-                 {env_name}` stops applying that file"
-            );
+            f.add_agent(&format!("-{agent}"))?;
+            sync::reapply(&ctx, env_name)?;
+            let title = format!("env `{env_name}` drops `{agent}`, which its luoto.toml gives");
+            let rows = [("add back", format!("luoto agent add {agent} -e {env_name}"))];
+            block!("{}", crate::prompt::summary(&title, &rows));
+            return Ok(ExitCode::SUCCESS);
         }
         bail!(
             "env `{env_name}` has no agent `{agent}` (`luoto agent list -e {env_name}` lists \

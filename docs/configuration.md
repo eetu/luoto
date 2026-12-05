@@ -149,6 +149,19 @@ hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 `config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
 and `sudo` too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
 for every env that has that agent; an env's own, and its `luoto.toml`'s, come on top.
+An env's own file drops what those give it with `-name` in `presets`, `agents` and its
+`[deps]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
+and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
+`luoto.toml` refuse a drop, having nothing under them.
+
+```toml
+presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
+agents = ["-codex"]
+
+[deps]
+system = ["-jq"]              # config.toml's jq, but not in this env
+```
+
 Credentials go only in each env's own file, and so does `dangerously_pull_on_stop`
 (`luoto pull --on-stop on|off` writes it;
 [headless runs](guides/headless.md#its-changes-in-your-folder) say what it writes and holds

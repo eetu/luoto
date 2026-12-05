@@ -11,6 +11,8 @@ release may break.
 
 - `luoto sudo off` (`sudo = false`, `luoto init --no-sudo`) leaves an env's user no way to root:
   system packages come only through installs you approve. Podman and Docker ([sudo](https://github.com/eetu/luoto/blob/main/docs/configuration.md#sudo)).
+- `-name` in an env's `presets`, `agents` or `[deps]` lists drops what `config.toml` or its
+  `luoto.toml` gives it; `luoto agent rm` writes it for an agent the team's file gives.
 
 ### Security
 

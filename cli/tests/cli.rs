@@ -530,6 +530,60 @@ fn sudo_on_is_written_over_a_luoto_toml_that_turns_it_off() {
 }
 
 #[test]
+fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
+    let h = Home::new();
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{text}\n[deps]\nsystem = [\"jq\", \"ripgrep\"]\n"),
+    )
+    .unwrap();
+    h.accept_project(
+        "web",
+        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n",
+    );
+    h.write_env(
+        "web",
+        "version = 2\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
+         [deps]\nsystem = [\"-jq\"]\n",
+    );
+    let installs: serde_json::Value =
+        serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
+    let packages: Vec<&str> = installs["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(packages, ["ripgrep"], "{installs}");
+    let status = h.ok(&["status", "-e", "web"]).stdout;
+    assert!(
+        status.contains("preset:debian") && !status.contains("preset:npm"),
+        "{status}"
+    );
+
+    // `agent rm` of an agent the team's file gives writes its drop.
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(
+        agents.contains("claude") && !agents.contains("codex"),
+        "{agents}"
+    );
+    let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
+    assert!(
+        rm.contains("drops `claude`") && rm.contains("luoto agent add claude -e web"),
+        "{rm}"
+    );
+    assert!(
+        h.read_env("web").contains("\"-claude\""),
+        "{}",
+        h.read_env("web")
+    );
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(agents.contains("has no agents"), "{agents}");
+}
+
+#[test]
 fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
     let h = Home::new();
     h.write_env("web", ENV);

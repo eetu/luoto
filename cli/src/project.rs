@@ -128,6 +128,17 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
 }
 
 fn validate(p: &ProjectConfig) -> Result<()> {
+    let agents: Vec<String> = p.agents.names().cloned().collect();
+    crate::config::no_drops(
+        "luoto.toml",
+        [
+            ("presets", &p.presets),
+            ("agents", &agents),
+            ("[deps] system", &p.deps.system),
+            ("[deps] run", &p.deps.run),
+            ("[deps] hosts", &p.deps.hosts),
+        ],
+    )?;
     for n in &p.presets {
         if presets::get(n).is_none() {
             bail!("luoto.toml: unknown preset `{}`", display(n));
@@ -515,6 +526,12 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
     if own.sudo == Some(false) && p.sudo.is_none() {
         left_out.push("sudo off: your env's (`sudo = false` turns it off for the team)".into());
+    }
+    if !own.drops.is_empty() {
+        left_out.push(format!(
+            "{}: your env's drops (the team's file keeps what it has)",
+            display(&own.drops.names().join(", "))
+        ));
     }
     if !own.tools.is_empty() {
         let tools: Vec<String> = own
@@ -1666,6 +1683,15 @@ mod tests {
         assert!(parse("[[allow]]\nhost = \"10.0.0.0/8\"").is_err());
         assert!(parse("[[allow]]\nhost = \"db.internal\"\nallow_private = true").is_err());
         assert!(parse("presets = [\"nope\"]").is_err());
+        // Nothing lies under a luoto.toml to drop.
+        for drop in [
+            "presets = [\"-npm\"]",
+            "agents = [\"-codex\"]",
+            "[deps]\nrun = [\"-x\"]",
+        ] {
+            let err = parse(drop).unwrap_err();
+            assert!(format!("{err:#}").contains("only an env's own"), "{err:#}");
+        }
         assert!(parse("image = \"x; rm\"").is_err());
         assert!(parse("[needs]\ngithub = [\"no-slash\"]").is_err());
         // Which server an agent uses is each developer's own.
@@ -1731,6 +1757,23 @@ mod tests {
         assert_eq!(s.config.sudo, None);
         assert!(
             s.left_out.iter().any(|l| l.starts_with("sudo off")),
+            "{:?}",
+            s.left_out
+        );
+    }
+
+    #[test]
+    fn a_developers_drops_stay_theirs_and_the_draft_for_the_team_names_them() {
+        let own = crate::config::EnvFile::parse("web.toml".into(), "presets = [\"-npm\"]\n")
+            .unwrap()
+            .cfg;
+        let team = parse("presets = [\"npm\"]").unwrap();
+        let s = suggest("web", &own, Some(&team)).unwrap();
+        assert_eq!(s.config.presets, ["npm"]);
+        assert!(
+            s.left_out
+                .iter()
+                .any(|l| l.starts_with("-npm: your env's drops")),
             "{:?}",
             s.left_out
         );

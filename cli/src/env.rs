@@ -355,7 +355,8 @@ pub struct Plan {
 }
 
 /// The env's config as `up` applies it: the user's file with the accepted luoto.toml layered
-/// in, and config.toml's options for its agents, denies and mutes.
+/// in, config.toml's options for its agents, denies, mutes and `[deps]`, and then what the
+/// user's file drops (`-name`) left out.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     let mut cfg = EnvFile::load(&ctx.paths, env)?.cfg;
     if let Some((_, p)) = project::accepted(ctx, env) {
@@ -363,6 +364,7 @@ pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     }
     cfg.agents.fill_options(&ctx.global.agents);
     ctx.global.layer_under(&mut cfg);
+    cfg.drops.clone().apply(&mut cfg);
     Ok(cfg)
 }
 
@@ -1011,7 +1013,7 @@ fn ask_installs(
     if !agents.is_empty() {
         println!("  agents     {}", agents.join(", "));
     }
-    let d = deps::merged(&ctx.global.deps, &cfg.deps);
+    let d = &cfg.deps;
     if !d.system.is_empty() || !d.run.is_empty() {
         println!("  [deps]     system packages and setup commands, as the env's config says");
     }

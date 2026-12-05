@@ -771,8 +771,8 @@ pub fn ensure(
     scope: Scope,
     on_denied: &mut dyn FnMut(&[String]) -> Answer,
 ) -> Result<()> {
-    let d = merged(&ctx.global.deps, &cfg.deps);
-    check(&d, RuleOrigin::Host)?;
+    let d = &cfg.deps;
+    check(d, RuleOrigin::Host)?;
     let e = Env::new(ctx, env, home);
     let mutes = events::Mutes::new(&cfg.mute);
     let tools = tools_for(ctx, cfg);
@@ -797,8 +797,8 @@ pub fn ensure(
     };
     drop(checking);
     let marker = found.marker;
-    let want = digest(&d);
-    let Some(mut job) = job_for(scope, &d, marker.as_deref(), missing) else {
+    let want = digest(d);
+    let Some(mut job) = job_for(scope, d, marker.as_deref(), missing) else {
         if scope.packages() && d.system.is_empty() && d.run.is_empty() && marker.is_some() {
             ctx.rt
                 .run(exec(&e.dev).user("0").argv(["rm", "-f", MARKER]))?;
@@ -835,7 +835,7 @@ pub fn ensure(
                 &rules,
                 INSTALL_FOR,
                 "installing deps (auto-revoked)",
-                || run_job(&e, &d, &mut job),
+                || run_job(&e, d, &mut job),
             )
         });
         let Err(error) = res.and_then(|r| r) else {
