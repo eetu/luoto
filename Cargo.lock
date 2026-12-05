@@ -1994,6 +1994,7 @@ dependencies = [
  "libc",
  "lru",
  "luoto-shared",
+ "memchr",
  "rand 0.10.3",
  "rcgen",
  "rustls",

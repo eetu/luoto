@@ -2,6 +2,9 @@
 //! every request. Default deny. The CLI compiles presets, agent/provider profiles and user
 //! rules into one [`Policy`]; the gate only evaluates it.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -343,10 +346,8 @@ impl BodyDeny {
         self.keys.iter().any(|k| body.keys.contains(k))
             || (!self.only_keys.is_empty() && body.keys.iter().any(|k| !self.only_keys.contains(k)))
             || body.tools.iter().any(|t| {
-                t.get("type")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(tool_type)
-                    || self.tool_keys.iter().any(|k| t.contains_key(k))
+                t.kind.as_deref().is_some_and(tool_type)
+                    || self.tool_keys.iter().any(|k| t.keys.contains(k))
             })
             || self.url_keys.iter().any(|k| body.urls.contains(k))
     }
@@ -354,12 +355,51 @@ impl BodyDeny {
 
 /// What [`BodyDeny`] looks at in a JSON request body: its top-level keys, `tools` entries and
 /// the keys anywhere in it that hold an http(s) URL.
+#[derive(Default)]
 pub struct JsonBody {
-    keys: std::collections::HashSet<String>,
-    tools: Vec<serde_json::Map<String, serde_json::Value>>,
+    keys: HashSet<String>,
+    tools: Vec<Tool>,
     /// `key` for a string value that is an http(s) URL, `key.url` for an object whose `url`
     /// is one.
-    urls: std::collections::HashSet<String>,
+    urls: HashSet<String>,
+}
+
+/// An entry of `tools`: its keys, and its `type` where that is a string.
+#[derive(Default)]
+struct Tool {
+    kind: Option<String>,
+    keys: HashSet<String>,
+}
+
+impl JsonBody {
+    /// `None` unless the body is one JSON object whose `tools`, if any, is an array of
+    /// objects. A key given twice in any object is refused: the API might read the copy a
+    /// check skipped.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut body = JsonBody::default();
+        let mut de = serde_json::Deserializer::from_slice(bytes);
+        let top = Gather {
+            body: &mut body,
+            at: At::Top,
+        };
+        serde::de::DeserializeSeed::deserialize(top, &mut de).ok()?;
+        de.end().ok()?;
+        Some(body)
+    }
+}
+
+/// Where a value sits in the body, for what [`Gather`] keeps of it.
+#[derive(Clone, Copy, PartialEq)]
+enum At {
+    /// The body: an object.
+    Top,
+    /// Its `tools`: an array of objects, or null.
+    Tools,
+    /// An entry of `tools`: an object.
+    Tool,
+    /// An entry's `type`.
+    ToolType,
+    Elsewhere,
 }
 
 /// What a JSON value is to the key holding it, for [`JsonBody`]'s `urls`.
@@ -369,23 +409,50 @@ enum UrlValue {
     Other,
 }
 
-/// Walks a JSON value and adds to the set the keys that hold URLs. Nothing is copied but key
-/// names: a body of base64 images costs no second copy.
-struct UrlKeys<'s>(&'s mut std::collections::HashSet<String>);
+/// Reads the body in one pass: the keys of every object (each once), the `tools` entries and
+/// the keys that hold URLs. Nothing is copied but key names and an entry's `type`: a body of
+/// base64 images costs no second copy.
+struct Gather<'b> {
+    body: &'b mut JsonBody,
+    at: At,
+}
 
-impl<'de> serde::de::DeserializeSeed<'de> for UrlKeys<'_> {
+impl Gather<'_> {
+    fn at(&mut self, at: At) -> Gather<'_> {
+        Gather {
+            body: &mut *self.body,
+            at,
+        }
+    }
+
+    /// A value that is neither an object nor an array, where the check reads one.
+    fn scalar<E: serde::de::Error>(&self) -> Result<UrlValue, E> {
+        match self.at {
+            At::Top | At::Tools | At::Tool => Err(E::custom("not the shape the check reads")),
+            At::ToolType | At::Elsewhere => Ok(UrlValue::Other),
+        }
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for Gather<'_> {
     type Value = UrlValue;
     fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<UrlValue, D::Error> {
         d.deserialize_any(self)
     }
 }
 
-impl<'de> serde::de::Visitor<'de> for UrlKeys<'_> {
+impl<'de> serde::de::Visitor<'de> for Gather<'_> {
     type Value = UrlValue;
     fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str("a JSON value")
     }
-    fn visit_str<E>(self, v: &str) -> Result<UrlValue, E> {
+    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<UrlValue, E> {
+        self.scalar::<E>()?;
+        if self.at == At::ToolType
+            && let Some(tool) = self.body.tools.last_mut()
+        {
+            tool.kind = Some(v.to_string());
+        }
         let v = v.trim_start().as_bytes();
         let http = |scheme: &[u8]| {
             v.get(..scheme.len())
@@ -397,68 +464,119 @@ impl<'de> serde::de::Visitor<'de> for UrlKeys<'_> {
             UrlValue::Other
         })
     }
-    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<UrlValue, A::Error> {
-        let mut url = false;
-        let mut seen = std::collections::HashSet::new();
-        while let Some(k) = m.next_key::<String>()? {
-            if !seen.insert(k.clone()) {
-                return Err(serde::de::Error::custom("a key given twice"));
+    fn visit_map<A: serde::de::MapAccess<'de>>(mut self, mut m: A) -> Result<UrlValue, A::Error> {
+        use serde::de::Error;
+        let tool = match self.at {
+            At::Tools => return Err(A::Error::custom("`tools` is not an array")),
+            At::Tool => {
+                self.body.tools.push(Tool::default());
+                Some(self.body.tools.len() - 1)
             }
-            match m.next_value_seed(UrlKeys(&mut *self.0))? {
+            _ => None,
+        };
+        let mut seen = Seen::default();
+        let mut url = false;
+        while let Some(k) = m.next_key_seed(Key)? {
+            let fresh = match (self.at, tool) {
+                (At::Top, _) => self.body.keys.insert(k.to_string()),
+                (_, Some(i)) => self.body.tools[i].keys.insert(k.to_string()),
+                _ => seen.fresh(k.clone()),
+            };
+            if !fresh {
+                return Err(A::Error::custom("a key given twice"));
+            }
+            let at = match (self.at, k.as_ref()) {
+                (At::Top, "tools") => At::Tools,
+                (At::Tool, "type") => At::ToolType,
+                _ => At::Elsewhere,
+            };
+            match m.next_value_seed(self.at(at))? {
                 UrlValue::Url => {
                     url |= k == "url";
-                    self.0.insert(k);
+                    self.body.urls.insert(k.into_owned());
                 }
                 UrlValue::Object { url: true } => {
-                    self.0.insert(format!("{k}.url"));
+                    self.body.urls.insert(format!("{k}.url"));
                 }
                 _ => {}
             }
         }
         Ok(UrlValue::Object { url })
     }
-    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut s: A) -> Result<UrlValue, A::Error> {
-        while s.next_element_seed(UrlKeys(&mut *self.0))?.is_some() {}
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(mut self, mut s: A) -> Result<UrlValue, A::Error> {
+        let at = match self.at {
+            At::Top | At::Tool => return Err(serde::de::Error::custom("not an object")),
+            At::Tools => At::Tool,
+            At::ToolType | At::Elsewhere => At::Elsewhere,
+        };
+        while s.next_element_seed(self.at(at))?.is_some() {}
         Ok(UrlValue::Other)
     }
-    fn visit_bool<E>(self, _: bool) -> Result<UrlValue, E> {
-        Ok(UrlValue::Other)
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<UrlValue, E> {
+        self.scalar()
     }
-    fn visit_i64<E>(self, _: i64) -> Result<UrlValue, E> {
-        Ok(UrlValue::Other)
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<UrlValue, E> {
+        self.scalar()
     }
-    fn visit_u64<E>(self, _: u64) -> Result<UrlValue, E> {
-        Ok(UrlValue::Other)
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<UrlValue, E> {
+        self.scalar()
     }
-    fn visit_f64<E>(self, _: f64) -> Result<UrlValue, E> {
-        Ok(UrlValue::Other)
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<UrlValue, E> {
+        self.scalar()
     }
-    fn visit_unit<E>(self) -> Result<UrlValue, E> {
-        Ok(UrlValue::Other)
+    fn visit_unit<E: serde::de::Error>(self) -> Result<UrlValue, E> {
+        // `"tools": null` is a body without tools.
+        if self.at == At::Tools {
+            return Ok(UrlValue::Other);
+        }
+        self.scalar()
     }
 }
 
-impl JsonBody {
-    /// `None` unless the body is one JSON object whose `tools`, if any, is an array of
-    /// objects. A key given twice in any object is refused: the API might read the copy a
-    /// check skipped.
-    pub fn parse(bytes: &[u8]) -> Option<Self> {
-        #[derive(Deserialize)]
-        struct Tools {
-            #[serde(default)]
-            tools: Option<Vec<serde_json::Map<String, serde_json::Value>>>,
+/// An object's key, borrowed from the body where it has no escapes.
+struct Key;
+
+impl<'de> serde::de::DeserializeSeed<'de> for Key {
+    type Value = Cow<'de, str>;
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for Key {
+    type Value = Cow<'de, str>;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a key")
+    }
+    fn visit_borrowed_str<E>(self, v: &'de str) -> Result<Self::Value, E> {
+        Ok(Cow::Borrowed(v))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+        Ok(Cow::Owned(v.to_string()))
+    }
+}
+
+/// The keys of one object so far: a list while it is short.
+#[derive(Default)]
+struct Seen<'de> {
+    few: Vec<Cow<'de, str>>,
+    many: HashSet<Cow<'de, str>>,
+}
+
+impl<'de> Seen<'de> {
+    /// Whether `k` is new to the object, which now holds it.
+    fn fresh(&mut self, k: Cow<'de, str>) -> bool {
+        if !self.many.is_empty() {
+            return self.many.insert(k);
         }
-        let keys: std::collections::HashMap<String, serde::de::IgnoredAny> =
-            serde_json::from_slice(bytes).ok()?;
-        let Tools { tools } = serde_json::from_slice(bytes).ok()?;
-        let mut urls = std::collections::HashSet::new();
-        let mut de = serde_json::Deserializer::from_slice(bytes);
-        serde::de::DeserializeSeed::deserialize(UrlKeys(&mut urls), &mut de).ok()?;
-        Some(JsonBody {
-            keys: keys.into_keys().collect(),
-            tools: tools.unwrap_or_default(),
-            urls,
-        })
+        if self.few.contains(&k) {
+            return false;
+        }
+        self.few.push(k);
+        if self.few.len() > 16 {
+            self.many.extend(self.few.drain(..));
+        }
+        true
     }
 }
 
@@ -863,11 +981,11 @@ impl Policy {
         port: u16,
         path: &str,
     ) -> Vec<&'a Injection> {
+        // Paths last: the dearest to match.
         self.injections
             .iter()
+            .filter(|i| i.port.is_none_or(|p| p == port) && i.method_matches(method))
             .filter(|i| host_matches(&i.host, host) && i.path_matches(path))
-            .filter(|i| i.port.is_none_or(|p| p == port))
-            .filter(|i| i.method_matches(method))
             .collect()
     }
 

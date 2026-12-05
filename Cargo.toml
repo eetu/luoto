@@ -39,6 +39,7 @@ psl = "2"
 idna = "1"
 ipnet = "2"
 graphql-parser = "0.4"
+memchr = "2"
 jsonwebtoken = { version = "11", default-features = false, features = ["use_pem", "rust_crypto"] }
 subtle = "2"
 rand = "0.10"

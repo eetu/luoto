@@ -18,6 +18,8 @@ use crate::body::{Body, collect_limited, full, prefixed};
 const MAX_READ: usize = 1 << 20;
 /// The most of a model API request the gate reads to check it: the most the APIs take.
 const MAX_JSON: usize = 32 << 20;
+/// The largest model API request read on the runtime's own threads.
+const PARSE_INLINE: usize = 64 << 10;
 
 /// Run the guards that apply to a request, and hand back the body to forward: what a guard
 /// read of it, then the rest.
@@ -101,8 +103,18 @@ async fn check_json(denies: &[&BodyDeny], headers: &HeaderMap, body: Body) -> Re
             MAX_JSON >> 20
         )
     })?;
-    let json = JsonBody::parse(&bytes)
-        .ok_or("the request body is not a JSON object the gate can check (each key once)")?;
+    // A large body is read off the runtime's threads: it would hold up the other connections.
+    let json = if bytes.len() > PARSE_INLINE {
+        let b = bytes.clone();
+        tokio::task::spawn_blocking(move || JsonBody::parse(&b))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        JsonBody::parse(&bytes)
+    };
+    let json =
+        json.ok_or("the request body is not a JSON object the gate can check (each key once)")?;
     if let Some(d) = denies.iter().find(|d| d.asks(&json)) {
         return Err(d.reason.clone());
     }
