@@ -466,7 +466,7 @@ pub fn watch() -> Result<ExitCode> {
         notices.flush(notifying);
         if disk_checked.is_none_or(|t| t.elapsed() >= DISK_EVERY) {
             disk_checked = Some(Instant::now());
-            for n in crate::disk::notes(&ctx) {
+            for n in crate::disk::notes(&ctx, notifying) {
                 if notifying {
                     notify::show_logged(&n);
                 } else {

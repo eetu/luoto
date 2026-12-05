@@ -415,9 +415,17 @@ impl Seen {
     }
 
     /// The watcher's notifications of `s`, looked at `now` on the disk at `place`: free space
-    /// under a mark it wasn't under ([`Seen::crossed`]), and with `growth` (luoto's VM) a step
-    /// of growth ([`Seen::grew`]).
-    fn notes(&mut self, s: &Space, now: DateTime<Utc>, growth: bool, place: &str) -> Vec<Note> {
+    /// under a mark it wasn't under ([`Seen::crossed`]), and on luoto's VM (`vm`) a step of
+    /// growth ([`Seen::grew`]) when they are `shown`: else the step is left for [`hint_growth`]
+    /// at the next `up` or `down`.
+    fn notes(
+        &mut self,
+        s: &Space,
+        now: DateTime<Utc>,
+        vm: bool,
+        shown: bool,
+        place: &str,
+    ) -> Vec<Note> {
         let me = names::instance();
         let mut out = Vec::new();
         if self.crossed(s).is_some() {
@@ -428,7 +436,10 @@ impl Seen {
                     .into(),
             });
         }
-        if growth && let Some(g) = self.grew(s, now) {
+        if vm
+            && shown
+            && let Some(g) = self.grew(s, now)
+        {
             out.push(Note {
                 title: format!(
                     "{me}: {place} grew by {} {}",
@@ -590,14 +601,15 @@ pub fn hint_growth(ctx: &Ctx, env: &str) {
 
 /// For the watcher, from one call to the runtime: a notification when free space has fallen
 /// under one of [`FREE_MARKS`] since it last looked, once per crossing, and when luoto's VM
-/// disk has grown a step since the last hint (sessions in an env leave it to this).
-pub fn notes(ctx: &Ctx) -> Vec<Note> {
+/// disk has grown a step since the last hint (sessions in an env leave it to this), if
+/// notifications are `shown`.
+pub fn notes(ctx: &Ctx, shown: bool) -> Vec<Note> {
     let Ok(Some(s)) = space(&ctx.rt) else {
         return Vec::new();
     };
-    let growth = machine::is_luoto(ctx.rt.connection.as_deref());
+    let vm = machine::is_luoto(ctx.rt.connection.as_deref());
     Seen::update(&ctx.paths, |seen| {
-        seen.notes(&s, Utc::now(), growth, place(&ctx.rt))
+        seen.notes(&s, Utc::now(), vm, shown, place(&ctx.rt))
     })
 }
 
@@ -1676,20 +1688,31 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         let t0 = Utc::now();
         let mut seen = Seen::default();
         assert!(
-            seen.notes(&space(40_000_000_000), t0, true, "VM")
+            seen.notes(&space(40_000_000_000), t0, true, true, "VM")
                 .is_empty()
         );
-        let both = seen.notes(&space(95_000_000_000), t0, true, "VM");
+        let both = seen.notes(&space(95_000_000_000), t0, true, true, "VM");
         let titles: Vec<&str> = both.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(titles.len(), 2, "{titles:?}");
         assert!(titles[0].ends_with("5.0 GB free in VM"), "{}", titles[0]);
         assert!(titles[1].contains("VM grew by 55.0 GB"), "{}", titles[1]);
         // Elsewhere only free space is noted.
         let mut seen = Seen::default();
-        seen.notes(&space(40_000_000_000), t0, false, "disk");
-        let notes = seen.notes(&space(95_000_000_000), t0, false, "disk");
+        seen.notes(&space(40_000_000_000), t0, false, true, "disk");
+        let notes = seen.notes(&space(95_000_000_000), t0, false, true, "disk");
         assert_eq!(notes.len(), 1);
         assert_eq!(seen.base, None);
+    }
+
+    #[test]
+    fn growth_the_watcher_doesnt_notify_of_is_left_for_the_next_up_or_down() {
+        let t0 = Utc::now();
+        let mut seen = Seen::default();
+        // The base an `up` left.
+        seen.grew(&space(40_000_000_000), t0);
+        let notes = seen.notes(&space(95_000_000_000), t0, true, false, "VM");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(seen.grew(&space(95_000_000_000), t0).is_some());
     }
 
     #[test]
