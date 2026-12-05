@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-05
+
 ### Added
 
 - `luoto sudo off` (`sudo = false`, `luoto init --no-sudo`) leaves an env's user no way to root:
@@ -48,16 +50,14 @@ release may break.
   no denial shown; `luoto egress` and the UI show it, with the tunnel rule that lets it through.
 - `luoto egress` kept offering `luoto allow` for a host a rule allows since; it says so, as
   `luoto ui` does, and adds `--private` for a name the gate found on a private address.
-- A runtime that didn't answer showed in `luoto ui` as every env's containers absent and no
-  requests; the UI says it didn't answer.
 - `luoto ui` waited without end for the project status of an env that didn't answer; it gives
   up after 15 s.
 - A download over HTTP/2 from a distant server was held to about 2.5 MB/s (at 100 ms); the
   gate lets it run about eight times as fast.
 - `luoto status` and the UI could show a share's old state after the watcher failed to save
   it once; the watcher tries again.
-- `luoto list`, `status` and `requests` showed every container absent and no requests when the
-  runtime didn't answer; they fail with the runtime's error.
+- A runtime that didn't answer showed in `luoto list`, `status`, `requests` and `luoto ui` as
+  every env's containers absent and no requests; they say it didn't answer, with its error.
 - A `[[mute]]` added while an env ran didn't hide its denials from desktop notifications until
   the env's gate restarted.
 
@@ -906,7 +906,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/eetu/luoto/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/eetu/luoto/compare/v0.8.1...v0.8.2

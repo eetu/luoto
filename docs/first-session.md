@@ -73,8 +73,8 @@ attaches Zed, VS Code or Cursor over SSH, and `luoto shell` opens a terminal.
 
 Start the project as usual in the env's terminal: `yarn dev` prints
 `http://localhost:5173/`, and clicking it opens the app in your browser. The background
-watcher (started by `up`, `shell` and editor sessions; `luoto logs watcher` shows its log)
-forwards each port a server in the env listens on, from 1024 up, to the same port on your
+watcher (started by `up`, `shell`, editor sessions and `luoto ui`; `luoto logs watcher` shows
+its log) forwards each port a server in the env listens on, from 1024 up, to the same port on your
 machine for as long as it listens (at most 256 per env; never `luoto ui`'s own, 47878 and
 47879), so a sign-in's callback to `localhost` reaches the env. It
 goes through the runtime rather than a network path, so servers bound to the env's own

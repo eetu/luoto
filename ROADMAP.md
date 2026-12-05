@@ -11,6 +11,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   can't use the window.
 - **Container hardening:** `nosuid,nodev` mounts, user namespaces on Docker; tunnel rules
   check the SNI inside the tunnel; client credentials stripped on every host.
+- **Plain HTTP inside a CONNECT** inspected as the gate inspects HTTP, instead of denied with
+  the tunnel rule that would pass it.
 - **gVisor on Linux** set up by `luoto setup`.
 - **The UI's terminal in an origin of its own:** xterm.js in a sandboxed iframe the page
   passes bytes to, so a flaw in the emulator can't reach the approval controls.
@@ -91,7 +93,14 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --fix` writes.
 
 - One schema at every layer, `[install]` replacing `[deps]` and `[tools]`.
+- With it, an end to what envs and VMs made by luoto 0.4 and 0.7 still get: the pre-0.4.4 env
+  shim (`env.rs`), the old shares (`shares.rs`) and the VM's read-only shares folder
+  (`machine.rs`, which `doctor` accepts).
 
 ## Internals
 
 - Windows verified end to end, on podman's Hyper-V and WSL2 VMs and Docker Desktop.
+- `luoto ui` says on the page when the background watcher isn't running (new egress doesn't
+  show), not only on its own terminal.
+- The vault's events while no env runs stored as they happen, not read back at the next start.
+- Clippy's `needless_pass_by_value` across the workspace.
