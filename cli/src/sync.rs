@@ -18,7 +18,7 @@ use crate::compile::Compiled;
 use crate::config::{self, EnvFile};
 use crate::env::{self, Ctx, Env, Plan};
 use crate::paths::{Paths, write_private};
-use crate::runtime::exec;
+use crate::runtime::{OlderHelper, exec};
 use crate::state::EnvState;
 use crate::{ctl, names, provision, secrets};
 
@@ -240,14 +240,15 @@ pub fn reapply_with(e: &mut Env) -> Result<Option<Plan>> {
     let written = Held::new(sum.clone(), dev_at);
     if written.is_none() || held.runtime_env != written {
         let mut hold = Hold::take(&ctx.paths, env)?;
-        let applied = ctx
-            .rt
-            .run(
-                exec(&dev)
-                    .root()
-                    .argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]),
-            )
-            .unwrap_or_default();
+        let cat = exec(&dev)
+            .root()
+            .argv(["cat", &format!("{RUN_DIR}/{ENV_SUM}")]);
+        // An older helper can't take what follows either: said before any secret is read.
+        let applied = match ctx.rt.run(cat) {
+            Ok(applied) => applied,
+            Err(e) if e.downcast_ref::<OlderHelper>().is_some() => return Err(e),
+            Err(_) => String::new(),
+        };
         if applied.trim() != sum {
             // Its secrets may ask the secret store: read before the hold is taken again.
             drop(hold);
@@ -734,13 +735,19 @@ pub(crate) mod tests {
     /// it took in `vault.last`, after the seconds the file `bind.wait` says.
     #[cfg(unix)]
     pub(crate) fn running_env(dir: &std::path::Path, more: &str) -> Ctx {
+        running_env_with(dir, "", more)
+    }
+
+    /// [`running_env`] whose runtime answers as `first` says before anything else.
+    #[cfg(unix)]
+    pub(crate) fn running_env_with(dir: &std::path::Path, first: &str, more: &str) -> Ctx {
         let (vault, gate, dev) = (names::vault(), names::gate("e"), names::dev("e"));
         let d = dir.display();
         std::fs::write(dir.join("vault.at"), "v1").unwrap();
         std::fs::write(dir.join("dev.at"), "d1").unwrap();
         std::fs::write(dir.join("status.json"), vault_status(&["env:API_TOKEN"])).unwrap();
         let answers = format!(
-            "*'container inspect'*) printf '{vault}\\trunning\\t%s\\n{gate}\\trunning\\tg\\n\
+            "{first}*'container inspect'*) printf '{vault}\\trunning\\t%s\\n{gate}\\trunning\\tg\\n\
              {dev}\\trunning\\t%s\\n' \"$(cat '{d}/vault.at')\" \"$(cat '{d}/dev.at')\" ;;\n\
              *env.sum*) cat '{d}/env.sum' ;;\n\
              *'\"op\":\"status\"'*) cat '{d}/status.json' ;;\n\

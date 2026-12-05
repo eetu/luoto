@@ -14,7 +14,7 @@ use std::time::Duration;
 use crate::baseline::{Baseline, Refusal};
 use crate::config::{EnvFile, new_rule_id};
 use crate::env::{Ctx, Env};
-use crate::runtime::States;
+use crate::runtime::{OlderHelper, States};
 use crate::{ctl, names, sync};
 
 /// A duration as every flag that takes one writes it: a whole number and its unit, s, m, h
@@ -293,8 +293,19 @@ fn add_checked(e: &mut Env, mut rule: Rule, force: bool, asked: Asked) -> Result
         return Err(Risks(risks).into());
     }
     e.edit(|f| f.add_rule(&rule))?;
-    sync::reapply_with(e)?;
+    reapply_rules(e)?;
     Ok(rule)
+}
+
+/// [`sync::reapply_with`] after a change to the env's rules alone. The policy reaches the gate
+/// before anything runs in the dev container, so a helper older than this luoto (an env left
+/// running across an upgrade) leaves the change applied: what it can't take, the env's
+/// variables and agents, a rule doesn't change.
+fn reapply_rules(e: &mut Env) -> Result<()> {
+    match sync::reapply_with(e) {
+        Err(err) if err.downcast_ref::<OlderHelper>().is_none() => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// What a host resolves to on this machine, asked as a rule for it is made: a rule reaches a
@@ -372,7 +383,7 @@ pub fn replace(e: &mut Env, id: &str, mut rule: Rule, force: bool) -> Result<Rul
         return Err(Risks(risks).into());
     }
     e.edit(|f| f.replace_rule(id, &rule))?;
-    sync::reapply_with(e)?;
+    reapply_rules(e)?;
     Ok(rule)
 }
 
@@ -415,7 +426,7 @@ pub fn remove(e: &mut Env, id_or_host: &str) -> Result<usize> {
             crate::text::display(id_or_host)
         );
     }
-    sync::reapply_with(e)?;
+    reapply_rules(e)?;
     Ok(n)
 }
 
@@ -896,17 +907,11 @@ pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<Ac
 mod tests {
     use super::*;
 
-    /// With the env as `up` left it, an approval is the gate's three answers: the request, the
-    /// policy with its rule, and the request approved.
-    #[cfg(unix)]
-    #[test]
-    fn an_approval_asks_the_gate_for_the_request_its_policy_and_its_answer() {
-        use crate::sync::tests::{asked, running_env};
-        let dir = tempfile::tempdir().unwrap();
-        let d = dir.path();
-        let pending = AccessRequest {
+    /// Request #1, pending: read access to `host`.
+    fn read_request(host: &str) -> AccessRequest {
+        AccessRequest {
             id: 1,
-            host: "docs.rs".into(),
+            host: host.into(),
             port: None,
             mode: None,
             access: AccessLevel::Read,
@@ -919,8 +924,18 @@ mod tests {
             resolved: None,
             note: None,
             install: None,
-        };
-        let json = serde_json::to_string(&pending).unwrap();
+        }
+    }
+
+    /// With the env as `up` left it, an approval is the gate's three answers: the request, the
+    /// policy with its rule, and the request approved.
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_asks_the_gate_for_the_request_its_policy_and_its_answer() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let json = serde_json::to_string(&read_request("docs.rs")).unwrap();
         let ctx = running_env(
             d,
             &format!(
@@ -1023,29 +1038,45 @@ mod tests {
     }
 
     /// An env left running across an upgrade keeps the helper it started with, which can't run
-    /// root's steps: the rule lands in the file and the gate, and the error names the `up` that
-    /// updates the helper.
+    /// root's steps: a rule still lands in the file and the gate, all a rule changes, and its
+    /// request is answered; nothing runs in the dev container once the helper said so.
     #[cfg(unix)]
     #[test]
-    fn a_rule_added_where_the_helper_is_older_names_the_up_that_updates_it() {
+    fn a_rule_lands_where_the_helper_is_older_and_its_request_is_answered() {
+        use crate::sync::tests::{asked, running_env_with};
         let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
         let s = luoto_shared::SANDBOX;
-        let ctx = crate::sync::tests::running_env(
-            dir.path(),
+        let json = serde_json::to_string(&read_request("docs.rs")).unwrap();
+        let ctx = running_env_with(
+            d,
             &format!(
                 "*\" {s} root \"*|*\" {s} provision \"*) echo \"error: unrecognized subcommand \
-                 'root'\" >&2; exit 2 ;;"
+                 'root'\" >&2; exit 2 ;;\n"
+            ),
+            &format!(
+                "*'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[{json}]}}' ;;\n\
+                 *'\"op\":\"resolve\"'*) echo '{{\"ok\":true,\"data\":{json}}}' ;;"
             ),
         );
-        // What the env holds can't be read, so its runtime env is written.
-        std::fs::remove_file(dir.path().join("env.sum")).unwrap();
-        let rule = allowed(&["docs.rs"]).unwrap();
-        let e = add_rule_checked(&mut Env::new(&ctx, "e"), rule, false).unwrap_err();
-        assert_eq!(
-            format!("{e:#}"),
-            "env `e` has an older luoto's helper: `luoto up -e e` updates it"
-        );
+        let rule = allowed(&["crates.io"]).unwrap();
+        add_rule_checked(&mut Env::new(&ctx, "e"), rule, false).unwrap();
+        // The env has no record of what it holds: the look at it is the last call.
+        assert_eq!(asked(d).last().map(String::as_str), Some("cat"));
         assert_eq!(EnvFile::load(&ctx.paths, "e").unwrap().cfg.allow.len(), 1);
+
+        let req = request(&ctx, "e", 1).unwrap();
+        let mut e = Env::new(&ctx, "e");
+        let approved = approve(&mut e, &req, None, &Narrowing::default(), false, false);
+        assert!(matches!(approved.unwrap(), Approved::Rule(r) if r.host == "docs.rs"));
+        let calls = asked(d);
+        assert!(calls.contains(&"apply_policy".to_string()), "{calls:?}");
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("resolve"),
+            "{calls:?}"
+        );
+        assert_eq!(EnvFile::load(&ctx.paths, "e").unwrap().cfg.allow.len(), 2);
     }
 
     #[cfg(unix)]

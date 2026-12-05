@@ -2195,18 +2195,13 @@ fn an_env_running_an_older_helper_names_the_up_that_updates_it() {
     .unwrap();
     h.stub(OLDER_HELPER_STUB);
     let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
-    for args in [
-        &["allow", "-e", "web", "docs.rs"][..],
-        &["ssh-proxy", "web"],
-    ] {
-        let out = h.run(args);
-        assert_eq!(out.code, 1, "luoto {args:?}:\n{}", out.all());
-        assert!(
-            flat(&out.stderr).contains(fix),
-            "luoto {args:?}:\n{}",
-            out.all()
-        );
-    }
+    let out = h.run(&["ssh-proxy", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(flat(&out.stderr).contains(fix), "{}", out.all());
+    // A rule is the gate's alone, which the helper doesn't stop.
+    let out = h.run(&["allow", "-e", "web", "docs.rs"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(!flat(&out.all()).contains("older"), "{}", out.all());
 }
 
 #[test]

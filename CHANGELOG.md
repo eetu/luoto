@@ -17,8 +17,9 @@ release may break.
   `luoto.toml` gives it; `luoto agent rm` writes it for an agent the team's file gives.
 - Credentials several envs share are kept once in `config.toml`'s `[library.<name>]`; an env
   that names it in `uses` gets them under its own ([configuration](https://github.com/eetu/luoto/blob/main/docs/configuration.md)).
-- `luoto config show -e <env> --origin`: each setting the env applies, with the file it came
-  from, and what it leaves out: the env's file's drops, what the organization baseline refuses.
+- `luoto config show -e <env>`: each setting the env applies, marking what `up` leaves out (its
+  file's drops, what the organization baseline refuses, a rule past its `expires`); `--origin`
+  adds the file each came from.
 - HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
   ignores the proxy or through a CONNECT.
 - An organization baseline, a file of the machine's, holds every env to no `*` rule or open
@@ -26,8 +27,8 @@ release may break.
 
 ### Changed
 
-- An env left running across the upgrade to this release needs one `luoto up` before SSH, port
-  forwarding, installs and rule changes work in it; each says so until then.
+- An env left running across the upgrade to this release needs one `luoto up` before SSH,
+  installs, port forwarding and its idle stop work; commands and the watcher's notice say so.
 - An unchanged `luoto up` makes 3 calls into the env instead of up to 14, and takes about a third
   less time.
 - `luoto ui` reads again only what an event changed, at most every 2 s, and polls nothing while
