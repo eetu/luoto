@@ -88,11 +88,12 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use args::{
-    AgentCmd, Cli, Cmd, ConfigCmd, EgressCmd, FeedCmd, OnOff, ProjectCmd, RepoCmd, ServerCmd,
-    ShareCmd, VarCmd, VaultCmd,
+    AgentCmd, Cli, Cmd, ConfigCmd, EgressCmd, EnvArg, FeedCmd, GroupEnv, OnOff, ProjectCmd,
+    RepoCmd, ServerCmd, ShareCmd, VarCmd, VaultCmd,
 };
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
+use commands as c;
 
 fn main() -> ExitCode {
     // `COMPLETE=<shell> luoto` prints the shell hook; the hook calls back here to complete.
@@ -147,7 +148,6 @@ fn attends(cmd: &Cmd) -> bool {
 }
 
 fn run(cmd: Cmd) -> Result<ExitCode> {
-    use commands as c;
     let paths = paths::Paths::get()?;
     if attends(&cmd) {
         autopull::attend(&paths);
@@ -190,18 +190,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             no_selftest,
             recreate,
             quiet,
-        } => {
-            let named = e.env.is_some();
-            match env(e.env) {
-                Ok(name) => c::up(&name, !no_selftest, recreate, quiet),
-                // A folder without an env: offer to set one up (init shows it and asks first).
-                Err(_) if !named && std::io::stdin().is_terminal() => {
-                    out!("no env for this folder yet\n");
-                    init::init(init::InitOpts::default())
-                }
-                Err(err) => Err(err),
-            }
-        }
+        } => up_or_init(e, no_selftest, recreate, quiet, &env),
         Cmd::Down { all: true, .. } => c::down_all(),
         Cmd::Down {
             e,
@@ -236,25 +225,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
         Cmd::Config {
             action: ConfigCmd::Show { e, origin, json },
         } => c::config_show(&env(e.env)?, origin, json),
-        Cmd::Project { e, action } => {
-            let name = env(e.env)?;
-            match action {
-                None => c::project(&name, None, false, false),
-                Some(ProjectCmd::Apply { yes, from_folder }) => {
-                    let take = if from_folder {
-                        project::Take::Folder
-                    } else {
-                        project::Take::Newer
-                    };
-                    c::project(&name, Some(take), false, yes)
-                }
-                Some(ProjectCmd::Ignore) => c::project(&name, None, true, false),
-                Some(ProjectCmd::Needs) => c::project_needs(&name),
-                Some(ProjectCmd::Suggest { write, overwrite }) => {
-                    c::project_suggest(&name, write, overwrite)
-                }
-            }
-        }
+        Cmd::Project { e, action } => project_cmd(env(e.env)?, action),
         Cmd::Shell { e, cmd } => connect::shell(&env(e.env)?, &cmd),
         Cmd::Open { e, editor, with } => connect::open(&env(e.env)?, editor.or(with).as_deref()),
         Cmd::Forward { e, port, open } => connect::forward(&env(e.env)?, &port, open),
@@ -273,17 +244,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             pull_report,
             args,
         } => {
-            let prompt = match (prompt, prompt_file) {
-                (Some(p), _) => p,
-                (None, Some(f)) => std::fs::read_to_string(workspace::expand(&f))
-                    .map_err(|err| anyhow::anyhow!("read {f}: {err}"))?,
-                (None, None) if !std::io::stdin().is_terminal() => {
-                    std::io::read_to_string(std::io::stdin())?
-                }
-                (None, None) => {
-                    anyhow::bail!("give the prompt: `--prompt`, `--prompt-file` or stdin")
-                }
-            };
+            let prompt = run_prompt(prompt, prompt_file)?;
             agents::headless(
                 &env(e.env)?,
                 &agent,
@@ -301,119 +262,12 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                 },
             )
         }
-        Cmd::Agent { e, action } => {
-            let action = action.unwrap_or(AgentCmd::List { available: false });
-            if let AgentCmd::List { available: true } = action {
-                if e.env.is_some() {
-                    anyhow::bail!("`luoto agent list --available` lists every env's; drop `-e`");
-                }
-                return agents::available();
-            }
-            let name = env(e.env)?;
-            match action {
-                AgentCmd::List { .. } => agents::list(&name),
-                AgentCmd::Add { agent, credential } => {
-                    agents::add(&name, &agent, credential.as_deref())
-                }
-                AgentCmd::Run { agent, yolo, args } => agents::run(&name, &agent, yolo, &args),
-                AgentCmd::Auth { agent, credential } => {
-                    agents::auth(&name, &agent, credential.as_deref())
-                }
-                AgentCmd::Rm { agent } => agents::rm(&name, &agent),
-            }
-        }
-        Cmd::Repo { e, action } => {
-            let name = env(e.env)?;
-            match action.unwrap_or(RepoCmd::List) {
-                RepoCmd::List => repos::list(&name),
-                RepoCmd::Add {
-                    source,
-                    name: repo,
-                    branch,
-                    inside,
-                    access,
-                } => repos::add(
-                    &name,
-                    &source,
-                    repo.as_deref(),
-                    branch.as_deref(),
-                    inside,
-                    &access,
-                ),
-                RepoCmd::Rm { name: repo } => repos::rm(&name, &repo),
-                RepoCmd::Auth { repo, access } => repos::auth(&name, &repo, &access),
-            }
-        }
-        Cmd::Feed { e, action } => {
-            let name = env(e.env)?;
-            match action.unwrap_or(FeedCmd::List) {
-                FeedCmd::List => feeds::list(&name),
-                FeedCmd::Add {
-                    feed,
-                    token,
-                    ca,
-                    storage_host,
-                } => feeds::add(&name, &feed, token.as_deref(), ca.as_deref(), &storage_host),
-                FeedCmd::Rm { feed } => feeds::rm(&name, &feed),
-            }
-        }
-        Cmd::Server { e, action } => {
-            let name = env(e.env)?;
-            match action.unwrap_or(ServerCmd::List) {
-                ServerCmd::List => servers::list(&name),
-                ServerCmd::Add {
-                    url,
-                    name: server,
-                    api,
-                    paths,
-                    methods,
-                    token,
-                    header,
-                    param,
-                    ws,
-                    placeholder_env,
-                    private,
-                } => servers::add(
-                    &name,
-                    servers::Add {
-                        url,
-                        name: server,
-                        api,
-                        paths,
-                        methods,
-                        token,
-                        header,
-                        param,
-                        ws,
-                        placeholder_env,
-                        private,
-                    },
-                ),
-                ServerCmd::Rm { name: server } => servers::rm(&name, &server),
-            }
-        }
-        Cmd::Share { e, action } => {
-            let name = env(e.env)?;
-            match action.unwrap_or(ShareCmd::List) {
-                ShareCmd::List => shares::list(&name),
-                ShareCmd::Add {
-                    from,
-                    name: share,
-                    include,
-                    exclude,
-                } => shares::add(&name, &from, share.as_deref(), &include, &exclude),
-                ShareCmd::Sync { name: share } => shares::rescan(&name, share.as_deref()),
-                ShareCmd::Rm { name: share } => shares::rm(&name, &share),
-            }
-        }
-        Cmd::Var { e, action } => {
-            let name = env(e.env)?;
-            match action.unwrap_or(VarCmd::List) {
-                VarCmd::List => vars::list(&name),
-                VarCmd::Set { var, reference } => vars::set_cmd(&name, &var, reference.as_deref()),
-                VarCmd::Rm { name: var } => vars::rm_cmd(&name, &var),
-            }
-        }
+        Cmd::Agent { e, action } => agent_cmd(e, action, &env),
+        Cmd::Repo { e, action } => repo_cmd(env(e.env)?, action),
+        Cmd::Feed { e, action } => feed_cmd(env(e.env)?, action),
+        Cmd::Server { e, action } => server_cmd(env(e.env)?, action),
+        Cmd::Share { e, action } => share_cmd(env(e.env)?, action),
+        Cmd::Var { e, action } => var_cmd(env(e.env)?, action),
         Cmd::Pull {
             e,
             on_stop: Some(on),
@@ -505,15 +359,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
                      `--json` are for `luoto egress` itself, not its subcommands"
                 );
             }
-            let name = env(e.env)?;
-            match action {
-                EgressCmd::Open { window } => c::egress_open(&name, window.as_deref()),
-                EgressCmd::Close => c::egress_close(&name),
-                EgressCmd::Keep { since, yes } => {
-                    let since = since.as_deref().map(events::since).transpose()?;
-                    c::egress_keep(&name, since.as_deref(), yes)
-                }
-            }
+            egress_cmd(env(e.env)?, action)
         }
         Cmd::Egress {
             e,
@@ -552,17 +398,209 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             }
             logs::show(source, || env(e.env), follow, lines)
         }
-        Cmd::Vault { action } => match action.unwrap_or(VaultCmd::Status) {
-            VaultCmd::Status => c::vault_status(),
-            VaultCmd::Unlock => c::unlock(),
-            VaultCmd::Lock => c::lock(),
-            VaultCmd::Reload { env: named } => c::reload(named.as_deref()),
-        },
+        Cmd::Vault { action } => vault_cmd(action),
         Cmd::SshProxy { name } => connect::ssh_proxy(&name),
         Cmd::Watch => watch::watch(),
         Cmd::Recover => {
             autopull::recover(&env::Ctx::load()?);
             Ok(ExitCode::SUCCESS)
         }
+    }
+}
+
+/// The prompt `luoto run` gives its agent: `--prompt`, `--prompt-file` or stdin.
+fn run_prompt(prompt: Option<String>, prompt_file: Option<String>) -> Result<String> {
+    Ok(match (prompt, prompt_file) {
+        (Some(p), _) => p,
+        (None, Some(f)) => std::fs::read_to_string(workspace::expand(&f))
+            .map_err(|err| anyhow::anyhow!("read {f}: {err}"))?,
+        (None, None) if !std::io::stdin().is_terminal() => {
+            std::io::read_to_string(std::io::stdin())?
+        }
+        (None, None) => {
+            anyhow::bail!("give the prompt: `--prompt`, `--prompt-file` or stdin")
+        }
+    })
+}
+
+/// `luoto up` of the env named or the folder's; a folder with none is offered `luoto init`.
+fn up_or_init(
+    e: EnvArg,
+    no_selftest: bool,
+    recreate: bool,
+    quiet: bool,
+    env: &impl Fn(Option<String>) -> Result<String>,
+) -> Result<ExitCode> {
+    let named = e.env.is_some();
+    match env(e.env) {
+        Ok(name) => c::up(&name, !no_selftest, recreate, quiet),
+        // A folder without an env: offer to set one up (init shows it and asks first).
+        Err(_) if !named && std::io::stdin().is_terminal() => {
+            out!("no env for this folder yet\n");
+            init::init(init::InitOpts::default())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// `luoto project` and its subcommands.
+fn project_cmd(name: String, action: Option<ProjectCmd>) -> Result<ExitCode> {
+    match action {
+        None => c::project(&name, None, false, false),
+        Some(ProjectCmd::Apply { yes, from_folder }) => {
+            let take = if from_folder {
+                project::Take::Folder
+            } else {
+                project::Take::Newer
+            };
+            c::project(&name, Some(take), false, yes)
+        }
+        Some(ProjectCmd::Ignore) => c::project(&name, None, true, false),
+        Some(ProjectCmd::Needs) => c::project_needs(&name),
+        Some(ProjectCmd::Suggest { write, overwrite }) => {
+            c::project_suggest(&name, write, overwrite)
+        }
+    }
+}
+
+/// `luoto agent` and its subcommands.
+fn agent_cmd(
+    e: GroupEnv,
+    action: Option<AgentCmd>,
+    env: &impl Fn(Option<String>) -> Result<String>,
+) -> Result<ExitCode> {
+    let action = action.unwrap_or(AgentCmd::List { available: false });
+    if let AgentCmd::List { available: true } = action {
+        if e.env.is_some() {
+            anyhow::bail!("`luoto agent list --available` lists every env's; drop `-e`");
+        }
+        return agents::available();
+    }
+    let name = env(e.env)?;
+    match action {
+        AgentCmd::List { .. } => agents::list(&name),
+        AgentCmd::Add { agent, credential } => agents::add(&name, &agent, credential.as_deref()),
+        AgentCmd::Run { agent, yolo, args } => agents::run(&name, &agent, yolo, &args),
+        AgentCmd::Auth { agent, credential } => agents::auth(&name, &agent, credential.as_deref()),
+        AgentCmd::Rm { agent } => agents::rm(&name, &agent),
+    }
+}
+
+/// `luoto repo` and its subcommands.
+fn repo_cmd(name: String, action: Option<RepoCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(RepoCmd::List) {
+        RepoCmd::List => repos::list(&name),
+        RepoCmd::Add {
+            source,
+            name: repo,
+            branch,
+            inside,
+            access,
+        } => repos::add(
+            &name,
+            &source,
+            repo.as_deref(),
+            branch.as_deref(),
+            inside,
+            &access,
+        ),
+        RepoCmd::Rm { name: repo } => repos::rm(&name, &repo),
+        RepoCmd::Auth { repo, access } => repos::auth(&name, &repo, &access),
+    }
+}
+
+/// `luoto feed` and its subcommands.
+fn feed_cmd(name: String, action: Option<FeedCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(FeedCmd::List) {
+        FeedCmd::List => feeds::list(&name),
+        FeedCmd::Add {
+            feed,
+            token,
+            ca,
+            storage_host,
+        } => feeds::add(&name, &feed, token.as_deref(), ca.as_deref(), &storage_host),
+        FeedCmd::Rm { feed } => feeds::rm(&name, &feed),
+    }
+}
+
+/// `luoto server` and its subcommands.
+fn server_cmd(name: String, action: Option<ServerCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(ServerCmd::List) {
+        ServerCmd::List => servers::list(&name),
+        ServerCmd::Add {
+            url,
+            name: server,
+            api,
+            paths,
+            methods,
+            token,
+            header,
+            param,
+            ws,
+            placeholder_env,
+            private,
+        } => servers::add(
+            &name,
+            servers::Add {
+                url,
+                name: server,
+                api,
+                paths,
+                methods,
+                token,
+                header,
+                param,
+                ws,
+                placeholder_env,
+                private,
+            },
+        ),
+        ServerCmd::Rm { name: server } => servers::rm(&name, &server),
+    }
+}
+
+/// `luoto share` and its subcommands.
+fn share_cmd(name: String, action: Option<ShareCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(ShareCmd::List) {
+        ShareCmd::List => shares::list(&name),
+        ShareCmd::Add {
+            from,
+            name: share,
+            include,
+            exclude,
+        } => shares::add(&name, &from, share.as_deref(), &include, &exclude),
+        ShareCmd::Sync { name: share } => shares::rescan(&name, share.as_deref()),
+        ShareCmd::Rm { name: share } => shares::rm(&name, &share),
+    }
+}
+
+/// `luoto var` and its subcommands.
+fn var_cmd(name: String, action: Option<VarCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(VarCmd::List) {
+        VarCmd::List => vars::list(&name),
+        VarCmd::Set { var, reference } => vars::set_cmd(&name, &var, reference.as_deref()),
+        VarCmd::Rm { name: var } => vars::rm_cmd(&name, &var),
+    }
+}
+
+/// `luoto egress open|close|keep`.
+fn egress_cmd(name: String, action: EgressCmd) -> Result<ExitCode> {
+    match action {
+        EgressCmd::Open { window } => c::egress_open(&name, window.as_deref()),
+        EgressCmd::Close => c::egress_close(&name),
+        EgressCmd::Keep { since, yes } => {
+            let since = since.as_deref().map(events::since).transpose()?;
+            c::egress_keep(&name, since.as_deref(), yes)
+        }
+    }
+}
+
+/// `luoto vault` and its subcommands.
+fn vault_cmd(action: Option<VaultCmd>) -> Result<ExitCode> {
+    match action.unwrap_or(VaultCmd::Status) {
+        VaultCmd::Status => c::vault_status(),
+        VaultCmd::Unlock => c::unlock(),
+        VaultCmd::Lock => c::lock(),
+        VaultCmd::Reload { env: named } => c::reload(named.as_deref()),
     }
 }
