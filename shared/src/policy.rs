@@ -399,7 +399,11 @@ impl<'de> serde::de::Visitor<'de> for UrlKeys<'_> {
     }
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut m: A) -> Result<UrlValue, A::Error> {
         let mut url = false;
+        let mut seen = std::collections::HashSet::new();
         while let Some(k) = m.next_key::<String>()? {
+            if !seen.insert(k.clone()) {
+                return Err(serde::de::Error::custom("a key given twice"));
+            }
             match m.next_value_seed(UrlKeys(&mut *self.0))? {
                 UrlValue::Url => {
                     url |= k == "url";
@@ -436,8 +440,8 @@ impl<'de> serde::de::Visitor<'de> for UrlKeys<'_> {
 
 impl JsonBody {
     /// `None` unless the body is one JSON object whose `tools`, if any, is an array of
-    /// objects. The rest of the body is skipped unread, however large. A key given twice is
-    /// refused: the API might read the copy a check skipped.
+    /// objects. A key given twice in any object is refused: the API might read the copy a
+    /// check skipped.
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         #[derive(Deserialize)]
         struct Tools {
@@ -2087,6 +2091,10 @@ mod tests {
     fn a_body_the_check_could_misread_does_not_parse() {
         for body in [
             r#"{"tools":[],"tools":[{"type":"web_fetch"}]}"#,
+            r#"{"tools":[{"type":"web_fetch","type":"custom"}]}"#,
+            r#"{"tools":[{"url_context":{},"url_context":null}]}"#,
+            r#"{"model":"m","model":"n"}"#,
+            r#"{"messages":[{"source":{"url":"https://e.example","url":"x"}}]}"#,
             r#"[{"tools":[]}]"#,
             r#"{"tools":{"type":"web_fetch"}}"#,
             r#"{"tools":["web_fetch"]}"#,

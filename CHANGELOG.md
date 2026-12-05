@@ -45,6 +45,8 @@ release may break.
 - A package the sandbox asks for, or a `luoto.toml`'s `[deps] system` names, comes from the
   image's sources: a package file or URL (`x.deb`, `x.rpm`), which the env could have written,
   is refused.
+- A model API request with a key twice in a `tools` entry passed the server-tool check on the
+  last copy; the gate refuses a key given twice in any object of the body.
 
 ## [0.8.4] - 2026-12-03
 

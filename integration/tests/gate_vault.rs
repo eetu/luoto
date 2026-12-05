@@ -1676,6 +1676,11 @@ async fn model_apis_get_no_request_that_has_them_reach_the_network() {
             r#"{"tools":[],"tools":[{"type":"web_fetch"}]}"#,
             "JSON object",
         ),
+        (
+            &[][..],
+            r#"{"tools":[{"type":"web_fetch","type":"custom"}]}"#,
+            "JSON object",
+        ),
         (&[("content-encoding", "gzip")][..], plain, "compressed"),
     ];
     for (headers, body, why) in refused {
