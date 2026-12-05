@@ -274,8 +274,54 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     j.insert("dev".into(), dev.clone().into());
     j.insert("gate".into(), gate.clone().into());
     j.insert("isolation".into(), rows[3].1.clone().into());
+    sudo_row(&ctx, name, &mut rows, &mut j);
+    baseline_row(&baseline, &mut rows, &mut j)?;
+    j.insert(
+        "idle_stop".into(),
+        crate::idle::limit(&ctx.global, &f.cfg)
+            .map(|d| serde_json::json!({ "seconds": d.as_secs() }))
+            .unwrap_or_default(),
+    );
+    egress_row(name, &f, &baseline, &mut rows, &mut j)?;
+    workspace_rows(name, &f, &mut rows, &mut j);
+    let ca_dir = ctx.paths.env_state(name);
+    if let Some(n) = crate::ca::notice(&ca_dir, name) {
+        rows.push(("CA", n));
+    }
+    let plan = env::plan(&ctx, name);
+    if dev == "running" {
+        let published = plan.as_ref().map_or(&f.cfg.ports, |p| &p.cfg.ports);
+        let p = ports::of_env(&ctx.paths, name, published, gate == "running");
+        let urls: Vec<String> = p.open().into_iter().map(ports::url).collect();
+        j.insert("ports".into(), urls.into());
+        rows.push(("ports", ports_text(name, &p)));
+    }
+    if !f.cfg.servers.is_empty() {
+        let lines = crate::servers::lines(&f.cfg);
+        j.insert("servers".into(), lines.clone().into());
+        rows.push(("servers", lines.join("\n")));
+    }
+    share_rows(&ctx, name, &f, &dev, &mut rows, &mut j);
+    if gate == "running" {
+        policy_row(&ctx, name, &ca_dir, &mut rows, &mut j)?;
+    }
+    vault_rows(&ctx, name, &mut rows, &mut j);
+    // Last of the rows: the runtime walks every volume for it.
+    if size && !states.vm_stopped {
+        disk_row(&ctx, name, &mut rows, &mut j);
+    }
+    print_status(name, rows, j, plan, json)
+}
+
+/// Whether its user may become root, and whether the dev container was made otherwise.
+fn sudo_row(
+    ctx: &Ctx,
+    name: &str,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
     // What the config says, and whether the dev container was made otherwise.
-    let sudo = env::layered(&ctx, name).map_or(true, |c| c.sudo(&ctx.global));
+    let sudo = env::layered(ctx, name).map_or(true, |c| c.sudo(&ctx.global));
     let recreate = env::made_without_sudo(&ctx.rt, name) == Some(sudo);
     let mut sudo_text = if sudo {
         "on"
@@ -289,22 +335,35 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     rows.insert(4, ("sudo", sudo_text));
     j.insert("sudo".into(), sudo.into());
     j.insert("sudo_needs_recreate".into(), recreate.into());
+}
+
+/// The organization baseline this machine has, if any.
+fn baseline_row(
+    baseline: &crate::baseline::Baseline,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
     // The organization baseline, when this machine has one: `null` without.
     if let Some(path) = &baseline.path {
         rows.push((
             "baseline",
             format!("{}: {}", path.display(), baseline.describe()),
         ));
-        j.insert("baseline".into(), serde_json::to_value(&baseline)?);
+        j.insert("baseline".into(), serde_json::to_value(baseline)?);
     } else {
         j.insert("baseline".into(), serde_json::Value::Null);
     }
-    j.insert(
-        "idle_stop".into(),
-        crate::idle::limit(&ctx.global, &f.cfg)
-            .map(|d| serde_json::json!({ "seconds": d.as_secs() }))
-            .unwrap_or_default(),
-    );
+    Ok(())
+}
+
+/// Whether its egress is open, and until when.
+fn egress_row(
+    name: &str,
+    f: &EnvFile,
+    baseline: &crate::baseline::Baseline,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
     let open = f
         .cfg
         .egress
@@ -320,6 +379,16 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         let width = crate::text::columns().saturating_sub(STATUS_KEYS);
         rows.push(("egress", egress::state_line(name, until, width)));
     }
+    Ok(())
+}
+
+/// Where its workspace comes from and goes back to.
+fn workspace_rows(
+    name: &str,
+    f: &EnvFile,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
     let ws = &f.cfg.workspace;
     j.insert(
         "workspace".into(),
@@ -375,23 +444,17 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
             ),
         ));
     }
-    let ca_dir = ctx.paths.env_state(name);
-    if let Some(n) = crate::ca::notice(&ca_dir, name) {
-        rows.push(("CA", n));
-    }
-    let plan = env::plan(&ctx, name);
-    if dev == "running" {
-        let published = plan.as_ref().map_or(&f.cfg.ports, |p| &p.cfg.ports);
-        let p = ports::of_env(&ctx.paths, name, published, gate == "running");
-        let urls: Vec<String> = p.open().into_iter().map(ports::url).collect();
-        j.insert("ports".into(), urls.into());
-        rows.push(("ports", ports_text(name, &p)));
-    }
-    if !f.cfg.servers.is_empty() {
-        let lines = crate::servers::lines(&f.cfg);
-        j.insert("servers".into(), lines.clone().into());
-        rows.push(("servers", lines.join("\n")));
-    }
+}
+
+/// The shares it receives and sends.
+fn share_rows(
+    ctx: &Ctx,
+    name: &str,
+    f: &EnvFile,
+    dev: &str,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
     if !f.cfg.shares.is_empty() {
         // Text and JSON from one list: every share, however it is doing.
         let listed = crate::shares::listed(&ctx.paths, name, &f.cfg, dev == "running");
@@ -411,39 +474,57 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         j.insert("shares_to".into(), to.clone().into());
         rows.push(("shares to", to.join(", ")));
     }
-    if gate == "running" {
-        let s = ctl::gate_status(&ctx.rt, name)?;
-        let current = crate::ca::load(&ca_dir).ok().flatten();
-        let ca = match (&s.ca_pem_sha256, current) {
-            _ if !s.ca_installed => "missing".to_string(),
-            (Some(gate), Some(c)) if *gate != c.pem_sha256() => {
-                format!("outdated (`luoto up -e {name}` installs the current one)")
-            }
-            _ => "ok".to_string(),
-        };
-        j.insert(
-            "policy".into(),
-            serde_json::json!({
-                "rules": s.rules,
-                "ca": ca,
-                "vault_configured": s.vault_configured,
-                "pending_requests": s.pending_requests,
-            }),
-        );
-        rows.push((
-            "policy",
-            format!(
-                "{} rules, CA {ca}, vault {}, {} pending request(s)",
-                s.rules,
-                if s.vault_configured {
-                    "configured"
-                } else {
-                    "not configured"
-                },
-                s.pending_requests
-            ),
-        ));
-    }
+}
+
+/// What the running gate holds: rules, CA, vault and pending requests.
+fn policy_row(
+    ctx: &Ctx,
+    name: &str,
+    ca_dir: &std::path::Path,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) -> Result<()> {
+    let s = ctl::gate_status(&ctx.rt, name)?;
+    let current = crate::ca::load(ca_dir).ok().flatten();
+    let ca = match (&s.ca_pem_sha256, current) {
+        _ if !s.ca_installed => "missing".to_string(),
+        (Some(gate), Some(c)) if *gate != c.pem_sha256() => {
+            format!("outdated (`luoto up -e {name}` installs the current one)")
+        }
+        _ => "ok".to_string(),
+    };
+    j.insert(
+        "policy".into(),
+        serde_json::json!({
+            "rules": s.rules,
+            "ca": ca,
+            "vault_configured": s.vault_configured,
+            "pending_requests": s.pending_requests,
+        }),
+    );
+    rows.push((
+        "policy",
+        format!(
+            "{} rules, CA {ca}, vault {}, {} pending request(s)",
+            s.rules,
+            if s.vault_configured {
+                "configured"
+            } else {
+                "not configured"
+            },
+            s.pending_requests
+        ),
+    ));
+    Ok(())
+}
+
+/// The vault, and the env's credentials and missing secrets in it.
+fn vault_rows(
+    ctx: &Ctx,
+    name: &str,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
     if let Ok(v) = ctl::vault_status(&ctx.rt) {
         j.insert("vault_locked".into(), v.locked.into());
         rows.push((
@@ -468,17 +549,33 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
             }
         }
     }
-    // Last of the rows: the runtime walks every volume for it.
-    if size && !states.vm_stopped {
-        let disk = match crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt)) {
-            Ok(s) => {
-                j.insert("size".into(), s.env(name).total.into());
-                s.env(name).describe()
-            }
-            Err(e) => format!("not read ({e:#})"),
-        };
-        rows.push(("disk", disk));
-    }
+}
+
+/// What its volumes take on disk.
+fn disk_row(
+    ctx: &Ctx,
+    name: &str,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    let disk = match crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt)) {
+        Ok(s) => {
+            j.insert("size".into(), s.env(name).total.into());
+            s.env(name).describe()
+        }
+        Err(e) => format!("not read ({e:#})"),
+    };
+    rows.push(("disk", disk));
+}
+
+/// The rows as JSON or text, then the plan's warnings and rules.
+fn print_status(
+    name: &str,
+    rows: Vec<(&str, String)>,
+    mut j: serde_json::Map<String, serde_json::Value>,
+    plan: Result<env::Plan>,
+    json: bool,
+) -> Result<ExitCode> {
     if json {
         let plan = plan?;
         j.insert("warnings".into(), plan.compiled.notes().into());
