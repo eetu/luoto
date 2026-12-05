@@ -1,6 +1,7 @@
 //! The docs as tests: every TOML block in README.md, SECURITY.md and docs/ loads as the file it
-//! shows (an env's file, a `luoto.toml` or `config.toml`), and every `luoto …` command they
-//! show parses as luoto's command line, so a renamed key or flag can't outlive its docs.
+//! shows (an env's file, a `luoto.toml`, `config.toml` or the organization baseline), and
+//! every `luoto …` command they show parses as luoto's command line, so a renamed key or flag
+//! can't outlive its docs.
 
 use std::path::{Path, PathBuf};
 
@@ -78,16 +79,19 @@ fn real_certificates(text: &str) -> String {
     out
 }
 
-/// Whether `text` loads as an env's file, a `luoto.toml` or `config.toml`, or why not.
+/// Whether `text` loads as an env's file, a `luoto.toml`, `config.toml` or the organization
+/// baseline, or why not.
 fn loads(text: &str) -> Result<(), String> {
     let text = &real_certificates(text);
     let env = crate::config::EnvFile::parse("doc.toml".into(), text).map(drop);
     let project = crate::project::parse(text).map(drop);
     let global = crate::config::parse_global(text).map(drop);
-    match (env, project, global) {
-        (Ok(()), _, _) | (_, Ok(()), _) | (_, _, Ok(())) => Ok(()),
-        (Err(e), Err(p), Err(g)) => Err(format!(
-            "as an env's file: {e:#}\n  as a luoto.toml: {p:#}\n  as config.toml: {g:#}"
+    let baseline = crate::baseline::parse(text).map(drop);
+    match (env, project, global, baseline) {
+        (Ok(()), _, _, _) | (_, Ok(()), _, _) | (_, _, Ok(()), _) | (_, _, _, Ok(())) => Ok(()),
+        (Err(e), Err(p), Err(g), Err(b)) => Err(format!(
+            "as an env's file: {e:#}\n  as a luoto.toml: {p:#}\n  as config.toml: {g:#}\n  \
+             as the baseline: {b:#}"
         )),
     }
 }
@@ -98,12 +102,13 @@ fn every_toml_block_in_the_docs_loads_as_the_file_it_shows() {
     let mut checked = 0;
     for file in docs() {
         let text = std::fs::read_to_string(&file).unwrap();
-        // A block of bare keys continues the one before it, which opened their table.
+        // A block of bare keys continues the one before it, which opened their table, unless it
+        // starts with a `version`, as only a whole file does.
         let mut before = String::new();
         for (line, block) in blocks(&text, "toml") {
             checked += 1;
             let opens = block.lines().any(|l| l.trim().starts_with('['));
-            let whole = if opens || before.is_empty() {
+            let whole = if opens || before.is_empty() || block.starts_with("version") {
                 block.clone()
             } else {
                 format!("{before}\n{block}")

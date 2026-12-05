@@ -10,6 +10,7 @@ mod autopull;
 mod azure;
 mod azure_identity;
 mod base;
+mod baseline;
 mod ca;
 mod commands;
 mod compile;

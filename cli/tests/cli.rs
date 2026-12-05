@@ -754,6 +754,89 @@ fn a_risky_rule_without_a_terminal_writes_nothing_until_forced() {
 }
 
 #[test]
+fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.ok(&["allow", "-e", "web", "*", "--force"]);
+    let id = rule_id(&h, "web", "*");
+    h.ok(&["egress", "open", "-e", "web"]);
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "any_host = false\ntunnels = false\n").unwrap();
+    let before = h.read_env("web");
+
+    for (args, says) in [
+        (
+            &["allow", "-e", "web", "*", "--force"][..],
+            "refuses a rule for every host: `luoto allow -e web <host>` allows one host",
+        ),
+        (
+            &[
+                "allow",
+                "-e",
+                "web",
+                "db.example.com",
+                "--port",
+                "5432",
+                "--tunnel",
+            ],
+            "`luoto allow -e web db.example.com --port 5432` allows it inspected",
+        ),
+        (&["egress", "open", "-e", "web"], "refuses open egress"),
+    ] {
+        let refused = h.run(args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.all());
+        assert!(flat(&refused.stderr).contains(says), "{}", refused.stderr);
+    }
+    assert_eq!(h.read_env("web"), before);
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    for says in [
+        &format!(
+            "baseline {}: no rule for every host or open egress, no uninspected tunnel",
+            baseline.display()
+        ),
+        &format!("`luoto revoke -e web {id}` removes it"),
+        "open egress is left out",
+        "`luoto egress close -e web` removes it",
+    ] {
+        assert!(status.contains(says), "{says}: {status}");
+    }
+    assert!(!status.contains("to any HTTP(S) host"), "{status}");
+    // JSON's strings don't wrap, and its notes run past 80 columns.
+    let json = h
+        .command(&["status", "-e", "web", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["baseline"]["any_host"], false, "{json}");
+    assert_eq!(json["egress_open"], serde_json::Value::Null, "{json}");
+    let rules = json["rules"].as_array().unwrap();
+    assert!(rules.iter().all(|r| r["host"] != "*"), "{json}");
+    let doctor = flat(&h.run(&["doctor"]).stdout);
+    assert!(
+        doctor.contains(&format!("baseline: {}: no rule", baseline.display())),
+        "{doctor}"
+    );
+
+    std::fs::write(&baseline, "any_host = false\ntunels = false\n").unwrap();
+    let broken = h.run(&["status", "-e", "web"]);
+    assert_eq!(broken.code, 1, "{}", broken.all());
+    assert!(
+        flat(&broken.stderr).contains("line 2: unknown field `tunels`"),
+        "{}",
+        broken.stderr
+    );
+    assert!(h.run(&["allow", "-e", "web", "docs.rs"]).code != 0);
+    let doctor = h.run(&["doctor"]);
+    assert_ne!(doctor.code, 0);
+    assert!(
+        flat(&doctor.stdout).contains("doesn't load"),
+        "{}",
+        doctor.all()
+    );
+}
+
+#[test]
 fn commands_that_need_a_yes_end_declined_with_the_command_that_skips_it() {
     let h = Home::new();
     h.write_env("web", ENV);

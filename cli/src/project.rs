@@ -18,6 +18,7 @@ use luoto_shared::{presets, profiles};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::baseline::Baseline;
 use crate::config::{Deps, EnvConfig, EnvFile, Repo, extend_unique};
 use crate::env::{Ctx, UpOptions};
 use crate::paths::write_private;
@@ -800,6 +801,45 @@ fn credentials_reached(policy: &Policy, old: &ProjectConfig, new: &ProjectConfig
     out
 }
 
+/// [`summary`], then the hosts of `p`'s rules the organization baseline leaves out (`compile`
+/// does) as an entry of their own.
+pub fn summary_under(p: &ProjectConfig, baseline: &Baseline) -> Vec<(String, String)> {
+    let mut out = summary(p);
+    out.extend(left_out(baseline, p));
+    out
+}
+
+fn left_out(baseline: &Baseline, p: &ProjectConfig) -> Option<(String, String)> {
+    let hosts: Vec<String> = p
+        .allow
+        .iter()
+        .filter(|r| baseline.refuses(r).is_some())
+        .map(|r| {
+            format!(
+                "{} (the organization baseline refuses it)",
+                display(&r.host)
+            )
+        })
+        .collect();
+    (!hosts.is_empty()).then(|| ("left out".into(), hosts.join("\n")))
+}
+
+/// The rules `new` adds over `old` that the organization baseline leaves out, one line each
+/// below the diff.
+fn left_out_added(baseline: &Baseline, old: &ProjectConfig, new: &ProjectConfig) -> Vec<String> {
+    new.allow
+        .iter()
+        .filter(|r| !old.allow.contains(r) && baseline.refuses(r).is_some())
+        .map(|r| {
+            format!(
+                "! {:<8} {}: left out, the organization baseline refuses it",
+                "allow",
+                display(&r.host)
+            )
+        })
+        .collect()
+}
+
 /// `label  value` lines, a multi-line value's later lines aligned under its first.
 pub fn print_entries(entries: &[(String, String)], indent: &str) {
     for (label, value) in entries {
@@ -970,7 +1010,8 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
             return Ok(s);
         }
     };
-    s.current = summary(&new);
+    let baseline = crate::baseline::load()?;
+    s.current = summary_under(&new, &baseline);
     s.needs = missing(&new);
     let none = ProjectConfig::default();
     let changed_from = match &old {
@@ -980,6 +1021,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
     };
     if let Some(before) = changed_from {
         s.diff = diff(before, &new);
+        s.diff.extend(left_out_added(&baseline, before, &new));
         if let Ok(plan) = crate::env::plan(ctx, env) {
             s.diff
                 .extend(credentials_reached(&plan.compiled.policy, before, &new));
@@ -1671,6 +1713,30 @@ mod tests {
             ]
         );
         assert!(credentials_reached(&policy, &new, &new).is_empty());
+    }
+
+    #[test]
+    fn a_projects_tunnel_the_baseline_refuses_is_shown_left_out() {
+        let held = crate::baseline::parse("tunnels = false\n").unwrap();
+        let old = parse("[[allow]]\nhost = \"docs.rs\"").unwrap();
+        let new = parse(
+            "[[allow]]\nhost = \"docs.rs\"\n[[allow]]\nhost = \"db.example.com\"\nport = 5432\n\
+             mode = \"tunnel\"",
+        )
+        .unwrap();
+        assert_eq!(
+            left_out(&held, &new),
+            Some((
+                "left out".into(),
+                "db.example.com (the organization baseline refuses it)".into()
+            ))
+        );
+        assert_eq!(
+            left_out_added(&held, &old, &new),
+            ["! allow    db.example.com: left out, the organization baseline refuses it"]
+        );
+        assert!(left_out_added(&held, &new, &new).is_empty());
+        assert_eq!(left_out(&Baseline::default(), &new), None);
     }
 
     #[test]

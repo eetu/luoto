@@ -1092,6 +1092,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     let json = matches!(shape, StatusAs::Json);
     let mut j = serde_json::Map::new();
     let f = EnvFile::load(&ctx.paths, name)?;
+    let baseline = crate::baseline::load()?;
     let states = ctx.rt.states().unwrap_or_default();
     let (dev, gate) = if states.vm_stopped {
         (
@@ -1111,8 +1112,8 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
                 ctx.rt.flavor == crate::runtime::Flavor::Apple,
                 f.cfg.isolation,
                 ctx.global.gvisor.is_some(),
-            )
-            .to_string(),
+                &baseline,
+            ),
         ),
         (
             "idle",
@@ -1145,13 +1146,27 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     rows.insert(4, ("sudo", sudo_text));
     j.insert("sudo".into(), sudo.into());
     j.insert("sudo_needs_recreate".into(), recreate.into());
+    // The organization baseline, when this machine has one: `null` without.
+    if let Some(path) = &baseline.path {
+        rows.push((
+            "baseline",
+            format!("{}: {}", path.display(), baseline.describe()),
+        ));
+        j.insert("baseline".into(), serde_json::to_value(&baseline)?);
+    } else {
+        j.insert("baseline".into(), serde_json::Value::Null);
+    }
     j.insert(
         "idle_stop".into(),
         crate::idle::limit(&ctx.global, &f.cfg)
             .map(|d| serde_json::json!({ "seconds": d.as_secs() }))
             .unwrap_or_default(),
     );
-    let open = f.cfg.egress.open_at(chrono::Utc::now())?;
+    let open = f
+        .cfg
+        .egress
+        .open_at(chrono::Utc::now())?
+        .filter(|_| baseline.refuses_open().is_none());
     // Open: `{"until": null}` with no end.
     j.insert(
         "egress_open".into(),
@@ -1323,7 +1338,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     }
     if json {
         let plan = plan?;
-        j.insert("warnings".into(), plan.compiled.warnings.clone().into());
+        j.insert("warnings".into(), plan.compiled.notes().into());
         let policy = serde_json::to_value(&plan.compiled.policy)?;
         j.insert("rules".into(), policy["rules"].clone());
         println!("{}", serde_json::to_string_pretty(&j)?);
@@ -1334,8 +1349,8 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         crate::prompt::rows(&format!("env {name}"), &rows, crate::text::columns())
     );
     let plan = plan?;
-    for w in &plan.compiled.warnings {
-        crate::progress::warn(w);
+    for w in plan.compiled.notes() {
+        crate::progress::warn(&w);
     }
     print_rules(&plan);
     Ok(ExitCode::SUCCESS)
@@ -2517,8 +2532,8 @@ pub fn edit(name: &str) -> Result<ExitCode> {
             p
         }
     };
-    for w in &p.compiled.warnings {
-        crate::progress::warn(w);
+    for w in p.compiled.notes() {
+        crate::progress::warn(&w);
     }
     Ok(ExitCode::SUCCESS)
 }

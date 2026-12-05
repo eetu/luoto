@@ -1008,6 +1008,21 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             )));
         }
     }
+    let baseline = crate::baseline::load();
+    match &baseline {
+        Ok(b) => out.say(wrap(match &b.path {
+            Some(p) => format!("baseline: {}: {}", p.display(), b.describe()),
+            None => format!(
+                "baseline: none ({} doesn't exist)",
+                crate::paths::baseline().display()
+            ),
+        })),
+        Err(e) => {
+            ok = false;
+            out.say(wrap(format!("baseline: {e:#}")));
+        }
+    }
+    let baseline = baseline.unwrap_or_default();
     // What luoto 0.7 copied of shared folders: nothing reads it since shares are live.
     if let Ok(root) = crate::shares::old_root() {
         let mine = root.join(crate::names::instance());
@@ -1101,9 +1116,17 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             ctx.rt.name(),
             ctx.rt.version().unwrap_or_else(|e| format!("error: {e}"))
         ));
-        out.say(match &ctx.global.gvisor {
-            Some(p) => format!("gVisor: {p} (dev containers run on it unless an env opts out)"),
-            None => format!(
+        let refused = baseline.refuses_start(ctx.rt.flavor, ctx.global.gvisor.is_some());
+        ok &= refused.is_none();
+        out.say(match (&ctx.global.gvisor, refused) {
+            (_, Some(why)) => wrap(format!("gVisor: no env starts: {why}")),
+            (Some(p), None) if baseline.gvisor => wrap(format!(
+                "gVisor: {p} (every dev container runs on it: the organization baseline)"
+            )),
+            (Some(p), None) => {
+                format!("gVisor: {p} (dev containers run on it unless an env opts out)")
+            }
+            (None, None) => format!(
                 "gVisor: not set up; dev containers share {}",
                 machine::kernel()
             ),
@@ -1184,8 +1207,8 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         match tested {
             Ok(r) => {
                 ok &= r.ok;
-                let isolation = config::EnvFile::load(&ctx.paths, &env_name)
-                    .map(|f| f.cfg.isolation(&ctx.global))
+                let isolation = env::layered(ctx, &env_name)
+                    .map(|cfg| cfg.isolation(&ctx.global))
                     .map_or("?", |i| match i {
                         config::Isolation::Gvisor => "gVisor",
                         config::Isolation::Container => "container",

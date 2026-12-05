@@ -146,6 +146,8 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
         let ctx = Ctx::load()?;
         let states = ctx.rt.states().unwrap_or_default();
         let since = Utc::now() - TimeDelta::minutes(15);
+        // Open egress the organization baseline leaves out is not open.
+        let may_open = crate::baseline::load().is_ok_and(|b| b.refuses_open().is_none());
         let mut envs = Vec::new();
         for name in config::list_envs(&ctx.paths)? {
             let (dev, gate) = states.env(&name);
@@ -158,7 +160,12 @@ async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
                 Ok(f) => (
                     f.cfg.workspace.clone(),
                     ctx.global.mutes_for(&f.cfg),
-                    f.cfg.egress.open_at(Utc::now()).ok().flatten(),
+                    f.cfg
+                        .egress
+                        .open_at(Utc::now())
+                        .ok()
+                        .flatten()
+                        .filter(|_| may_open),
                     None,
                 ),
                 Err(e) => (
@@ -379,7 +386,10 @@ async fn detect(Json(n): Json<NewEnv>) -> ApiResult<Proposal> {
             .collect();
         Ok(Proposal {
             presets,
-            project: p.project.as_ref().map(|(_, pc)| project::summary(pc)),
+            project: p
+                .project
+                .as_ref()
+                .map(|(_, pc)| project::summary_under(pc, &p.baseline)),
             project_sha: p.project.as_ref().map(|(text, _)| project::sha(text)),
             project_error: p.project_error.as_deref().map(crate::text::display),
             new_folder: p.new_folder,
@@ -542,8 +552,8 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             ctx.rt.flavor == crate::runtime::Flavor::Apple,
             p.cfg.isolation,
             ctx.global.gvisor.is_some(),
-        )
-        .into();
+            &p.cfg.baseline,
+        );
         let sudo = p.cfg.sudo(&ctx.global);
         let sudo_needs_recreate =
             dev != "absent" && env::made_without_sudo(&ctx.rt, &name) == Some(sudo);
@@ -564,7 +574,7 @@ async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
             path: p.path.display().to_string(),
             rules: p.compiled.policy.rules.clone(),
             denies: p.compiled.policy.denies.len(),
-            warnings: p.compiled.warnings.clone(),
+            warnings: p.compiled.notes(),
             credentials: crate::credentials::of(&name, &p.cfg, &p.compiled, vault.as_ref()),
             variables: crate::vars::listed(&p.cfg),
             luoto_variables: crate::vars::luoto_names(&p.compiled, &p.cfg)

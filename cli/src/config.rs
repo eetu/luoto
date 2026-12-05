@@ -786,6 +786,9 @@ pub struct EnvConfig {
     /// The `-name` entries of the env's own file (`EnvFile::parse`).
     #[serde(skip)]
     pub drops: Drops,
+    /// The organization baseline the env runs under; set by `env::layered`.
+    #[serde(skip)]
+    pub baseline: crate::baseline::Baseline,
 }
 
 /// `[cas.<name>]`: a CA trusted for the hosts it names, from `pem` or `file`.
@@ -1043,13 +1046,15 @@ pub enum Isolation {
 }
 
 impl EnvConfig {
-    /// The env's isolation: its own choice, else gVisor when `luoto setup` installed it.
+    /// The env's isolation: its own choice, else gVisor when `luoto setup` installed it; gVisor
+    /// whatever it chose under a baseline that says so.
     pub fn isolation(&self, global: &GlobalConfig) -> Isolation {
-        self.isolation.unwrap_or(if global.gvisor.is_some() {
-            Isolation::Gvisor
-        } else {
-            Isolation::Container
-        })
+        self.baseline
+            .isolation(self.isolation.unwrap_or(if global.gvisor.is_some() {
+                Isolation::Gvisor
+            } else {
+                Isolation::Container
+            }))
     }
 
     /// Whether the dev user may become root: the env's own choice (with its luoto.toml's

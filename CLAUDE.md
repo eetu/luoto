@@ -134,7 +134,12 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
   `env::layered`). A check whether the env has a credential reads `env::own`; a change writes
   its file alone. An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers
-  under it give (`config::Drops`, applied last in `env::layered`); nowhere else takes one.
+  under it give (`config::Drops`, applied in `env::layered`); nowhere else takes one.
+- `baseline.rs` owns the organization baseline (`paths::baseline`, a file of the machine's):
+  `env::layered` puts it on the config, `compile` leaves out what it refuses (`left_out`,
+  each line with its removal command), `rules::risks` refuses it, and opening egress,
+  choosing isolation and `up` ask it; none has its own copy. A file that doesn't load fails
+  every one of them.
 - `trust.rs` owns the CAs trusted besides the public roots: an env's `[cas]` for the hosts it
   names (never a public suffix or a host the gate adds a credential on) and config.toml's `cas`
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies
@@ -369,9 +374,10 @@ to one of these changes the test named for it, on purpose, and this list with it
   as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
   `luoto.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
-- **Risk is decided once:** `validate_rule` and `Policy::credentials_reached`, through
-  `rules::risks`. `luoto approve`, the UI (`rules::approval_risks`) and the sandbox's own
-  output (`risks_said`) show that list and add none of their own.
+- **Risk is decided once:** `validate_rule`, the organization baseline and
+  `Policy::credentials_reached`, through `rules::risks`. `luoto approve`, the UI
+  (`rules::approval_risks`) and the sandbox's own output (`risks_said`) show that list and add
+  none of their own; a baseline refusal names the narrowing it allows (`--host`, `--inspect`).
 - **Less, never more:** an approval may narrow to read, methods, paths, one host of a
   wildcard or range, or a tunnel inspected (`Narrowing`, `AccessRequest::grant`), and nothing
   wider. The UI offers each, with the hosts the env tried, and shows the `luoto approve`

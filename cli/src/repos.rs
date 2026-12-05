@@ -2363,6 +2363,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
         Forge::Git(h) => h.split(':').next().unwrap_or(h).to_string(),
     };
     if is_ssh(&url)
+        && cfg.baseline.refuses_ssh().is_none()
         && cfg
             .credentials
             .ssh

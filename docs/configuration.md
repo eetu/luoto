@@ -154,7 +154,8 @@ An env's own file drops what those give it with `-name` in `presets`, `agents` a
 and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
 `luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env> --origin`
 lists each setting the env applies with where it came from (its file, its `luoto.toml`,
-`config.toml`, a library, the default), and what its file drops.
+`config.toml`, a library, the organization baseline, the default), and what its file
+drops.
 
 ```toml
 presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
@@ -325,6 +326,30 @@ sudo = false                  # in an env's file, config.toml (every env) or a l
 [deps]                        # system packages then come only from installs you approve
 system = ["postgresql-client"]
 ```
+
+## Organization baseline
+
+Whoever manages the machine can hold every env to a baseline that no env file, `luoto.toml`,
+request or approval loosens. It is a file of the machine's, outside your folders:
+`/Library/Application Support/luoto/baseline.toml` on macOS, `/etc/luoto/baseline.toml` on
+Linux, `%ProgramData%\luoto\baseline.toml` on Windows (`<LUOTO_HOME>/baseline.toml` under
+`LUOTO_HOME`). Every key is optional; without the file nothing is held.
+
+```toml
+version = 2
+any_host = false   # no rule for every host (`*`, `0.0.0.0/0`, `::/0`), no open egress
+tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over HTTPS
+gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
+```
+
+`luoto allow`, `luoto approve`, `luoto egress open`, `luoto init` and the UI refuse what it
+holds, naming what it allows instead: one host, or a tunnel's host inspected. What an env has
+already is left out when its config applies, and `luoto up` and `luoto status` say so, each
+with the command that removes it; a `luoto.toml`'s review shows its rules left out. Under
+`gvisor = true` an env with `isolation = "container"` runs on gVisor, and none starts on a
+runtime without it (Docker, or podman before `luoto setup`). A file that doesn't load stops
+every command that applies a config, with its cause. `luoto status` and `luoto doctor` show
+the baseline.
 
 ## Toolchains
 

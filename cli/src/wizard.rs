@@ -166,7 +166,7 @@ pub fn editor_setting(editor: &str) -> Result<Option<bool>> {
 }
 
 fn isolation(p: &mut Proposal) -> Result<()> {
-    if !p.gvisor {
+    if !p.gvisor || p.baseline.gvisor {
         return Ok(());
     }
     let options = table(

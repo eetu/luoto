@@ -19,6 +19,8 @@ release may break.
   from, and what the env's file drops.
 - HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
   ignores the proxy or through a CONNECT.
+- An organization baseline, a file of the machine's, holds every env to no `*` rule or open
+  egress, no tunnels, or gVisor ([baseline](https://github.com/eetu/luoto/blob/main/docs/configuration.md#organization-baseline)).
 
 ### Fixed
 

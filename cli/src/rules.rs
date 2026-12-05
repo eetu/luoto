@@ -11,6 +11,7 @@ use luoto_shared::policy::{
 use serde::Serialize;
 use std::time::Duration;
 
+use crate::baseline::{Baseline, Refusal};
 use crate::config::{EnvFile, new_rule_id};
 use crate::env::{self, Ctx};
 use crate::runtime::States;
@@ -197,15 +198,60 @@ fn normalize(rule: &mut Rule) -> Result<()> {
     Ok(())
 }
 
-/// The risks of adding `rule` to an env with `policy`, or why it is refused: refused when
-/// it is invalid, or a tunnel over a host where the gate strips credentials, guards writes or
-/// applies a deny (see `Policy::tunnel_bypass`); a risk when it covers a host the gate puts
-/// one of your credentials on. `origin` is who asked: you, or the sandbox's request, which shows
-/// more of what it asks for as risks.
-fn risks(policy: &Policy, rule: &Rule, origin: RuleOrigin) -> Result<Vec<String>> {
-    let issues = validate_rule(rule, origin);
+/// How a rule comes to be added: `luoto allow` (or the UI's rule) in env `env`, or approving
+/// request `id` there.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Allow(&'a str),
+    Approve(&'a str, u64),
+}
+
+impl Asked<'_> {
+    /// Who asks: you, or the sandbox's request, which shows more of what it asks for as risks.
+    fn origin(self) -> RuleOrigin {
+        match self {
+            Asked::Allow(_) => RuleOrigin::Host,
+            Asked::Approve(..) => RuleOrigin::Request,
+        }
+    }
+
+    /// The command that adds what the organization baseline allows of `rule`.
+    fn instead(self, refusal: Refusal, rule: &Rule) -> String {
+        match (self, refusal) {
+            (Asked::Allow(env), Refusal::EveryHost) => {
+                format!("`luoto allow -e {env} <host>` allows one host")
+            }
+            (Asked::Allow(env), Refusal::Tunnel) => {
+                let inspected = Rule {
+                    mode: Mode::Inspect,
+                    ..rule.clone()
+                };
+                format!(
+                    "`luoto allow -e {env} {}` allows it inspected",
+                    allow_args(&inspected)
+                )
+            }
+            (Asked::Approve(env, id), Refusal::EveryHost) => {
+                format!("`luoto approve -e {env} {id} --host <host>` grants one host")
+            }
+            (Asked::Approve(env, id), Refusal::Tunnel) => {
+                format!("`luoto approve -e {env} {id} --inspect` grants it inspected")
+            }
+        }
+    }
+}
+
+/// The risks of adding `rule` to an env with `policy` under `baseline`, or why it is refused:
+/// refused when it is invalid, the baseline refuses it, or it is a tunnel over a host where the
+/// gate strips credentials, guards writes or applies a deny (see `Policy::tunnel_bypass`); a
+/// risk when it covers a host the gate puts one of your credentials on.
+fn risks(policy: &Policy, baseline: &Baseline, rule: &Rule, asked: Asked) -> Result<Vec<String>> {
+    let issues = validate_rule(rule, asked.origin());
     if let Some(e) = issues.iter().find(|i| i.severity == Severity::Error) {
         bail!("{}", e.message);
+    }
+    if let Some(r) = baseline.refuses(rule) {
+        bail!("{r}: {}", asked.instead(r, rule));
     }
     if rule.mode == Mode::Tunnel
         && let Some(why) = policy.tunnel_bypass(&rule.host)
@@ -232,19 +278,14 @@ impl std::error::Error for Risks {}
 /// Add `rule` to the env, failing with [`Risks`] unless `force` accepts them. The rule as
 /// added: with an id.
 pub fn add_rule_checked(ctx: &Ctx, name: &str, rule: Rule, force: bool) -> Result<Rule> {
-    add_checked(ctx, name, rule, force, RuleOrigin::Host)
+    add_checked(ctx, name, rule, force, Asked::Allow(name))
 }
 
-fn add_checked(
-    ctx: &Ctx,
-    name: &str,
-    mut rule: Rule,
-    force: bool,
-    origin: RuleOrigin,
-) -> Result<Rule> {
+fn add_checked(ctx: &Ctx, name: &str, mut rule: Rule, force: bool, asked: Asked) -> Result<Rule> {
     rule.id.get_or_insert_with(new_rule_id);
     normalize(&mut rule)?;
-    let risks = risks(&env::plan(ctx, name)?.compiled.policy, &rule, origin)?;
+    let p = env::plan(ctx, name)?;
+    let risks = risks(&p.compiled.policy, &p.cfg.baseline, &rule, asked)?;
     if !risks.is_empty() && !force {
         return Err(Risks(risks).into());
     }
@@ -318,10 +359,12 @@ pub fn replace(ctx: &Ctx, name: &str, id: &str, mut rule: Rule, force: bool) -> 
     }
     rule.id = Some(new_rule_id());
     normalize(&mut rule)?;
+    let p = env::plan(ctx, name)?;
     let risks = risks(
-        &env::plan(ctx, name)?.compiled.policy,
+        &p.compiled.policy,
+        &p.cfg.baseline,
         &rule,
-        RuleOrigin::Host,
+        Asked::Allow(name),
     )?;
     if !risks.is_empty() && !force {
         return Err(Risks(risks).into());
@@ -549,10 +592,15 @@ pub fn approval_risks(
     if req.install.is_some() {
         return Ok(Vec::new());
     }
-    let policy = env::plan(ctx, name)?.compiled.policy;
-    let mut rule = granted(&policy, req, narrow, private)?;
+    let p = env::plan(ctx, name)?;
+    let mut rule = granted(&p.compiled.policy, req, narrow, private)?;
     normalize(&mut rule)?;
-    risks(&policy, &rule, RuleOrigin::Request)
+    risks(
+        &p.compiled.policy,
+        &p.cfg.baseline,
+        &rule,
+        Asked::Approve(name, req.id),
+    )
 }
 
 /// Approve a pending request: an access request becomes a rule, narrowed by `narrow`,
@@ -591,7 +639,7 @@ pub fn approve(
     let mut rule = granted(&policy, req, narrow, private)?;
     rule.expires = ttl.map(parse_duration).transpose()?.map(|d| Utc::now() + d);
     rule.note = Some(format!("approved request #{}", req.id));
-    let rule = add_checked(ctx, name, rule, force, RuleOrigin::Request)?;
+    let rule = add_checked(ctx, name, rule, force, Asked::Approve(name, req.id))?;
     // The sandbox reads the note: it learns what it got, if less or more than it asked for.
     let mut notes = Vec::new();
     if !narrow.is_empty() {
@@ -985,19 +1033,32 @@ mod tests {
         let policy = crate::compile::compile("t", &cfg, None, &[])
             .unwrap()
             .policy;
+        let open = Baseline::default();
         let rule = |host: &str| Rule {
             host: host.into(),
             ..Rule::default()
         };
-        let graph = risks(&policy, &rule("graph.microsoft.com"), RuleOrigin::Host).unwrap();
+        let graph = risks(
+            &policy,
+            &open,
+            &rule("graph.microsoft.com"),
+            Asked::Allow("t"),
+        )
+        .unwrap();
         assert_eq!(
             graph,
             ["requests it allows to graph.microsoft.com carry your `azure-graph` credential"]
         );
-        let arm = risks(&policy, &rule("management.azure.com"), RuleOrigin::Host).unwrap();
+        let arm = risks(
+            &policy,
+            &open,
+            &rule("management.azure.com"),
+            Asked::Allow("t"),
+        )
+        .unwrap();
         assert!(arm[0].contains("`azure-arm`"), "{arm:?}");
         assert!(
-            risks(&policy, &rule("docs.rs"), RuleOrigin::Host)
+            risks(&policy, &open, &rule("docs.rs"), Asked::Allow("t"))
                 .unwrap()
                 .is_empty()
         );
@@ -1005,7 +1066,44 @@ mod tests {
             mode: Mode::Tunnel,
             ..rule("graph.microsoft.com")
         };
-        assert!(risks(&policy, &tunnel, RuleOrigin::Host).is_err());
+        assert!(risks(&policy, &open, &tunnel, Asked::Allow("t")).is_err());
+    }
+
+    #[test]
+    fn the_baseline_refuses_as_risks_do_and_names_what_it_allows() {
+        let policy = Policy::default();
+        let held = crate::baseline::parse("any_host = false\ntunnels = false\n").unwrap();
+        let every = Rule {
+            host: "*".into(),
+            ..Rule::default()
+        };
+        let e = risks(&policy, &held, &every, Asked::Allow("t"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("organization baseline"), "{e}");
+        assert!(e.contains("`luoto allow -e t <host>`"), "{e}");
+        assert!(risks(&policy, &Baseline::default(), &every, Asked::Allow("t")).is_ok());
+
+        let db = pending("db.example.com", false);
+        let none = Narrowing::default();
+        let tunnel = granted(&policy, &db, &none, false).unwrap();
+        let e = risks(&policy, &held, &tunnel, Asked::Approve("t", db.id))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("`luoto approve -e t 3 --inspect`"), "{e}");
+        let e = risks(&policy, &held, &tunnel, Asked::Allow("t"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`luoto allow -e t db.example.com --port 6443` allows it inspected"),
+            "{e}"
+        );
+        let inspect = Narrowing {
+            inspect: true,
+            ..Default::default()
+        };
+        let inspected = granted(&policy, &db, &inspect, false).unwrap();
+        assert!(risks(&policy, &held, &inspected, Asked::Approve("t", db.id)).is_ok());
     }
 
     #[test]

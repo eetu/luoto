@@ -507,6 +507,7 @@ mod tests {
             netrc: String::new(),
             tenant_from: None,
             warnings: Vec::new(),
+            left_out: Vec::new(),
             trusted_cas: Vec::new(),
         };
         (ctx, compiled)

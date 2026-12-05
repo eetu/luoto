@@ -23,6 +23,8 @@ pub enum From {
     Global,
     /// A `[library]` of config.toml, by name.
     Library(String),
+    /// The organization baseline, over every layer.
+    Baseline,
     /// None of them: luoto's default.
     Default,
 }
@@ -34,6 +36,7 @@ impl std::fmt::Display for From {
             From::Project => f.write_str("luoto.toml"),
             From::Global => f.write_str("config.toml"),
             From::Library(n) => write!(f, "library {}", display(n)),
+            From::Baseline => f.write_str("organization baseline"),
             From::Default => f.write_str("default"),
         }
     }
@@ -97,7 +100,10 @@ fn rows(
     row(
         "isolation",
         format!("{:?}", layered.isolation(global)).to_lowercase(),
-        first(&[(own.isolation.is_some(), From::Env)]),
+        first(&[
+            (layered.baseline.gvisor, From::Baseline),
+            (own.isolation.is_some(), From::Env),
+        ]),
     );
     row(
         "sudo",
@@ -431,6 +437,19 @@ pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
 mod tests {
     use super::*;
 
+    /// The isolation row of these layers.
+    fn rows_of(
+        own: &EnvConfig,
+        team: &ProjectConfig,
+        global: &GlobalConfig,
+        layered: &EnvConfig,
+    ) -> Row {
+        rows(own, Some(team), global, layered, "luoto-base")
+            .into_iter()
+            .find(|r| r.key == "isolation")
+            .unwrap()
+    }
+
     #[test]
     fn each_value_says_the_layer_it_came_from_and_a_drop_where_it_was_given() {
         let global = crate::config::parse_global(
@@ -473,6 +492,15 @@ mod tests {
         assert_eq!(
             find("credentials", "anthropic").from,
             From::Library("work".into())
+        );
+
+        // The organization baseline's gVisor, whatever the env chose.
+        let mut held = layered.clone();
+        held.baseline = crate::baseline::parse("gvisor = true\n").unwrap();
+        let isolation = rows_of(&own, &team, &global, &held);
+        assert_eq!(
+            (isolation.value.as_str(), &isolation.from),
+            ("gvisor", &From::Baseline)
         );
 
         let shown = text("web", &rows, true, 80);

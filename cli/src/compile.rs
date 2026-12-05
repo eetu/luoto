@@ -69,12 +69,25 @@ pub struct Compiled {
     /// `AZURE_TENANT_ID` name, when `[credentials.azure]` names no tenant.
     pub tenant_from: Option<String>,
     pub warnings: Vec<String>,
+    /// What the organization baseline leaves out of the config, a line each with the command
+    /// that removes it.
+    pub left_out: Vec<String>,
     /// The CA certificates (PEM, one each) the dev container trusts besides the public roots
     /// and the env's own CA: what config.toml's `cas` and the env's `[cas]` name.
     pub trusted_cas: Vec<String>,
 }
 
 impl Compiled {
+    /// What `status`, `edit` and the UI warn of: the config's warnings, then what the baseline
+    /// leaves out.
+    pub fn notes(&self) -> Vec<String> {
+        self.warnings
+            .iter()
+            .chain(&self.left_out)
+            .cloned()
+            .collect()
+    }
+
     /// Refs the vault needs for the bindings, resolved at unlock.
     pub fn vault_refs(&self) -> BTreeSet<String> {
         self.bindings
@@ -186,7 +199,18 @@ pub fn compile(
     }
     let github = compile_github(&mut b, &cfg.credentials.github.0)?;
 
-    let (ssh_hosts, known_hosts) = compile_ssh(&mut b, cfg.credentials.ssh.as_ref())?;
+    let mut left_out = Vec::new();
+    let mut ssh = cfg.credentials.ssh.as_ref();
+    if ssh.is_some()
+        && let Some(why) = cfg.baseline.refuses_ssh()
+    {
+        left_out.push(format!(
+            "[credentials.ssh] is left out: {why}, as SSH sessions are (remotes go over HTTPS \
+             where they can); `luoto edit -e {env}` removes it"
+        ));
+        ssh = None;
+    }
+    let (ssh_hosts, known_hosts) = compile_ssh(&mut b, ssh)?;
     let over_ssh = |h: &str| ssh_hosts.iter().any(|s| s == h);
     // Only HTTP(S) leaves the env, so SSH remotes go to HTTPS unless the vault's key logs in
     // to their host.
@@ -239,6 +263,19 @@ pub fn compile(
         if r.expired(Utc::now()) {
             continue;
         }
+        if let Some(why) = cfg.baseline.refuses(r) {
+            let host = crate::text::display(&r.host);
+            left_out.push(match r.id.as_deref() {
+                Some(id) if id.starts_with("project-") => {
+                    format!("luoto.toml's rule for `{host}` is left out: {why}")
+                }
+                named => format!(
+                    "rule for `{host}` is left out: {why}; `luoto revoke -e {env} {}` removes it",
+                    crate::text::sh_quote(named.unwrap_or(&host))
+                ),
+            });
+            continue;
+        }
         let id = r.id.clone().unwrap_or_else(|| format!("user-{i}"));
         // Rules from the accepted luoto.toml (see project::layer) say where they came from.
         let origin = if id.starts_with("project-") {
@@ -278,7 +315,16 @@ pub fn compile(
             Err(e) => bail!("mute for `{}`: {e}", crate::text::display(&m.host)),
         }
     }
-    let open = cfg.egress.open_at(Utc::now())?.map(|until| Open {
+    let mut open = cfg.egress.open_at(Utc::now())?;
+    if open.is_some()
+        && let Some(why) = cfg.baseline.refuses_open()
+    {
+        left_out.push(format!(
+            "open egress is left out: {why}; `luoto egress close -e {env}` removes it"
+        ));
+        open = None;
+    }
+    let open = open.map(|until| Open {
         until,
         except: mutes,
     });
@@ -354,6 +400,7 @@ pub fn compile(
         netrc: b.netrc,
         tenant_from: b.tenant_from,
         warnings: b.warnings,
+        left_out,
         trusted_cas,
     })
 }
@@ -2345,6 +2392,74 @@ secret = "env:T"
         assert_eq!(forever.policy.open.map(|o| o.until), Some(None));
         let both = "[egress]\nopen = true\nopen_until = \"2099-01-01T00:00:00Z\"\n";
         assert!(compile("t", &cfg(both), GATE, &[]).is_err());
+    }
+
+    #[test]
+    fn the_baseline_leaves_out_what_it_refuses_each_with_its_removal() {
+        let text = r#"
+[egress]
+open = true
+
+[[allow]]
+host = "*"
+
+[[allow]]
+id = "r1"
+host = "db.example.com"
+port = 5432
+mode = "tunnel"
+
+[[allow]]
+id = "project-0"
+host = "cache.example.com"
+port = 6379
+mode = "tunnel"
+
+[[allow]]
+host = "docs.rs"
+
+[credentials.ssh]
+key = "op://k"
+hosts = ["github.com"]
+"#;
+        let all = compile("t", &cfg(text), GATE, &[]).unwrap();
+        assert!(all.left_out.is_empty());
+        let mut c = cfg(text);
+        c.baseline = crate::baseline::parse("any_host = false\ntunnels = false\n").unwrap();
+        let held = compile("t", &c, GATE, &[]).unwrap();
+        let removal: Vec<&str> = held
+            .left_out
+            .iter()
+            .map(|l| l.rsplit_once("; ").map_or("", |(_, r)| r))
+            .collect();
+        assert_eq!(
+            removal,
+            [
+                "`luoto edit -e t` removes it",
+                "`luoto revoke -e t '*'` removes it",
+                "`luoto revoke -e t r1` removes it",
+                "",
+                "`luoto egress close -e t` removes it",
+            ],
+            "{:?}",
+            held.left_out
+        );
+        assert!(held.left_out[3].starts_with("luoto.toml's rule for `cache.example.com`"));
+        assert_eq!(held.policy.open, None);
+        assert!(!held.bindings.contains_key("ssh"));
+        let hosts: Vec<&str> = held
+            .policy
+            .rules
+            .iter()
+            .map(|r| r.rule.host.as_str())
+            .collect();
+        assert!(hosts.contains(&"docs.rs"), "{hosts:?}");
+        assert!(
+            !hosts
+                .iter()
+                .any(|h| ["*", "db.example.com", "github.com"].contains(h)),
+            "{hosts:?}"
+        );
     }
 
     #[test]

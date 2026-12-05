@@ -364,7 +364,8 @@ pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
 
 /// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
 /// accepted luoto.toml layered in, config.toml's options for its agents, denies, mutes and
-/// `[deps]`, and then what the user's file drops (`-name`) left out.
+/// `[deps]`, what the user's file drops (`-name`) left out, and the organization baseline over
+/// all of them.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     let mut cfg = own(ctx, env)?;
     if let Some((_, p)) = project::accepted(ctx, env) {
@@ -373,6 +374,7 @@ pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     cfg.agents.fill_options(&ctx.global.agents);
     ctx.global.layer_under(&mut cfg);
     cfg.drops.clone().apply(&mut cfg);
+    cfg.baseline = crate::baseline::load()?;
     Ok(cfg)
 }
 
@@ -601,6 +603,12 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     ask_credentials(ctx, env)?;
     let cfg = layered(ctx, env)?;
     sudo_enforceable(ctx, env, &cfg)?;
+    if let Some(why) = cfg
+        .baseline
+        .refuses_start(ctx.rt.flavor, ctx.global.gvisor.is_some())
+    {
+        bail!("env `{env}` can't start: {why}");
+    }
     let image = env_image(ctx, &cfg);
     let ids = ensure_images(ctx, &image)?;
     // A pull of the stopped env reads its volume, and `luoto prune --envs` removes it: the
@@ -887,6 +895,11 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
 
     crate::watch::spawn(ctx);
 
+    if !opts.quiet {
+        for l in &p.compiled.left_out {
+            crate::progress::warn(l);
+        }
+    }
     let open = p
         .compiled
         .policy
@@ -1427,9 +1440,15 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     let a = names::addrs(state.octet);
     let gvisor = cfg.isolation(&ctx.global) == Isolation::Gvisor;
     let runsc = if gvisor {
-        Some(ctx.global.gvisor.clone().context(
-            "`isolation = \"gvisor\"` needs gVisor: run `luoto setup`, or set `isolation = \"container\"`",
-        )?)
+        let missing = cfg
+            .baseline
+            .refuses_start(rt.flavor, false)
+            .unwrap_or_else(|| {
+                "`isolation = \"gvisor\"` needs gVisor: run `luoto setup`, or set `isolation = \
+                 \"container\"`"
+                    .into()
+            });
+        Some(ctx.global.gvisor.clone().context(missing)?)
     } else {
         cfg.resources.oci_runtime.clone()
     };

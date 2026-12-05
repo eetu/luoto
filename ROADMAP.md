@@ -91,7 +91,6 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --fix` writes.
 
 - One schema at every layer, `[install]` replacing `[deps]` and `[tools]`.
-- An organization baseline envs can't loosen: no `*`, no tunnels, gVisor required.
 
 ## Internals
 

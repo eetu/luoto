@@ -63,6 +63,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   intercepted, so every request is logged with its method and path. Only the env's own file
   opens it: config.toml and a repository's `luoto.toml` can't, nor can a request from the
   sandbox, and `luoto import` lists it.
+- **Organization baseline.** Your own config can loosen an env: a `*` rule, open egress,
+  tunnels, `isolation = "container"`. A machine's baseline file, outside your folders
+  (`/Library/Application Support/luoto/baseline.toml`, `/etc/luoto/baseline.toml`), takes
+  each away for every env: no env file, `luoto.toml`, request or approval brings it back, and
+  what a config has of it is left out when it applies. A file that doesn't load stops luoto
+  from applying any config. It holds luoto, not the user, who stays trusted: under
+  `LUOTO_HOME` luoto reads the baseline there, and another build need not read one
+  ([baseline](docs/configuration.md#organization-baseline)).
 - **Path matching.** A path is matched and forwarded in one canonical form; dot segments, empty
   segments and backslashes are refused.
 - **Secrets.** Root secrets live only in the vault's memory (`PR_SET_DUMPABLE` off from
