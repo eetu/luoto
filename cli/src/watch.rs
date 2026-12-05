@@ -248,253 +248,373 @@ pub fn watch() -> Result<ExitCode> {
     let Some(lock) = take_lock(&lock_file)? else {
         return Ok(ExitCode::SUCCESS);
     };
-    // When this binary was built, as it started: a rebuild in place is newer.
-    let built = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.metadata().ok())
-        .and_then(|m| m.modified().ok());
-    let mut seen = wanted(&ctx.paths);
-    let mut forwards: HashMap<(String, u16), ports::Forward> = HashMap::new();
-    let mut live = crate::liverelay::Relays::default();
-    // Apple: each running dev container's tun link, joined to its gate.
-    #[cfg(unix)]
-    let mut links: HashMap<String, crate::tunlink::Link> = HashMap::new();
-    #[cfg(not(unix))]
-    let links: HashMap<String, ()> = HashMap::new();
-    // Apple: each running gate's links to the vault.
-    #[cfg(unix)]
-    let mut uplinks: HashMap<String, crate::tunlink::Uplinks> = HashMap::new();
-    // Apple: each running gate's dials to private addresses, made from this Mac, and the gates
-    // the container networks they refuse were last read for.
-    #[cfg(unix)]
-    let mut dialers: Option<crate::hostdial::Dialers> = None;
-    #[cfg(unix)]
-    let mut dial_gates: Option<(Vec<String>, Instant)> = None;
-    // Apple restarts nothing on its own: a gate seen stopped under a running dev container
-    // (since when, and when it was last started here).
-    let mut gate_down: HashMap<String, (Instant, Option<Instant>)> = HashMap::new();
-    // One long-lived look at each running dev container's listening ports.
-    let mut listeners = ports::Listeners::default();
-    let mut older = Older::default();
-    let mut refused: HashSet<(String, u16)> = HashSet::new();
-    let mut recorded: Option<BTreeMap<String, ports::Watched>> = None;
-    // Follows each running gate's events: what notifications tell, and the credentials
-    // upstreams refused.
-    let notices = notify::Notices::default();
-    let mut idle_since: HashMap<String, Instant> = HashMap::new();
-    let mut idle_checked = Instant::now();
-    let mut no_env_since: Option<Instant> = None;
-    let mut creds_checked = Instant::now();
-    let mut reread: HashMap<String, Instant> = HashMap::new();
-    let mut azcli = Azcli::default();
-    let mut disk_checked: Option<Instant> = None;
-    // Open egress closed here, by the end it had.
-    let mut closed: HashMap<String, chrono::DateTime<Utc>> = HashMap::new();
-    let mut stopping: HashMap<String, Stopping> = HashMap::new();
-    // A pull owed to an env that stopped unseen (a crash, a restart of this machine) is
-    // finished by a luoto of its own, so this loop never waits for one.
-    let mut recovering: Option<std::process::Child> = None;
-    let mut recover_checked: Option<Instant> = None;
-    let mut ran: Vec<String> = Vec::new();
-    // Since when the looks below have failed.
-    let mut failing: Option<Instant> = None;
+    let mut w = Watcher::new(&ctx.paths);
     loop {
         std::thread::sleep(TICK);
         // `stop` (luoto uninstall) removed it, and waits for this process to leave.
         if !lock_file.exists() {
             return Ok(ExitCode::SUCCESS);
         }
-        // A newer luoto takes over (an older one run in between changes nothing), once its file
-        // stayed the same for a tick (a build may still be writing it) and it starts. What runs
-        // through this process closes first: forwarded connections end, and an env's network
-        // on Apple pauses until the new watcher joins its links again, which its connections
-        // outlast.
-        let now = wanted(&ctx.paths);
-        if now == seen
-            && let Some((exe, t)) = &now
-            && built.is_none_or(|b| *t > b)
-            && runs(exe)
-        {
+        if let Some(exe) = w.newer(&ctx.paths) {
             println!("{} handing over to {}", Utc::now(), exe.display());
-            drop(forwards);
-            drop(live);
-            drop(listeners);
-            #[cfg(unix)]
-            {
-                drop(links);
-                drop(uplinks);
-                drop(dialers);
-            }
+            drop(w);
             drop(lock);
-            start(&ctx.paths, exe);
+            start(&ctx.paths, &exe);
             return Ok(ExitCode::SUCCESS);
         }
-        seen = now;
-        // A failed look (a config being saved, the runtime busy or restarting) keeps every
-        // forward and link and waits for the next tick.
+        if let Some(done) = w.tick() {
+            return done;
+        }
+    }
+}
+
+/// What one tick looked at, read once for every step.
+struct Tick<'a> {
+    ctx: &'a Ctx,
+    states: &'a crate::runtime::States,
+    /// The envs whose dev container runs.
+    running: &'a [String],
+    /// Each running env's file.
+    cfgs: &'a config::Configs,
+    notifying: bool,
+}
+
+impl<'a> Tick<'a> {
+    fn cfg(&self, name: &str) -> Option<&'a config::EnvConfig> {
+        self.cfgs.get(name).and_then(Option::as_ref)
+    }
+
+    /// The running envs whose gate runs too.
+    fn gates(&self) -> impl Iterator<Item = &'a String> {
+        let states = self.states;
+        self.running
+            .iter()
+            .filter(move |e| states.running(&names::gate(e)))
+    }
+}
+
+/// What the watcher carries from one tick to the next. Its fields drop in order, so at a
+/// handover what runs through this process closes first: forwarded connections end, and an
+/// env's network on Apple pauses until the new watcher joins its links again, which its
+/// connections outlast.
+struct Watcher {
+    forwards: HashMap<(String, u16), ports::Forward>,
+    live: crate::liverelay::Relays,
+    /// One long-lived look at each running dev container's listening ports.
+    listeners: ports::Listeners,
+    /// Apple: each running dev container's tun link, joined to its gate.
+    #[cfg(unix)]
+    links: HashMap<String, crate::tunlink::Link>,
+    #[cfg(not(unix))]
+    links: HashMap<String, ()>,
+    /// Apple: each running gate's links to the vault.
+    #[cfg(unix)]
+    uplinks: HashMap<String, crate::tunlink::Uplinks>,
+    /// Apple: each running gate's dials to private addresses, made from this Mac, and the
+    /// gates the container networks they refuse were last read for.
+    #[cfg(unix)]
+    dialers: Option<crate::hostdial::Dialers>,
+    #[cfg(unix)]
+    dial_gates: Option<(Vec<String>, Instant)>,
+    /// When this binary was built, as it started: a rebuild in place is newer.
+    built: Option<SystemTime>,
+    /// The luoto that should watch, as the last tick found it.
+    seen: Option<(PathBuf, SystemTime)>,
+    /// Apple restarts nothing on its own: a gate seen stopped under a running dev container
+    /// (since when, and when it was last started here).
+    gate_down: HashMap<String, (Instant, Option<Instant>)>,
+    older: Older,
+    refused: HashSet<(String, u16)>,
+    recorded: Option<BTreeMap<String, ports::Watched>>,
+    /// Follows each running gate's events: what notifications tell, and the credentials
+    /// upstreams refused.
+    notices: notify::Notices,
+    idle_since: HashMap<String, Instant>,
+    idle_checked: Instant,
+    no_env_since: Option<Instant>,
+    creds_checked: Instant,
+    reread: HashMap<String, Instant>,
+    azcli: Azcli,
+    disk_checked: Option<Instant>,
+    /// Open egress closed here, by the end it had.
+    closed: HashMap<String, DateTime<Utc>>,
+    stopping: HashMap<String, Stopping>,
+    /// A pull owed to an env that stopped unseen (a crash, a restart of this machine) is
+    /// finished by a luoto of its own, so this loop never waits for one.
+    recovering: Option<std::process::Child>,
+    recover_checked: Option<Instant>,
+    ran: Vec<String>,
+    /// Since when the looks below have failed.
+    failing: Option<Instant>,
+}
+
+impl Watcher {
+    fn new(paths: &Paths) -> Self {
+        Watcher {
+            forwards: HashMap::new(),
+            live: crate::liverelay::Relays::default(),
+            listeners: ports::Listeners::default(),
+            links: HashMap::new(),
+            #[cfg(unix)]
+            uplinks: HashMap::new(),
+            #[cfg(unix)]
+            dialers: None,
+            #[cfg(unix)]
+            dial_gates: None,
+            built: std::env::current_exe()
+                .ok()
+                .and_then(|p| p.metadata().ok())
+                .and_then(|m| m.modified().ok()),
+            seen: wanted(paths),
+            gate_down: HashMap::new(),
+            older: Older::default(),
+            refused: HashSet::new(),
+            recorded: None,
+            notices: notify::Notices::default(),
+            idle_since: HashMap::new(),
+            idle_checked: Instant::now(),
+            no_env_since: None,
+            creds_checked: Instant::now(),
+            reread: HashMap::new(),
+            azcli: Azcli::default(),
+            disk_checked: None,
+            closed: HashMap::new(),
+            stopping: HashMap::new(),
+            recovering: None,
+            recover_checked: None,
+            ran: Vec::new(),
+            failing: None,
+        }
+    }
+
+    /// The newer luoto to hand over to (an older one run in between changes nothing), once its
+    /// file stayed the same for a tick (a build may still be writing it) and it starts.
+    fn newer(&mut self, paths: &Paths) -> Option<PathBuf> {
+        let now = wanted(paths);
+        if now == self.seen
+            && let Some((exe, t)) = &now
+            && self.built.is_none_or(|b| *t > b)
+            && runs(exe)
+        {
+            return Some(exe.clone());
+        }
+        self.seen = now;
+        None
+    }
+
+    /// One round of every step; what the watcher ends with, once it ends. A failed look (a
+    /// config being saved, the runtime busy or restarting) keeps every forward and link and
+    /// waits for the next tick.
+    fn tick(&mut self) -> Option<Result<ExitCode>> {
         let ctx = match Ctx::load() {
             Ok(c) => c,
-            Err(e) if gave_up(&mut failing, &links) => return Err(e),
-            Err(_) => continue,
+            Err(e) if gave_up(&mut self.failing, &self.links) => return Some(Err(e)),
+            Err(_) => return None,
         };
-        settle_stops(
-            &ctx.paths,
-            &mut stopping,
-            ctx.global.notifications.unwrap_or(true),
-        );
+        let notifying = ctx.global.notifications.unwrap_or(true);
+        settle_stops(&ctx.paths, &mut self.stopping, notifying);
         let states = match ctx.rt.states() {
             Ok(s) => s,
-            Err(_) if !gave_up(&mut failing, &links) => continue,
+            Err(_) if !gave_up(&mut self.failing, &self.links) => return None,
             Err(_) => Default::default(),
         };
-        if states.vm_stopped && stopping.is_empty() {
-            return Ok(ExitCode::SUCCESS);
+        if states.vm_stopped && self.stopping.is_empty() {
+            return Some(Ok(ExitCode::SUCCESS));
         }
         let envs = match config::list_envs(&ctx.paths) {
             Ok(e) => e,
-            Err(e) if gave_up(&mut failing, &links) => return Err(e),
-            Err(_) => continue,
+            Err(e) if gave_up(&mut self.failing, &self.links) => return Some(Err(e)),
+            Err(_) => return None,
         };
-        failing = None;
+        self.failing = None;
         let running: Vec<String> = envs
             .into_iter()
             .filter(|e| states.running(&names::dev(e)))
             .collect();
-        if recovering
+        self.recover(&ctx.paths, &running);
+        let cfgs = config::configs(&ctx.paths, &running);
+        self.live.keep(&ctx, &running, &cfgs);
+        let t = Tick {
+            ctx: &ctx,
+            states: &states,
+            running: &running,
+            cfgs: &cfgs,
+            notifying,
+        };
+        #[cfg(unix)]
+        if ctx.rt.flavor == crate::runtime::Flavor::Apple {
+            self.link(&t);
+        }
+        if ctx.rt.flavor == crate::runtime::Flavor::Apple {
+            restart_gates(&ctx, &states, &running, &mut self.gate_down);
+        }
+        self.listeners.retain(|e| running.iter().any(|r| r == e));
+        self.older.0.retain(|e, _| running.contains(e));
+        if running.is_empty() {
+            return self.no_envs(&ctx);
+        }
+        self.no_env_since = None;
+        self.notify(&t);
+        self.look_at_disk(&t);
+        self.forward(&t);
+        self.close_open_egress(&t);
+        self.renew_credentials(&t);
+        self.stop_idle(&t);
+        None
+    }
+
+    /// Start a luoto that finishes the pulls owed to stopped envs, when an env stopped and now
+    /// and then: its stop may have been luoto's own.
+    fn recover(&mut self, paths: &Paths, running: &[String]) {
+        if self
+            .recovering
             .as_mut()
             .is_some_and(|c| !matches!(c.try_wait(), Ok(None)))
         {
-            recovering = None;
+            self.recovering = None;
         }
-        // Looked for when an env stops, and now and then: its stop may have been luoto's own.
-        let look = recover_checked.is_none_or(|t| t.elapsed() >= RECOVER_EVERY) || ran != running;
-        if look && recovering.is_none() {
-            recover_checked = Some(Instant::now());
-            let busy = |e: &str| running.iter().any(|r| r == e) || stopping.contains_key(e);
-            if autopull::due(&ctx.paths, &busy) {
+        let look = self
+            .recover_checked
+            .is_none_or(|t| t.elapsed() >= RECOVER_EVERY)
+            || self.ran != running;
+        if look && self.recovering.is_none() {
+            self.recover_checked = Some(Instant::now());
+            let busy = |e: &str| running.iter().any(|r| r == e) || self.stopping.contains_key(e);
+            if autopull::due(paths, &busy) {
                 match luoto(&["recover"]) {
-                    Ok(child) => recovering = Some(child),
+                    Ok(child) => self.recovering = Some(child),
                     Err(e) => println!("{} pulls owed not seen to: {e}", Utc::now()),
                 }
             }
         }
-        ran.clone_from(&running);
-        // Each running env's file, read once for everything below.
-        let cfgs = config::configs(&ctx.paths, &running);
-        let cfg = |name: &str| cfgs.get(name).and_then(Option::as_ref);
-        live.keep(&ctx, &running, &cfgs);
-        #[cfg(unix)]
-        if ctx.rt.flavor == crate::runtime::Flavor::Apple {
-            links.retain(|e, _| running.contains(e));
-            for name in &running {
-                links.entry(name.clone()).or_insert_with(|| {
-                    let s = env::link_sockets(&ctx, name);
-                    out!("{} linking `{name}` to its gate", Utc::now());
-                    crate::tunlink::Link::start(s.dev, s.gate)
-                });
+        running.clone_into(&mut self.ran);
+    }
+
+    /// On Apple: join each running dev container's tun link to its gate, each running gate's
+    /// links to the vault, and its dials to private addresses to this Mac's.
+    #[cfg(unix)]
+    fn link(&mut self, t: &Tick) {
+        let (ctx, running) = (t.ctx, t.running);
+        self.links.retain(|e, _| running.contains(e));
+        for name in running {
+            self.links.entry(name.clone()).or_insert_with(|| {
+                let s = env::link_sockets(ctx, name);
+                out!("{} linking `{name}` to its gate", Utc::now());
+                crate::tunlink::Link::start(s.dev, s.gate)
+            });
+        }
+        let gates: Vec<String> = t.gates().cloned().collect();
+        self.uplinks.retain(|e, _| gates.contains(e));
+        for name in &gates {
+            self.uplinks.entry(name.clone()).or_insert_with(|| {
+                let s = env::link_sockets(ctx, name);
+                let vault = env::vault_socket(ctx);
+                crate::tunlink::Uplinks::start(s.uplink, vault, name.clone())
+            });
+        }
+        if self.dialers.is_none() && !gates.is_empty() {
+            self.dialers = crate::hostdial::Dialers::new().ok();
+        }
+        if let Some(d) = self.dialers.as_mut() {
+            // A gate made anew within a tick can be on another network: read them now and then.
+            let stale = self
+                .dial_gates
+                .as_ref()
+                .is_none_or(|(g, t)| *g != gates || t.elapsed() >= RECOVER_EVERY);
+            if stale && let Ok(nets) = ctx.rt.container_nets() {
+                d.set_nets(&nets);
+                self.dial_gates = Some((gates.clone(), Instant::now()));
             }
-            uplinks.retain(|e, _| running.contains(e) && states.running(&names::gate(e)));
-            for name in running.iter().filter(|e| states.running(&names::gate(e))) {
-                uplinks.entry(name.clone()).or_insert_with(|| {
-                    let s = env::link_sockets(&ctx, name);
-                    let vault = env::vault_socket(&ctx);
-                    crate::tunlink::Uplinks::start(s.uplink, vault, name.clone())
-                });
-            }
-            let gates: Vec<String> = running
+            let want: Vec<(String, PathBuf)> = gates
                 .iter()
-                .filter(|e| states.running(&names::gate(e)))
-                .cloned()
+                .map(|e| (e.clone(), env::link_sockets(ctx, e).dial))
                 .collect();
-            if dialers.is_none() && !gates.is_empty() {
-                dialers = crate::hostdial::Dialers::new().ok();
-            }
-            if let Some(d) = dialers.as_mut() {
-                // A gate made anew within a tick can be on another network: read them now and then.
-                let stale = dial_gates
-                    .as_ref()
-                    .is_none_or(|(g, t)| *g != gates || t.elapsed() >= RECOVER_EVERY);
-                if stale && let Ok(nets) = ctx.rt.container_nets() {
-                    d.set_nets(&nets);
-                    dial_gates = Some((gates.clone(), Instant::now()));
-                }
-                let want: Vec<(String, PathBuf)> = gates
-                    .iter()
-                    .map(|e| (e.clone(), env::link_sockets(&ctx, e).dial))
-                    .collect();
-                d.keep(&want);
-            }
+            d.keep(&want);
         }
-        if ctx.rt.flavor == crate::runtime::Flavor::Apple {
-            restart_gates(&ctx, &states, &running, &mut gate_down);
-        }
-        listeners.retain(|e| running.iter().any(|r| r == e));
-        older.0.retain(|e, _| running.contains(e));
-        if running.is_empty() {
-            forwards.clear();
-            live.clear();
-            refused.clear();
-            record(&ctx.paths, &forwards, &refused, &mut recorded);
-            // An env being stopped is still to be reported.
-            if !stopping.is_empty() {
-                continue;
-            }
-            // Without a VM of luoto's own there is nothing left to stop.
-            if !machine::is_luoto(ctx.rt.connection.as_deref()) {
-                return Ok(ExitCode::SUCCESS);
-            }
-            let since = *no_env_since.get_or_insert_with(Instant::now);
-            let limit = idle::limit(&ctx.global, &Default::default());
-            if limit.is_some_and(|l| since.elapsed() >= l) {
-                if env::stop_vm_if_unused(&ctx).unwrap_or(false) {
-                    println!(
-                        "{} stopped luoto's VM: no env ran for {limit:?}",
-                        Utc::now()
-                    );
-                }
-                return Ok(ExitCode::SUCCESS);
-            }
-            continue;
-        }
-        no_env_since = None;
+    }
 
-        let notifying = ctx.global.notifications.unwrap_or(true);
-        for name in running.iter().filter(|e| states.running(&names::gate(e))) {
-            let mutes = cfg(name).map(|c| events::Mutes::new(&ctx.global.mutes_for(c)));
-            notices.follow(&ctx.rt, name, mutes);
+    /// No env runs: nothing is forwarded or relayed, and luoto's VM stops once none has run
+    /// for the idle limit. An env being stopped is still to be reported.
+    fn no_envs(&mut self, ctx: &Ctx) -> Option<Result<ExitCode>> {
+        self.forwards.clear();
+        self.live.clear();
+        self.refused.clear();
+        record(
+            &ctx.paths,
+            &self.forwards,
+            &self.refused,
+            &mut self.recorded,
+        );
+        if !self.stopping.is_empty() {
+            return None;
         }
-        notices.flush(notifying);
-        if disk_checked.is_none_or(|t| t.elapsed() >= DISK_EVERY) {
-            disk_checked = Some(Instant::now());
-            for n in crate::disk::notes(&ctx, notifying) {
-                if notifying {
-                    notify::show_logged(&n);
-                } else {
-                    println!("{} {}", Utc::now(), n.title);
-                }
+        // Without a VM of luoto's own there is nothing left to stop.
+        if !machine::is_luoto(ctx.rt.connection.as_deref()) {
+            return Some(Ok(ExitCode::SUCCESS));
+        }
+        let since = *self.no_env_since.get_or_insert_with(Instant::now);
+        let limit = idle::limit(&ctx.global, &Default::default());
+        if limit.is_some_and(|l| since.elapsed() >= l) {
+            if env::stop_vm_if_unused(ctx).unwrap_or(false) {
+                println!(
+                    "{} stopped luoto's VM: no env ran for {limit:?}",
+                    Utc::now()
+                );
+            }
+            return Some(Ok(ExitCode::SUCCESS));
+        }
+        None
+    }
+
+    /// Follow each running gate's events, hiding what its mutes hide, and post what is due.
+    fn notify(&mut self, t: &Tick) {
+        for name in t.gates() {
+            let mutes = t
+                .cfg(name)
+                .map(|c| events::Mutes::new(&t.ctx.global.mutes_for(c)));
+            self.notices.follow(&t.ctx.rt, name, mutes);
+        }
+        self.notices.flush(t.notifying);
+    }
+
+    /// Every [`DISK_EVERY`], what `disk::notes` finds to say of the disk.
+    fn look_at_disk(&mut self, t: &Tick) {
+        if self.disk_checked.is_some_and(|c| c.elapsed() < DISK_EVERY) {
+            return;
+        }
+        self.disk_checked = Some(Instant::now());
+        for n in crate::disk::notes(t.ctx, t.notifying) {
+            if t.notifying {
+                notify::show_logged(&n);
+            } else {
+                println!("{} {}", Utc::now(), n.title);
             }
         }
+    }
 
-        // Forwards follow what each env listens on.
+    /// Forwards follow what each env listens on.
+    fn forward(&mut self, t: &Tick) {
+        let ctx = t.ctx;
         let mut wanted: HashSet<(String, u16)> = HashSet::new();
-        for name in &running {
-            let auto = cfg(name)
+        for name in t.running {
+            let auto = t
+                .cfg(name)
                 .and_then(|c| c.auto_forward)
                 .or(ctx.global.auto_forward)
                 .unwrap_or(true);
             if !auto {
-                listeners.remove(name);
+                self.listeners.remove(name);
                 continue;
             }
             let dev = names::dev(name);
-            let open = if older.holds(&ctx.paths, name) {
+            let open = if self.older.holds(&ctx.paths, name) {
                 None
             } else {
-                match listeners.look(&ctx.rt, name, Instant::now()) {
+                match self.listeners.look(&ctx.rt, name, Instant::now()) {
                     ports::Listened::Ports(open) => Some(open),
                     ports::Listened::Unknown => None,
                     ports::Listened::Older(o) => {
-                        older.found(&ctx.paths, &o, notifying);
+                        self.older.found(&ctx.paths, &o, t.notifying);
                         None
                     }
                 }
@@ -502,7 +622,7 @@ pub fn watch() -> Result<ExitCode> {
             let Some(open) = open else {
                 // A failed look (the runtime busy) keeps what is forwarded, and what is taken:
                 // dropping a forward would refuse the next connections.
-                let kept = forwards.keys().chain(refused.iter());
+                let kept = self.forwards.keys().chain(self.refused.iter());
                 wanted.extend(kept.filter(|(e, _)| e == name).cloned());
                 continue;
             };
@@ -520,60 +640,76 @@ pub fn watch() -> Result<ExitCode> {
                 }
                 let key = (name.clone(), port);
                 wanted.insert(key.clone());
-                if forwards.contains_key(&key) || refused.contains(&key) {
+                if self.forwards.contains_key(&key) || self.refused.contains(&key) {
                     continue;
                 }
                 match ports::Forward::start(&ctx.rt, &dev, port, port) {
                     Ok(f) => {
                         out!("{} localhost:{port} → `{name}`", Utc::now());
-                        forwards.insert(key, f);
+                        self.forwards.insert(key, f);
                     }
                     Err(e) => {
                         out!("{} not forwarding `{name}`:{port}: {e:#}", Utc::now());
-                        refused.insert(key);
+                        self.refused.insert(key);
                     }
                 }
             }
         }
-        forwards.retain(|k, _| wanted.contains(k));
-        refused.retain(|k| wanted.contains(k));
-        record(&ctx.paths, &forwards, &refused, &mut recorded);
+        self.forwards.retain(|k, _| wanted.contains(k));
+        self.refused.retain(|k| wanted.contains(k));
+        record(
+            &ctx.paths,
+            &self.forwards,
+            &self.refused,
+            &mut self.recorded,
+        );
+    }
 
-        // Open egress ends by this machine's clock: the gate checks the VM's, which can lag
-        // after this machine sleeps. Its policy is applied again without it, once.
-        for name in &running {
-            let until = cfg(name).and_then(|c| c.egress.open_until);
+    /// Open egress ends by this machine's clock: the gate checks the VM's, which can lag after
+    /// this machine sleeps. Its policy is applied again without it, once.
+    fn close_open_egress(&mut self, t: &Tick) {
+        for name in t.running {
+            let until = t.cfg(name).and_then(|c| c.egress.open_until);
             if let Some(until) = until.filter(|u| *u <= Utc::now())
-                && closed.get(name) != Some(&until)
-                && crate::sync::reapply(&ctx, name).is_ok()
+                && self.closed.get(name) != Some(&until)
+                && crate::sync::reapply(t.ctx, name).is_ok()
             {
                 out!("{} closed open egress of `{name}`", Utc::now());
-                closed.insert(name.clone(), until);
+                self.closed.insert(name.clone(), until);
             }
         }
+    }
 
-        if creds_checked.elapsed() >= CREDS_EVERY {
-            creds_checked = Instant::now();
-            reread_refused(&ctx, notices.take_refused(), &mut reread);
-            azcli.renew(&ctx, &running, &cfgs);
+    /// Every [`CREDS_EVERY`], the credentials upstreams refused read again, and the Azure CLI's
+    /// tokens renewed before they expire.
+    fn renew_credentials(&mut self, t: &Tick) {
+        if self.creds_checked.elapsed() < CREDS_EVERY {
+            return;
         }
+        self.creds_checked = Instant::now();
+        reread_refused(t.ctx, self.notices.take_refused(), &mut self.reread);
+        self.azcli.renew(t.ctx, t.running, t.cfgs);
+    }
 
-        if idle_checked.elapsed() < IDLE_EVERY {
-            continue;
+    /// Every [`IDLE_EVERY`], stop each env idle for its `idle_stop`, by a luoto of its own.
+    fn stop_idle(&mut self, t: &Tick) {
+        if self.idle_checked.elapsed() < IDLE_EVERY {
+            return;
         }
-        idle_checked = Instant::now();
-        for name in &running {
-            if stopping.contains_key(name) {
+        self.idle_checked = Instant::now();
+        let ctx = t.ctx;
+        for name in t.running {
+            if self.stopping.contains_key(name) {
                 continue;
             }
-            let limit = cfg(name).and_then(|c| idle::limit(&ctx.global, c));
-            let activity = if older.holds(&ctx.paths, name) {
+            let limit = t.cfg(name).and_then(|c| idle::limit(&ctx.global, c));
+            let activity = if self.older.holds(&ctx.paths, name) {
                 None
             } else {
-                idle::activity(&ctx, name)
+                idle::activity(ctx, name)
                     .inspect_err(|e| {
                         if let Some(o) = e.downcast_ref::<OlderHelper>() {
-                            older.found(&ctx.paths, o, notifying);
+                            self.older.found(&ctx.paths, o, t.notifying);
                         }
                     })
                     .ok()
@@ -583,14 +719,17 @@ pub fn watch() -> Result<ExitCode> {
             }
             let quiet = activity.is_some_and(|a| a.is_empty());
             let (Some(limit), true) = (limit, quiet) else {
-                idle_since.remove(name);
+                self.idle_since.remove(name);
                 continue;
             };
-            let since = *idle_since.entry(name.clone()).or_insert_with(Instant::now);
+            let since = *self
+                .idle_since
+                .entry(name.clone())
+                .or_insert_with(Instant::now);
             if since.elapsed() < limit {
                 continue;
             }
-            idle_since.remove(name);
+            self.idle_since.remove(name);
             match luoto(&["down", "-e", name, "--idle"]) {
                 Ok(child) => {
                     if autopull::on(&ctx.paths, name) {
@@ -602,7 +741,7 @@ pub fn watch() -> Result<ExitCode> {
                         began: Utc::now(),
                         limit,
                     };
-                    stopping.insert(name.clone(), s);
+                    self.stopping.insert(name.clone(), s);
                 }
                 Err(e) => out!("{} could not stop `{name}`: {e}", Utc::now()),
             }
