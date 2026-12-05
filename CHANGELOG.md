@@ -43,6 +43,8 @@ release may break.
   up after 15 s.
 - A download over HTTP/2 from a distant server was held to about 2.5 MB/s (at 100 ms); the
   gate lets it run about eight times as fast.
+- `luoto status` and the UI could show a share's old state after the watcher failed to save
+  it once; the watcher tries again.
 
 ### Security
 

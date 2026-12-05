@@ -1069,9 +1069,17 @@ impl Relays {
         for list in by_env.values_mut() {
             list.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        if self.saved.as_ref() != Some(&by_env) {
-            let _ = save(&ctx.paths, &by_env);
-            self.saved = Some(by_env);
+        self.record(&ctx.paths, by_env);
+    }
+
+    /// Save the shares' status when it changed; one that didn't save is tried again next time.
+    fn record(&mut self, paths: &Paths, by_env: BTreeMap<String, Vec<LiveStatus>>) {
+        if self.saved.as_ref() == Some(&by_env) {
+            return;
+        }
+        match save(paths, &by_env) {
+            Ok(()) => self.saved = Some(by_env),
+            Err(e) => out!("{} live shares' status not recorded: {e:#}", Utc::now()),
         }
     }
 
@@ -2131,5 +2139,24 @@ mod tests {
             ]
         );
         assert!(take_rescans(&paths).is_empty());
+    }
+
+    #[test]
+    fn a_status_that_didnt_save_is_saved_at_the_next_look() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its data folder can't be made: a file holds its place.
+        std::fs::write(dir.path().join("data"), "").unwrap();
+        let mut paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data/luoto"),
+        };
+        let by_env = BTreeMap::from([("prod".to_string(), vec![LiveStatus::default()])]);
+        let mut relays = Relays::default();
+        relays.record(&paths, by_env.clone());
+        assert_eq!(relays.saved, None);
+        paths.data = dir.path().join("writable");
+        relays.record(&paths, by_env.clone());
+        assert_eq!(relays.saved, Some(by_env));
+        assert!(status_path(&paths).exists());
     }
 }
