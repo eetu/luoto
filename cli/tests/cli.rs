@@ -2019,6 +2019,23 @@ fn the_ui_starts_the_watcher_while_an_env_runs() {
 }
 
 #[test]
+fn a_ui_with_no_env_running_starts_no_watcher_and_says_nothing_of_one() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let ui = h.ui();
+    // Past the wait after which the UI says a watcher it started doesn't run.
+    let until = std::time::Instant::now() + Duration::from_secs(7);
+    while std::time::Instant::now() < until {
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let said = show(&h.dir.path().join("ui.err"));
+    assert!(!said.contains("watcher"), "{said}");
+    assert!(!h.dir.path().join("luoto/data/watch.lock").exists());
+}
+
+#[test]
 fn a_ui_whose_watcher_can_not_start_says_so_and_still_serves_its_history() {
     let h = Home::new();
     h.write_env("web", ENV);

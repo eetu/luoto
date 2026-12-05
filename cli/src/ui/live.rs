@@ -78,33 +78,64 @@ struct Keeper {
     said: bool,
 }
 
+/// What a look at the watcher does.
+#[derive(Debug, PartialEq, Eq)]
+enum Act {
+    /// Start this luoto's watcher: one of an older luoto hands over to it.
+    Spawn,
+    /// Start the one the latest command named, unless one runs.
+    KeepRunning,
+    /// Say it doesn't run.
+    Say,
+    /// It runs: say so again once it doesn't.
+    Runs,
+    Nothing,
+}
+
+/// What a look does while an env runs (`needed`): `started` is how long ago a watcher was last
+/// started here, `running` whether one runs (asked only once one was), `said` whether it was
+/// said since it last ran that it doesn't.
+fn act(needed: bool, started: Option<Duration>, running: impl FnOnce() -> bool, said: bool) -> Act {
+    if !needed {
+        return Act::Nothing;
+    }
+    let Some(ago) = started else {
+        return Act::Spawn;
+    };
+    if running() {
+        Act::Runs
+    } else if ago >= START_EVERY {
+        Act::KeepRunning
+    } else if !said && ago >= START_WAIT {
+        Act::Say
+    } else {
+        Act::Nothing
+    }
+}
+
 impl Keeper {
     fn keep(&mut self, paths: &Paths, states: &States) {
-        if !watch::needed(paths, states) {
-            return;
-        }
-        let Some(at) = self.started else {
-            // This luoto's watcher, the first time: one of an older luoto hands over to it.
-            watch::spawn_in(paths);
-            self.started = Some(Instant::now());
-            return;
-        };
-        if watch::running(paths) {
-            self.said = false;
-            return;
-        }
-        if at.elapsed() < START_EVERY {
-            if !self.said && at.elapsed() >= START_WAIT {
+        let needed = watch::needed(paths, states);
+        let started = self.started.map(|t| t.elapsed());
+        match act(needed, started, || watch::running(paths), self.said) {
+            Act::Spawn => {
+                watch::spawn_in(paths);
+                self.started = Some(Instant::now());
+            }
+            Act::KeepRunning => {
+                watch::keep_running(paths);
+                self.started = Some(Instant::now());
+            }
+            Act::Say => {
                 self.said = true;
                 crate::progress::note(
                     "the background watcher isn't running, so new egress doesn't show here; \
                      `luoto logs watcher` says why",
                 );
             }
-            return;
+            Act::Runs => self.said = false,
+            Act::Nothing => {}
         }
-        watch::keep_running(paths);
-        self.started = Some(Instant::now());
     }
 }
 
@@ -143,5 +174,21 @@ mod tests {
         assert_eq!(seqs, (1..=ROWS as u64 + 5).collect::<Vec<_>>());
         assert_eq!(hear(&store, after, &cache, &tx), after);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_keeper_starts_its_own_watcher_first_then_one_that_doesnt_run_and_says_so_once() {
+        let s = Duration::from_secs;
+        // The first look starts this luoto's, so an older one running hands over to it.
+        assert_eq!(act(true, None, || true, false), Act::Spawn);
+        assert_eq!(act(true, Some(s(2)), || false, false), Act::Nothing);
+        assert_eq!(act(true, Some(s(6)), || false, false), Act::Say);
+        assert_eq!(act(true, Some(s(7)), || false, true), Act::Nothing);
+        assert_eq!(act(true, Some(s(31)), || false, true), Act::KeepRunning);
+        assert_eq!(act(true, Some(s(31)), || true, true), Act::Runs);
+        // No env runs: nothing starts, nothing is said, and the lock isn't looked at.
+        for started in [None, Some(s(6)), Some(s(31))] {
+            assert_eq!(act(false, started, || unreachable!(), false), Act::Nothing);
+        }
     }
 }
