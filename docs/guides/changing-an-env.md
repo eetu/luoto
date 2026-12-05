@@ -58,11 +58,12 @@ reads the files again and offers the presets they suggest (the `npm` preset for 
 
 ## The container
 
-| You want                                             | Run                                                  |
-| ---------------------------------------------------- | ---------------------------------------------------- |
-| a changed image, memory or CPUs, or new luoto images | `luoto up --recreate` (volumes kept); `up` says when |
-| a fresh home: dotfiles, logins, toolchains           | `luoto reset-home`                                   |
-| everything gone but your folder                      | `luoto rm`                                           |
+| You want                                                              | Run                                                  |
+| --------------------------------------------------------------------- | ---------------------------------------------------- |
+| a changed image, isolation, sudo, memory or CPUs, or new luoto images | `luoto up --recreate` (volumes kept); `up` says when |
+| no way to root for the env's user (podman, Docker)                    | `luoto sudo off`, then `luoto up --recreate`         |
+| a fresh home: dotfiles, logins, toolchains                            | `luoto reset-home`                                   |
+| everything gone but your folder                                       | `luoto rm`                                           |
 
 `luoto up` applies rules, credentials, variables and shares to a running env as it is; only
 `--recreate` makes its dev container anew.

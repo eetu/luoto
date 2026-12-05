@@ -17,7 +17,8 @@ shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linu
 gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
 vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
-             agent-setup, state, net, pty, live-watch and live-apply) + init.sh + AGENTS.md
+             agent-setup, state, net, pty, live-watch and live-apply, provision) + init.sh +
+             AGENTS.md
 cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
 frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
 image/       luoto-base dev image
@@ -59,7 +60,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   clone, nothing reaches the host but `read_files` text, luoto.toml and the bundle of a push
   request (`push.rs`), and nothing it wrote
   runs, installs or is granted before the user's yes to its luoto.toml (`project::review`)
-  and to its installs (`env::ask_installs`). `workspace.rs` owns env-from-cwd resolution and
+  and to its installs (`env::ask_installs`). `workspace/` owns env-from-cwd resolution and
   push/pull (tar over exec, so no VM file sharing needed). Anything that brings
   sandbox-written files to the host goes through its `risky_nested()` and path/symlink checks;
   `pull` never writes into the home folder or one that holds it.
@@ -126,10 +127,21 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`cli/src/azure_identity.rs`) and are only the Azure bindings' (`compile` refuses them
   elsewhere), and the watcher renews them before they expire, into a vault that holds them.
   An env's own file is the only place for it.
-- `project.rs`: a repo's `luoto.toml` is untrusted. It layers in (`env::plan`) only as the
+- `project/`: a repo's `luoto.toml` is untrusted. It layers in (`env::plan`) only as the
   exact text the user accepted (kept in the env's state); changes need a fresh accept. Never
   let it carry secret refs or mutes or skip `RuleOrigin::Sandbox` validation, and print its
   strings through `text::display`.
+- `library.rs` owns config.toml's `[library.<name>]`: credentials (never `azure`) lent to an
+  env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
+  `env::layered`, which a command reads once through an `env::Env`, never across a question).
+  A check whether the env has a credential reads `env::own`; a change writes its file alone.
+  An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers under it give
+  (`Drops` in `config/types.rs`, applied in `env::layered`); nowhere else takes one.
+- `baseline.rs` owns the organization baseline (`paths::baseline`, a file of the machine's):
+  `env::layered` puts it on the config, `compile` leaves out what it refuses (`left_out`,
+  each line with its removal command), `rules::risks` refuses it, and opening egress,
+  choosing isolation and `up` ask it; none has its own copy. A file that doesn't load fails
+  every one of them.
 - `trust.rs` owns the CAs trusted besides the public roots: an env's `[cas]` for the hosts it
   names (never a public suffix or a host the gate adds a credential on) and config.toml's `cas`
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies
@@ -194,7 +206,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   removes a folder only once empty. Nothing is read back for the source. A removed share's
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
-  (`liverelay::prune`).
+  (`liverelay::prune_step`).
   `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
   receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
@@ -258,11 +270,29 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   folder's files are compared from the stopped volume (`autopull::unpulled_stopped`).
 - `watch.rs` is the one background process per config dir; port forwarding (`ports.rs`) goes
   through `exec … sandbox relay`, never a network path; on Apple it keeps the tun links and
-  the gates' vault links. Its desktop notifications
-  (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as arguments, never
-  inside a script.
+  the gates' vault links. It alone follows each running gate and the vault, once each
+  (`history::Followers`), into the event store (`history.rs`, `<data>/events.db`) and its
+  notifications; `luoto ui` follows nothing: it reads the store, hears of new rows by looking
+  every 250 ms (`ui/live.rs`), and starts a watcher while an env runs. Its desktop
+  notifications (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as
+  arguments, never inside a script.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
+- What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), which
+  starts it through `sandbox root` (`tools/src/root.rs`, init.sh too) in root's own environment,
+  never the image's, in `/`; it takes no path or name the env wrote (a package is one
+  from the image's sources, `api::package_file`), and writes nothing where the env's user
+  could plant a link (init.sh writes the user's files as the user); what to find as the user
+  finds it (mise, a shell) is looked up as the user. With `sudo = false`
+  (`no-new-privileges`, no sudo rule; `env::sudo_off_enforced` says where) that is all that
+  keeps the user from root, and the self-test's `no_root` checks what it can.
+- `up`'s calls into a running dev container go as one `sandbox provision` exec per batch
+  (`cli/src/provision.rs`, `luoto_shared::provision`, `tools/src/provision.rs`): a module
+  builds a step once, for a batch or an exec of its own (`provision::run`, what a step the
+  helper didn't answer gets). The helper starts as root and runs root's steps as `sandbox root`
+  does, a user's as that user (never uid 0), each only once the steps it is `after` succeeded;
+  inputs are read into exact-size `Zeroizing` buffers, each wiped after its step. A read run
+  ahead (`Ahead`) is taken only by the same step, and a write that makes it stale clears it.
 - Control of gate/vault is only via the ctl unix socket reached through the runtime's exec.
 - Gates share no network with each other or the vault: a gate reaches the vault on a unix
   socket of its env's (`luoto_shared::VAULT_SOCKET`), and the vault takes a token only on its
@@ -284,7 +314,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   alone keeps no env from its idle stop (`idle.rs`). The WebSocket's upgrade carries the token
   in its `bearer.` subprotocol and needs the UI's own Origin.
 - `ui/api.rs` holds no policy logic: its routes call the core the CLI uses (`rules.rs`,
-  `init.rs`, `project.rs`, `sync.rs`, `credentials.rs`), so the two can't drift.
+  `init.rs`, `project/`, `sync.rs`, `credentials.rs`), so the two can't drift.
   `credentials.rs` lists an env's credentials as people see them (what for, the ref through
   `secrets::shown_ref`, hosts, vault state, the command that changes it), never a value.
 - Gate, vault and `sandbox` are Linux binaries; Linux-only modules are `cfg(target_os =
@@ -356,9 +386,10 @@ to one of these changes the test named for it, on purpose, and this list with it
   as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
   `luoto.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
-- **Risk is decided once:** `validate_rule` and `Policy::credentials_reached`, through
-  `rules::risks`. `luoto approve`, the UI (`rules::approval_risks`) and the sandbox's own
-  output (`risks_said`) show that list and add none of their own.
+- **Risk is decided once:** `validate_rule`, the organization baseline and
+  `Policy::credentials_reached`, through `rules::risks`. `luoto approve`, the UI
+  (`rules::approval_risks`) and the sandbox's own output (`risks_said`) show that list and add
+  none of their own; a baseline refusal names the narrowing it allows (`--host`, `--inspect`).
 - **Less, never more:** an approval may narrow to read, methods, paths, one host of a
   wildcard or range, or a tunnel inspected (`Narrowing`, `AccessRequest::grant`), and nothing
   wider. The UI offers each, with the hosts the env tried, and shows the `luoto approve`
@@ -392,8 +423,8 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
-  on this machine, an older config format and the UI's terminal, against a runtime: envs made
-  and removed in the `luoto-dev` instance), `just test-ui`
+  on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
+  envs made and removed in the `luoto-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
   screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and ffmpeg).
@@ -404,7 +435,7 @@ to one of these changes the test named for it, on purpose, and this list with it
 - A change carries the cheapest test that fails without it:
   - a rule: a unit test beside it; over many inputs (paths, hosts, configs, frames), a
     property from a fixed seed with no regressions files (`PROPTEST_RNG_SEED=<n>` explores),
-    and a failure it finds becomes a named test beside its fix. `compile_props.rs` checks
+    and a failure it finds becomes a named test beside its fix. `compile/props.rs` checks
     what `compile` makes of servers and credentials against a `Model` built from the config
     and the data files, never from `compile`'s output: a new credential kind, provider or API
     joins its generators and the model. `relay_sim.rs` runs a share in one thread (the real

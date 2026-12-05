@@ -3,6 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -232,7 +233,60 @@ fn ca_bundle() -> Check {
     }
 }
 
-pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
+/// With `sudo = false`: nothing this user runs gains privileges (the kernel's no_new_privs,
+/// which sudo, su and file capabilities all need), and nothing on the PATH luoto's root work
+/// runs on (`sandbox root`), or in root's home, is this user's to change.
+fn no_root() -> Check {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if !no_new_privs(&status) {
+        return check(
+            "no_root",
+            false,
+            "processes here can gain privileges (no_new_privs off)",
+        );
+    }
+    let image = std::env::var("PATH").unwrap_or_default();
+    let path = crate::root::path(&image, true, crate::root::others_write);
+    let dirs = path.split(':').map(Path::new).chain([Path::new("/root")]);
+    match crate::root::first_changeable(dirs, writable) {
+        Some(p) => check(
+            "no_root",
+            false,
+            format!(
+                "root's PATH or home reaches {}, which this user can change",
+                p.display()
+            ),
+        ),
+        None => check(
+            "no_root",
+            true,
+            "no_new_privs set; root's PATH and home not writable",
+        ),
+    }
+}
+
+fn no_new_privs(status: &str) -> bool {
+    status
+        .lines()
+        .filter_map(|l| l.strip_prefix("NoNewPrivs:"))
+        .any(|v| v.trim() == "1")
+}
+
+/// Whether this user may write `p`.
+#[cfg(target_os = "linux")]
+fn writable(p: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes())
+        // SAFETY: `c` is a valid NUL-terminated path for the call's duration.
+        .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn writable(_: &Path) -> bool {
+    false
+}
+
+pub fn run(json: bool, probe_addr: Option<&str>, no_sudo: bool) -> ExitCode {
     // Independent checks, run at once: the slowest one (a probe waiting out its timeout)
     // sets the time.
     let mut probes: Vec<Box<dyn FnOnce() -> Check + Send>> = vec![
@@ -246,6 +300,9 @@ pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
     if let Some(p) = probe_addr {
         let p = p.to_string();
         probes.push(Box::new(move || probe(&p)));
+    }
+    if no_sudo {
+        probes.push(Box::new(no_root));
     }
     let checks: Vec<Check> = std::thread::scope(|s| {
         let handles: Vec<_> = probes.into_iter().map(|f| s.spawn(f)).collect();
@@ -281,6 +338,13 @@ pub fn run(json: bool, probe_addr: Option<&str>) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_new_privs_is_read_from_the_status_line() {
+        assert!(no_new_privs("Name:\tsh\nNoNewPrivs:\t1\nSeccomp:\t0\n"));
+        assert!(!no_new_privs("Name:\tsh\nNoNewPrivs:\t0\n"));
+        assert!(!no_new_privs("Name:\tsh\n"));
+    }
 
     #[test]
     fn a_raw_ip_request_passes_only_when_the_gate_caught_or_closed_it() {

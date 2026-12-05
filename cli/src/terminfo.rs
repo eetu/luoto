@@ -8,10 +8,14 @@
 //! The entry goes host → sandbox only, as text `infocmp` wrote here and `tic` compiles there;
 //! nothing the sandbox wrote is read or run on this machine.
 
+use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
 
 use crate::env::Ctx;
 use crate::names;
+use crate::paths::{Paths, write_private};
 use crate::runtime::exec;
 
 /// What a session is told where its terminal's own name can't be used.
@@ -97,30 +101,86 @@ fn host_entry(term: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The `TERM` for a terminal session of `user` in `env`: one exec where the env knows this
-/// terminal, one more to install its entry the first time, none for a name every image
-/// knows. Says why it fell back only with `--verbose`.
-pub fn term_for(ctx: &Ctx, env: &str, user: &str) -> String {
+/// The terminals (`user:TERM`) env `env`'s dev container knows, as sessions found them, for
+/// the container's start: one started again is asked again (`<state>/terminfo.json`).
+#[derive(Default, Serialize, Deserialize)]
+struct Known {
+    started: String,
+    terms: BTreeSet<String>,
+}
+
+impl Known {
+    fn path(paths: &Paths, env: &str) -> std::path::PathBuf {
+        paths.env_state(env).join("terminfo.json")
+    }
+
+    /// What is known of the container started at `started` (nothing where the runtime doesn't
+    /// say when).
+    fn of(paths: &Paths, env: &str, started: &str) -> Known {
+        std::fs::read(Self::path(paths, env))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Known>(&b).ok())
+            .filter(|k| !started.is_empty() && k.started == started)
+            .unwrap_or_else(|| Known {
+                started: started.to_string(),
+                terms: BTreeSet::new(),
+            })
+    }
+
+    /// Remember that the container knows `term`; nothing is kept where it can't be.
+    fn add(mut self, ctx: &Ctx, env: &str, term: String) {
+        if self.started.is_empty() || !self.terms.insert(term) {
+            return;
+        }
+        if let Ok(json) = serde_json::to_vec(&self) {
+            let _ = write_private(&Self::path(&ctx.paths, env), &json);
+        }
+    }
+}
+
+/// The terminals env `env`'s dev container, started at `started`, was found to know.
+#[cfg(test)]
+pub(crate) fn known(paths: &Paths, env: &str, started: &str) -> BTreeSet<String> {
+    Known::of(paths, env, started).terms
+}
+
+/// The `TERM` for a terminal session of `user` in `env`, whose dev container started at
+/// `started`: one exec where the env knows this terminal, one more to install its entry the
+/// first time, none for a name every image knows or one this container start was found to
+/// know. Says why it fell back only with `--verbose`.
+pub fn term_for(ctx: &Ctx, env: &str, user: &str, started: &str) -> String {
+    term_of(ctx, env, user, started, std::env::var("TERM").ok())
+}
+
+/// [`term_for`] the terminal named `here`.
+fn term_of(ctx: &Ctx, env: &str, user: &str, started: &str, here: Option<String>) -> String {
     let dev = names::dev(env);
-    let here = std::env::var("TERM").ok();
+    let key = |t: &str| format!("{user}:{t}");
+    let known = Known::of(&ctx.paths, env, started);
     let (term, entry) = crate::progress::wait("checking the env knows this terminal", || {
         plan(
             here.as_deref(),
             |t| {
+                if known.terms.contains(&key(t)) {
+                    return true;
+                }
                 // Its name is an argument, never part of the script; the home is the one the
                 // entry is installed in, which `exec` may not set.
-                let known = exec(&dev).user(user).argv([
+                let ask = exec(&dev).user(user).argv([
                     "sh",
                     "-c",
                     r#"HOME=$(getent passwd "$(id -u)" | cut -d: -f6) infocmp -- "$0" >/dev/null 2>&1"#,
                     t,
                 ]);
-                ctx.rt.succeeds(known)
+                ctx.rt.succeeds(ask)
             },
             host_entry,
         )
     });
     let Some(entry) = entry else {
+        if term != FALLBACK {
+            known.add(ctx, env, key(&term));
+        }
         if term == FALLBACK
             && here.as_deref().is_some_and(|t| t != FALLBACK)
             && crate::progress::verbose()
@@ -135,7 +195,10 @@ pub fn term_for(ctx: &Ctx, env: &str, user: &str) -> String {
     // The user's home as the env's passwd has it: `exec` may not set HOME.
     let install = r#"d=$(getent passwd "$(id -u)" | cut -d: -f6); mkdir -p "$d/.terminfo" && tic -x -o "$d/.terminfo" - >/dev/null 2>&1"#;
     match ctx.rt.pipe_sh(&dev, user, install, entry.as_bytes()) {
-        Ok(_) => term,
+        Ok(_) => {
+            known.add(ctx, env, key(&term));
+            term
+        }
         Err(e) => {
             if crate::progress::verbose() {
                 eprintln!(
@@ -154,6 +217,37 @@ mod tests {
     const GHOSTTY: &str = "#\tReconstructed via infocmp from file: /x/terminfo/78/xterm-ghostty\n\
                            xterm-ghostty|ghostty|Ghostty,\n\tam, bce, ccc,\n\tcolors#0x100, cols#80,\n\
                            \tbel=^G, bold=\\E[1m, clear=\\E[H\\E[2J,\n";
+
+    /// A container start is asked once whether it knows a terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_the_env_knows_is_asked_about_once_a_container_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = Ctx::new(
+            crate::paths::Paths {
+                config: d.join("config"),
+                data: d.join("data"),
+            },
+            Default::default(),
+            crate::runtime::scripted(d, ""),
+        );
+        std::fs::create_dir_all(ctx.paths.env_state("e")).unwrap();
+        let term = |started: &str, here: &str| {
+            let t = term_of(&ctx, "e", "1000", started, Some(here.into()));
+            (t, crate::runtime::calls(d).len())
+        };
+        let ghostty = || ("xterm-ghostty".to_string(), 0);
+        assert_eq!(term("s1", "xterm-ghostty"), ("xterm-ghostty".into(), 1));
+        assert_eq!(term("s1", "xterm-ghostty"), ghostty());
+        assert_eq!(term("s1", "xterm-kitty"), ("xterm-kitty".into(), 1));
+        assert_eq!(term("s1", "xterm-ghostty"), ghostty());
+        assert_eq!(term("s2", "xterm-ghostty"), ("xterm-ghostty".into(), 1));
+        // Without a start, every session asks.
+        assert_eq!(term("", "xterm-ghostty"), ("xterm-ghostty".into(), 1));
+        assert_eq!(term("", "xterm-ghostty"), ("xterm-ghostty".into(), 1));
+        assert_eq!(term("s1", FALLBACK), (FALLBACK.into(), 0));
+    }
 
     #[test]
     fn a_terminal_name_is_letters_digits_and_a_few_marks() {

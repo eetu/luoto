@@ -28,7 +28,7 @@ use crate::config::{EnvConfig, EnvFile, Server};
 const HERE: &str = luoto_shared::THIS_MACHINE;
 
 /// A fixed seed, so every run tries the same cases (and a failure is found again by rerunning);
-/// `PROPTEST_RNG_SEED` explores others. A failure found becomes a named test in compile.rs.
+/// `PROPTEST_RNG_SEED` explores others. A failure found becomes a named test in compile/.
 fn config(cases: u32) -> Config {
     Config {
         cases,

@@ -11,14 +11,14 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::env::UID;
 use crate::paths::{Paths, write_private};
-use crate::runtime::{Flavor, Runtime, exec};
+use crate::runtime::{Flavor, OlderHelper, Runtime, StderrHead, exec};
 
 /// Where Linux's ephemeral range starts: a server asking for any free port lands at or above
 /// it (an editor's remote server, a login's loopback callback). Forwarded too, but quietly:
@@ -116,28 +116,17 @@ pub fn url(port: u16) -> String {
     format!("http://localhost:{port}")
 }
 
-/// TCP ports something listens on in the env's dev container; None if that can't be asked.
-/// The sandbox writes what the look prints and decides how long it takes: both are bounded.
-pub fn listening(rt: &Runtime, dev: &str) -> Option<BTreeSet<u16>> {
-    let out = rt
-        .run_limited(
-            exec(dev).argv(["cat", "/proc/net/tcp", "/proc/net/tcp6"]),
-            LISTENING_WAIT,
-            LISTENING_CAP,
-        )
-        .ok()?;
-    Some(parse_listening(&out))
-}
-
-/// How long one look at an env's ports may take.
-const LISTENING_WAIT: Duration = Duration::from_secs(20);
-
-/// The ports a dev container listens on, from one `exec` that prints its tables every 2 s
-/// (Apple logs each `exec` in the VM's console log, which nothing caps, so a look per tick
-/// would grow it all day). Dropping it ends the `exec` here; inside, the loop ends once a newer
-/// one started, since a process the runtime runs outlives the `exec` that started it there.
+/// The TCP ports a dev container listens on, from one `exec` that prints its tables every 2 s:
+/// a look per tick would be a round trip into the VM every 2 s for each env, and Apple logs
+/// each `exec` in the VM's console log, which nothing caps. The sandbox writes what the loop
+/// prints: a printing is bounded. Dropping it ends the `exec` here; inside, the loop ends once
+/// a newer one started, since a process the runtime runs outlives the `exec` that started it
+/// there.
 pub struct Listening {
     child: std::process::Child,
+    /// What started it, to read what its stderr says once it ends.
+    args: Vec<String>,
+    stderr: Option<StderrHead>,
     open: Arc<std::sync::Mutex<Option<BTreeSet<u16>>>>,
     /// The `exec` printed past [`LISTENING_CAP`]: its output is no longer read, and this look
     /// is over.
@@ -164,14 +153,16 @@ fn listening_script(pid_file: &str) -> String {
 impl Listening {
     pub fn start(rt: &Runtime, dev: &str) -> Option<Self> {
         let script = listening_script(LISTENING_PID);
+        let args = exec(dev).root().env(crate::idle::PROBE).sh(&script);
         let mut child = rt
             .command()
-            .args(exec(dev).env(crate::idle::PROBE).sh(&script))
+            .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
             .spawn()
             .ok()?;
+        let stderr = child.stderr.take().map(StderrHead::read);
         let out = child.stdout.take()?;
         let open: Arc<std::sync::Mutex<Option<BTreeSet<u16>>>> = Arc::default();
         let cut = Arc::new(AtomicBool::new(false));
@@ -181,7 +172,22 @@ impl Listening {
                 over.store(true, Ordering::Relaxed);
             }
         });
-        Some(Listening { child, open, cut })
+        Some(Listening {
+            child,
+            args,
+            stderr,
+            open,
+            cut,
+        })
+    }
+
+    /// Once the `exec` failed: an older helper's answer, if that is what it printed.
+    fn older(&mut self, rt: &Runtime) -> Option<OlderHelper> {
+        if !matches!(self.child.try_wait(), Ok(Some(s)) if !s.success()) {
+            return None;
+        }
+        let said = self.stderr.take()?.kept(Duration::from_millis(200)).ok()?;
+        rt.older_helper_said(&self.args, &said)
     }
 
     /// The ports of the latest printing; None before the first, or once the `exec` ended.
@@ -231,6 +237,87 @@ impl Drop for Listening {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A [`Listening`] that ran this long is started again at once when it ends.
+const RAN_A_WHILE: Duration = Duration::from_secs(10);
+/// The wait before starting again one that ended sooner, doubled each time up to the most.
+const FIRST_WAIT: Duration = Duration::from_secs(2);
+const MOST_WAIT: Duration = Duration::from_secs(60);
+
+/// The watcher's [`Listening`] of each env, started again once it ends: at once after one that
+/// ran a while, else after a wait that doubles, so an `exec` that fails at once (the runtime
+/// refusing it) isn't made anew every tick.
+#[derive(Default)]
+pub struct Listeners(std::collections::HashMap<String, Look>);
+
+struct Look {
+    listening: Option<Listening>,
+    started: Instant,
+    wait: Duration,
+    due: Instant,
+}
+
+impl Look {
+    /// Its `exec` ended, or didn't start, at `now`: when to start it again.
+    fn ended(&mut self, now: Instant) {
+        self.wait = if now.duration_since(self.started) >= RAN_A_WHILE {
+            Duration::ZERO
+        } else {
+            (self.wait * 2).clamp(FIRST_WAIT, MOST_WAIT)
+        };
+        self.due = now + self.wait;
+    }
+}
+
+/// What [`Listeners::look`] knows of an env's ports.
+pub enum Listened {
+    Ports(BTreeSet<u16>),
+    /// Nothing now: before the first printing, or while its `exec` waits to start again.
+    Unknown,
+    /// Its `exec` ended as the env's helper answers when older than this luoto; it isn't
+    /// started again until asked anew.
+    Older(OlderHelper),
+}
+
+impl Listeners {
+    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
+        self.0.retain(|env, _| keep(env));
+    }
+
+    pub fn remove(&mut self, env: &str) {
+        self.0.remove(env);
+    }
+
+    /// What `env` listens on at `now`, its `exec` started when due.
+    pub fn look(&mut self, rt: &Runtime, env: &str, now: Instant) -> Listened {
+        let look = self.0.entry(env.to_string()).or_insert(Look {
+            listening: None,
+            started: now,
+            wait: Duration::ZERO,
+            due: now,
+        });
+        if let Some(l) = look.listening.as_mut() {
+            if l.alive() {
+                return l.current().map_or(Listened::Unknown, Listened::Ports);
+            }
+            if let Some(older) = l.older(rt) {
+                self.0.remove(env);
+                return Listened::Older(older);
+            }
+            look.listening = None;
+            look.ended(now);
+        }
+        if now < look.due {
+            return Listened::Unknown;
+        }
+        look.started = now;
+        look.listening = Listening::start(rt, &crate::names::dev(env));
+        if look.listening.is_none() {
+            look.ended(now);
+        }
+        Listened::Unknown
     }
 }
 
@@ -561,6 +648,83 @@ mod tests {
         assert!(newer.try_wait().unwrap().is_none(), "the newer loop ended");
         let _ = newer.kill();
         let _ = newer.wait();
+    }
+
+    /// Once each look's `exec` ended for real, whatever time the test says it is.
+    #[cfg(unix)]
+    fn settle(l: &mut Listeners) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while l
+            .0
+            .values_mut()
+            .any(|look| look.listening.as_mut().is_some_and(Listening::alive))
+        {
+            assert!(Instant::now() < deadline, "the exec didn't end");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_that_ends_at_once_is_started_again_ever_later_and_one_that_ran_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::runtime::recording(dir.path(), "");
+        let starts = || {
+            std::fs::read_to_string(dir.path().join("argv.log"))
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| *l == "exec")
+                .count()
+        };
+        let (t0, tick) = (Instant::now(), Duration::from_secs(2));
+        let mut l = Listeners::default();
+        let mut started = Vec::new();
+        for k in 0..30 {
+            let before = starts();
+            assert!(matches!(
+                l.look(&rt, "web", t0 + tick * k),
+                Listened::Unknown
+            ));
+            settle(&mut l);
+            if starts() > before {
+                started.push(k);
+            }
+        }
+        // Waits of 2, 4, 8 and 16 s, then 32 s past the minute.
+        assert_eq!(started, [0, 2, 5, 10, 19]);
+
+        let mut l = Listeners::default();
+        l.look(&rt, "web", t0);
+        settle(&mut l);
+        let before = starts();
+        l.look(&rt, "web", t0 + RAN_A_WHILE);
+        settle(&mut l);
+        assert_eq!(starts(), before + 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_look_an_older_helper_refuses_says_so_once_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let rt = crate::runtime::scripted(
+            dir.path(),
+            &format!(
+                "*\" {} root \"*) echo \"error: unrecognized subcommand 'root'\" >&2; exit 2 ;;",
+                luoto_shared::SANDBOX
+            ),
+        );
+        let (t0, mut l) = (Instant::now(), Listeners::default());
+        assert!(matches!(l.look(&rt, "web", t0), Listened::Unknown));
+        settle(&mut l);
+        match l.look(&rt, "web", t0 + Duration::from_secs(2)) {
+            Listened::Older(o) => {
+                assert_eq!(
+                    o.to_string(),
+                    crate::runtime::older_helper("web", Flavor::Podman)
+                );
+            }
+            _ => panic!("not said to be older"),
+        }
     }
 
     #[test]

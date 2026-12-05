@@ -511,7 +511,7 @@ mod tests {
         );
         std::fs::write(&old, "first\nsecond\n").unwrap();
         std::fs::write(&new, "third\n").unwrap();
-        let files = [old.clone(), new.clone()];
+        let files = [old.clone(), new];
         assert_eq!(
             tail_bytes(&files, 1024),
             (b"first\nsecond\nthird\n".to_vec(), false)

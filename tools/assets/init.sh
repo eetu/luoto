@@ -1,8 +1,9 @@
 #!/bin/sh
-# Entrypoint of every luoto dev container (runs as root, from the read-only tools volume).
-# Makes an arbitrary image usable behind the gate: CA trust, resolver, user + sudo, proxy
-# config for tools that ignore the environment, git over HTTPS, agent briefing. Each step is
-# best-effort so unusual images still start; `sandbox selftest` verifies the result.
+# Entrypoint of every luoto dev container: root, from the read-only tools volume, in root's own
+# environment (`sandbox root`), never the image's. Makes an arbitrary image usable behind the
+# gate: CA trust, resolver, user + sudo, proxy config for tools that ignore the environment,
+# git over HTTPS, agent briefing. Each step is best-effort so unusual images still start;
+# `sandbox selftest` verifies the result.
 set -u
 
 T=/opt/luoto
@@ -81,7 +82,7 @@ else
   log "warning: no env CA at $CA; HTTPS through the gate will fail"
 fi
 
-# --- user: uid 1000 with passwordless sudo ------------------------------------------------
+# --- user: uid 1000, with passwordless sudo unless `sudo = false` -------------------------
 EXISTING="$(pw 1)"
 if [ -n "$EXISTING" ]; then
   USER_NAME="$EXISTING"
@@ -106,13 +107,11 @@ for d in /workspace "$HOME_DIR" /shares; do
 done
 [ "$(stat -c %u "$HOME_DIR" 2>/dev/null)" = "$USER_UID" ] || chown "$USER_UID:$USER_UID" "$HOME_DIR"
 # zsh runs its new-user wizard in a home without zsh files; the image's defaults are enough.
+# Written as the user: root would follow a link the user left in its home.
 if have zsh; then
-  ZFILES=""
-  for f in .zshenv .zprofile .zshrc .zlogin; do [ -e "$HOME_DIR/$f" ] && ZFILES=1; done
-  if [ -z "$ZFILES" ]; then
-    echo '# Your zsh config. Defaults: /etc/zsh/zshrc' >"$HOME_DIR/.zshrc"
-    chown "$USER_UID:$USER_UID" "$HOME_DIR/.zshrc"
-  fi
+  su -s /bin/sh "$USER_NAME" -c "cd \"$HOME_DIR\" || exit 0
+    for f in .zshenv .zprofile .zshrc .zlogin; do { [ -e \$f ] || [ -L \$f ]; } && exit 0; done
+    echo '# Your zsh config. Defaults: /etc/zsh/zshrc' >.zshrc" 2>/dev/null || true
 fi
 for d in /workspace /shares; do
   if [ -d "$d" ] && [ "$(stat -c %u "$d" 2>/dev/null)" = "0" ] && [ -z "$(ls -A "$d" 2>/dev/null)" ]; then
@@ -121,7 +120,20 @@ for d in /workspace /shares; do
 done
 # The proxy and CA variables the gate sets: kept through sudo, written to the profile.
 VARS="HTTP_PROXY HTTPS_PROXY NO_PROXY http_proxy https_proxy no_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS REQUESTS_CA_BUNDLE CURL_CA_BUNDLE PIP_CERT CARGO_HTTP_CAINFO GIT_SSL_CAINFO DENO_CERT GRPC_DEFAULT_SSL_ROOTS_FILE_PATH NODE_USE_ENV_PROXY LUOTO_ENV"
-if [ -d /etc/sudoers.d ] || have sudo; then
+if [ "${LUOTO_SUDO:-}" = off ]; then
+  # The container runs with no_new_privs, so no sudo rule (the image's own included) or
+  # setuid program leads to root; this `sudo`, first on the PATH, says what does instead.
+  rm -f /etc/sudoers.d/luoto
+  mkdir -p /usr/local/bin /run/luoto
+  cat >/usr/local/bin/sudo <<'EOF'
+#!/bin/sh
+echo "sudo is off in this env: ask for a system package with" >&2
+echo "  sandbox request --package <name> --reason \"<why>\"" >&2
+exit 1
+EOF
+  chmod 755 /usr/local/bin/sudo
+  echo off >/run/luoto/sudo
+elif [ -d /etc/sudoers.d ] || have sudo; then
   mkdir -p /etc/sudoers.d
   cat >/etc/sudoers.d/luoto <<EOF
 $USER_NAME ALL=(ALL) NOPASSWD:ALL

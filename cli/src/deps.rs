@@ -12,11 +12,13 @@
 //! filesystem). How each part's last install ended is kept for `luoto installs`
 //! ([`crate::installs`]).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{TimeDelta, Utc};
 use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
+use luoto_shared::provision::{Outcome, Step, sh};
 use luoto_shared::{presets, profiles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -28,6 +30,7 @@ use crate::env::{Ctx, UID};
 use crate::installs::{self, Have, Part};
 use crate::logs::InstallLog;
 use crate::prompt::confirm;
+use crate::provision::{self, Ahead};
 use crate::runtime::{Exec, exec};
 use crate::workspace::{self, Oversize};
 use crate::{events, names, sync};
@@ -84,7 +87,7 @@ pub fn tools_for(ctx: &Ctx, cfg: &EnvConfig) -> BTreeMap<String, toml::Value> {
 /// happens. Two calls into the env: the file list, then the few files detection reads.
 pub fn detect_in_env(ctx: &Ctx, env: &str) -> Result<Detected> {
     let _waiting = crate::progress::waiting("reading the project's files");
-    let files = workspace_files(ctx, &names::dev(env));
+    let files = workspace_files(provision::run(ctx, env, &files_step(), None));
     let wanted = detect::read_paths(&files);
     let texts = workspace::read_files(ctx, env, &wanted, detect::READ_CAP, Oversize::Truncate)?
         .into_iter()
@@ -105,6 +108,9 @@ pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
     for p in &d.system {
         if p.is_empty() || p.starts_with('-') || p.contains(char::is_whitespace) {
             bail!("[deps] system: `{p}` is not a package name");
+        }
+        if origin == RuleOrigin::Sandbox && luoto_shared::api::package_file(p) {
+            bail!("[deps] system: `{p}` is a package file, not a package from the image's sources");
         }
     }
     for h in &d.hosts {
@@ -146,10 +152,10 @@ fn mise_conf(tools: &BTreeMap<String, toml::Value>) -> Result<String> {
     ))
 }
 
-/// The workspace's files, relative: from git in a work tree (.gitignore keeps dependencies
-/// out), else from `find`; and those of each repository directly in it (the env's repos),
-/// which git in the folder doesn't list.
-fn workspace_files(ctx: &Ctx, dev: &str) -> Vec<String> {
+/// The step that lists the workspace's files, relative: from git in a work tree (.gitignore
+/// keeps dependencies out), else from `find`; and those of each repository directly in it (the
+/// env's repos), which git in the folder doesn't list.
+fn files_step() -> Step {
     let mut prune = String::from("-name '.*' ! -name .");
     for d in SKIP_DIRS {
         prune.push_str(&format!(" -o -name '{d}'"));
@@ -169,9 +175,12 @@ fn workspace_files(ctx: &Ctx, dev: &str) -> Vec<String> {
          true",
         DEPTH + 1
     );
-    let mut files: Vec<String> = ctx
-        .rt
-        .run(exec(dev).user(UID).cwd("/workspace").sh(&script))
+    Step::user(UID, sh(&script)).cwd("/workspace")
+}
+
+/// The files [`files_step`] listed; none where it failed.
+fn workspace_files(o: Outcome) -> Vec<String> {
+    let mut files: Vec<String> = provision::output(o)
         .unwrap_or_default()
         .lines()
         // git lists a repository in the folder as `name/`; its files come from its own git.
@@ -309,40 +318,83 @@ impl Probe {
             os: text("os").unwrap_or_default().trim().to_string(),
         }
     }
+
+    /// Root's PATH leaves out folders its user writes, where an image may keep mise
+    /// (`~/.local/bin`): the dev user, who runs it, looks on the image's (`as_user`).
+    fn find_mise(&mut self, as_user: impl FnOnce() -> bool) {
+        if !self.mise {
+            self.mise = as_user();
+        }
+    }
 }
 
 struct Env<'a> {
     ctx: &'a Ctx,
+    env: String,
     dev: String,
     /// The dev user's home directory.
     home: &'a str,
     /// `HOME=<home>`, for exec.
     home_env: String,
     log: InstallLog,
+    /// What a batch read ahead of `ensure` ([`reads`]).
+    ahead: RefCell<Ahead>,
+}
+
+/// Root prints what [`PROBE`] reads.
+fn probe_step() -> Step {
+    Step::root(["sh", "-c", PROBE, MISE_CONF, MARKER])
+}
+
+/// The dev user finds mise on the image's PATH.
+fn mise_step() -> Step {
+    Step::user(UID, sh("command -v mise"))
 }
 
 impl<'a> Env<'a> {
     fn new(ctx: &'a Ctx, env: &str, home: &'a str) -> Self {
         Env {
             ctx,
+            env: env.to_string(),
             dev: names::dev(env),
             home_env: format!("HOME={home}"),
             home,
             log: InstallLog::new(&ctx.paths, env),
+            ahead: RefCell::default(),
         }
     }
 
+    /// `step` as read ahead, else on its own exec.
+    fn read(&self, step: &Step) -> Outcome {
+        self.ahead.borrow_mut().run(self.ctx, &self.env, step)
+    }
+
     fn probe(&self) -> Result<Probe> {
-        let out = self
-            .ctx
-            .rt
-            .run(exec(&self.dev).argv(["sh", "-c", PROBE, MISE_CONF, MARKER]))?;
-        Ok(Probe::parse(out.as_bytes()))
+        let out = provision::output(self.read(&probe_step()))?;
+        let mut found = Probe::parse(out.as_bytes());
+        found.find_mise(|| self.read(&mise_step()).ok());
+        Ok(found)
     }
 
     /// `exec` as the dev user in `cwd`, with the dev user's home.
     fn exec_user(&self, cwd: &str) -> Exec {
         exec(&self.dev).user(UID).cwd(cwd).env(&self.home_env)
+    }
+
+    /// [`Env::exec_user`] as a step, offline for mise: what mise holds and lacks.
+    fn mise_ls(&self, cwd: &str, ls: &[&str]) -> Step {
+        Step::user(UID, ["mise", "ls"].iter().chain(ls))
+            .cwd(cwd)
+            .env(&self.home_env)
+            .env("MISE_OFFLINE=1")
+    }
+
+    fn missing_step(&self, dir: &str) -> Step {
+        self.mise_ls(dir, &["--current", "--missing", "--json"])
+    }
+
+    fn installed_step(&self) -> Step {
+        self.mise_ls("/workspace", &["--installed", "--json"])
     }
 
     fn step(&self, args: &[String], what: &str) -> Result<()> {
@@ -357,7 +409,7 @@ impl<'a> Env<'a> {
     /// Folders of the workspace that pin a toolchain (a monorepo's `frontend/`), the
     /// workspace itself first. mise only reads a folder's own pins and its parents'.
     fn project_dirs(&self) -> Vec<String> {
-        let files = workspace_files(self.ctx, &self.dev);
+        let files = workspace_files(self.read(&files_step()));
         crate::detect::pin_dirs(files.iter().map(String::as_str))
             .into_iter()
             .map(|d| {
@@ -379,9 +431,7 @@ impl<'a> Env<'a> {
         let mut out = Vec::new();
         let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
         for dir in self.project_dirs() {
-            let ls = ["mise", "ls", "--current", "--missing", "--json"];
-            let offline = self.exec_user(&dir).env("MISE_OFFLINE=1");
-            let text = self.ctx.rt.run(offline.argv(ls))?;
+            let text = provision::output(self.read(&self.missing_step(&dir)))?;
             let v: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_str(text.trim()).context("parse `mise ls` output")?;
             let mut tools = Vec::new();
@@ -406,9 +456,7 @@ impl<'a> Env<'a> {
             }
         }
         if !configured.is_empty() {
-            let ls = ["mise", "ls", "--installed", "--json"];
-            let offline = self.exec_user("/workspace").env("MISE_OFFLINE=1");
-            let text = self.ctx.rt.run(offline.argv(ls))?;
+            let text = provision::output(self.read(&self.installed_step()))?;
             let installed: serde_json::Map<String, serde_json::Value> =
                 serde_json::from_str(text.trim()).context("parse `mise ls` output")?;
             let absent: Vec<String> = configured
@@ -431,7 +479,9 @@ impl<'a> Env<'a> {
         Ok(out)
     }
 
+    /// Write mise's system config; what was read of mise ahead of it is stale then.
     fn write_mise_conf(&self, conf: &str) -> Result<()> {
+        self.ahead.borrow_mut().clear();
         self.ctx.rt.run_stdin(
             exec(&self.dev).stdin().user("0").argv([
                 "sh",
@@ -443,6 +493,22 @@ impl<'a> Env<'a> {
         )?;
         Ok(())
     }
+}
+
+/// What [`ensure_with`] reads of the env before it decides, in `scope`, as steps a batch runs
+/// ahead of it: the probe, mise on the user's PATH, the workspace's files and what mise lacks in
+/// it, and what mise holds when the env has default tools. A project folder below the
+/// workspace that pins tools is read when `ensure` finds it.
+pub fn reads(ctx: &Ctx, env: &str, cfg: &EnvConfig, home: &str, scope: Scope) -> Vec<Step> {
+    let e = Env::new(ctx, env, home);
+    let mut steps = vec![probe_step(), mise_step()];
+    if scope.tools() {
+        steps.extend([files_step(), e.missing_step("/workspace")]);
+        if !tools_for(ctx, cfg).is_empty() {
+            steps.push(e.installed_step());
+        }
+    }
+    steps
 }
 
 /// What still has to run; steps are cleared as they succeed, so a retry resumes.
@@ -753,9 +819,23 @@ pub fn ensure(
     scope: Scope,
     on_denied: &mut dyn FnMut(&[String]) -> Answer,
 ) -> Result<()> {
-    let d = merged(&ctx.global.deps, &cfg.deps);
-    check(&d, RuleOrigin::Host)?;
+    ensure_with(ctx, env, cfg, home, scope, on_denied, Ahead::default()).map(drop)
+}
+
+/// [`ensure`], with what a batch read `ahead` of it ([`reads`]); whether it installed anything.
+pub fn ensure_with(
+    ctx: &Ctx,
+    env: &str,
+    cfg: &EnvConfig,
+    home: &str,
+    scope: Scope,
+    on_denied: &mut dyn FnMut(&[String]) -> Answer,
+    ahead: Ahead,
+) -> Result<bool> {
+    let d = &cfg.deps;
+    check(d, RuleOrigin::Host)?;
     let e = Env::new(ctx, env, home);
+    *e.ahead.borrow_mut() = ahead;
     let mutes = events::Mutes::new(&cfg.mute);
     let tools = tools_for(ctx, cfg);
     let checking = crate::progress::waiting("checking the env's toolchains");
@@ -779,13 +859,13 @@ pub fn ensure(
     };
     drop(checking);
     let marker = found.marker;
-    let want = digest(&d);
-    let Some(mut job) = job_for(scope, &d, marker.as_deref(), missing) else {
+    let want = digest(d);
+    let Some(mut job) = job_for(scope, d, marker.as_deref(), missing) else {
         if scope.packages() && d.system.is_empty() && d.run.is_empty() && marker.is_some() {
             ctx.rt
                 .run(exec(&e.dev).user("0").argv(["rm", "-f", MARKER]))?;
         }
-        return Ok(());
+        return Ok(false);
     };
     let due = job.system || job.run;
     let parts = job.parts();
@@ -817,7 +897,7 @@ pub fn ensure(
                 &rules,
                 INSTALL_FOR,
                 "installing deps (auto-revoked)",
-                || run_job(&e, &d, &mut job),
+                || run_job(&e, d, &mut job),
             )
         });
         let Err(error) = res.and_then(|r| r) else {
@@ -880,12 +960,42 @@ pub fn ensure(
     }
     println!("installed");
     e.log.note("installed");
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn up_reads_ahead_the_steps_ensure_reads_in_its_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(
+            crate::paths::Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            Default::default(),
+            crate::runtime::recording(dir.path(), ""),
+        );
+        let e = Env::new(&ctx, "web", "/home/dev");
+        let (probe, mise) = (probe_step(), mise_step());
+        let (files, missing) = (files_step(), e.missing_step("/workspace"));
+        let none = EnvConfig::default();
+        let reads = |cfg, scope| reads(&ctx, "web", cfg, "/home/dev", scope);
+        assert_eq!(reads(&none, Scope::Packages), [probe.clone(), mise.clone()]);
+        assert_eq!(
+            reads(&none, Scope::All),
+            [probe.clone(), mise.clone(), files.clone(), missing.clone()]
+        );
+        // Default tools: what mise holds too.
+        let node: EnvConfig = toml::from_str("[tools]\nnode = \"22\"\n").unwrap();
+        assert_eq!(
+            reads(&node, Scope::Tools),
+            [probe, mise, files, missing, e.installed_step()]
+        );
+    }
 
     #[test]
     fn an_install_runs_only_the_parts_its_scope_covers() {
@@ -964,6 +1074,10 @@ mod tests {
         };
         assert!(check(&pkg("-oAPT::x"), RuleOrigin::Host).is_err());
         assert!(check(&pkg("postgresql-client"), RuleOrigin::Host).is_ok());
+        // A luoto.toml names packages from the image's sources, never a file in the env.
+        assert!(check(&pkg("/workspace/x.deb"), RuleOrigin::Sandbox).is_err());
+        assert!(check(&pkg("tool.rpm"), RuleOrigin::Sandbox).is_err());
+        assert!(check(&pkg("jq"), RuleOrigin::Sandbox).is_ok());
         let hosts = |h: &str| Deps {
             hosts: vec![h.into()],
             ..Default::default()
@@ -989,6 +1103,17 @@ mod tests {
         let p = Probe::parse(&out.stdout);
         assert_eq!(p.conf.as_deref(), Some("[settings]\n\n"));
         assert_eq!(p.marker, None);
+    }
+
+    #[test]
+    fn mise_root_doesnt_find_is_looked_for_as_the_user() {
+        let mut p = Probe::parse(b"-\n-\n-\n6\ndebian");
+        assert!(!p.mise);
+        p.find_mise(|| true);
+        assert!(p.mise);
+        let mut p = Probe::parse(b"19\n/usr/local/bin/mise-\n-\n-\n");
+        p.find_mise(|| unreachable!("root found it"));
+        assert!(p.mise);
     }
 
     #[test]

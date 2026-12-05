@@ -68,12 +68,14 @@ pub fn names() -> impl Iterator<Item = &'static str> {
     PRESETS.iter().map(|(n, _)| *n)
 }
 
+static PARSED: crate::Builtin<Preset> = crate::Builtin::new(PRESETS, |p: &mut Preset| &mut p.name);
+
 pub fn get(name: &str) -> Option<Preset> {
-    crate::load(PRESETS, name, |p: &mut Preset| &mut p.name)
+    PARSED.get(name)
 }
 
 pub fn all() -> Vec<Preset> {
-    names().filter_map(get).collect()
+    PARSED.all().to_vec()
 }
 
 #[cfg(test)]

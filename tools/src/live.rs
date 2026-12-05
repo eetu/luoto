@@ -982,7 +982,7 @@ mod linux {
             std::os::unix::fs::symlink(outside.path(), t.path().join("evil")).unwrap();
             let mut a = applier(t.path());
             let e = file("evil/planted", b"x");
-            a.on_msg(Msg::Bytes(e.clone()));
+            a.on_msg(Msg::Bytes(e));
             // Refused by its check, not by the open after it, which gVisor lets through.
             let error = failed(&mut a);
             assert!(error.contains("is a link or a file"), "{error}");
@@ -1153,7 +1153,7 @@ mod linux {
             let t = tempfile::tempdir().unwrap();
             let mut a = applier(t.path());
             let e = file("a.txt", b"good");
-            a.on_msg(Msg::Bytes(e.clone()));
+            a.on_msg(Msg::Bytes(e));
             a.data(b"evil");
             a.on_msg(Msg::Sent {
                 sha256: sha(b"evil"),

@@ -70,7 +70,8 @@ fn placed(secret: &str) -> Vec<Vec<String>> {
                 place,
                 ignore_case: false,
             };
-            crate::creds::apply(&mut parts, &inj, secret).unwrap()
+            let forms = crate::creds::apply(&mut parts, &inj, secret).unwrap();
+            forms.iter().map(|f| f.to_string()).collect()
         })
         .collect()
 }

@@ -510,7 +510,7 @@ mod tests {
         }
         assert_eq!(
             parse_url("git@azure-fabrikam:v3/fabrikam/Apps/web-api"),
-            Some((r.clone(), Some("azure-fabrikam".into()))),
+            Some((r, Some("azure-fabrikam".into()))),
             "an alias from ~/.ssh/config"
         );
         assert_eq!(

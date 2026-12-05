@@ -8,7 +8,7 @@
 
   function setWindow(m: number) {
     app.minutes = m;
-    void refreshEnv();
+    void refreshEnv(["egress"]);
   }
 </script>
 

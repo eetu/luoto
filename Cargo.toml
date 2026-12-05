@@ -5,9 +5,13 @@ default-members = ["shared", "gate", "vault", "tools", "cli"]
 
 [workspace.package]
 edition = "2024"
-version = "0.8.4"
+version = "0.8.5"
 license = "MIT"
 rust-version = "1.88"
+
+[workspace.lints.clippy]
+redundant_clone = "warn"
+unused_async = "warn"
 
 [workspace.dependencies]
 luoto-shared = { path = "shared" }
@@ -39,6 +43,7 @@ psl = "2"
 idna = "1"
 ipnet = "2"
 graphql-parser = "0.4"
+memchr = "2"
 jsonwebtoken = { version = "11", default-features = false, features = ["use_pem", "rust_crypto"] }
 subtle = "2"
 rand = "0.10"

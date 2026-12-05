@@ -1,5 +1,5 @@
-//! The explicit proxy listener: CONNECT (intercepted or tunneled), absolute-form plain HTTP,
-//! and origin-form requests to the gate itself (the in-sandbox API).
+//! The explicit proxy listener: CONNECT (tunneled, else TLS intercepted or h2c served),
+//! absolute-form plain HTTP, and origin-form requests to the gate itself (the in-sandbox API).
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -15,9 +15,10 @@ use luoto_shared::policy::DenyReason;
 use tokio::net::TcpListener;
 
 use crate::body::{Body, empty};
-use crate::handler::{ConnCtx, Target, handle, serve_http1};
-use crate::limits::{self, End, Slot};
+use crate::handler::{ConnCtx, Target, handle, serve_http1, serve_http2};
+use crate::limits::{self, End, HANDSHAKE, Slot};
 use crate::mitm::{self, Expect};
+use crate::sniff::{self, Opening};
 use crate::state::State;
 use crate::upstream::{DialError, dial_tcp};
 use crate::{api, respond};
@@ -36,7 +37,7 @@ pub async fn serve(state: Arc<State>, listener: TcpListener) {
         let _ = stream.set_nodelay(true);
         let state = state.clone();
         tokio::spawn(async move {
-            let ctx = Arc::new(ConnCtx::new(Intake::Proxy, slot));
+            let ctx = Arc::new(ConnCtx::new(&state, Intake::Proxy, slot));
             let (activity, lim) = (ctx.activity.clone(), state.cfg.limits);
             serve_http1(stream, activity, lim, move |req| {
                 route(state.clone(), ctx.clone(), req)
@@ -156,17 +157,46 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
         );
     }
     tokio::spawn(async move {
-        if let Ok(upgraded) = hyper::upgrade::on(req).await {
-            mitm::serve(
-                state,
-                TokioIo::new(upgraded),
-                Expect::Host(host),
-                port,
-                Intake::Proxy,
-                slot,
-            )
-            .await;
-        }
+        let Ok(upgraded) = hyper::upgrade::on(req).await else {
+            return;
+        };
+        let tunnel = format!(
+            "If you trust it, allow it as a tunnel: luoto allow -e {} {host} --port {port} \
+             --tunnel",
+            state.cfg.env
+        );
+        let message = match sniff::read(TokioIo::new(upgraded), HANDSHAKE).await {
+            Some((Opening::Tls, io)) => {
+                let expect = Expect::Host(host);
+                return mitm::serve(state, io, expect, port, Intake::Proxy, slot).await;
+            }
+            Some((Opening::H2c, io)) => {
+                let ctx = Arc::new(ConnCtx::new(&state, Intake::Proxy, slot));
+                let target = Target {
+                    host,
+                    port,
+                    tls: false,
+                };
+                return serve_http2(io, state, ctx, move |_| Some(target.clone())).await;
+            }
+            Some((Opening::Ssh, _)) => sniff::ssh_refused(&host, port),
+            Some((Opening::Http1 | Opening::Other, _)) => format!(
+                "the client spoke neither TLS nor HTTP/2 in its CONNECT to {host}:{port}, which \
+                 the gate doesn't inspect. {tunnel}"
+            ),
+            None => format!(
+                "the client sent nothing in its CONNECT to {host}:{port} (a protocol whose \
+                 server speaks first?), which the gate doesn't inspect. {tunnel}"
+            ),
+        };
+        state.events.deny_conn(
+            EventKind::Http,
+            Intake::Proxy,
+            &host,
+            port,
+            "not_http",
+            message,
+        );
     });
     Response::new(empty())
 }

@@ -525,7 +525,7 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
         }
         return Ok(false);
     };
-    let own = EnvFile::load(&ctx.paths, env)?.cfg;
+    let own = crate::env::own(ctx, env)?;
     let declined = crate::repos::declined(ctx, env);
     // A repo left for later by `up`'s repo questions is left here too.
     let later = |n: &Need| {
@@ -716,7 +716,7 @@ fn ask_custom(
         env,
         &format!("credentials.custom.{}", display(name)),
         vec![
-            ("host", host.clone()),
+            ("host", host),
             ("credential", crate::secrets::shown_ref(&r)),
         ],
     );

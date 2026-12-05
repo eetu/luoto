@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::Ui;
-use crate::config::{self, EnvFile};
-use crate::env::{self, Ctx, UpOptions};
+use crate::config;
+use crate::env::{self, Ctx, Env, UpOptions};
 use crate::{
     ctl, detect, disk, egress, events, init, names, ports, project, rules, setup, sync, workspace,
 };
@@ -126,7 +126,7 @@ struct EnvRow {
     /// Its egress is open (`luoto egress open`).
     open: Option<OpenEgress>,
     /// What its agents last reported, while it runs.
-    agents: Vec<crate::ui::ingest::AgentNow>,
+    agents: Vec<crate::history::AgentNow>,
     error: Option<String>,
 }
 
@@ -138,75 +138,109 @@ struct Overview {
     runtime: String,
     envs: Vec<EnvRow>,
     vault: Option<VaultStatus>,
+    /// The runtime didn't say what runs: each env's containers are `unknown`.
+    error: Option<String>,
+}
+
+/// What the UI says when the runtime didn't say what runs.
+fn runtime_error(e: &anyhow::Error) -> String {
+    format!("the runtime didn't answer (`luoto doctor` checks it): {e:#}")
+}
+
+/// An env's dev and gate states, `unknown` when the runtime didn't say.
+fn env_states(states: Option<&crate::runtime::States>, name: &str) -> (String, String) {
+    states.map_or_else(|| ("unknown".into(), "unknown".into()), |s| s.env(name))
 }
 
 async fn overview(State(ui): State<Ui>) -> ApiResult<Overview> {
-    let store = ui.store.clone();
-    blocking(move || {
-        let ctx = Ctx::load()?;
-        let states = ctx.rt.states().unwrap_or_default();
-        let since = Utc::now() - TimeDelta::minutes(15);
-        let mut envs = Vec::new();
-        for name in config::list_envs(&ctx.paths)? {
-            let (dev, gate) = states.env(&name);
-            let pending = rules::requests(&ctx, &name, &states).map_or(0, |r| {
-                r.iter()
+    blocking(move || overview_of(&Ctx::load()?, &ui.cache, &ui.store))
+        .await
+        .map(Json)
+}
+
+fn overview_of(
+    ctx: &Ctx,
+    cache: &super::cache::Cache,
+    store: &crate::history::Store,
+) -> anyhow::Result<Overview> {
+    let (states, runtime) = match cache.states(ctx) {
+        Ok(s) => (Some(s), None),
+        Err(e) => (None, Some(runtime_error(&e))),
+    };
+    let since = Utc::now() - TimeDelta::minutes(15);
+    // Open egress the organization baseline leaves out is not open.
+    let may_open = crate::baseline::load().is_ok_and(|b| b.refuses_open().is_none());
+    let mut envs = Vec::new();
+    for name in config::list_envs(&ctx.paths)? {
+        let (dev, gate) = env_states(states.as_ref(), &name);
+        let (pending, requests_error) = match states
+            .as_ref()
+            .map(|s| cache.requests(ctx, &name, s))
+            .transpose()
+        {
+            Ok(r) => (
+                r.unwrap_or_default()
+                    .iter()
                     .filter(|r| r.status == RequestStatus::Pending)
-                    .count()
-            });
-            let (ws, mutes, open, error) = match EnvFile::load(&ctx.paths, &name) {
-                Ok(f) => (
-                    f.cfg.workspace.clone(),
-                    ctx.global.mutes_for(&f.cfg),
-                    f.cfg.egress.open_at(Utc::now()).ok().flatten(),
-                    None,
-                ),
-                Err(e) => (
-                    config::Workspace::default(),
-                    ctx.global.mute.clone(),
-                    None,
-                    Some(format!("{e:#}")),
-                ),
-            };
-            let denied_recent = store.denied_since(&name, since, &events::Mutes::new(&mutes));
-            let (repos, error) = match crate::repos::listed(&ctx, &name) {
-                Ok(r) => (r, error),
-                Err(e) => (Vec::new(), error.or(Some(format!("{e:#}")))),
-            };
-            let agents = if dev == "running" {
-                store.agents(&name, Utc::now() - TimeDelta::days(1))
-            } else {
-                Vec::new()
-            };
-            envs.push(EnvRow {
-                name,
-                dev,
-                gate,
-                dir: ws.dir,
-                remote: ws.url,
-                branch: ws.branch,
-                repos,
-                pending,
-                denied_recent,
-                open: open.map(|until| OpenEgress { until }),
-                agents,
-                error,
-            });
-        }
-        let vault = states
-            .running(&names::vault())
-            .then(|| ctl::vault_status(&ctx.rt).ok())
-            .flatten();
-        Ok(Overview {
-            instance: names::instance(),
-            desktop_notifications: crate::notify::desktop(ctx.global.notifications),
-            runtime: setup::runtime_line(&ctx.rt),
-            envs,
-            vault,
-        })
+                    .count(),
+                None,
+            ),
+            Err(e) => (0, Some(format!("its requests didn't read: {e:#}"))),
+        };
+        let e = Env::new(ctx, &name);
+        let (ws, mutes, open, error) = match e.file() {
+            Ok(f) => (
+                f.workspace.clone(),
+                ctx.global.mutes_for(f),
+                f.egress
+                    .open_at(Utc::now())
+                    .ok()
+                    .flatten()
+                    .filter(|_| may_open),
+                None,
+            ),
+            Err(e) => (
+                config::Workspace::default(),
+                ctx.global.mute.clone(),
+                None,
+                Some(format!("{e:#}")),
+            ),
+        };
+        let denied_recent = store.denied_since(&name, since, &events::Mutes::new(&mutes));
+        let (repos, error) = match crate::repos::listed(&e) {
+            Ok(r) => (r, error.or(requests_error)),
+            Err(e) => (Vec::new(), error.or(Some(format!("{e:#}")))),
+        };
+        let agents = if dev == "running" {
+            store.agents(&name, Utc::now() - TimeDelta::days(1))
+        } else {
+            Vec::new()
+        };
+        drop(e);
+        envs.push(EnvRow {
+            name,
+            dev,
+            gate,
+            dir: ws.dir,
+            remote: ws.url,
+            branch: ws.branch,
+            repos,
+            pending,
+            denied_recent,
+            open: open.map(|until| OpenEgress { until }),
+            agents,
+            error,
+        });
+    }
+    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    Ok(Overview {
+        instance: names::instance(),
+        desktop_notifications: crate::notify::desktop(ctx.global.notifications),
+        runtime: setup::runtime_line(&ctx.rt),
+        envs,
+        vault,
+        error: runtime,
     })
-    .await
-    .map(Json)
 }
 
 /// The disk holding envs: how full it is, and what `luoto prune` frees. Kept off the
@@ -379,7 +413,10 @@ async fn detect(Json(n): Json<NewEnv>) -> ApiResult<Proposal> {
             .collect();
         Ok(Proposal {
             presets,
-            project: p.project.as_ref().map(|(_, pc)| project::summary(pc)),
+            project: p
+                .project
+                .as_ref()
+                .map(|(_, pc)| project::summary_under(pc, &p.baseline)),
             project_sha: p.project.as_ref().map(|(text, _)| project::sha(text)),
             project_error: p.project_error.as_deref().map(crate::text::display),
             new_folder: p.new_folder,
@@ -398,9 +435,10 @@ struct CreatedEnv {
     name: String,
 }
 
-async fn create_env(Json(n): Json<NewEnv>) -> ApiResult<CreatedEnv> {
+async fn create_env(State(ui): State<Ui>, Json(n): Json<NewEnv>) -> ApiResult<CreatedEnv> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = Changed(&ui, "");
         if non_empty(n.dir.clone()).is_none() {
             anyhow::bail!("choose the project's folder (a new one is created)");
         }
@@ -428,10 +466,26 @@ async fn create_env(Json(n): Json<NewEnv>) -> ApiResult<CreatedEnv> {
     .map(Json)
 }
 
-async fn project_status(Path(name): Path<String>) -> ApiResult<project::Status> {
-    blocking(move || project::status(&Ctx::load()?, &name))
+async fn project_status(
+    State(ui): State<Ui>,
+    Path(name): Path<String>,
+) -> ApiResult<project::Status> {
+    blocking(move || project_status_of(&Ctx::load()?, &ui.cache, &name))
         .await
         .map(Json)
+}
+
+/// The env's project status, whether its dev container runs as the overview says it (the
+/// UI's cache).
+fn project_status_of(
+    ctx: &Ctx,
+    cache: &super::cache::Cache,
+    name: &str,
+) -> anyhow::Result<project::Status> {
+    let running = cache
+        .states(ctx)
+        .is_ok_and(|s| s.running(&names::dev(name)));
+    project::status_of(&Env::new(ctx, name), running)
 }
 
 #[derive(Deserialize)]
@@ -443,6 +497,7 @@ struct ProjectAction {
 }
 
 async fn project_action(
+    State(ui): State<Ui>,
     Path(name): Path<String>,
     Json(a): Json<ProjectAction>,
 ) -> ApiResult<project::Status> {
@@ -450,7 +505,7 @@ async fn project_action(
         let ctx = Ctx::load()?;
         match a.action.as_str() {
             "accept" => {
-                let st = project::status(&ctx, &name)?;
+                let st = project_status_of(&ctx, &ui.cache, &name)?;
                 let pending = st.pending();
                 let text = st
                     .text
@@ -462,7 +517,7 @@ async fn project_action(
             "forget" => project::ignore(&ctx, &name)?,
             other => anyhow::bail!("unknown action `{other}`"),
         }
-        project::status(&ctx, &name)
+        project_status_of(&ctx, &ui.cache, &name)
     })
     .await
     .map(Json)
@@ -510,6 +565,10 @@ struct EnvDetail {
     ports: ports::EnvPorts,
     /// How the dev container is separated, as `luoto status` says it.
     isolation: String,
+    /// Whether its user may become root, as its config says (`luoto sudo`).
+    sudo: bool,
+    /// Its dev container was made the other way and takes `sudo` when made anew.
+    sudo_needs_recreate: bool,
     /// Its own file says every stop first pulls its files into its folders, unreviewed.
     pull_on_stop: bool,
     /// Its last unattended pull.
@@ -518,57 +577,75 @@ struct EnvDetail {
     shares: Vec<String>,
     /// Where its folders are shared, as `<share> to <env>`.
     shares_to: Vec<String>,
+    /// The runtime didn't say what runs: its containers are `unknown`.
+    error: Option<String>,
 }
 
-async fn env_detail(Path(name): Path<String>) -> ApiResult<EnvDetail> {
-    blocking(move || {
-        let ctx = Ctx::load()?;
-        let p = env::plan(&ctx, &name)?;
-        let (dev, gate) = ctx.rt.states().unwrap_or_default().env(&name);
-        let gate_status = (gate == "running")
-            .then(|| ctl::gate_status(&ctx.rt, &name).ok())
-            .flatten();
-        let vault = ctl::vault_status(&ctx.rt).ok();
-        let ports = if dev == "running" {
-            ports::of_env(&ctx.paths, &name, &p.cfg.ports, gate == "running")
-        } else {
-            ports::EnvPorts::default()
-        };
-        let isolation = init::isolation_text(
-            ctx.rt.flavor == crate::runtime::Flavor::Apple,
-            p.cfg.isolation,
-            ctx.global.gvisor.is_some(),
-        )
-        .into();
-        let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
-        let shares_to = crate::shares::sent_from(&ctx.paths, &name)
+async fn env_detail(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<EnvDetail> {
+    blocking(move || env_detail_of(&Ctx::load()?, &ui.cache, name))
+        .await
+        .map(Json)
+}
+
+fn env_detail_of(
+    ctx: &Ctx,
+    cache: &super::cache::Cache,
+    name: String,
+) -> anyhow::Result<EnvDetail> {
+    let e = Env::new(ctx, &name);
+    let p = e.plan()?;
+    let (states, error) = match cache.states(ctx) {
+        Ok(s) => (Some(s), None),
+        Err(e) => (None, Some(runtime_error(&e))),
+    };
+    let (dev, gate) = env_states(states.as_ref(), &name);
+    let gate_status = (gate == "running")
+        .then(|| ctl::gate_status(&ctx.rt, &name).ok())
+        .flatten();
+    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    let ports = if dev == "running" {
+        ports::of_env(&ctx.paths, &name, &p.cfg.ports, gate == "running")
+    } else {
+        ports::EnvPorts::default()
+    };
+    let isolation = init::isolation_text(
+        ctx.rt.flavor,
+        p.cfg.isolation,
+        ctx.global.gvisor.is_some(),
+        &p.cfg.baseline,
+    );
+    let sudo = p.cfg.sudo(&ctx.global);
+    let sudo_needs_recreate =
+        dev != "absent" && env::made_without_sudo(&ctx.rt, &name) == Some(sudo);
+    let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
+    let shares_to = crate::shares::sent_from(&ctx.paths, &name)
+        .into_iter()
+        .map(|(env, share)| format!("{share} to {env}"))
+        .collect();
+    Ok(EnvDetail {
+        shares,
+        shares_to,
+        ports,
+        isolation,
+        sudo,
+        sudo_needs_recreate,
+        pull_on_stop: e.file().is_ok_and(crate::autopull::sets),
+        last_pull: crate::autopull::last(&ctx.paths, &name),
+        path: p.path.display().to_string(),
+        rules: p.compiled.policy.rules.clone(),
+        denies: p.compiled.policy.denies.len(),
+        warnings: p.compiled.notes(),
+        credentials: crate::credentials::of(&name, &p.cfg, &p.compiled, vault.as_ref()),
+        variables: crate::vars::listed(&p.cfg),
+        luoto_variables: crate::vars::luoto_names(&p.compiled, &p.cfg)
             .into_iter()
-            .map(|(env, share)| format!("{share} to {env}"))
-            .collect();
-        Ok(EnvDetail {
-            shares,
-            shares_to,
-            ports,
-            isolation,
-            pull_on_stop: crate::autopull::on(&ctx.paths, &name),
-            last_pull: crate::autopull::last(&ctx.paths, &name),
-            path: p.path.display().to_string(),
-            rules: p.compiled.policy.rules.clone(),
-            denies: p.compiled.policy.denies.len(),
-            warnings: p.compiled.warnings.clone(),
-            credentials: crate::credentials::of(&name, &p.cfg, &p.compiled, vault.as_ref()),
-            variables: crate::vars::listed(&p.cfg),
-            luoto_variables: crate::vars::luoto_names(&p.compiled, &p.cfg)
-                .into_iter()
-                .collect(),
-            name,
-            dev,
-            gate,
-            gate_status,
-        })
+            .collect(),
+        name,
+        dev,
+        gate,
+        gate_status,
+        error,
     })
-    .await
-    .map(Json)
 }
 
 #[derive(Deserialize)]
@@ -597,20 +674,25 @@ async fn egress(
     Query(q): Query<Since>,
 ) -> ApiResult<Vec<events::HostSummary>> {
     let since = Utc::now() - TimeDelta::minutes(q.minutes.unwrap_or(1440));
-    blocking(move || {
-        let ctx = Ctx::load()?;
-        let mutes = env::mutes(&ctx, &name)?;
-        let mut evs = ui.store.query(&name, since, None, 50_000);
-        mutes.hide(&mut evs);
-        let mut hosts = events::summarize(&evs, &mutes);
-        // A config that doesn't compile only leaves the denials as they were.
-        if let Ok(p) = env::plan(&ctx, &name) {
-            events::mark_allowed_now(&mut hosts, &p.compiled.policy);
-        }
-        Ok(hosts)
-    })
-    .await
-    .map(Json)
+    blocking(move || egress_of(&Ctx::load()?, &ui.store, &name, since))
+        .await
+        .map(Json)
+}
+
+fn egress_of(
+    ctx: &Ctx,
+    store: &crate::history::Store,
+    name: &str,
+    since: DateTime<Utc>,
+) -> anyhow::Result<Vec<events::HostSummary>> {
+    let e = Env::new(ctx, name);
+    let mutes = e.mutes()?;
+    let mut evs = store.query(name, since, None, 50_000);
+    mutes.hide(&mut evs);
+    let mut hosts = events::summarize(&evs, &mutes);
+    // A config that doesn't compile leaves each denial as it was.
+    events::judge(&mut hosts, e.plan().ok().map(|p| &p.compiled.policy));
+    Ok(hosts)
 }
 
 async fn env_events(
@@ -685,10 +767,14 @@ async fn terminal_end(
     })
 }
 
-async fn requests(Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {
+async fn requests(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<Vec<AccessRequest>> {
     blocking(move || {
         let ctx = Ctx::load()?;
-        rules::requests(&ctx, &name, &ctx.rt.states().unwrap_or_default())
+        let states = ui
+            .cache
+            .states(&ctx)
+            .map_err(|e| anyhow::anyhow!(runtime_error(&e)))?;
+        ui.cache.requests(&ctx, &name, &states)
     })
     .await
     .map(Json)
@@ -721,6 +807,26 @@ struct Decision {
     stop: bool,
 }
 
+/// Dropped as an action that may start or stop an env's containers ends, however it ends:
+/// what the cache read of them, and of its requests, goes.
+struct Changed<'a>(&'a Ui, &'a str);
+
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        self.0.cache.changed_states();
+        self.0.cache.changed_env(self.1);
+    }
+}
+
+/// [`Changed`] for the vault: unlocking may start it.
+struct ChangedVault<'a>(&'a Ui);
+
+impl Drop for ChangedVault<'_> {
+    fn drop(&mut self) {
+        self.0.cache.changed_vault();
+    }
+}
+
 /// The request with `id`, if it is the one filed at `created`.
 fn shown(ctx: &Ctx, name: &str, id: u64, created: DateTime<Utc>) -> anyhow::Result<AccessRequest> {
     let req = rules::request(ctx, name, id)?;
@@ -740,43 +846,48 @@ fn filed_at(req: &AccessRequest, created: DateTime<Utc>) -> anyhow::Result<()> {
 }
 
 async fn approve(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(d): Json<Decision>,
 ) -> ApiResult<rules::Approved> {
     blocking(move || {
-        let ctx = Ctx::load()?;
-        let req = shown(&ctx, &name, id, d.created)?;
-        if let Some(value) = d.var {
-            let installed = crate::vars::approve_with(&ctx, &name, &req, value)?;
-            return Ok(rules::Approved::Installed { installed });
-        }
-        if req.install.is_some() && (d.stop || !d.install_hosts.is_empty()) {
-            rules::no_access_to_install(&req, &d.narrow, d.private)?;
-            // Hosts denied again are the panel's to ask about: the request stays pending.
-            let mut later = |_: &[String]| crate::deps::Answer::Later;
-            return rules::approve_install(
-                &ctx,
-                &name,
-                &req,
-                rules::Installing {
-                    allow: d.install_hosts,
-                    stop: d.stop,
-                    on_denied: &mut later,
-                },
-            );
-        }
-        rules::approve(
-            &ctx,
-            &name,
-            &req,
-            d.ttl.as_deref(),
-            &d.narrow,
-            d.private,
-            d.force,
-        )
+        let done = approve_shown(&Ctx::load()?, &name, id, d);
+        // Answered, or tried: the UI reads the requests again after.
+        ui.cache.changed_env(&name);
+        done
     })
     .await
     .map(Json)
+}
+
+fn approve_shown(ctx: &Ctx, name: &str, id: u64, d: Decision) -> anyhow::Result<rules::Approved> {
+    let req = shown(ctx, name, id, d.created)?;
+    if let Some(value) = d.var {
+        let installed = crate::vars::approve_with(ctx, name, &req, value)?;
+        return Ok(rules::Approved::Installed { installed });
+    }
+    if req.install.is_some() && (d.stop || !d.install_hosts.is_empty()) {
+        rules::no_access_to_install(&req, &d.narrow, d.private)?;
+        // Hosts denied again are the panel's to ask about: the request stays pending.
+        let mut later = |_: &[String]| crate::deps::Answer::Later;
+        return rules::approve_install(
+            &mut Env::new(ctx, name),
+            &req,
+            rules::Installing {
+                allow: d.install_hosts,
+                stop: d.stop,
+                on_denied: &mut later,
+            },
+        );
+    }
+    rules::approve(
+        &mut Env::new(ctx, name),
+        &req,
+        d.ttl.as_deref(),
+        &d.narrow,
+        d.private,
+        d.force,
+    )
 }
 
 /// What approving push request `id` pushes, brought to this machine and read here: a fetch from
@@ -820,13 +931,16 @@ const OUTPUT_LINES: usize = 1000;
 /// What approving a request as `d` would ask to confirm (its `ttl`, `force`, `var`,
 /// `install_hosts` and `stop` play no part); an error says why it would be refused.
 async fn approval_risks(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(d): Json<Decision>,
 ) -> ApiResult<Vec<String>> {
     blocking(move || {
         let ctx = Ctx::load()?;
-        let req = shown(&ctx, &name, id, d.created)?;
-        rules::approval_risks(&ctx, &name, &req, &d.narrow, d.private)
+        // Asked as each choice changes: the request as the UI read it, not the gate again.
+        let req = ui.cache.request(&ctx, &name, id, d.created)?;
+        filed_at(&req, d.created)?;
+        rules::approval_risks(&Env::new(&ctx, &name), &req, &d.narrow, d.private)
     })
     .await
     .map(Json)
@@ -842,6 +956,7 @@ struct Rejection {
 }
 
 async fn reject(
+    State(ui): State<Ui>,
     Path((name, id)): Path<(String, u64)>,
     Json(r): Json<Rejection>,
 ) -> ApiResult<AccessRequest> {
@@ -852,7 +967,9 @@ async fn reject(
             .note
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty());
-        rules::reject(&ctx, &name, id, note)
+        let done = rules::reject(&ctx, &name, id, note);
+        ui.cache.changed_env(&name);
+        done
     })
     .await
     .map(Json)
@@ -866,29 +983,40 @@ struct NewRule {
 }
 
 async fn add_rule(Path(name): Path<String>, Json(n): Json<NewRule>) -> ApiResult<Rule> {
-    blocking(move || rules::add_rule_checked(&Ctx::load()?, &name, n.rule, n.force))
-        .await
-        .map(Json)
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        rules::add_rule_checked(&mut Env::new(&ctx, &name), n.rule, n.force)
+    })
+    .await
+    .map(Json)
 }
 
 async fn replace_rule(
     Path((name, id)): Path<(String, String)>,
     Json(n): Json<NewRule>,
 ) -> ApiResult<Rule> {
-    blocking(move || rules::replace(&Ctx::load()?, &name, &id, n.rule, n.force))
-        .await
-        .map(Json)
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        rules::replace(&mut Env::new(&ctx, &name), &id, n.rule, n.force)
+    })
+    .await
+    .map(Json)
 }
 
 async fn delete_rule(Path((name, id)): Path<(String, String)>) -> ApiResult<usize> {
-    blocking(move || rules::remove(&Ctx::load()?, &name, &id))
+    blocking(move || rules::remove(&mut Env::new(&Ctx::load()?, &name), &id))
         .await
         .map(Json)
 }
 
-async fn env_action(Path((name, action)): Path<(String, String)>) -> ApiResult<Value> {
+async fn env_action(
+    State(ui): State<Ui>,
+    Path((name, action)): Path<(String, String)>,
+) -> ApiResult<Value> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        // Whatever came of it, its containers may have started or stopped.
+        let _changed = Changed(&ui, &name);
         match action.as_str() {
             "up" => env::up(
                 &ctx,
@@ -935,9 +1063,10 @@ struct Downed {
     pull: Option<crate::autopull::Summary>,
 }
 
-async fn env_down(Path(name): Path<String>) -> ApiResult<Downed> {
+async fn env_down(State(ui): State<Ui>, Path(name): Path<String>) -> ApiResult<Downed> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = Changed(&ui, &name);
         let stopped = crate::autopull::stop(&ctx, &name, crate::autopull::Why::Ui, false)?;
         Ok(Downed {
             pull: stopped.report.map(|r| r.summary()),
@@ -959,12 +1088,18 @@ struct VaultView {
     errors: Vec<String>,
 }
 
-async fn vault_view() -> ApiResult<VaultView> {
-    blocking(|| {
+async fn vault_view(State(ui): State<Ui>) -> ApiResult<VaultView> {
+    blocking(move || {
         let ctx = Ctx::load()?;
-        let status = ctl::vault_status(&ctx.rt).ok();
         let mut credentials = Vec::new();
         let mut errors = Vec::new();
+        let status = match ui.cache.states(&ctx) {
+            Ok(states) => ui.cache.vault(&ctx, &states),
+            Err(e) => {
+                errors.push(runtime_error(&e));
+                None
+            }
+        };
         for name in crate::config::list_envs(&ctx.paths)? {
             match env::plan(&ctx, &name) {
                 Ok(p) => credentials.extend(crate::credentials::of(
@@ -991,9 +1126,10 @@ async fn vault_view() -> ApiResult<VaultView> {
     .map(Json)
 }
 
-async fn vault_action(Path(action): Path<String>) -> ApiResult<Value> {
+async fn vault_action(State(ui): State<Ui>, Path(action): Path<String>) -> ApiResult<Value> {
     blocking(move || {
         let ctx = Ctx::load()?;
+        let _changed = ChangedVault(&ui);
         match action.as_str() {
             "unlock" => {
                 let n = sync::unlock_all(&ctx)?;
@@ -1021,7 +1157,7 @@ async fn vault_action(Path(action): Path<String>) -> ApiResult<Value> {
 }
 
 async fn stream(State(ui): State<Ui>) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let rx = ui.store.tx.subscribe();
+    let rx = ui.events.subscribe();
     let s = futures_util::stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
@@ -1073,5 +1209,110 @@ mod tests {
             "{other}"
         );
         assert!(filed_at(&req, req.created - TimeDelta::nanoseconds(1)).is_err());
+    }
+
+    /// What the UI polls: each env read once, and the runtime asked once in the cache's moment.
+    #[cfg(unix)]
+    #[test]
+    fn the_overview_reads_an_env_once_and_a_refresh_asks_the_runtime_nothing() {
+        use crate::reads::{self, Reads};
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let (gate, dev, vault) = (names::gate("e"), names::dev("e"), names::vault());
+        let ctx = running_env(
+            d,
+            &format!(
+                "\"ps \"*) printf '{dev} running\\n{gate} running\\n{vault} running\\n' ;;\n\
+                 *'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[]}}' ;;"
+            ),
+        );
+        let cache = super::super::cache::Cache::default();
+        let store = crate::history::Store::open(&d.join("events.db")).unwrap();
+        reads::take();
+        let o = overview_of(&ctx, &cache, &store).unwrap();
+        assert_eq!((o.envs[0].dev.as_str(), o.error), ("running", None));
+        let ps = "ps -a --filter label=luoto.role --format {{.Names}} {{.State}} <";
+        assert_eq!(asked(d), [ps, "requests", "status", "--version <"]);
+        let once = Reads {
+            file: 1,
+            accepted: 1,
+            state: 1,
+            compile: 0,
+        };
+        assert_eq!(reads::take(), once);
+        overview_of(&ctx, &cache, &store).unwrap();
+        assert!(asked(d).is_empty());
+        assert_eq!(reads::take(), once);
+    }
+
+    /// The env page's routes after the overview: whether the dev container runs is the
+    /// cache's, and each reads the env's file once.
+    #[cfg(unix)]
+    #[test]
+    fn the_env_page_takes_what_runs_from_the_overviews_look() {
+        use crate::reads::{self, Reads};
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let (gate, dev, vault) = (names::gate("e"), names::dev("e"), names::vault());
+        let ctx = running_env(
+            d,
+            &format!(
+                "\"ps \"*) printf '{dev} running\\n{gate} running\\n{vault} running\\n' ;;\n\
+                 *'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[]}}' ;;"
+            ),
+        );
+        // A folder, so the project's luoto.toml is read in the running env.
+        let folder = d.join("web");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = ctx.paths.env_config("e");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let ws = format!("{text}[workspace]\ndir = '{}'\n", folder.display());
+        std::fs::write(&path, ws).unwrap();
+        let cache = super::super::cache::Cache::default();
+        let store = crate::history::Store::open(&d.join("events.db")).unwrap();
+        overview_of(&ctx, &cache, &store).unwrap();
+        asked(d);
+        reads::take();
+
+        let st = project_status_of(&ctx, &cache, "e").unwrap();
+        assert_eq!(st.state, project::State::None);
+        // Only the read of its luoto.toml in the env (a script of many lines).
+        let calls = asked(d);
+        let execs = calls.iter().filter(|c| c.starts_with("exec ")).count();
+        assert!(
+            execs == 1 && !calls.contains(&"inspect".into()),
+            "{calls:?}"
+        );
+        // The file once, and the state only where the env is compiled.
+        let file = |compiled| Reads {
+            file: 1,
+            accepted: 1,
+            state: compiled,
+            compile: compiled,
+        };
+        assert_eq!(reads::take(), file(0));
+
+        let detail = env_detail_of(&ctx, &cache, "e".into()).unwrap();
+        assert_eq!((detail.dev.as_str(), detail.error), ("running", None));
+        // The gate's status, and the label its dev container was made with (`sudo`).
+        let calls = crate::runtime::calls(d);
+        let looks: Vec<&String> = calls
+            .iter()
+            .filter(|c| c.contains("container inspect"))
+            .collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(calls[0].contains(r#"{"op":"status""#), "{calls:?}");
+        assert!(
+            looks.len() == 1 && looks[0].contains(names::LABEL_SUDO),
+            "{calls:?}"
+        );
+        assert_eq!(reads::take(), file(1));
+
+        let since = Utc::now() - TimeDelta::days(1);
+        egress_of(&ctx, &store, "e", since).unwrap();
+        assert!(asked(d).is_empty());
+        assert_eq!(reads::take(), file(1));
     }
 }

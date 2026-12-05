@@ -220,8 +220,7 @@ agent's answer, for a cron job or a CI step:
   `[credentials.ssh]` hosts leave an env. Run databases inside the dev container. Open egress
   covers HTTP(S) only.
 - No Docker-in-docker inside envs.
-- HTTP/2 without TLS (h2c) needs a tunnel rule; over TLS the gate inspects HTTP/2, gRPC
-  included, as it does HTTP/1.1.
+- The gate inspects HTTP/2, gRPC included, as it does HTTP/1.1, over TLS or without (h2c).
 - The gate holds up to 1024 connections per env, and 100 streams on each HTTP/2 connection.
   It closes a request whose response hasn't started 10 minutes after it was sent, a response
   that sends nothing for 5 minutes, and a tunnel or websocket after an hour without traffic;
@@ -234,9 +233,9 @@ k8s.example.com --idle 2h`, at most 24h) gives its host that long instead, for l
   what the file takes here, `luoto up` and the UI warn under 10 GB free, and `luoto prune`
   removes luoto's superseded images and trims the VM so the freed space returns to this
   machine. Each time the VM's disk has grown 10 GB (or a tenth of it) since luoto last said
-  so, `up`, `down`, `luoto run` and the end of a shell or agent session say so, with the env's
-  biggest build folders (`target/`, `node_modules/`, …). On Apple's `container`, images and
-  volumes are files on your Mac's disk, whose free space gets the same warnings; `luoto prune`
+  so, the background watcher notifies, and `up` and `down` say so with the env's biggest
+  build folders (`target/`, `node_modules/`, …). On Apple's `container`, images and volumes
+  are files on your Mac's disk, whose free space gets the same warnings; `luoto prune`
   removes the superseded images. Either way the background watcher notifies when free space
   falls under 10 GB and 3 GB.
 - On Apple's `container` ([Platforms](docs/how-it-works.md#platforms)): an env's egress

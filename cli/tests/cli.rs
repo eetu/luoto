@@ -233,6 +233,25 @@ impl Drop for Ui {
 const ENV: &str = "version = 2\npresets = [\"debian\"]\n";
 
 #[test]
+fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let down = "#!/bin/sh\n[ \"$1\" = --version ] && { echo \"Docker version 27.0.0\"; exit 0; }\n\
+                echo 'Cannot connect to the Docker daemon' >&2\nexit 1\n";
+    std::fs::write(h.dir.path().join("bin/docker"), down).unwrap();
+    for args in [&["list"][..], &["status", "-e", "web"], &["requests"]] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "luoto {args:?}:\n{}", out.all());
+        let said = flat(&out.stderr);
+        assert!(
+            said.contains("didn't list luoto's containers") && said.contains("Cannot connect"),
+            "luoto {args:?}:\n{}",
+            out.all()
+        );
+    }
+}
+
+#[test]
 fn a_server_is_added_listed_and_removed_and_the_file_loads_each_time() {
     let h = Home::new();
     h.write_env("web", ENV);
@@ -332,7 +351,11 @@ fn a_share_of_a_folder_is_added_listed_and_removed() {
     );
     let sync = h.run(&["share", "sync", "-e", "web"]);
     assert_eq!(sync.code, 1, "{}", sync.all());
-    assert!(sync.stderr.contains("`luoto up -e web`"), "{}", sync.stderr);
+    assert!(
+        flat(&sync.stderr).contains("env `web` is not running: `luoto up -e web` starts it"),
+        "{}",
+        sync.stderr
+    );
     h.ok(&["share", "rm", "-e", "web", "data"]);
     assert!(!h.read_env("web").contains("[shares.data]"));
 }
@@ -378,6 +401,361 @@ fn status_text_and_json_name_the_same_shares_and_servers() {
     let servers = json["servers"].as_array().expect("servers in --json");
     assert_eq!(servers.len(), 1);
     assert!(text.contains("ocr http://localhost:9000"), "{text}");
+}
+
+#[test]
+fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let status = |h: &Home| {
+        let text = h.ok(&["status", "-e", "web"]).stdout;
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", "web", "--json"]).stdout).unwrap();
+        (text, json["sudo"].as_bool().expect("sudo in --json"))
+    };
+    let (text, on) = status(&h);
+    assert!(on && text.contains("sudo"), "{text}");
+
+    let off = h.ok(&["sudo", "off", "-e", "web"]).stdout;
+    assert!(off.contains("env `web` has sudo off"), "{off}");
+    assert!(off.contains("luoto sudo on -e web"), "{off}");
+    assert!(h.read_env("web").contains("sudo = false"));
+    let (text, on) = status(&h);
+    assert!(!on && text.contains("off: no root for its user"), "{text}");
+
+    // With nothing under it off, `on` is the default and the key goes.
+    let on = h.ok(&["sudo", "on", "-e", "web"]).stdout;
+    assert!(on.contains("env `web` has sudo"), "{on}");
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
+
+    // Under config.toml's `false`, `on` is written to win over it.
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{text}sudo = false\n")).unwrap();
+    assert!(!status(&h).1);
+    h.ok(&["sudo", "on", "-e", "web"]);
+    assert!(h.read_env("web").contains("sudo = true"));
+    assert!(status(&h).1);
+}
+
+/// A runtime whose containers are there, stopped, a dev container's `luoto.sudo` label read from
+/// the file `sudo-label` beside it (none: made with sudo, as podman prints a label it lacks).
+const MADE_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container)
+    [ "$2" = inspect ] || exit 0
+    case "$4" in
+      *luoto.sudo*) printf 'exited\t%s\n' "$(cat "$here/sudo-label" 2>/dev/null)" ;;
+      *) echo exited ;;
+    esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+impl Home {
+    /// `script` as the runtime.
+    fn stub(&self, script: &str) {
+        let docker = self.dir.path().join("bin/docker");
+        std::fs::write(&docker, script).unwrap();
+        std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Accept `text` as env `env`'s luoto.toml, as a review would.
+    fn accept_project(&self, env: &str, text: &str) {
+        let state = self.dir.path().join("luoto/data/envs").join(env);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("project.toml"), text).unwrap();
+    }
+}
+
+#[test]
+fn a_container_made_the_other_way_is_named_for_a_recreate_in_both_directions() {
+    let h = Home::new();
+    let e = "the-team-api-gateway-with-a-long-name";
+    h.write_env(e, ENV);
+    h.stub(MADE_STUB);
+    let label = |v: &str| std::fs::write(h.dir.path().join("bin/sudo-label"), v).unwrap();
+    let recreate = format!("luoto up -e {e} --recreate");
+    let status = |h: &Home| {
+        let text = flat(&h.ok(&["status", "-e", e]).stdout);
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", e, "--json"]).stdout).unwrap();
+        (text, json["sudo_needs_recreate"].as_bool().unwrap())
+    };
+
+    // Made with sudo: turning it off names the recreate, and status says so until then.
+    let off = flat(&h.ok(&["sudo", "off", "-e", e]).stdout);
+    assert!(off.contains(&format!("applies {recreate}")), "{off}");
+    let (text, needs) = status(&h);
+    assert!(
+        needs && text.contains(&format!("after `{recreate}`")),
+        "{text}"
+    );
+
+    // Made without it: off is what it has, on is what it needs a recreate for.
+    label("off");
+    assert!(!flat(&h.ok(&["sudo", "off", "-e", e]).stdout).contains("applies"));
+    assert!(!status(&h).1);
+    let on = flat(&h.ok(&["sudo", "on", "-e", e]).stdout);
+    assert!(on.contains(&format!("applies {recreate}")), "{on}");
+    assert!(status(&h).1);
+}
+
+#[test]
+fn init_with_no_sudo_turns_it_off_for_the_env_a_folder_already_has() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}[workspace]\ndir = '{}'\n", dir.display()),
+    );
+    let dir = dir.display().to_string();
+    let out = flat(
+        &h.ok(&["init", &dir, "--no-sudo", "--yes", "--no-up"])
+            .stdout,
+    );
+    assert!(out.contains("env `web` has sudo off"), "{out}");
+    assert!(
+        h.read_env("web").contains("sudo = false"),
+        "{}",
+        h.read_env("web")
+    );
+    // Off already: nothing to say.
+    let again = h
+        .ok(&["init", &dir, "--no-sudo", "--yes", "--no-up"])
+        .stdout;
+    assert!(!again.contains("sudo off"), "{again}");
+}
+
+#[test]
+fn sudo_on_is_written_over_a_luoto_toml_that_turns_it_off() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.accept_project("web", "sudo = false\n");
+    let sudo = |h: &Home| {
+        let json: serde_json::Value =
+            serde_json::from_str(&h.ok(&["status", "-e", "web", "--json"]).stdout).unwrap();
+        json["sudo"].as_bool().unwrap()
+    };
+    assert!(!sudo(&h));
+    h.ok(&["sudo", "on", "-e", "web"]);
+    assert!(
+        h.read_env("web").contains("sudo = true"),
+        "{}",
+        h.read_env("web")
+    );
+    assert!(sudo(&h));
+}
+
+#[test]
+fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
+    let h = Home::new();
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{text}\n[deps]\nsystem = [\"jq\", \"ripgrep\"]\n"),
+    )
+    .unwrap();
+    h.accept_project(
+        "web",
+        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n",
+    );
+    h.write_env(
+        "web",
+        "version = 2\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
+         [deps]\nsystem = [\"-jq\"]\n",
+    );
+    let installs: serde_json::Value =
+        serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
+    let packages: Vec<&str> = installs["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(packages, ["ripgrep"], "{installs}");
+    let status = h.ok(&["status", "-e", "web"]).stdout;
+    assert!(
+        status.contains("preset:debian") && !status.contains("preset:npm"),
+        "{status}"
+    );
+
+    // `agent rm` of an agent the team's file gives writes its drop.
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(
+        agents.contains("claude") && !agents.contains("codex"),
+        "{agents}"
+    );
+    let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
+    assert!(
+        rm.contains("drops `claude`") && rm.contains("luoto agent add claude -e web"),
+        "{rm}"
+    );
+    assert!(
+        h.read_env("web").contains("\"-claude\""),
+        "{}",
+        h.read_env("web")
+    );
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(agents.contains("has no agents"), "{agents}");
+
+    // `config show --origin` says where each came from, and what the env's file drops.
+    let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
+    for line in [
+        "debian (env file)",
+        "npm (luoto.toml, dropped)",
+        "ripgrep (config.toml)",
+        "jq (config.toml, dropped)",
+        "claude (luoto.toml, dropped)",
+    ] {
+        assert!(shown.contains(line), "{line} in:\n{shown}");
+    }
+    let json: serde_json::Value =
+        serde_json::from_str(&h.ok(&["config", "show", "-e", "web", "--json"]).stdout).unwrap();
+    let npm = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["key"] == "presets" && r["value"] == "npm")
+        .expect("npm in --json");
+    assert_eq!(
+        (&npm["from"], &npm["dropped"]),
+        (&"project".into(), &true.into())
+    );
+}
+
+#[test]
+fn agent_rm_of_an_agent_its_own_file_and_luoto_toml_both_give_drops_it() {
+    let h = Home::new();
+    h.accept_project("web", "agents = [\"claude\"]\n");
+    h.write_env("web", "version = 2\nagents = [\"claude\"]\n");
+    let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
+    assert!(
+        rm.contains("drops `claude`, which its luoto.toml gives")
+            && rm.contains("luoto agent add claude -e web"),
+        "{rm}"
+    );
+    let file = h.read_env("web");
+    assert!(file.contains("agents = [\"-claude\"]"), "{file}");
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(agents.contains("has no agents"), "{agents}");
+    let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
+    assert!(shown.contains("claude (luoto.toml, dropped)"), "{shown}");
+}
+
+#[test]
+fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refused() {
+    let h = Home::new();
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{text}\n[library.work.credentials.anthropic]\napi_key = \"env:WORK_KEY\"\n"),
+    )
+    .unwrap();
+    h.write_env(
+        "web",
+        "version = 2\nagents = [\"claude\"]\nuses = [\"work\"]\n",
+    );
+    let list = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(list.contains("env:WORK_KEY"), "{list}");
+
+    h.write_env(
+        "web",
+        "version = 2\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
+    );
+    let refused = h.run(&["agent", "list", "-e", "web"]);
+    assert_eq!(refused.code, 1, "{}", refused.all());
+    assert!(
+        refused
+            .all()
+            .contains("config.toml's [library] doesn't have"),
+        "{}",
+        refused.all()
+    );
+}
+
+/// A runtime whose dev containers run, and whose `tar` in one sends the folder `work` beside it.
+const PULL_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container) [ "$2" = inspect ] && echo running ;;
+  exec) case " $* " in *" tar -c "*) exec tar -c -f - -C "$here/work" . ;; esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_doesnt_load() {
+    let h = Home::new();
+    h.stub(PULL_STUB);
+    let work = h.dir.path().join("bin/work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join("new.txt"), "from the env\n").unwrap();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let env = format!(
+        "version = 2\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
+        dir.display()
+    );
+    h.write_env("web", &env);
+    let pull = |h: &Home| {
+        let out = h.run(&["pull", "-e", "web"]);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(out.stdout.contains("new.txt"), "{}", out.all());
+        assert!(
+            out.stderr.contains("`luoto pull -e web --yes`"),
+            "{}",
+            out.stderr
+        );
+    };
+    // `up` still refuses it.
+    let up = h.run(&["up", "-e", "web"]);
+    assert_eq!(up.code, 1, "{}", up.all());
+    assert!(
+        up.stderr.contains("config.toml's [library] doesn't have"),
+        "{}",
+        up.stderr
+    );
+    pull(&h);
+
+    h.write_env("web", &env.replace("uses = [\"work\"]\n", ""));
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "tunels = false\n").unwrap();
+    assert_eq!(h.run(&["up", "-e", "web"]).code, 1);
+    pull(&h);
+    assert!(!dir.join("new.txt").exists());
+}
+
+#[test]
+fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let path = h.apple_stub("#!/bin/sh\nexit 0\n");
+    let run = |args: &[&str]| {
+        let out = h.run_with(args, &[("PATH", &path)]);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        flat(&out.stderr)
+    };
+    let off = run(&["sudo", "off", "-e", "web"]);
+    assert!(off.contains("`luoto setup --runtime podman`"), "{off}");
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
+    let init = run(&["init", "--virtual", "--name", "api", "--no-sudo", "--yes"]);
+    assert!(init.contains("`luoto setup --runtime podman`"), "{init}");
+    assert!(!h.env_file("api").exists());
+    // Off in its file (or a luoto.toml it took): not started, with the way to start it.
+    h.write_env("web", &format!("{ENV}sudo = false\n"));
+    let up = run(&["up", "-e", "web"]);
+    assert!(up.contains("`luoto sudo on -e web`"), "{up}");
 }
 
 #[test]
@@ -470,6 +848,142 @@ fn a_risky_rule_without_a_terminal_writes_nothing_until_forced() {
     h.ok(&["revoke", "-e", "web", &id]);
     assert!(!h.read_env("web").contains(&id));
     h.ok(&["status", "-e", "web"]);
+}
+
+#[test]
+fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.ok(&["allow", "-e", "web", "*", "--force"]);
+    let id = rule_id(&h, "web", "*");
+    h.ok(&["egress", "open", "-e", "web"]);
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "any_host = false\ntunnels = false\n").unwrap();
+    let before = h.read_env("web");
+
+    for (args, says) in [
+        (
+            &["allow", "-e", "web", "*", "--force"][..],
+            "refuses a rule for every host: `luoto allow -e web <host>` allows one host",
+        ),
+        (
+            &[
+                "allow",
+                "-e",
+                "web",
+                "db.example.com",
+                "--port",
+                "5432",
+                "--tunnel",
+            ],
+            "`luoto allow -e web db.example.com --port 5432` allows it inspected",
+        ),
+        (&["egress", "open", "-e", "web"], "refuses open egress"),
+    ] {
+        let refused = h.run(args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.all());
+        assert!(flat(&refused.stderr).contains(says), "{}", refused.stderr);
+    }
+    assert_eq!(h.read_env("web"), before);
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    for says in [
+        &format!(
+            "baseline {}: no rule for every host or open egress, no uninspected tunnel",
+            baseline.display()
+        ),
+        &format!("`luoto revoke -e web {id}` removes it"),
+        "open egress is left out",
+        "`luoto egress close -e web` removes it",
+    ] {
+        assert!(status.contains(says), "{says}: {status}");
+    }
+    assert!(!status.contains("to any HTTP(S) host"), "{status}");
+    // JSON's strings don't wrap, and its notes run past 80 columns.
+    let json = h
+        .command(&["status", "-e", "web", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["baseline"]["any_host"], false, "{json}");
+    assert_eq!(json["egress_open"], serde_json::Value::Null, "{json}");
+    let rules = json["rules"].as_array().unwrap();
+    assert!(rules.iter().all(|r| r["host"] != "*"), "{json}");
+    let doctor = flat(&h.run(&["doctor"]).stdout);
+    assert!(
+        doctor.contains(&format!("baseline: {}: no rule", baseline.display())),
+        "{doctor}"
+    );
+
+    std::fs::write(&baseline, "any_host = false\ntunels = false\n").unwrap();
+    let broken = h.run(&["status", "-e", "web"]);
+    assert_eq!(broken.code, 1, "{}", broken.all());
+    assert!(
+        flat(&broken.stderr).contains("line 2: unknown field `tunels`"),
+        "{}",
+        broken.stderr
+    );
+    assert!(h.run(&["allow", "-e", "web", "docs.rs"]).code != 0);
+    let doctor = h.run(&["doctor"]);
+    assert_ne!(doctor.code, 0);
+    assert!(
+        flat(&doctor.stdout).contains("doesn't load"),
+        "{}",
+        doctor.all()
+    );
+}
+
+#[test]
+fn the_organization_baselines_gvisor_starts_no_env_on_docker_and_init_takes_no_container() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let baseline = h.dir.path().join("luoto/baseline.toml");
+    std::fs::write(&baseline, "gvisor = true\nany_host = false\n").unwrap();
+    let docker = "which luoto sets up on podman, not Docker: `luoto setup --runtime podman`";
+
+    let up = h.run(&["up", "-e", "web"]);
+    assert_eq!(up.code, 1, "{}", up.all());
+    assert!(
+        flat(&up.stderr).contains(&format!(
+            "env `web` can't start: the organization baseline runs every env on gVisor, {docker}"
+        )),
+        "{}",
+        up.stderr
+    );
+
+    for (asks, says) in [
+        ("--isolation", "leave out `--isolation container`"),
+        ("--open", "leave out `--open`"),
+    ] {
+        let mut args = vec!["init", "--virtual", "--name", "api", "--yes", asks];
+        if asks == "--isolation" {
+            args.push("container");
+        }
+        let refused = h.run(&args);
+        assert_eq!(refused.code, 1, "{args:?}: {}", refused.all());
+        assert!(flat(&refused.stderr).contains(says), "{}", refused.stderr);
+        assert!(!h.env_file("api").exists(), "{args:?}");
+    }
+
+    let doctor = h.run(&["doctor"]);
+    assert_ne!(doctor.code, 0, "{}", doctor.all());
+    assert!(
+        flat(&doctor.stdout).contains(&format!(
+            "gVisor: no env starts: the organization baseline runs every env on gVisor, {docker}"
+        )),
+        "{}",
+        doctor.stdout
+    );
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).stdout);
+    assert!(status.contains(docker), "{status}");
+    // JSON's strings don't wrap.
+    let json = h
+        .command(&["status", "-e", "web", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(json["baseline"]["gvisor"], true, "{json}");
 }
 
 #[test]
@@ -604,6 +1118,51 @@ fn the_ui_answers_only_with_its_token() {
     let (status, body) = ui.send("GET", "/api/meta", true, "");
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("\"presets\""), "{body}");
+}
+
+#[test]
+fn the_ui_says_the_runtime_didnt_answer_rather_than_that_nothing_runs() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    std::fs::write(
+        h.dir.path().join("bin/docker"),
+        "#!/bin/sh\ncase \"$1\" in\n  --version|version) echo \"Docker version 27.0.0\" ;;\n  \
+         ps) echo \"Cannot connect to the Docker daemon\" >&2; exit 1 ;;\n  \
+         *) echo \"Error: No such object\" >&2; exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    let ui = h.ui();
+    let get = |path: &str| {
+        let (code, body) = ui.send("GET", path, true, "");
+        (
+            code,
+            serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        )
+    };
+    let (code, overview) = get("/api/overview");
+    assert_eq!(code, 200, "{overview}");
+    let error = overview["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("Cannot connect to the Docker daemon"),
+        "{overview}"
+    );
+    assert!(error.contains("`luoto doctor`"), "{overview}");
+    assert_eq!(overview["envs"][0]["dev"], "unknown", "{overview}");
+    let (code, detail) = get("/api/envs/web");
+    assert_eq!(code, 200, "{detail}");
+    assert_eq!(detail["gate"], "unknown", "{detail}");
+    assert!(
+        detail["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Docker daemon"))
+    );
+    let (code, requests) = get("/api/envs/web/requests");
+    assert_eq!(code, 400, "{requests}");
+    assert!(
+        requests["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("Docker daemon"))
+    );
 }
 
 #[test]
@@ -1324,6 +1883,325 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
     // Ending a terminal never opened.
     let (code, _) = ui.send("DELETE", "/api/envs/web/terminals/0123", true, "");
     assert_eq!(code, 404);
+}
+
+/// A runtime where env `web` runs, its gate and the vault with it, each followed by `logs -f`
+/// until the home is gone: the vault's prints one event at once, the gate's one once the file
+/// `go` is beside it. Once the file `stopped` is there too, `ps` lists no dev container, and
+/// the gate's follow prints one more event as that listing is read, then ends. Every call goes
+/// to `calls` after the id of the process that made it.
+const FOLLOWED_STUB: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+echo "$PPID $*" >> "$here/calls"
+now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+wait_for() { until [ -f "$here/$1" ]; do [ -d "$here" ] || exit 0; sleep 0.1; done; }
+gate_event() {
+  printf '{"seq":%s,"run":"g1","ts":"%s","source":"gate","env":"web","kind":"http","verdict":"allow","host":"%s"}\n' "$1" "$(now)" "$2"
+}
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  ps)
+    if [ -f "$here/stopped" ]; then touch "$here/stop-seen"; else echo 'luoto-dev-web running'; fi
+    printf 'luoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
+  container) [ "$2" = inspect ] && echo running ;;
+  logs)
+    case " $* " in *" -f "*) ;; *) exit 0 ;; esac
+    eval "c=\${$#}"
+    case "$c" in
+      *-gate)
+        wait_for go
+        gate_event 1 followed.example
+        wait_for stop-seen
+        gate_event 2 stopping.example ;;
+      *-vault)
+        printf '{"seq":1,"run":"v1","ts":"%s","source":"vault","env":"","kind":"lifecycle","message":"vault started"}\n' "$(now)"
+        while [ -d "$here" ]; do sleep 1; done ;;
+    esac ;;
+  exec) exit 1 ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+impl Home {
+    /// Notifications off, so a watcher shows none.
+    fn quiet(&self) {
+        let config = self.dir.path().join("luoto/config/config.toml");
+        let text = std::fs::read_to_string(&config).unwrap();
+        std::fs::write(&config, format!("{text}notifications = false\n")).unwrap();
+    }
+
+    /// The stub's calls, each after the id of the process that made it.
+    fn calls(&self) -> Vec<String> {
+        self.stub_args("calls")
+    }
+
+    /// Stop the watcher this home started: it leaves once its lock is gone.
+    fn stop_watcher(&self) {
+        let _ = std::fs::remove_file(self.dir.path().join("luoto/data/watch.lock"));
+    }
+
+    /// Put the file `name` beside the stub runtime.
+    fn stub_file(&self, name: &str) {
+        std::fs::write(self.dir.path().join("bin").join(name), "").unwrap();
+    }
+
+    /// `luoto watch` here, as `spawn` starts it once its folder is there.
+    fn watcher(&self) -> Child {
+        std::fs::create_dir_all(self.dir.path().join("luoto/data")).unwrap();
+        self.command(&["watch"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+}
+
+impl Ui {
+    /// `/api/stream` as the page reads it, until its data names `text` (none: not within
+    /// `wait`), asking for the overview each second meanwhile as the page's poll does. `heard`
+    /// runs once the stream has answered: what it makes happen from then on is heard.
+    fn streamed(&self, text: &str, wait: Duration, heard: impl FnOnce()) -> Option<String> {
+        let mut s = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let req = format!(
+            "GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\n\r\n",
+            self.port, self.token
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let until = std::time::Instant::now() + wait;
+        let mut got = Vec::new();
+        let mut heard = Some(heard);
+        while std::time::Instant::now() < until {
+            let (code, body) = self.send("GET", "/api/overview", true, "");
+            assert_eq!(code, 200, "{body}");
+            let mut buf = [0u8; 4096];
+            if let Ok(n) = s.read(&mut buf) {
+                got.extend_from_slice(&buf[..n]);
+            }
+            let said = String::from_utf8_lossy(&got);
+            if said.starts_with("HTTP/1.1 200")
+                && said.contains("\r\n\r\n")
+                && let Some(f) = heard.take()
+            {
+                f();
+            }
+            if let Some(line) = said
+                .lines()
+                .find(|l| l.starts_with("data:") && l.contains(text))
+            {
+                return Some(line.to_string());
+            }
+        }
+        None
+    }
+}
+
+#[test]
+fn with_the_ui_and_the_watcher_running_each_gate_is_followed_once_and_the_ui_hears_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    let mut watcher = h.watcher();
+    let ui = h.ui();
+    // The watcher follows the gate and stores its event, which the gate logs only once the
+    // stream listens; the UI hears of it from the store.
+    let go = || h.stub_file("go");
+    let heard = ui.streamed("followed.example", Duration::from_secs(30), go);
+    // A tick of the watcher more, for any follow started again.
+    std::thread::sleep(Duration::from_secs(3));
+    h.stop_watcher();
+    let _ = watcher.kill();
+    let _ = watcher.wait();
+    let calls = h.calls();
+    let heard = heard.unwrap_or_else(|| panic!("no event reached the stream: {calls:#?}"));
+    assert!(heard.contains(r#""env":"web""#), "{heard}");
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("followed.example"), "{body}");
+    let follows = |container: &str| {
+        calls
+            .iter()
+            .filter(|c| c.contains(" logs -f ") && c.ends_with(container))
+            .count()
+    };
+    assert_eq!(follows("luoto-dev-web-gate"), 1, "{calls:#?}");
+    assert_eq!(follows("luoto-dev-vault"), 1, "{calls:#?}");
+    let by_ui = format!("{} logs", ui.child.id());
+    assert!(!calls.iter().any(|c| c.starts_with(&by_ui)), "{calls:#?}");
+}
+
+#[test]
+fn the_watcher_leaving_with_the_last_env_stores_what_its_gate_logged_as_it_stopped() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    h.stub_file("go");
+    let mut watcher = h.watcher();
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let following = |h: &Home| {
+        h.calls()
+            .iter()
+            .any(|c| c.contains(" logs -f ") && c.ends_with("luoto-dev-web-gate"))
+    };
+    while !following(&h) {
+        assert!(
+            std::time::Instant::now() < until,
+            "the gate was not followed"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // The env stops: the tick that finds it stopped is the one its gate logs its last event in.
+    h.stub_file("stopped");
+    let status = loop {
+        if let Some(s) = watcher.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() >= until {
+            let _ = watcher.kill();
+            panic!("the watcher did not leave");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(status.success(), "{status}");
+    let ui = h.ui();
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("followed.example"), "{body}");
+    assert!(body.contains("stopping.example"), "{body}");
+}
+
+#[test]
+fn the_ui_starts_the_watcher_while_an_env_runs() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    let ui = h.ui();
+    let lock = h.dir.path().join("luoto/data/watch.lock");
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !lock.exists() {
+        assert!(std::time::Instant::now() < until, "no watcher started");
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    h.stop_watcher();
+}
+
+#[test]
+fn project_asks_the_runtime_once_whether_an_env_with_a_folder_runs() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}[workspace]\ndir = '{}'\n", dir.display()),
+    );
+    // Its dev container runs, and its workspace holds no luoto.toml.
+    h.stub(
+        "#!/bin/sh\necho \"$PPID $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$1\" in\n  \
+         --version) echo 'Docker version 27.0.0' ;;\n  container) echo running ;;\n  \
+         exec) echo - ;;\nesac\n",
+    );
+    let out = h.ok(&["project", "-e", "web"]);
+    assert!(out.stdout.contains("has no luoto.toml"), "{}", out.all());
+    let calls = h.calls();
+    let looks = calls.iter().filter(|c| c.contains(" container inspect "));
+    assert_eq!(looks.count(), 1, "{calls:#?}");
+}
+
+#[test]
+fn a_ui_with_no_env_running_starts_no_watcher_and_says_nothing_of_one() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let ui = h.ui();
+    // Past the wait after which the UI says a watcher it started doesn't run.
+    let until = std::time::Instant::now() + Duration::from_secs(7);
+    while std::time::Instant::now() < until {
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let said = show(&h.dir.path().join("ui.err"));
+    assert!(!said.contains("watcher"), "{said}");
+    assert!(!h.dir.path().join("luoto/data/watch.lock").exists());
+}
+
+#[test]
+fn a_ui_whose_watcher_can_not_start_says_so_and_still_serves_its_history() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.quiet();
+    h.stub(FOLLOWED_STUB);
+    // Where the watcher's log should be, a folder: nothing starts it.
+    std::fs::create_dir_all(h.dir.path().join("luoto/data/watch.log")).unwrap();
+    let ui = h.ui();
+    let errors = h.dir.path().join("ui.err");
+    let said = "the background watcher isn't running";
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !flat(&show(&errors)).contains(said) {
+        assert!(std::time::Instant::now() < until, "{}", show(&errors));
+        let (code, body) = ui.send("GET", "/api/overview", true, "");
+        assert_eq!(code, 200, "{body}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let note = flat(&show(&errors));
+    assert!(note.contains("`luoto logs watcher` says why"), "{note}");
+    fits(&["ui"], &show(&errors));
+    let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
+    assert_eq!((code, body.as_str()), (200, "[]"));
+}
+
+/// A runtime whose env runs on the helper of a release before `sandbox root`: it refuses
+/// `root` and `provision` as clap does, while the gate and the vault answer every request.
+const OLDER_HELPER_STUB: &str = r#"#!/bin/sh
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container)
+    [ "$2" = inspect ] || exit 0
+    case "$4" in
+      *StartedAt*) shift 4; for c in "$@"; do printf '%s\trunning\tt1\n' "$c"; done ;;
+      *) echo running ;;
+    esac ;;
+  exec)
+    case " $* " in
+      *" /opt/luoto/bin/sandbox root "*)
+        echo "error: unrecognized subcommand 'root'" >&2; exit 2 ;;
+      *" /opt/luoto/bin/sandbox provision "*)
+        echo "error: unrecognized subcommand 'provision'" >&2; exit 2 ;;
+      *-gate*) cat >/dev/null; echo '{"ok":true,"data":0}' ;;
+      *) cat >/dev/null; echo '{"ok":true,"data":true}' ;;
+    esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn an_env_running_an_older_helper_names_the_up_that_updates_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let state = h.dir.path().join("luoto/data/envs/web");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("state.json"),
+        r#"{"octet": 130, "home": "/home/dev", "vault_token": "t"}"#,
+    )
+    .unwrap();
+    h.stub(OLDER_HELPER_STUB);
+    let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+    let out = h.run(&["ssh-proxy", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(flat(&out.stderr).contains(fix), "{}", out.all());
+    // A rule is the gate's alone, which the helper doesn't stop.
+    let out = h.run(&["allow", "-e", "web", "docs.rs"]);
+    assert_eq!(out.code, 0, "{}", out.all());
+    assert!(!flat(&out.all()).contains("older"), "{}", out.all());
 }
 
 #[test]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "$lib/api";
   import ConnectSection from "$lib/components/ConnectSection.svelte";
+  import CopyCommand from "$lib/components/CopyCommand.svelte";
   import CredentialsSection from "$lib/components/CredentialsSection.svelte";
   import DiskSection from "$lib/components/DiskSection.svelte";
   import InstallsSection from "$lib/components/InstallsSection.svelte";
@@ -25,10 +26,21 @@
       <p class="muted small">
         dev {d.dev}, gate {d.gate}{d.gate_status ? `, ${d.gate_status.rules} rules` : ""}
       </p>
+      {#if d.error}<p class="warn">{d.error}</p>{/if}
       {#if app.overview?.runtime}
         <p class="muted small">runtime: {app.overview.runtime}</p>
       {/if}
       <p class="muted small">isolation: {d.isolation}</p>
+      {#if !d.sudo || d.sudo_needs_recreate}
+        <p class="muted small">
+          sudo: {d.sudo ? "on" : "off, no root for its user"}{d.sudo_needs_recreate
+            ? ", once its container is made anew:"
+            : ""}
+        </p>
+        {#if d.sudo_needs_recreate}
+          <CopyCommand cmd={`luoto up -e ${d.name} --recreate`} />
+        {/if}
+      {/if}
       <div class="actions">
         {#if d.dev === "running"}
           <button class="btn" disabled={!!app.busy} onclick={() => void stopEnv(d.name)}

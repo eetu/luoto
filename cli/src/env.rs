@@ -2,13 +2,15 @@
 //! and verify isolation from inside before declaring the env ready. `sync` keeps a running
 //! env's gate and vault in line with its config; `state` is what the host keeps of it.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use luoto_shared::ctl::{GateCtl, VaultStatus};
+use luoto_shared::provision::Step;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -17,6 +19,7 @@ use crate::compile::{Compiled, compile};
 use crate::config::{self, EnvConfig, EnvFile, GlobalConfig, Isolation};
 use crate::events::Mutes;
 use crate::paths::Paths;
+use crate::provision::{Ahead, Batch};
 use crate::runtime::{Flavor, RunSpec, Runtime, exec};
 use crate::state::{self, EnvState};
 use crate::{
@@ -32,11 +35,15 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    pub fn new(paths: Paths, global: GlobalConfig, rt: Runtime) -> Self {
+        Ctx { paths, global, rt }
+    }
+
     pub fn load() -> Result<Self> {
         let paths = Paths::get()?;
         let global = config::load_global(&paths)?;
         let rt = Runtime::from_config(&global)?;
-        Ok(Ctx { paths, global, rt })
+        Ok(Ctx::new(paths, global, rt))
     }
 
     pub fn image(&self, component: &str) -> String {
@@ -354,44 +361,284 @@ pub struct Plan {
     pub image: String,
 }
 
-/// The env's config as `up` applies it: the user's file with the accepted luoto.toml layered
-/// in, and config.toml's options for its agents, denies and mutes.
+/// The env's own file with the credentials of the libraries it `uses` (`library::lend`): what
+/// it has, as a check for a credential reads it. A change is written to its file alone.
+pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
+    Env::new(ctx, env).into_own()
+}
+
+/// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
+/// accepted luoto.toml layered in, config.toml's options for its agents, denies, mutes and
+/// `[deps]`, what the user's file drops (`-name`) left out, and the organization baseline over
+/// all of them.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
-    let mut cfg = EnvFile::load(&ctx.paths, env)?.cfg;
-    if let Some((_, p)) = project::accepted(ctx, env) {
-        project::layer(&mut cfg, &p);
-    }
-    cfg.agents.fill_options(&ctx.global.agents);
-    ctx.global.layer_under(&mut cfg);
-    Ok(cfg)
+    Env::new(ctx, env).into_layered()
+}
+
+/// The env's workspace as `up` applies it: its file's, with the accepted luoto.toml's repos.
+/// Read without the libraries it `uses` or the organization baseline, which bind what it starts
+/// and reaches, never bringing its work back.
+pub fn workspace(ctx: &Ctx, env: &str) -> Result<crate::config::Workspace> {
+    Env::new(ctx, env).workspace()
 }
 
 /// What the env's egress views leave out.
 pub fn mutes(ctx: &Ctx, env: &str) -> Result<Mutes> {
-    let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
-    Ok(Mutes::new(&ctx.global.mutes_for(&cfg)))
+    Env::new(ctx, env).mutes()
 }
 
 /// What the env's config compiles to, changing nothing: expired grants are left out here (`up`
 /// drops them from the file), and an env that was never up has no gate address in its policy.
 pub fn plan(ctx: &Ctx, env: &str) -> Result<Plan> {
-    let cfg = layered(ctx, env)?;
-    let state = EnvState::load(&ctx.paths, env)?;
-    let gate = state.as_ref().map(|s| names::addrs(s.octet).gate);
-    let compiled = compile(env, &cfg, gate, &azure::aliases(&cfg.workspace))?;
-    for r in compiled.vault_refs() {
-        secrets::check_vault_ref(&r)?;
+    Env::new(ctx, env).into_plan()
+}
+
+/// One env as a command reads it: its file, [`own`], its accepted luoto.toml, [`layered`], its
+/// state, [`plan`] and its containers' states, each read (or compiled) once, from what it read
+/// before. A write through it ([`Env::edit`]) clears what depends on what it wrote, and the
+/// borrow checker keeps a value read before from being used after; a write elsewhere, by a
+/// helper given the env's name, is followed by the `changed_*` that matches it, and a
+/// container started or stopped by [`Env::changed`]. Others may write while the user
+/// answers a question, so a handle never lives across one. A read that fails is not kept:
+/// asked again, it fails again, as it did.
+pub struct Env<'a> {
+    pub ctx: &'a Ctx,
+    pub name: &'a str,
+    file: OnceCell<EnvConfig>,
+    own: OnceCell<EnvConfig>,
+    accepted: OnceCell<Option<(String, project::ProjectConfig)>>,
+    layered: OnceCell<EnvConfig>,
+    state: OnceCell<Option<EnvState>>,
+    plan: OnceCell<Plan>,
+    containers: OnceCell<HashMap<String, (String, String)>>,
+}
+
+/// The value `cell` holds, or `make`'s, kept there when it succeeds.
+fn memo<T>(cell: &OnceCell<T>, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+    if let Some(v) = cell.get() {
+        return Ok(v);
     }
-    for r in compiled.sandbox_refs.values() {
-        secrets::check_ref(r)?;
+    let v = make()?;
+    Ok(cell.get_or_init(|| v))
+}
+
+impl<'a> Env<'a> {
+    pub fn new(ctx: &'a Ctx, name: &'a str) -> Self {
+        Env {
+            ctx,
+            name,
+            file: OnceCell::new(),
+            own: OnceCell::new(),
+            accepted: OnceCell::new(),
+            layered: OnceCell::new(),
+            state: OnceCell::new(),
+            plan: OnceCell::new(),
+            containers: OnceCell::new(),
+        }
     }
-    Ok(Plan {
-        path: ctx.paths.env_config(env),
-        image: env_image(ctx, &cfg),
-        cfg,
-        state,
-        compiled,
-    })
+
+    /// The env's file as the user wrote it (`EnvConfig::load`).
+    pub fn file(&self) -> Result<&EnvConfig> {
+        memo(&self.file, || EnvConfig::load(&self.ctx.paths, self.name))
+    }
+
+    /// Where its file is.
+    pub fn path(&self) -> PathBuf {
+        self.ctx.paths.env_config(self.name)
+    }
+
+    /// [`own`]: its file with its libraries' credentials.
+    pub fn own(&self) -> Result<&EnvConfig> {
+        memo(&self.own, || self.lent(self.file()?.clone()))
+    }
+
+    /// The accepted luoto.toml's text and settings (`project::accepted`).
+    pub fn accepted(&self) -> Option<&(String, project::ProjectConfig)> {
+        self.accepted
+            .get_or_init(|| project::accepted(self.ctx, self.name))
+            .as_ref()
+    }
+
+    /// [`layered`]: its config as `up` applies it.
+    pub fn layered(&self) -> Result<&EnvConfig> {
+        memo(&self.layered, || self.layer(self.own()?.clone()))
+    }
+
+    /// [`workspace`].
+    pub fn workspace(&self) -> Result<crate::config::Workspace> {
+        let mut cfg = self.file()?.clone();
+        if let Some((_, p)) = self.accepted() {
+            project::layer(&mut cfg, p);
+        }
+        Ok(cfg.workspace)
+    }
+
+    /// [`mutes`].
+    pub fn mutes(&self) -> Result<Mutes> {
+        Ok(Mutes::new(&self.ctx.global.mutes_for(self.file()?)))
+    }
+
+    /// Its state; `None` until its first `up`.
+    pub fn state(&self) -> Result<Option<&EnvState>> {
+        Ok(memo(&self.state, || EnvState::load(&self.ctx.paths, self.name))?.as_ref())
+    }
+
+    /// [`plan`]: what its config compiles to.
+    pub fn plan(&self) -> Result<&Plan> {
+        memo(&self.plan, || self.compile_plan())
+    }
+
+    /// Its dev container, its gate and the vault, each that is there: its state and when it
+    /// last started (`Runtime::starts`), from one call; none when the runtime didn't answer.
+    pub fn containers(&self) -> &HashMap<String, (String, String)> {
+        self.containers.get_or_init(|| {
+            let name = self.name;
+            self.ctx
+                .rt
+                .starts(&[names::vault(), names::gate(name), names::dev(name)])
+        })
+    }
+
+    /// Whether `container`, one of [`Env::containers`], runs.
+    pub fn runs(&self, container: &str) -> bool {
+        self.containers()
+            .get(container)
+            .is_some_and(|(state, _)| state == "running")
+    }
+
+    fn compile_plan(&self) -> Result<Plan> {
+        let cfg = self.layered()?.clone();
+        let state = self.state()?.cloned();
+        self.compiled(cfg, state)
+    }
+
+    /// [`Env::own`], taken: what it holds is not cloned.
+    pub fn into_own(mut self) -> Result<EnvConfig> {
+        match self.own.take() {
+            Some(cfg) => Ok(cfg),
+            None => {
+                let file = self.take_file()?;
+                self.lent(file)
+            }
+        }
+    }
+
+    /// [`Env::layered`], taken.
+    pub fn into_layered(mut self) -> Result<EnvConfig> {
+        self.take_layered()
+    }
+
+    /// [`Env::plan`], taken.
+    pub fn into_plan(mut self) -> Result<Plan> {
+        if let Some(p) = self.plan.take() {
+            return Ok(p);
+        }
+        let cfg = self.take_layered()?;
+        let state = match self.state.take() {
+            Some(s) => s,
+            None => EnvState::load(&self.ctx.paths, self.name)?,
+        };
+        self.compiled(cfg, state)
+    }
+
+    /// [`Env::plan`], taken out of the handle, which keeps what it was compiled from: asked
+    /// again, it is compiled again.
+    pub fn take_plan(&mut self) -> Result<Plan> {
+        match self.plan.take() {
+            Some(p) => Ok(p),
+            None => self.compile_plan(),
+        }
+    }
+
+    fn take_file(&mut self) -> Result<EnvConfig> {
+        match self.file.take() {
+            Some(cfg) => Ok(cfg),
+            None => EnvConfig::load(&self.ctx.paths, self.name),
+        }
+    }
+
+    fn take_layered(&mut self) -> Result<EnvConfig> {
+        if let Some(cfg) = self.layered.take() {
+            return Ok(cfg);
+        }
+        let own = match self.own.take() {
+            Some(cfg) => cfg,
+            None => {
+                let file = self.take_file()?;
+                self.lent(file)?
+            }
+        };
+        self.layer(own)
+    }
+
+    /// `cfg`, its file, with its libraries' credentials.
+    fn lent(&self, mut cfg: EnvConfig) -> Result<EnvConfig> {
+        crate::library::lend(&self.ctx.global, self.name, &mut cfg)?;
+        Ok(cfg)
+    }
+
+    /// `cfg`, its own, as `up` applies it.
+    fn layer(&self, mut cfg: EnvConfig) -> Result<EnvConfig> {
+        let ctx = self.ctx;
+        if let Some((_, p)) = self.accepted() {
+            project::layer(&mut cfg, p);
+        }
+        cfg.agents.fill_options(&ctx.global.agents);
+        ctx.global.layer_under(&mut cfg);
+        cfg.drops.clone().apply(&mut cfg);
+        cfg.baseline = crate::baseline::load()?;
+        Ok(cfg)
+    }
+
+    /// `cfg`, layered, compiled for an env in `state`.
+    fn compiled(&self, cfg: EnvConfig, state: Option<EnvState>) -> Result<Plan> {
+        let gate = state.as_ref().map(|s| names::addrs(s.octet).gate);
+        let compiled = compile(self.name, &cfg, gate, &azure::aliases(&cfg.workspace))?;
+        for r in compiled.vault_refs() {
+            secrets::check_vault_ref(&r)?;
+        }
+        for r in compiled.sandbox_refs.values() {
+            secrets::check_ref(r)?;
+        }
+        Ok(Plan {
+            path: self.path(),
+            image: env_image(self.ctx, &cfg),
+            cfg,
+            state,
+            compiled,
+        })
+    }
+
+    /// Change the env's file with `f` (`EnvFile` saves what it changes). What was read of it
+    /// is cleared; once `f` succeeds its file is what `f` left, as written.
+    pub fn edit<T>(&mut self, f: impl FnOnce(&mut EnvFile) -> Result<T>) -> Result<T> {
+        let mut file = EnvFile::load(&self.ctx.paths, self.name)?;
+        let done = f(&mut file);
+        self.changed_file();
+        if done.is_ok() {
+            let _ = self.file.set(file.cfg);
+        }
+        done
+    }
+
+    /// Its file was written elsewhere.
+    pub fn changed_file(&mut self) {
+        self.file.take();
+        self.own.take();
+        self.layered.take();
+        self.plan.take();
+    }
+
+    /// Its state was written elsewhere.
+    pub fn changed_state(&mut self) {
+        self.state.take();
+        self.plan.take();
+    }
+
+    /// Any part of it may have been written elsewhere (by code that takes no handle).
+    pub fn changed(&mut self) {
+        *self = Env::new(self.ctx, self.name);
+    }
 }
 
 /// Fill the tools volume from the tools image (`tools_id`), with `ca_pem`, unless it holds them
@@ -582,15 +829,7 @@ fn ask_credentials(ctx: &Ctx, env: &str) -> Result<()> {
 }
 
 pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
-    crate::azure_identity::forget_login_needed();
-    ensure_vm(ctx)?;
-    if !opts.quiet {
-        crate::disk::warn_if_low(ctx);
-    }
-    EnvFile::load(&ctx.paths, env)?.prune_expired()?;
-    ask_credentials(ctx, env)?;
-    let image = env_image(ctx, &layered(ctx, env)?);
-    let ids = ensure_images(ctx, &image)?;
+    let (image, ids) = preflight(ctx, env, opts)?;
     // A pull of the stopped env reads its volume, and `luoto prune --envs` removes it: the
     // env starts once that has ended, if it is still there.
     let pulling = crate::autopull::lock(&ctx.paths, env)?;
@@ -622,54 +861,8 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
 
     // On Apple the dev container's only link is the tun device to its gate: no env network.
     let apple = rt.flavor == Flavor::Apple;
-    if !apple
-        && !rt.network_exists(&names::internal_net(env))
-        && let Some((holder, _)) = rt
-            .subnets()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|(_, s)| *s == a.subnet)
-    {
-        let me = names::instance();
-        bail!(
-            "network `{holder}` already uses this env's subnet {}: `{me} export -e {env}`, \
-             `{me} rm -e {env}` and `{me} import {env}.luoto.tar` move the env to a free one",
-            a.subnet
-        );
-    }
-    if !apple {
-        rt.create_internal_network(
-            &names::internal_net(env),
-            &a.subnet,
-            &a.gateway.to_string(),
-            Some(&a.gate.to_string()),
-            &labels(env, "net"),
-        )?;
-    }
-    nat_network(
-        ctx,
-        &names::egress_net(env),
-        &a.egress_subnet,
-        &labels(env, "net"),
-        &names::gate(env),
-        &format!("{} up -e {env}", names::instance()),
-    )?;
-    // The workspace is filled once per volume: the host remembers that it did, but a volume
-    // created now (a new VM, a removed volume) starts empty whatever the host remembers.
-    let fresh_work = create_volume(ctx, env, "work")?;
-    let mut volumes = vec![("work", fresh_work)];
-    for v in ["home", "gate"] {
-        volumes.push((v, create_volume(ctx, env, v)?));
-    }
-    // Only an env that receives a share has one: an env without keeps its spec.
-    if !p.cfg.shares.is_empty() {
-        volumes.push(("shares", create_volume(ctx, env, "shares")?));
-    }
-    let fresh_tools = crate::progress::wait("copying luoto's tools into the env", || {
-        populate_tools(ctx, env, &state, &ids.tools, &trust)
-    })?;
-    volumes.push(("tools", fresh_tools));
-    discard_volumes(ctx, env, &state, &volumes)?;
+    networks(ctx, env, &a, apple)?;
+    let fresh_work = ensure_volumes(ctx, env, &p, &state, &ids, &trust)?;
 
     let gate = start_gate(ctx, env, &p, &state, &env_ca, &ids.gate)?;
     // On Apple the dev container keeps its tun device when the gate restarts: the host link
@@ -699,6 +892,163 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     )?;
     drop(starting);
 
+    let (cloned_workspace, copy_folders, seeded_repos) =
+        fill_workspace(ctx, env, &p, &state, fresh_work)?;
+    let installs_pending = cloned_workspace || state.installs_pending;
+    if project::review(ctx, env)? {
+        restart_reviewed(ctx, env, &mut p, &state, &env_ca, &ids, opts)?;
+    }
+    let (seeded, cloned) = seed_repos(ctx, env, &p, &state, copy_folders, &seeded_repos)?;
+    let install = offer_suggestions(ctx, env, &mut p, cloned, installs_pending, opts)?;
+    let (user, ahead) = run_installs(ctx, env, &p, &state, install, opts)?;
+
+    crate::watch::spawn(ctx);
+
+    if !opts.quiet {
+        for l in &p.compiled.left_out {
+            crate::progress::warn(l);
+        }
+    }
+    let open = egress_open(env, &p, opts);
+    if opts.quiet || opts.brief {
+        seeded.warn();
+    } else {
+        say_up(env, &p, dev, &seeded);
+        say_next(ctx, env, ahead, &user, open);
+        // Now that the gate and vault run on the new images, the old ones are unused.
+        if ids.pulled {
+            crate::disk::note_superseded(ctx);
+        }
+        crate::disk::hint_growth(ctx, env);
+    }
+    Ok(())
+}
+
+/// What `up` checks and asks before it takes the env's lock: the dev image and the IDs of
+/// luoto's images.
+fn preflight(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<(String, ImageIds)> {
+    crate::azure_identity::forget_login_needed();
+    ensure_vm(ctx)?;
+    if !opts.quiet {
+        crate::disk::warn_if_low(ctx);
+    }
+    EnvFile::load(&ctx.paths, env)?.prune_expired()?;
+    ask_credentials(ctx, env)?;
+    let cfg = layered(ctx, env)?;
+    sudo_enforceable(ctx, env, &cfg)?;
+    if let Some(why) = cfg
+        .baseline
+        .refuses_start(ctx.rt.flavor, ctx.global.gvisor.is_some())
+    {
+        bail!("env `{env}` can't start: {why}");
+    }
+    let image = env_image(ctx, &cfg);
+    let ids = ensure_images(ctx, &image)?;
+    Ok((image, ids))
+}
+
+/// Until when the env's egress is open, if it is: said here on a quiet or brief `up`, in
+/// its last lines otherwise.
+fn egress_open(
+    env: &str,
+    p: &Plan,
+    opts: &UpOptions,
+) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+    let open = p
+        .compiled
+        .policy
+        .open_at(chrono::Utc::now())
+        .map(|o| o.until);
+    if let Some(until) = open
+        && (opts.quiet || opts.brief)
+    {
+        let width = crate::text::columns().saturating_sub(10);
+        err!(
+            "egress of `{env}` is {}",
+            crate::egress::state_line(env, until, width)
+        );
+    }
+    open
+}
+
+/// The env's networks: its internal one, made when missing (not on Apple, where the dev
+/// container's only link is its tun device), and the gate's NAT network.
+fn networks(ctx: &Ctx, env: &str, a: &names::Addrs, apple: bool) -> Result<()> {
+    let rt = &ctx.rt;
+    let new_net = !apple && !rt.network_exists(&names::internal_net(env));
+    if new_net
+        && let Some((holder, _)) = rt
+            .subnets()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(_, s)| *s == a.subnet)
+    {
+        let me = names::instance();
+        bail!(
+            "network `{holder}` already uses this env's subnet {}: `{me} export -e {env}`, \
+             `{me} rm -e {env}` and `{me} import {env}.luoto.tar` move the env to a free one",
+            a.subnet
+        );
+    }
+    if new_net {
+        rt.create_internal_network(
+            &names::internal_net(env),
+            &a.subnet,
+            &a.gateway.to_string(),
+            Some(&a.gate.to_string()),
+            &labels(env, "net"),
+        )?;
+    }
+    nat_network(
+        ctx,
+        &names::egress_net(env),
+        &a.egress_subnet,
+        &labels(env, "net"),
+        &names::gate(env),
+        &format!("{} up -e {env}", names::instance()),
+    )?;
+    Ok(())
+}
+
+/// The env's volumes, made where missing, luoto's tools copied in, discarding set once:
+/// whether the workspace volume was made now.
+fn ensure_volumes(
+    ctx: &Ctx,
+    env: &str,
+    p: &Plan,
+    state: &EnvState,
+    ids: &ImageIds,
+    trust: &str,
+) -> Result<bool> {
+    // The workspace is filled once per volume: the host remembers that it did, but a volume
+    // created now (a new VM, a removed volume) starts empty whatever the host remembers.
+    let fresh_work = create_volume(ctx, env, "work")?;
+    let mut volumes = vec![("work", fresh_work)];
+    for v in ["home", "gate"] {
+        volumes.push((v, create_volume(ctx, env, v)?));
+    }
+    // Only an env that receives a share has one: an env without keeps its spec.
+    if !p.cfg.shares.is_empty() {
+        volumes.push(("shares", create_volume(ctx, env, "shares")?));
+    }
+    let fresh_tools = crate::progress::wait("copying luoto's tools into the env", || {
+        populate_tools(ctx, env, state, &ids.tools, trust)
+    })?;
+    volumes.push(("tools", fresh_tools));
+    discard_volumes(ctx, env, state, &volumes)?;
+    Ok(fresh_work)
+}
+
+/// The env's folder or remote into `/workspace`, when it goes in: whether the env's own
+/// remote was cloned now, whether folders of this machine may be copied in, and the repos
+/// the volume holds already.
+fn fill_workspace(
+    ctx: &Ctx,
+    env: &str,
+    p: &Plan,
+    state: &EnvState,
+    fresh_work: bool,
+) -> Result<(bool, bool, BTreeSet<String>)> {
     // Nothing the clone of the env's own remote brings runs, installs or is granted until the
     // user has seen its luoto.toml (`project::review`) and what it would install (below).
     let mut cloned_workspace = false;
@@ -711,7 +1061,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         refill,
         needs_yes,
         seeded: seeded_repos,
-    } = fill(&state, fresh_work, ws);
+    } = fill(state, fresh_work, ws);
     let copy_folders = !needs_yes || copy_imported(ctx, env, ws)?;
     if refill && !waits(ws) && (ws.dir.is_none() || copy_folders) {
         match (&ws.dir, &ws.url) {
@@ -754,37 +1104,76 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
         // for the next.
         EnvState::update(&ctx.paths, env, |s| filled(s, cloned_workspace))?;
     }
-    let installs_pending = cloned_workspace || state.installs_pending;
-    if project::review(ctx, env)? {
-        // Its agents and repos may need credentials too.
-        ask_credentials(ctx, env)?;
-        // The accepted settings reach the gate (policy, credentials, ports) and the runtime env.
-        let image = p.image.clone();
-        p = plan(ctx, env)?;
-        let _restarting = crate::progress::waiting(&format!("starting `{env}` with them"));
-        if start_gate(ctx, env, &p, &state, &env_ca, &ids.gate)? != Launch::AlreadyRunning {
-            let restart = if apple { Restart::No } else { Restart::Gate };
-            start_dev(ctx, env, &p, &state, &ids, restart)?;
-            after_start(ctx, env, &p, &state, !opts.no_selftest, opts.quiet)?;
-        } else {
-            sync::write_runtime_env(ctx, env, &p.compiled)?;
-        }
-        drop(_restarting);
-        if p.image != image {
-            crate::progress::note(&format!(
-                "luoto.toml names another image; `luoto up -e {env} --recreate` applies it \
-                 (volumes are kept)"
-            ));
-        }
+    Ok((cloned_workspace, copy_folders, seeded_repos))
+}
+
+/// After the user accepted the env's luoto.toml: its credentials asked, and the gate and
+/// dev container started with its settings.
+fn restart_reviewed(
+    ctx: &Ctx,
+    env: &str,
+    p: &mut Plan,
+    state: &EnvState,
+    env_ca: &EnvCa,
+    ids: &ImageIds,
+    opts: &UpOptions,
+) -> Result<()> {
+    let apple = ctx.rt.flavor == Flavor::Apple;
+    // Its agents and repos may need credentials too.
+    ask_credentials(ctx, env)?;
+    // The accepted settings reach the gate (policy, credentials, ports) and the runtime env.
+    let (image, sudo_before) = (p.image.clone(), p.cfg.sudo(&ctx.global));
+    *p = plan(ctx, env)?;
+    sudo_enforceable(ctx, env, &p.cfg)?;
+    let _restarting = crate::progress::waiting(&format!("starting `{env}` with them"));
+    if start_gate(ctx, env, p, state, env_ca, &ids.gate)? != Launch::AlreadyRunning {
+        let restart = if apple { Restart::No } else { Restart::Gate };
+        start_dev(ctx, env, p, state, ids, restart)?;
+        after_start(ctx, env, p, state, !opts.no_selftest, opts.quiet)?;
+    } else {
+        sync::write_runtime_env(ctx, env, &p.compiled)?;
     }
-    // Shares removed while the env was stopped: their folders go.
-    crate::liverelay::prune(ctx, env, &p.cfg);
+    drop(_restarting);
+    // What only a dev container made anew takes. A difference the review didn't make is
+    // `start_or_create`'s to say.
+    let sudo = p.cfg.sudo(&ctx.global);
+    let mut anew = Vec::new();
+    if p.image != image {
+        anew.push("names another image");
+    }
+    if sudo != sudo_before && made_without_sudo(&ctx.rt, env) == Some(sudo) {
+        anew.push(if sudo {
+            "turns sudo on"
+        } else {
+            "turns sudo off"
+        });
+    }
+    if !anew.is_empty() {
+        crate::progress::note(&format!(
+            "luoto.toml {}; `luoto up -e {env} --recreate` applies {} (volumes are kept)",
+            anew.join(" and "),
+            if anew.len() > 1 { "them" } else { "it" }
+        ));
+    }
+    Ok(())
+}
+
+/// The env's repos into `/workspace/<name>`: what was seeded, and whether a remote was
+/// cloned now.
+fn seed_repos(
+    ctx: &Ctx,
+    env: &str,
+    p: &Plan,
+    state: &EnvState,
+    copy_folders: bool,
+    seeded_repos: &BTreeSet<String>,
+) -> Result<(repos::Seeded, bool)> {
     let seeded = if copy_folders {
-        repos::seed(ctx, env, &p.cfg, &seeded_repos)
+        repos::seed(ctx, env, &p.cfg, seeded_repos)
     } else {
         let mut held = p.cfg.clone();
         held.workspace.repos.retain(|_, r| r.dir.is_none());
-        repos::seed(ctx, env, &held, &seeded_repos)
+        repos::seed(ctx, env, &held, seeded_repos)
     };
     let repos = seeded.done.clone();
     let cloned = repos.iter().any(|n| {
@@ -798,6 +1187,19 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     if repos != state.repos {
         EnvState::update(&ctx.paths, env, |s| s.repos = repos)?;
     }
+    Ok((seeded, cloned))
+}
+
+/// What new clones suggest, offered, and the question about installing what the env's
+/// own remote pins: whether to install on this `up`.
+fn offer_suggestions(
+    ctx: &Ctx,
+    env: &str,
+    p: &mut Plan,
+    cloned: bool,
+    installs_pending: bool,
+    opts: &UpOptions,
+) -> Result<bool> {
     // New clones bring files of their own: the presets and toolchains they suggest, offered
     // as `luoto init` offers a folder's.
     let mut install = true;
@@ -810,8 +1212,10 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
                     format!("the repos cloned into `{env}` suggest:")
                 };
                 if crate::init::offer(ctx, env, &found, &heading, false, true)? {
-                    sync::reapply(ctx, env)?;
-                    p = plan(ctx, env)?;
+                    *p = match sync::reapply(ctx, env)? {
+                        Some(applied) => applied,
+                        None => plan(ctx, env)?,
+                    };
                 }
                 if installs_pending {
                     install = ask_installs(ctx, env, &p.cfg, &found, opts.accept_installs);
@@ -830,22 +1234,62 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
             }
         }
     }
+    Ok(install)
+}
+
+/// The env's toolchains, `[deps]` and agents installed, when `install`: the login user,
+/// and what was read ahead for the lines that end `up`.
+fn run_installs(
+    ctx: &Ctx,
+    env: &str,
+    p: &Plan,
+    state: &EnvState,
+    install: bool,
+    opts: &UpOptions,
+) -> Result<(String, Ahead)> {
+    // What the rest of `up` reads in the env, in one exec: what the installs decide on, and
+    // the facts its last lines offer editors by.
+    let user =
+        EnvState::load(&ctx.paths, env)?.map_or_else(|| "dev".into(), |s| s.login().to_string());
+    let agents: Vec<String> = p.cfg.agents.names().cloned().collect();
+    let brief = opts.quiet || opts.brief;
+    let mut b = Batch::default();
+    let mut reads = Vec::new();
     if install {
-        if let Err(e) = deps::ensure(
+        let deps = deps::reads(ctx, env, &p.cfg, state.home(), deps::Scope::All);
+        reads.extend(deps.into_iter().map(|s| b.add(s)));
+    }
+    let deps_reads = reads.len();
+    if install && let Some(s) = crate::agents::missing_step(&agents) {
+        reads.push(b.add(s));
+    }
+    if !brief {
+        reads.push(b.add(crate::connect::Facts::step(&user)));
+    }
+    let mut ran = b.run(ctx, env);
+    let mut ahead = ran.ahead(&reads[deps_reads..]);
+    if install {
+        let installed = deps::ensure_with(
             ctx,
             env,
             &p.cfg,
             state.home(),
             deps::Scope::All,
             &mut deps::ask_terminal(env, deps::Answer::Stop),
-        ) {
+            ran.ahead(&reads[..deps_reads]),
+        )
+        .unwrap_or_else(|e| {
             crate::progress::warn(&format!(
                 "deps not installed ({e:#}); {}; `luoto up -e {env}` retries",
                 crate::logs::InstallLog::hint(env)
             ));
+            true
+        });
+        // What an install ran may have changed what was read after it.
+        if installed {
+            ahead.clear();
         }
-        let agents: Vec<String> = p.cfg.agents.names().cloned().collect();
-        if let Err(e) = crate::agents::ensure(ctx, env, &agents, opts.quiet) {
+        if let Err(e) = crate::agents::ensure(ctx, env, &agents, opts.quiet, &mut ahead) {
             crate::progress::warn(&format!(
                 "agents not installed ({e:#}); `luoto up -e {env}` retries"
             ));
@@ -856,90 +1300,78 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     if install && let Some(c) = &p.cfg.credentials.azure {
         crate::azure_identity::login_in_env(ctx, env, c);
     }
+    Ok((user, ahead))
+}
 
-    crate::watch::spawn(ctx);
+/// That the env is up, the repos that aren't there and its ports.
+fn say_up(env: &str, p: &Plan, dev: Launch, seeded: &repos::Seeded) {
+    let style = crate::style::out();
+    head!(
+        "env `{env}` is up{}{}",
+        if dev == Launch::Created {
+            " (new dev container)"
+        } else {
+            ""
+        },
+        match seeded.failed.len() {
+            0 => String::new(),
+            1 => ", but a repo isn't there:".to_string(),
+            n => format!(", but {n} repos aren't there:"),
+        }
+    );
+    // Last, where they are read: a repo that failed mid-output is easy to miss.
+    let width = crate::text::columns();
+    for f in &seeded.failed {
+        for (i, l) in f.lines().enumerate() {
+            // Under its first line, hanging: the repo's name stands out.
+            let text = crate::text::wrap(l.trim_start(), "    ", width);
+            println!("{}", if i == 0 { &text[2..] } else { &text });
+        }
+    }
+    if !p.cfg.ports.is_empty() {
+        let ports: Vec<String> = p
+            .cfg
+            .ports
+            .iter()
+            .map(|p| format!("http://127.0.0.1:{p}"))
+            .collect();
+        println!("{}{}", style.dim("  ports:   "), ports.join("  "));
+    }
+}
 
-    let open = p
-        .compiled
-        .policy
-        .open_at(chrono::Utc::now())
-        .map(|o| o.until);
-    if let Some(until) = open
-        && (opts.quiet || opts.brief)
-    {
-        let width = crate::text::columns().saturating_sub(10);
-        err!(
-            "egress of `{env}` is {}",
+/// The commands for what to do next.
+fn say_next(
+    ctx: &Ctx,
+    env: &str,
+    mut ahead: Ahead,
+    user: &str,
+    open: Option<Option<chrono::DateTime<chrono::Utc>>>,
+) {
+    let style = crate::style::out();
+    // A command for each thing to do next, its alternative after it.
+    let next = |key: &str, command: String, also: String| {
+        println!(
+            "{}{}{also}",
+            style.dim(&format!("  {key:<9}")),
+            style.head(&command)
+        );
+    };
+    next("shell:", format!("luoto shell -e {env}"), String::new());
+    // Only what this env can open: a launchpad's /workspace is no git repository.
+    let facts =
+        crate::connect::Facts::from(ahead.run(ctx, env, &crate::connect::Facts::step(user)));
+    for (key, command, also) in crate::connect::offers(env, facts) {
+        next(key, command, also);
+    }
+    next("egress:", format!("luoto egress -e {env}"), String::new());
+    if let Some(until) = open {
+        let width = crate::text::columns().saturating_sub(11);
+        out_text!(
+            "           {}",
             crate::egress::state_line(env, until, width)
         );
     }
-    if opts.quiet || opts.brief {
-        seeded.warn();
-    } else {
-        let style = crate::style::out();
-        head!(
-            "env `{env}` is up{}{}",
-            if dev == Launch::Created {
-                " (new dev container)"
-            } else {
-                ""
-            },
-            match seeded.failed.len() {
-                0 => String::new(),
-                1 => ", but a repo isn't there:".to_string(),
-                n => format!(", but {n} repos aren't there:"),
-            }
-        );
-        // Last, where they are read: a repo that failed mid-output is easy to miss.
-        let width = crate::text::columns();
-        for f in &seeded.failed {
-            for (i, l) in f.lines().enumerate() {
-                // Under its first line, hanging: the repo's name stands out.
-                let text = crate::text::wrap(l.trim_start(), "    ", width);
-                println!("{}", if i == 0 { &text[2..] } else { &text });
-            }
-        }
-        if !p.cfg.ports.is_empty() {
-            let ports: Vec<String> = p
-                .cfg
-                .ports
-                .iter()
-                .map(|p| format!("http://127.0.0.1:{p}"))
-                .collect();
-            println!("{}{}", style.dim("  ports:   "), ports.join("  "));
-        }
-        // A command for each thing to do next, its alternative after it.
-        let next = |key: &str, command: String, also: String| {
-            println!(
-                "{}{}{also}",
-                style.dim(&format!("  {key:<9}")),
-                style.head(&command)
-            );
-        };
-        next("shell:", format!("luoto shell -e {env}"), String::new());
-        // Only what this env can open: a launchpad's /workspace is no git repository.
-        let user = EnvState::load(&ctx.paths, env)?
-            .map_or_else(|| "dev".into(), |s| s.login().to_string());
-        let facts = crate::connect::Facts::of(ctx, env, &user);
-        for (key, command, also) in crate::connect::offers(env, facts) {
-            next(key, command, also);
-        }
-        next("egress:", format!("luoto egress -e {env}"), String::new());
-        if let Some(until) = open {
-            let width = crate::text::columns().saturating_sub(11);
-            out_text!(
-                "           {}",
-                crate::egress::state_line(env, until, width)
-            );
-        }
-        next("web UI:", "luoto ui".into(), String::new());
-        // Now that the gate and vault run on the new images, the old ones are unused.
-        if ids.pulled {
-            crate::disk::note_superseded(ctx);
-        }
-        crate::disk::hint_growth(ctx, env);
-    }
-    Ok(())
+    next("web UI:", "luoto ui".into(), String::new());
 }
 
 /// After the env's own remote is cloned in: what installing would act on (the toolchains the
@@ -993,7 +1425,7 @@ fn ask_installs(
     if !agents.is_empty() {
         println!("  agents     {}", agents.join(", "));
     }
-    let d = deps::merged(&ctx.global.deps, &cfg.deps);
+    let d = &cfg.deps;
     if !d.system.is_empty() || !d.run.is_empty() {
         println!("  [deps]     system packages and setup commands, as the env's config says");
     }
@@ -1347,6 +1779,16 @@ fn start_gate(
     Ok(launch)
 }
 
+/// How a dev container starts: init.sh in root's environment, as every root exec
+/// (`runtime::Exec::root`).
+const INIT: [&str; 5] = [
+    luoto_shared::SANDBOX,
+    "root",
+    "--",
+    "/bin/sh",
+    "/opt/luoto/init.sh",
+];
+
 fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) -> Result<RunSpec> {
     let rt = &ctx.rt;
     let cfg = &p.cfg;
@@ -1371,7 +1813,8 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         .collect(),
         binds: Vec::new(),
         tmpfs: vec!["/run/luoto:rw,mode=755,size=4m".into()],
-        entrypoint: Some("/opt/luoto/init.sh".into()),
+        entrypoint: Some(INIT[0].into()),
+        cmd: INIT[1..].iter().map(|s| s.to_string()).collect(),
         user: Some("0:0".into()),
         // init.sh comes from the tools image and runs only at container start, so a new
         // tools image makes the container's spec stale.
@@ -1388,9 +1831,15 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     let a = names::addrs(state.octet);
     let gvisor = cfg.isolation(&ctx.global) == Isolation::Gvisor;
     let runsc = if gvisor {
-        Some(ctx.global.gvisor.clone().context(
-            "`isolation = \"gvisor\"` needs gVisor: run `luoto setup`, or set `isolation = \"container\"`",
-        )?)
+        let missing = cfg
+            .baseline
+            .refuses_start(rt.flavor, false)
+            .unwrap_or_else(|| {
+                "`isolation = \"gvisor\"` needs gVisor: run `luoto setup`, or set `isolation = \
+                 \"container\"`"
+                    .into()
+            });
+        Some(ctx.global.gvisor.clone().context(missing)?)
     } else {
         cfg.resources.oci_runtime.clone()
     };
@@ -1418,6 +1867,50 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         cap_add: dev_caps(rt.flavor),
         ..base
     })
+    .map(|mut spec| {
+        if !cfg.sudo(&ctx.global) {
+            no_root(&mut spec);
+        }
+        spec
+    })
+}
+
+/// What `sudo = false` adds to the dev container: no process in it gains privileges through
+/// setuid (sudo, su) or file capabilities, and init.sh writes no sudo rule. luoto's own root
+/// work runs as root from the start (`runtime::Exec::root`), so it needs neither.
+fn no_root(spec: &mut RunSpec) {
+    spec.security_opts.push("no-new-privileges".into());
+    spec.env.push(("LUOTO_SUDO".into(), "off".into()));
+    spec.labels.push((names::LABEL_SUDO.into(), "off".into()));
+}
+
+/// Whether env `env`'s dev container was made with `sudo = false`, read from its label:
+/// `None` without a container.
+pub fn made_without_sudo(rt: &Runtime, env: &str) -> Option<bool> {
+    rt.container_state_label(&names::dev(env), names::LABEL_SUDO)
+        .map(|(_, v)| v == "off")
+}
+
+/// Whether the runtime can make a dev container with `sudo = false`: Apple's `container` sets
+/// no `no-new-privileges` on a container yet.
+pub fn sudo_off_enforced(rt: &Runtime) -> bool {
+    rt.flavor != Flavor::Apple
+}
+
+/// Why sudo can't be off on Apple's `container`, for a command that would turn it off.
+pub const SUDO_OFF_ON_APPLE: &str = "Apple's `container` can't keep an env's user from root yet; podman and Docker can \
+     (`luoto setup --runtime podman`)";
+
+/// Refuses to start env `env` with sudo off where the runtime can't keep its user from root:
+/// its own file says so, or a luoto.toml or config.toml it takes.
+fn sudo_enforceable(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<()> {
+    if !cfg.sudo(&ctx.global) && !sudo_off_enforced(&ctx.rt) {
+        bail!(
+            "env `{env}` has sudo off, which Apple's `container` can't enforce yet: \
+             `luoto sudo on -e {env}`"
+        );
+    }
+    Ok(())
 }
 
 /// The dev container's capabilities, every other one dropped: podman's default set, which is
@@ -1543,8 +2036,12 @@ fn start_dev(
         ])?;
     }
     wait_until(Duration::from_secs(90), || {
-        rt.succeeds(exec(&names::dev(env)).argv(["test", "-f", "/run/luoto/ready"]))
-            .then_some(())
+        rt.succeeds(
+            exec(&names::dev(env))
+                .root()
+                .argv(["test", "-f", "/run/luoto/ready"]),
+        )
+        .then_some(())
     })
     .with_context(|| {
         format!(
@@ -1557,7 +2054,7 @@ fn start_dev(
 }
 
 /// Once both containers run: the self-test when `selftest`, then the runtime env, the login
-/// name, home files and SSH access.
+/// name, home files, agents' setup, SSH access and the shares' folders, in one exec.
 fn after_start(
     ctx: &Ctx,
     env: &str,
@@ -1571,12 +2068,26 @@ fn after_start(
         crate::progress::wait("checking the env's isolation", || check_isolation(ctx, env))?;
     }
     let _waiting = crate::progress::waiting("setting up the env");
-    sync::write_runtime_env(ctx, env, &p.compiled)?;
+    // Nothing runs without the runtime env, as nothing did when it was written on its own.
+    let mut b = Batch::default();
+    let runtime_env = b.add_input(
+        sync::runtime_env_step(),
+        sync::runtime_env_input(ctx, env, &p.compiled)?,
+    );
+    let login = b.add(Step::root(["cat", "/run/luoto/user"]).after(runtime_env));
+    let personal = personal::steps(ctx, &p.cfg, state.home(), &mut b, runtime_env);
+    let agents =
+        crate::agents::configure_steps(ctx, env, &p.cfg, &mut b, runtime_env, personal.home())?;
+    let ssh = ssh::authorize_step(ctx).map(|(s, key)| b.add_input(s.after(runtime_env), key));
+    // Shares removed while the env was stopped: their folders go (best effort).
+    b.add(crate::liverelay::prune_step(&p.cfg).after(runtime_env));
+    sync::forget_runtime_env(ctx, env)?;
+    let mut ran = b.run(ctx, env);
+    sync::forget_runtime_env(ctx, env)?;
+    sync::runtime_env_written(ran.take(runtime_env))?;
     // The login name is read back from the sandbox and ends up in the ssh_config the user
     // includes, so only a plain POSIX user name is kept.
-    let reported = ctx
-        .rt
-        .run(exec(&names::dev(env)).argv(["cat", "/run/luoto/user"]))
+    let reported = crate::provision::output(ran.take(login))
         .ok()
         .map(|u| u.trim().to_string());
     let user = reported
@@ -1589,16 +2100,11 @@ fn after_start(
     if state.user != user {
         EnvState::update(&ctx.paths, env, |s| s.user = user)?;
     }
+    personal.report(ctx, env, &mut ran, quiet);
     // Home files may have replaced an agent's config, and with it luoto's entries there; an
     // agent with options gets them on every start.
-    let copied = personal::apply(ctx, env, &p.cfg, state.home(), quiet) > 0;
-    let write = if copied {
-        crate::agents::Write::All
-    } else {
-        crate::agents::Write::Set
-    };
-    crate::agents::configure(ctx, env, &p.cfg, None, write)?;
-    if let Err(e) = ssh::authorize(ctx, env) {
+    agents.report(ctx, env, &mut ran)?;
+    if let Err(e) = ssh.and_then(|ix| ssh::authorized(ctx, env, ran.take(ix))) {
         crate::progress::warn(&format!("SSH access not set up ({e:#})"));
     }
     ssh::write_config(ctx)?;
@@ -1652,10 +2158,15 @@ pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestRep
     let mut args =
         exec(&names::dev(env))
             .user(UID)
-            .argv(["/opt/luoto/bin/sandbox", "selftest", "--json"]);
+            .argv([luoto_shared::SANDBOX, "selftest", "--json"]);
     if let Some(p) = probe {
         args.push("--probe".into());
         args.push(p.into());
+    }
+    // What the container was made with, not what the config says now: a change waits for
+    // `up --recreate`.
+    if made_without_sudo(&ctx.rt, env) == Some(true) {
+        args.push("--no-sudo".into());
     }
     let out = ctx
         .rt
@@ -1702,11 +2213,14 @@ pub fn down(ctx: &Ctx, env: &str) -> Result<bool> {
 
 /// [`down`] by a caller that has just asked the env's repos what they hold (`work`).
 pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Result<bool> {
-    crate::used::stopping(ctx, env, work);
+    // One look at its containers serves every step: nothing here starts one.
+    let e = Env::new(ctx, env);
+    let (dev, gate) = (names::dev(env), names::gate(env));
+    crate::used::stopping(ctx, env, e.runs(&dev), work);
     let _waiting = crate::progress::waiting(&format!("stopping `{env}`"));
     // `luoto ui`'s terminal sessions hang up as a terminal closing would, so their shells
     // save what they keep; the stop would kill them outright. An older helper has none.
-    if ctx.rt.is_running(&names::dev(env)) {
+    if e.runs(&dev) {
         let _ = ctx.rt.run_limited(
             crate::connect::pty_argv(env, &["close", "--all"]),
             std::time::Duration::from_secs(10),
@@ -1714,8 +2228,8 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
         );
     }
     let mut was = false;
-    for c in [names::dev(env), names::gate(env)] {
-        was |= ctx.rt.stop(&c)?;
+    for c in [dev, gate] {
+        was |= e.runs(&c) && ctx.rt.stop_running(&c)?;
     }
     if ctx.rt.flavor == Flavor::Apple {
         // An Apple network's DNS can stay silent after its containers start again, and only a
@@ -1774,6 +2288,190 @@ pub fn forget(ctx: &Ctx, env: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reads::{self, Reads};
+
+    /// A context in `dir` with env `web`, its file `text`, and no runtime.
+    fn with_env(dir: &Path, text: &str) -> Ctx {
+        let ctx = Ctx::new(
+            Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            },
+            GlobalConfig::default(),
+            Runtime {
+                bin: dir.join("no-runtime").display().to_string(),
+                flavor: Flavor::Podman,
+                connection: None,
+                api: None,
+            },
+        );
+        std::fs::create_dir_all(ctx.paths.envs_dir()).unwrap();
+        std::fs::write(ctx.paths.env_config("web"), text).unwrap();
+        ctx
+    }
+
+    #[test]
+    fn a_handle_reads_each_part_of_an_env_once_and_a_write_through_it_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = with_env(dir.path(), "version = 2\npresets = [\"npm\"]\n");
+        EnvState::fresh(7, None).save(&ctx.paths, "web").unwrap();
+        reads::take();
+        let mut e = Env::new(&ctx, "web");
+        for _ in 0..2 {
+            assert_eq!(e.file().unwrap().presets, ["npm"]);
+            e.own().unwrap();
+            e.layered().unwrap();
+            e.workspace().unwrap();
+            e.mutes().unwrap();
+            assert!(e.plan().unwrap().compiled.policy.rules.len() > 1);
+            assert_eq!(e.state().unwrap().map(|s| s.octet), Some(7));
+        }
+        let once = Reads {
+            file: 1,
+            accepted: 1,
+            state: 1,
+            compile: 1,
+        };
+        assert_eq!(reads::take(), once);
+
+        // A plan taken before the file is written is never the one served after it.
+        let rule = luoto_shared::policy::Rule::read("docs.rs");
+        e.edit(|f| f.add_rule(&rule)).unwrap();
+        assert_eq!(e.file().unwrap().allow.len(), 1, "what the edit wrote");
+        let hosts = |p: &Plan| {
+            p.compiled
+                .policy
+                .rules
+                .iter()
+                .any(|r| r.rule.host == "docs.rs")
+        };
+        assert!(hosts(e.plan().unwrap()));
+        // Its file was read to be changed, and compiled again; its state and luoto.toml stand.
+        let edited = Reads {
+            file: 1,
+            compile: 1,
+            ..Reads::default()
+        };
+        assert_eq!(reads::take(), edited);
+
+        EnvState::update(&ctx.paths, "web", |s| s.octet = 8).unwrap();
+        assert_eq!(
+            e.state().unwrap().map(|s| s.octet),
+            Some(7),
+            "kept until told"
+        );
+        e.changed_state();
+        assert_eq!(e.state().unwrap().map(|s| s.octet), Some(8));
+        e.plan().unwrap();
+        let state = Reads {
+            state: 2,
+            compile: 1,
+            ..Reads::default()
+        };
+        assert_eq!(reads::take(), state, "updated, then read once");
+
+        std::fs::write(ctx.paths.env_config("web"), "version = 2\n").unwrap();
+        assert_eq!(e.file().unwrap().presets, ["npm"], "kept until told");
+        e.changed_file();
+        assert!(e.file().unwrap().presets.is_empty());
+        e.changed();
+        e.layered().unwrap();
+        e.state().unwrap();
+        let again = Reads {
+            file: 2,
+            accepted: 1,
+            state: 1,
+            compile: 0,
+        };
+        assert_eq!(reads::take(), again);
+    }
+
+    /// One look at the env's containers serves every step of a stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_asks_the_runtime_once_what_runs() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        assert!(down(&ctx, "e").unwrap());
+        let calls = asked(d);
+        let inspects = calls.iter().filter(|c| *c == "inspect").count();
+        assert_eq!((calls[0].as_str(), inspects), ("inspect", 1), "{calls:?}");
+        assert!(
+            calls.iter().any(|c| c.contains("pty close --all")),
+            "{calls:?}"
+        );
+        let stops: Vec<&str> = calls
+            .iter()
+            .filter(|c| c.starts_with("stop "))
+            .map(String::as_str)
+            .collect();
+        let (dev, gate) = (names::dev("e"), names::gate("e"));
+        let stopped = [format!("stop -t 5 {dev} <"), format!("stop -t 5 {gate} <")];
+        assert_eq!(stops, stopped);
+    }
+
+    /// A stop as the one look finds the env: only what runs is stopped, its terminals hang up
+    /// only while its dev container runs, and an env with nothing running wasn't (its last use
+    /// stands).
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_stops_only_what_the_look_found_running() {
+        use crate::sync::tests::running_env;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut ctx = running_env(d, "");
+        let (vault, gate, dev) = (names::vault(), names::gate("e"), names::dev("e"));
+        // `container inspect` prints the file `look` and exits as `look.code` says.
+        let p = d.display();
+        ctx.rt = crate::runtime::scripted(
+            d,
+            &format!("*'container inspect'*) cat '{p}/look'; exit \"$(cat '{p}/look.code')\" ;;"),
+        );
+        let stop = |look: &str, code: i32| {
+            std::fs::write(d.join("look"), look).unwrap();
+            std::fs::write(d.join("look.code"), code.to_string()).unwrap();
+            let _ = std::fs::remove_file(ctx.paths.env_state("e").join("used"));
+            let was = down(&ctx, "e").unwrap();
+            let calls = crate::runtime::calls(d);
+            let inspects = calls.iter().filter(|c| c.contains("container inspect"));
+            assert_eq!(inspects.count(), 1, "{calls:?}");
+            let hung_up = calls.iter().any(|c| c.contains("pty close --all"));
+            let stops: Vec<String> = calls
+                .iter()
+                .filter_map(|c| c.strip_prefix("stop -t 5 "))
+                .map(|c| c.trim_end_matches(" <").to_string())
+                .collect();
+            let touched = matches!(crate::used::of(&ctx.paths, "e"), crate::used::Used::At(_));
+            (was, hung_up, stops, touched)
+        };
+        let all_exited = format!("{vault}\texited\tv\n{gate}\texited\tg\n{dev}\texited\td\n");
+        assert_eq!(stop(&all_exited, 0), (false, false, vec![], false));
+        let gate_runs = format!("{vault}\trunning\tv\n{gate}\trunning\tg\n{dev}\texited\td\n");
+        assert_eq!(stop(&gate_runs, 0), (true, false, vec![gate.clone()], true));
+        // The vault isn't there: the call fails, and prints the two that are.
+        let no_vault = format!("{gate}\trunning\tg\n{dev}\trunning\td\n");
+        assert_eq!(stop(&no_vault, 1), (true, true, vec![dev, gate], true));
+    }
+
+    #[test]
+    fn a_handle_says_a_file_that_doesnt_read_as_often_as_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = with_env(dir.path(), "version = 2\npresets = 3\n");
+        let err = |r: Result<_>| r.map(drop).map_err(|e| format!("{e:#}")).unwrap_err();
+        let e = Env::new(&ctx, "web");
+        let first = err(e.plan().map(drop));
+        assert_eq!(err(e.plan().map(drop)), first);
+        assert_eq!(err(plan(&ctx, "web").map(drop)), first);
+        assert!(first.contains("web.toml"), "{first}");
+        // Its file is reported before a state that doesn't parse either, as `plan` did.
+        std::fs::create_dir_all(ctx.paths.env_state("web")).unwrap();
+        std::fs::write(ctx.paths.env_state("web").join("state.json"), "{").unwrap();
+        assert_eq!(err(Env::new(&ctx, "web").plan().map(drop)), first);
+        let none = err(Env::new(&ctx, "none").file().map(drop));
+        assert_eq!(none, format!("{:#}", config::no_env("none")));
+    }
 
     #[test]
     fn a_dev_container_keeps_podmans_default_capabilities_on_every_runtime() {
@@ -1791,6 +2489,36 @@ mod tests {
             let audit = caps.iter().any(|c| c == "AUDIT_WRITE");
             assert_eq!(audit, flavor == Flavor::Docker, "{flavor:?}");
         }
+    }
+
+    #[test]
+    fn sudo_off_makes_a_dev_container_nothing_in_it_gains_privileges_in() {
+        let rt = |flavor| Runtime {
+            bin: "x".into(),
+            flavor,
+            connection: None,
+            api: None,
+        };
+        let mut spec = RunSpec {
+            name: "d".into(),
+            image: "i".into(),
+            ..Default::default()
+        };
+        no_root(&mut spec);
+        for flavor in [Flavor::Podman, Flavor::Docker] {
+            let a = rt(flavor).run_args(&spec, false).join(" ");
+            assert!(a.contains("--security-opt no-new-privileges"), "{a}");
+            assert!(a.contains("LUOTO_SUDO=off"), "{a}");
+            assert!(a.contains("luoto.sudo=off"), "{a}");
+            assert!(sudo_off_enforced(&rt(flavor)));
+        }
+        assert!(!sudo_off_enforced(&rt(Flavor::Apple)));
+    }
+
+    #[test]
+    fn init_starts_as_a_root_exec_does() {
+        let a = crate::runtime::exec("d").root().argv(&INIT[3..]);
+        assert!(a.ends_with(&INIT.map(String::from)), "{a:?}");
     }
 
     #[test]

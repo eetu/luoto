@@ -8,7 +8,7 @@ your secrets or sending data anywhere you did not allow.
 | trusted (TCB) | untrusted |
 | --- | --- |
 | the host OS and user, the `luoto` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content |
-| the container runtime and its VM | anything the sandbox prints or writes (it has root inside via sudo; the host UI is the only source of policy truth) |
+| the container runtime and its VM | anything the sandbox prints or writes (it has root inside via sudo, unless the env sets `sudo = false`; the host UI is the only source of policy truth) |
 | the gate and vault containers | text in access requests (shown as untrusted in the UI and CLI) |
 | secret sources (1Password, keyring, OpenBao) | |
 
@@ -63,6 +63,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   intercepted, so every request is logged with its method and path. Only the env's own file
   opens it: config.toml and a repository's `luoto.toml` can't, nor can a request from the
   sandbox, and `luoto import` lists it.
+- **Organization baseline.** Your own config can loosen an env: a `*` rule, open egress,
+  tunnels, `isolation = "container"`. A machine's baseline file, outside your folders
+  (`/Library/Application Support/luoto/baseline.toml`, `/etc/luoto/baseline.toml`), takes
+  each away for every env: no env file, `luoto.toml`, request or approval brings it back, and
+  what a config has of it is left out when it applies. A file that doesn't load stops luoto
+  from applying any config. It holds luoto, not the user, who stays trusted: under
+  `LUOTO_HOME` luoto reads the baseline there, and another build need not read one
+  ([baseline](docs/configuration.md#organization-baseline)).
 - **Path matching.** A path is matched and forwarded in one canonical form; dot segments, empty
   segments and backslashes are refused.
 - **Secrets.** Root secrets live only in the vault's memory (`PR_SET_DUMPABLE` off from
@@ -80,7 +88,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   stays empty. Gates share no network with each other or the vault: each reaches the vault
   on a unix socket of its env's (a folder of the vault's socket volume that only its gate
   mounts; on Apple's `container`, links the background watcher opens to the gate and joins
-  to the vault under the env's name), and the vault takes only that env's token there. A gate
+  to the vault under the env's name), and the vault takes only that env's token there. An env
+  has only the credentials its own file names, itself or through a `config.toml` library it
+  `uses` (never an Azure identity, never from a `luoto.toml`). A gate
   receives only its env's bindings, as short-lived values
   (GitHub installation tokens restricted to the env's repositories and permissions). On a
   credentialed host the gate removes any credential the client sent before injecting its own
@@ -302,7 +312,16 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   sandbox is root in a container of Docker's, with no ID range of its own. On every runtime,
   root in the dev container holds podman's default capabilities only, whatever the runtime's
   config adds (no raw sockets or device nodes), plus on Docker the one sudo writes its audit
-  record with, and on Apple the one its tun device needs.
+  record with, and on Apple the one its tun device needs. With `sudo = false` (podman and
+  Docker) its user has no way to that root: no sudo rule, and the container runs with
+  `no-new-privileges`, so no setuid program or file capability raises it. What luoto runs as
+  root in it starts through a static helper in root's own environment, never the image's (a
+  system PATH, with the image's folders only where the user can't write, `HOME=/root`, no
+  loader or interpreter variables), in `/`, and writes nothing in the user's folders; the
+  self-test fails an env where the user can change a program on that PATH, a folder it lies
+  in, or root's home. An install you approve still runs its package's scripts as root; what
+  the sandbox or a `luoto.toml` asks for names a package from the image's sources, never a
+  package file or URL.
   On Apple's `container` every container is a VM of its own: the dev VM has no network card,
   only a tun link to its gate that the background watcher carries on your Mac, so it reaches
   neither your Mac nor your network but through the gate. A gate is on its env's NAT

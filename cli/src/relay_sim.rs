@@ -1727,8 +1727,8 @@ impl Hostile {
                 let Some((e, bytes)) = self.mine.get(&hostile_path(*p)).cloned() else {
                     return out;
                 };
-                msg(&Msg::Bytes(e.clone()), &mut out);
-                let mut sent = bytes.clone();
+                msg(&Msg::Bytes(e), &mut out);
+                let mut sent = bytes;
                 match cut % 6 {
                     0 => {}
                     1 => {

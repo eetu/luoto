@@ -24,6 +24,11 @@ Anything that could be a folder is one: it exists, its parent exists, or it star
 `/` or `~`. So `./acme/web` makes a new folder, and the proposal's `workspace` line says which
 it took.
 
+`--no-sudo` leaves the env's user no way to root: what the repository runs can't change the
+system, and system packages come only through installs you approve
+([sudo](../configuration.md#sudo); podman and Docker). It matters most on Docker without
+gVisor, where root in the env is root in a container of Docker's.
+
 ## The first `up`
 
 1. **Access to the remote**, before the gate starts:

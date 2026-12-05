@@ -4,15 +4,33 @@
   import { act, ago, app, copyText, expiresIn, TTLS } from "$lib/stores/app.svelte";
   import type { HostSummary } from "$lib/types";
 
+  /** The host's chip, from the fix luoto decided for it. */
   function decision(h: HostSummary): { text: string; cls: string } {
-    if (h.dns_only) return { text: "looked up", cls: "muted" };
-    if (h.opened > 0) return { text: "open", cls: "outline" };
-    if (h.tls_rejected) return { text: "pinned?", cls: "accent" };
-    // What was blocked a rule allows now: the denials are history.
-    if (h.allowed_now) return { text: "allowed", cls: "plain" };
-    if (h.denied > 0 && h.allowed === 0) return { text: "blocked", cls: "bad" };
-    if (h.denied > 0) return { text: "partly", cls: "accent" };
-    return { text: "allowed", cls: "plain" };
+    switch (h.fix.kind) {
+      case "looked_up":
+        return { text: "looked up", cls: "muted" };
+      case "keep":
+        return { text: "open", cls: "outline" };
+      case "pinned":
+        return { text: "pinned?", cls: "accent" };
+      // What was blocked a rule allows now: the denials are history.
+      case "allowed_now":
+      case "rule":
+      case "nothing":
+        return { text: "allowed", cls: "plain" };
+      default:
+        return h.allowed === 0
+          ? { text: "blocked", cls: "bad" }
+          : { text: "partly", cls: "accent" };
+    }
+  }
+
+  /** What the line under the host says happened, if anything. */
+  function why(h: HostSummary): string | null {
+    const f = h.fix;
+    if (f.kind === "allowed_now") return `blocked before rule ${f.rule}`;
+    if (f.kind === "not_private") return `rule ${f.rule} doesn't allow its private address`;
+    return h.denied > 0 ? h.last_message : null;
   }
 
   function quickAllow(h: HostSummary, write: boolean, minutes: number) {
@@ -82,6 +100,7 @@
       <tbody>
         {#each app.visibleEgress as h (h.host)}
           {@const d = decision(h)}
+          {@const because = why(h)}
           <tr
             class:selected={app.subject.kind === "host" && app.subject.host === h.host}
             tabindex="0"
@@ -92,20 +111,14 @@
             <td
               ><span
                 class="chip {d.cls}"
-                title={h.dns_only
+                title={h.fix.kind === "looked_up"
                   ? "looked up, never connected: nothing left the sandbox"
                   : undefined}>{d.text}</span
               ></td
             >
             <td class="host">
               {h.host}
-              {#if h.allowed_now}<div class="why">
-                  blocked before rule {h.allowed_now}
-                </div>{:else if h.allowed_not_private}<div class="why">
-                  rule {h.allowed_not_private} doesn't allow its private address
-                </div>{:else if h.denied > 0 && h.last_message}<div class="why">
-                  {h.last_message}
-                </div>{/if}
+              {#if because}<div class="why">{because}</div>{/if}
             </td>
             <td class="mono">{h.methods.join(" ")}</td>
             <td class="muted">{h.intakes.join(", ")}</td>

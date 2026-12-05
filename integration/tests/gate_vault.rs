@@ -530,14 +530,24 @@ fn link_to_vault(uplink: &Path, vault: &Path, stop: &AtomicBool) {
         let mut v = UnixStream::connect(vault).unwrap();
         v.write_all(format!("{ENV}\n").as_bytes()).unwrap();
         v.write_all(&buf[..n]).unwrap();
-        let (mut g2, mut v2) = (g.try_clone().unwrap(), v.try_clone().unwrap());
-        let back = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut v2, &mut g2);
-            let _ = g2.shutdown(std::net::Shutdown::Both);
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // As the watcher's links do, a joined one ends once it stops.
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = g.shutdown(std::net::Shutdown::Both);
+                let _ = v.shutdown(std::net::Shutdown::Both);
+            });
+            s.spawn(|| {
+                let _ = std::io::copy(&mut &v, &mut &g);
+                let _ = g.shutdown(std::net::Shutdown::Both);
+            });
+            let _ = std::io::copy(&mut &g, &mut &v);
+            let _ = v.shutdown(std::net::Shutdown::Both);
+            ended.store(true, Ordering::Relaxed);
         });
-        let _ = std::io::copy(&mut g, &mut v);
-        let _ = v.shutdown(std::net::Shutdown::Both);
-        let _ = back.join();
     }
 }
 
@@ -767,6 +777,112 @@ async fn the_policy_decides_and_private_addresses_are_never_dialed() {
         upstream.address().port()
     ));
     assert!(r.status == 403 && r.denied("private_address"), "{}", r.head);
+}
+
+/// A TCP relay to `to` that keeps the connections made through it, so a test can count them
+/// and close them all.
+struct Relay {
+    addr: SocketAddr,
+    conns: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Relay {
+    fn start(to: SocketAddr) -> Relay {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let conns = Arc::new(Mutex::new(Vec::new()));
+        let kept = conns.clone();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let (Ok(s), Ok(up)) = (s, TcpStream::connect(to)) else {
+                    continue;
+                };
+                kept.lock().unwrap().push(s.try_clone().unwrap());
+                let (s2, up2) = (s.try_clone().unwrap(), up.try_clone().unwrap());
+                std::thread::spawn(move || pipe(s, up));
+                std::thread::spawn(move || pipe(up2, s2));
+            }
+        });
+        Relay { addr, conns }
+    }
+
+    fn count(&self) -> usize {
+        self.conns.lock().unwrap().len()
+    }
+
+    /// Close every connection, as a server closes those it kept open.
+    fn close_all(&self) {
+        for s in self.conns.lock().unwrap().iter() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+fn pipe(mut from: TcpStream, mut to: TcpStream) {
+    let _ = std::io::copy(&mut from, &mut to);
+    let _ = to.shutdown(std::net::Shutdown::Both);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "spawns binaries; run with `just it`"]
+async fn allowed_requests_share_upstream_connections_until_a_policy_is_applied() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/secret"))
+        .and(header("x-api-key", "real-secret"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    // The next request on the connection gets none of the credential.
+    Mock::given(header_exists("x-api-key"))
+        .respond_with(ResponseTemplate::new(418))
+        .mount(&upstream)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&upstream)
+        .await;
+    let relay = Relay::start(*upstream.address());
+    let env = Env::start(&[("api.test", relay.addr), ("other.test", relay.addr)]);
+    env.credentials(
+        &[(
+            "t.key",
+            BindingSpec::Static {
+                secret_ref: "env:X".into(),
+            },
+        )],
+        &[("env:X", "real-secret")],
+    );
+    env.apply(credentialed_policy());
+
+    // Each request on a client connection of its own.
+    assert_eq!(env.get("http://api.test/secret").status, 200);
+    let r = env.get("http://api.test/other");
+    assert_eq!(r.status, 200, "{}", r.head);
+    assert_eq!(relay.count(), 1, "the second request dialed again");
+
+    // A denied request takes no connection and makes none, kept or new.
+    let r = env.request("POST", "http://api.test/other", &[], b"");
+    assert!(
+        r.status == 403 && r.denied("method_not_allowed"),
+        "{}",
+        r.head
+    );
+    let r = env.get("http://other.test/");
+    assert!(r.status == 403 && r.denied("no_rule"), "{}", r.head);
+    assert_eq!(relay.count(), 1);
+    assert_eq!(upstream.received_requests().await.unwrap().len(), 2);
+
+    // Applying a policy, the same one too, closes what was kept.
+    env.apply(credentialed_policy());
+    assert_eq!(env.get("http://api.test/other").status, 200);
+    assert_eq!(relay.count(), 2, "a connection outlived its policy");
+
+    // One its server closed is never used again.
+    relay.close_all();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(env.get("http://api.test/secret").status, 200);
+    assert_eq!(relay.count(), 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1674,6 +1790,11 @@ async fn model_apis_get_no_request_that_has_them_reach_the_network() {
         (
             &[][..],
             r#"{"tools":[],"tools":[{"type":"web_fetch"}]}"#,
+            "JSON object",
+        ),
+        (
+            &[][..],
+            r#"{"tools":[{"type":"web_fetch","type":"custom"}]}"#,
             "JSON object",
         ),
         (&[("content-encoding", "gzip")][..], plain, "compressed"),
@@ -3163,7 +3284,16 @@ mod http2_and_grpc {
                 .with_single_cert(vec![cert], key)
                 .unwrap();
             cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+            H2Server::serve(Some(tokio_rustls::TlsAcceptor::from(Arc::new(cfg)))).await
+        }
+
+        /// [`H2Server::start`] without TLS: HTTP/2 with prior knowledge (h2c), as gRPC's
+        /// plaintext mode speaks it.
+        async fn plain() -> H2Server {
+            H2Server::serve(None).await
+        }
+
+        async fn serve(tls: Option<tokio_rustls::TlsAcceptor>) -> H2Server {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3181,13 +3311,19 @@ mod http2_and_grpc {
                         return;
                     };
                     conns.fetch_add(1, Ordering::SeqCst);
-                    let (acceptor, seen, go) = (acceptor.clone(), seen.clone(), go.clone());
+                    let (tls, seen, go) = (tls.clone(), seen.clone(), go.clone());
                     tokio::spawn(async move {
+                        let svc = service_fn(move |req| answer(req, seen.clone(), go.clone()));
+                        let Some(acceptor) = tls else {
+                            let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
+                                .serve_connection(TokioIo::new(tcp), svc)
+                                .await;
+                            return;
+                        };
                         let Ok(tls) = acceptor.accept(tcp).await else {
                             return;
                         };
                         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-                        let svc = service_fn(move |req| answer(req, seen.clone(), go.clone()));
                         let io = TokioIo::new(tls);
                         if h2 {
                             let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
@@ -3283,15 +3419,13 @@ mod http2_and_grpc {
             .unwrap())
     }
 
-    /// TLS to `host` through the gate's proxy (CONNECT), trusting only `ca`, offering `alpn`.
-    async fn tls_through_gate(
+    /// A CONNECT to `authority` through the gate's proxy, answered 200.
+    async fn connect_through_gate(
         gate_port: u16,
-        host: &str,
-        ca: &TestCa,
-        alpn: &[&[u8]],
-    ) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+        authority: &str,
+    ) -> std::io::Result<tokio::net::TcpStream> {
         let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", gate_port)).await?;
-        let connect = format!("CONNECT {host}:443 HTTP/1.1\r\nHost: {host}:443\r\n\r\n");
+        let connect = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n");
         tcp.write_all(connect.as_bytes()).await?;
         let mut head = Vec::new();
         let mut byte = [0u8; 1];
@@ -3300,6 +3434,17 @@ mod http2_and_grpc {
             head.push(byte[0]);
         }
         assert!(head.starts_with(b"HTTP/1.1 200"), "{head:?}");
+        Ok(tcp)
+    }
+
+    /// TLS to `host` through the gate's proxy (CONNECT), trusting only `ca`, offering `alpn`.
+    async fn tls_through_gate(
+        gate_port: u16,
+        host: &str,
+        ca: &TestCa,
+        alpn: &[&[u8]],
+    ) -> std::io::Result<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
+        let tcp = connect_through_gate(gate_port, &format!("{host}:443")).await?;
         let mut roots = RootCertStore::empty();
         roots.add(ca.cert.clone()).unwrap();
         let mut cfg = ClientConfig::builder_with_provider(provider())
@@ -3348,6 +3493,23 @@ mod http2_and_grpc {
             .header("te", "trailers")
             .body(body)
             .unwrap()
+    }
+
+    /// HTTP/2 with prior knowledge (h2c) on `tcp`, as gRPC's plaintext mode speaks it.
+    async fn h2c_client(tcp: tokio::net::TcpStream) -> SendRequest<H2Body> {
+        let (sender, conn) = hyper::client::conn::http2::Builder::new(TokioExecutor::new())
+            .handshake(TokioIo::new(tcp))
+            .await
+            .unwrap();
+        tokio::spawn(conn);
+        sender
+    }
+
+    /// [`grpc`] without TLS, to `authority`.
+    fn grpc_plain(authority: &str, path: &str, body: H2Body) -> http::Request<H2Body> {
+        let mut req = grpc(authority, path, body);
+        *req.uri_mut() = format!("http://{authority}{path}").parse().unwrap();
+        req
     }
 
     /// A response read to its end, or as far as it went before the stream failed.
@@ -3442,7 +3604,7 @@ mod http2_and_grpc {
         }
     }
 
-    async fn grpc_env(server: &H2Server, server_ca: &TestCa, env_ca: &TestCa) -> Env {
+    fn grpc_env(server: &H2Server, server_ca: &TestCa, env_ca: &TestCa) -> Env {
         let env = Env::start(&[("grpc.test", server.addr)])
             .with_cas(upstream_cas(&[("grpc.test", server_ca)]));
         env_ca.install(&env);
@@ -3455,7 +3617,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.credentials(
             &[(
                 "t.key",
@@ -3537,7 +3699,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![write("bidi", "grpc.test", &["/test.Echo/Bidi"])],
             ..Default::default()
@@ -3668,7 +3830,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![write("grpc", "grpc.test", &[])],
             ..Default::default()
@@ -3782,7 +3944,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.apply(Policy {
             rules: vec![read("read", "grpc.test")],
             ..Default::default()
@@ -3858,7 +4020,7 @@ mod http2_and_grpc {
         let env_ca = TestCa::new("luoto sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
-        let env = grpc_env(&server, &server_ca, &env_ca).await;
+        let env = grpc_env(&server, &server_ca, &env_ca);
         env.credentials(
             &[(
                 "t.key",
@@ -3900,6 +4062,185 @@ mod http2_and_grpc {
         let trailers = seen.trailers.unwrap();
         let names: Vec<&str> = trailers.keys().map(|k| k.as_str()).collect();
         assert_eq!(names, ["x-checksum"]);
+    }
+
+    /// A write rule for `/test.Echo/*` on `grpc.test:50051`, gRPC's usual plaintext port.
+    fn plain_grpc_rule() -> CompiledRule {
+        let mut r = write("grpc", "grpc.test", &["/test.Echo/*"]);
+        r.rule.port = Some(50051);
+        r
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn grpc_without_tls_is_inspected_on_the_transparent_intake_by_its_authority() {
+        let server = H2Server::plain().await;
+        // Where the client connected: never dialed, whatever its streams name.
+        let chosen = H2Server::plain().await;
+        let transparent = free_port();
+        let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:50051");
+        let env = Env::start_with(
+            &[("grpc.test", server.addr), ("10.99.0.9", chosen.addr)],
+            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+        );
+        env.apply(Policy {
+            rules: vec![plain_grpc_rule()],
+            ..Default::default()
+        });
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", transparent))
+            .await
+            .unwrap();
+        let mut client = h2c_client(tcp).await;
+        let at = "grpc.test:50051";
+
+        let r = send(
+            &mut client,
+            grpc_plain(at, "/test.Echo/Unary", full("hello")),
+        )
+        .await;
+        assert_eq!((r.status, r.data.as_str()), (200, "hello"), "{r:?}");
+        assert_eq!(r.grpc_status(), Some("0"), "{r:?}");
+        let seen = server.seen().pop().unwrap();
+        assert_eq!(seen.version, Version::HTTP_2);
+        assert_eq!(seen.uri, "http://grpc.test:50051/test.Echo/Unary");
+        assert_eq!(seen.headers["te"], "trailers");
+
+        client.ready().await.unwrap();
+        let req = grpc_plain(at, "/test.Echo/Stream", full(""));
+        let mut body = client.send_request(req).await.unwrap().into_body();
+        assert_eq!(next(&mut body).await, "one");
+        server.go.notify_one();
+        assert_eq!(next(&mut body).await, "two");
+
+        let r = send(&mut client, grpc_plain(at, "/other.Svc/Get", full(""))).await;
+        assert_eq!((r.status, r.grpc_status()), (200, Some("7")), "{r:?}");
+        let msg = r.grpc_message();
+        assert!(msg.contains("luoto allow -e it grpc.test"), "{msg}");
+        let d = denial(&env, "path_not_allowed");
+        assert_eq!(d["intake"], "transparent", "{d}");
+        assert_eq!(
+            (d["host"].as_str(), d["port"].as_u64()),
+            (Some("grpc.test"), Some(50051))
+        );
+
+        // Each stream is decided by the host it names, on the port the client connected to.
+        let r = send(
+            &mut client,
+            grpc_plain("other.test:50051", "/test.Echo/Unary", full("")),
+        )
+        .await;
+        assert_eq!(r.grpc_status(), Some("7"), "{r:?}");
+        denial(&env, "no_rule");
+        let r = send(
+            &mut client,
+            grpc_plain("grpc.test:8080", "/test.Echo/Unary", full("")),
+        )
+        .await;
+        assert_eq!(r.grpc_status(), Some("7"), "{r:?}");
+        denial(&env, "invalid_host");
+
+        assert_eq!(
+            server.conns.load(Ordering::SeqCst),
+            1,
+            "one upstream connection"
+        );
+        assert_eq!(chosen.conns.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_plaintext_grpc_call_to_a_server_without_http2_is_unavailable() {
+        let old = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = old.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in old.incoming().flatten() {
+                let _ = read_head(&mut s);
+                let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let transparent = free_port();
+        let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:80");
+        let env = Env::start_with(
+            &[("old.test", addr)],
+            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+        );
+        env.apply(Policy {
+            rules: vec![write("old", "old.test", &[])],
+            ..Default::default()
+        });
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", transparent))
+            .await
+            .unwrap();
+        let mut client = h2c_client(tcp).await;
+        let r = send(
+            &mut client,
+            grpc_plain("old.test", "/test.Echo/Unary", full("x")),
+        )
+        .await;
+        assert_eq!(r.grpc_status(), Some("14"), "{r:?}");
+        assert!(
+            r.grpc_message().contains("upstream request failed"),
+            "{r:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn h2c_in_a_connect_is_served_and_other_plaintext_is_told_the_tunnel() {
+        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let server = H2Server::plain().await;
+        let env = Env::start(&[("grpc.test", server.addr)]);
+        env_ca.install(&env);
+        env.apply(Policy {
+            rules: vec![plain_grpc_rule()],
+            ..Default::default()
+        });
+        let at = "grpc.test:50051";
+        let tcp = connect_through_gate(env.gate_port, at).await.unwrap();
+        let mut client = h2c_client(tcp).await;
+
+        let r = send(
+            &mut client,
+            grpc_plain(at, "/test.Echo/Unary", full("hello")),
+        )
+        .await;
+        assert_eq!(
+            (r.data.as_str(), r.grpc_status()),
+            ("hello", Some("0")),
+            "{r:?}"
+        );
+        assert_eq!(server.seen().pop().unwrap().version, Version::HTTP_2);
+        let r = send(&mut client, grpc_plain(at, "/other.Svc/Get", full(""))).await;
+        assert_eq!(r.grpc_status(), Some("7"), "{r:?}");
+        assert_eq!(denial(&env, "path_not_allowed")["intake"], "proxy");
+        // The CONNECT decided the destination: a stream may not name another.
+        let r = send(
+            &mut client,
+            grpc_plain("other.test:50051", "/test.Echo/Unary", full("")),
+        )
+        .await;
+        assert_eq!(r.grpc_status(), Some("7"), "{r:?}");
+        denial(&env, "invalid_host");
+
+        // A client that ends its CONNECT before it says anything is told the tunnel too.
+        drop(connect_through_gate(env.gate_port, at).await.unwrap());
+        let d = denial(&env, "not_http");
+        let msg = d["message"].as_str().unwrap();
+        assert!(
+            msg.contains("sent nothing") && msg.contains("--tunnel"),
+            "{msg}"
+        );
+
+        let mut tcp = connect_through_gate(env.gate_port, at).await.unwrap();
+        tcp.write_all(b"\x01\x02\x03 hello").await.unwrap();
+        let d = denial(&env, "not_http");
+        let msg = d["message"].as_str().unwrap();
+        assert!(
+            msg.contains("luoto allow -e it grpc.test --port 50051 --tunnel"),
+            "{msg}"
+        );
+        assert_eq!(d["intake"], "proxy");
+        assert_eq!(server.conns.load(Ordering::SeqCst), 1);
     }
 }
 

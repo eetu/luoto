@@ -15,7 +15,7 @@ env's name and its current rules.
   fetching a page or calling an API from here only works for allowed hosts, and a model API
   request that has the provider fetch a URL or call an MCP server is refused unless the user
   allowed server tools. A websocket needs the user's `luoto allow -e <env> <host> --ws`.
-  gRPC goes through the gate like any HTTPS: every call is a POST to
+  gRPC, with TLS or without, goes through the gate like any HTTP: every call is a POST to
   `/<package.Service>/<Method>`, so request write access to those paths (`--write --path
   '/<package.Service>/*'`); a refused call comes back as `PERMISSION_DENIED` with the gate's
   explanation as its message.
@@ -153,9 +153,10 @@ the merge request.
   shell has its placeholder logins.
 - CLI tools installed for the user (`npm i -g`, `pipx install`) land in `~/.local/bin` and
   persist. A system package of your own (`sudo apt-get install …`) vanishes when the container
-  is recreated. For one the project needs, or a toolchain it doesn't pin, ask the user to keep
-  it in the env (MCP: `sandbox_request_install`); approved, it is installed and comes back with
-  every recreated container:
+  is recreated, and where `sandbox status` says sudo is off there is no root at all. For one
+  the project needs, or a toolchain it doesn't pin, ask the user to keep it in the env (MCP:
+  `sandbox_request_install`); approved, it is installed and comes back with every recreated
+  container:
 
       sandbox request --package postgresql-client --reason "<why>" --wait
       sandbox request --tool node@24 --reason "<why>" --wait

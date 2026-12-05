@@ -14,6 +14,7 @@ agents = ["claude"]           # with options: [agents.claude] tables (guides/age
 ports = [5173]                # published by the gate itself (servers listening on all interfaces);
                               # never luoto ui's own, 47878 and 47879
 # isolation = "container"     # default gVisor; this shares the VM's kernel, builds ~1.6× faster
+# sudo = false                # no way to root for the env's user (`luoto sudo off`)
 # idle_stop = "2h"            # default 30m; "off" disables
 # auto_forward = false        # don't forward listening ports to localhost here
 # transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
@@ -145,10 +146,50 @@ run = ["git config --global pull.rebase true"]  # as you, in your home; keep the
 hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 ```
 
-`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop` and `auto_forward`
-too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
+`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
+and `sudo` too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
 for every env that has that agent; an env's own, and its `luoto.toml`'s, come on top.
-Credentials go only in each env's own file, and so does `dangerously_pull_on_stop`
+An env's own file drops what those give it with `-name` in `presets`, `agents` and its
+`[deps]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
+and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
+`luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env>` lists
+each setting the env applies and marks what `luoto up` leaves out: what its file drops, what
+the baseline refuses, a rule past its `expires`; `--origin` adds where each came from (its
+file, its `luoto.toml`, `config.toml`, a library, the organization baseline, the default).
+
+```toml
+presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
+agents = ["-codex"]
+
+[deps]
+system = ["-jq"]              # config.toml's jq, but not in this env
+```
+
+Credentials go in each env's own file, so none reaches an env that doesn't name it. Ones that
+several envs share can be kept once in `config.toml`'s `[library.<name>]`, in the same tables
+but `azure` (an Azure identity is one env's own), and each env that names it in `uses` gets
+them under its own: its own credential of a kind
+wins, per provider, custom name, git host and GitHub owner (of two libraries, the first
+named). The UI's credentials say which came from a library.
+
+```toml
+# config.toml
+[library.work.credentials.github]
+token = "op://Work/github/token"
+repos = ["acme/*"]
+
+[library.work.credentials.anthropic]
+api_key = "op://Work/anthropic/key"
+```
+
+```toml
+uses = ["work"]               # in an env's file
+
+[credentials.anthropic]       # its own, over the library's
+oauth_token = "op://Private/claude/token"
+```
+
+So does `dangerously_pull_on_stop` go only in each env's own file
 (`luoto pull --on-stop on|off` writes it;
 [headless runs](guides/headless.md#its-changes-in-your-folder) say what it writes and holds
 back, a project's manifests among the latter): `config.toml` and a `luoto.toml` refuse it,
@@ -260,6 +301,56 @@ Azure DevOps credential) or a `[[credentials.git]]` host; others' work only thro
 SSH sessions are unscoped by repository, so use a deploy key where that matters
 ([SECURITY.md](../SECURITY.md#what-holds-the-line)). From 1Password, the key's ref is
 `op://<vault>/<item>/private key?ssh-format=openssh`.
+
+## sudo
+
+The env's user has passwordless sudo, so tools and agents can install what they need, as on
+any machine. `sudo = false` (`luoto sudo off -e <env>`, or `luoto init --no-sudo`) leaves it no
+way to root: no sudo rule, and the dev container runs with `no-new-privileges`, so `sudo`, `su`
+and every other setuid program gain nothing. System packages then come only through installs
+you approve (`[deps] system`, a package the sandbox requests); toolchains and user installs
+(`npm i -g`, `pipx`) work as before. What luoto runs as root in the env (those installs, its
+own setup) runs in root's own environment, never the image's: a system PATH (with the image's
+own folders only where the user can't write), `HOME=/root`, and no loader or interpreter
+variables. It applies when the dev container is made anew (`luoto up --recreate`, which
+`luoto status` names until then), and the self-test checks it at every start. `config.toml`
+sets it for every env, a `luoto.toml` may turn it off but never on, and the env's own setting
+wins over both (`luoto sudo on` writes `sudo = true` over a `false` below it). Not on Apple's
+`container` yet, which sets no `no-new-privileges` on a container
+([apple/container#2162](https://github.com/apple/container/pull/2162)): `luoto up` refuses an
+env with sudo off there.
+
+```toml
+sudo = false                  # in an env's file, config.toml (every env) or a luoto.toml
+
+[deps]                        # system packages then come only from installs you approve
+system = ["postgresql-client"]
+```
+
+## Organization baseline
+
+Whoever manages the machine can hold every env to a baseline that no env file, `luoto.toml`,
+request or approval loosens. It is a file of the machine's, outside your folders:
+`/Library/Application Support/luoto/baseline.toml` on macOS, `/etc/luoto/baseline.toml` on
+Linux, `%ProgramData%\luoto\baseline.toml` on Windows (`<LUOTO_HOME>/baseline.toml` under
+`LUOTO_HOME`). Every key is optional; without the file nothing is held.
+
+```toml
+version = 2
+any_host = false   # no rule for every host (`*`, `0.0.0.0/0`, `::/0`), no open egress
+tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over HTTPS
+gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
+```
+
+`luoto allow`, `luoto approve`, `luoto egress open`, `luoto init` and the UI refuse what it
+holds, naming what it allows instead: one host, or a tunnel's host inspected. What an env has
+already is left out when its config applies, and `luoto up` and `luoto status` say so, each
+with the command that removes it; a `luoto.toml`'s rules left out show in its review and in
+`luoto status`. Under
+`gvisor = true` an env with `isolation = "container"` runs on gVisor, and none starts on a
+runtime without it (Docker, or podman before `luoto setup`). A file that doesn't load stops
+every command that applies a config, with its cause. `luoto status` and `luoto doctor` show
+the baseline.
 
 ## Toolchains
 

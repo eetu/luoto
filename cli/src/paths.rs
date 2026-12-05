@@ -106,6 +106,23 @@ impl Paths {
     }
 }
 
+/// The organization baseline (`baseline.rs`): a file of the machine's, outside any user's
+/// folders, for whoever manages it to write; under `LUOTO_HOME`, there.
+pub fn baseline() -> PathBuf {
+    if let Some(home) = std::env::var_os("LUOTO_HOME") {
+        return PathBuf::from(home).join("baseline.toml");
+    }
+    #[cfg(target_os = "macos")]
+    let dir = PathBuf::from("/Library/Application Support/luoto");
+    #[cfg(windows)]
+    let dir =
+        PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
+            .join("luoto");
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let dir = PathBuf::from("/etc/luoto");
+    dir.join("baseline.toml")
+}
+
 /// Write a file readable only by the current user.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {

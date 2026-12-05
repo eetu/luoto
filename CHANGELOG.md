@@ -7,6 +7,69 @@ release may break.
 
 ## [Unreleased]
 
+## [0.8.5] - 2026-12-05
+
+### Added
+
+- `luoto sudo off` (`sudo = false`, `luoto init --no-sudo`) leaves an env's user no way to root:
+  system packages come only through installs you approve. Podman and Docker ([sudo](https://github.com/eetu/luoto/blob/main/docs/configuration.md#sudo)).
+- `-name` in an env's `presets`, `agents` or `[deps]` lists drops what `config.toml` or its
+  `luoto.toml` gives it; `luoto agent rm` writes it for an agent the team's file gives.
+- Credentials several envs share are kept once in `config.toml`'s `[library.<name>]`; an env
+  that names it in `uses` gets them under its own ([configuration](https://github.com/eetu/luoto/blob/main/docs/configuration.md)).
+- `luoto config show -e <env>`: each setting the env applies, marking what `up` leaves out (its
+  file's drops, what the organization baseline refuses, a rule past its `expires`); `--origin`
+  adds the file each came from.
+- HTTP/2 without TLS (h2c, gRPC's plaintext mode) is inspected like any HTTP, from a tool that
+  ignores the proxy or through a CONNECT.
+- An organization baseline, a file of the machine's, holds every env to no `*` rule or open
+  egress, no tunnels, or gVisor ([baseline](https://github.com/eetu/luoto/blob/main/docs/configuration.md#organization-baseline)).
+
+### Changed
+
+- An env left running across the upgrade to this release needs one `luoto up` before SSH,
+  installs, port forwarding and its idle stop work; commands and the watcher's notice say so.
+- An unchanged `luoto up` makes 3 calls into the env instead of up to 14, and takes about a third
+  less time.
+- `luoto ui` reads again only what an event changed, at most every 2 s, and polls nothing while
+  its tab is hidden (but the overview browser notifications need) or for an env that is stopped.
+- With `luoto ui` open, each gate's events are read once instead of twice: the background
+  watcher keeps the egress history the UI shows, and the UI starts it while an env runs.
+- A new connection from the sandbox reuses one the gate already has to that server, skipping
+  the DNS lookup, connect and TLS handshake; applying a policy closes them.
+- `luoto approve` makes 4 calls into luoto's VM instead of 9, and `luoto allow` and other rule
+  changes 2 instead of 6 (one more for an env with secrets).
+- `luoto down` makes 3 fewer calls into luoto's VM and the UI's env page 1 fewer each refresh;
+  `luoto up` and `luoto project` 1 fewer for an env with a folder.
+- `luoto shell` and agent sessions wait on 2 calls into luoto's VM before the prompt instead of 3,
+  and 1 as they end instead of up to 4: the watcher notifies of the VM disk's growth instead
+  (with notifications off, the next `up` or `down` says it).
+
+### Fixed
+
+- A client that spoke neither TLS nor HTTP/2 inside a CONNECT, or sent nothing, was dropped with
+  no denial shown; `luoto egress` and the UI show it, with the tunnel rule that lets it through.
+- `luoto egress` kept offering `luoto allow` for a host a rule allows since; it says so, as
+  `luoto ui` does, and adds `--private` for a name the gate found on a private address.
+- `luoto ui` waited without end for the project status of an env that didn't answer; it gives
+  up after 15 s.
+- A download over HTTP/2 from a distant server was held to about 2.5 MB/s (at 100 ms); the
+  gate lets it run about eight times as fast.
+- `luoto status` and the UI could show a share's old state after the watcher failed to save
+  it once; the watcher tries again.
+- A runtime that didn't answer showed in `luoto list`, `status`, `requests` and `luoto ui` as
+  every env's containers absent and no requests; they say it didn't answer, with its error.
+- A `[[mute]]` added while an env ran didn't hide its denials from desktop notifications until
+  the env's gate restarted.
+
+### Security
+
+- A package the sandbox asks for, or a `luoto.toml`'s `[deps] system` names, comes from the
+  image's sources: a package file or URL (`x.deb`, `x.rpm`), which the env could have written,
+  is refused.
+- A model API request with a key twice in a `tools` entry passed the server-tool check on the
+  last copy; the gate refuses a key given twice in any object of the body.
+
 ## [0.8.4] - 2026-12-03
 
 ### Added
@@ -844,7 +907,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.4...HEAD
+[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.5...HEAD
+[0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/eetu/luoto/compare/v0.8.2...v0.8.3
 [0.8.2]: https://github.com/eetu/luoto/compare/v0.8.1...v0.8.2

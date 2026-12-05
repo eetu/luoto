@@ -182,6 +182,10 @@ export type EnvDetail = {
   ports: EnvPorts;
   /** How the dev container is separated, as `luoto status` says it. */
   isolation: string;
+  /** Whether its user may become root, as its config says (`luoto sudo`). */
+  sudo: boolean;
+  /** Its dev container was made the other way and takes `sudo` when made anew. */
+  sudo_needs_recreate: boolean;
   /** Its own file says every stop first pulls its files into its folders, unreviewed. */
   pull_on_stop: boolean;
   /** Its last unattended pull. */
@@ -190,6 +194,8 @@ export type EnvDetail = {
   shares: string[];
   /** Where its folders are shared, as `<share> to <env>`. */
   shares_to: string[];
+  /** The runtime didn't say what runs: its containers are `unknown`. */
+  error: string | null;
 };
 
 /** One env's disk use. */
@@ -267,6 +273,36 @@ export type EventKind =
    */
   | "agent";
 
+/** What a host's egress calls for, as `luoto egress` and the UI show it. */
+export type Fix =
+  /** Looked up, never connected: nothing left the sandbox. */
+  | { kind: "looked_up" }
+  /** Each denial is one a mute hides. */
+  | { kind: "muted" }
+  /** The client rejected the gate's CA (it pins certificates): only a tunnel reaches it. */
+  | { kind: "pinned" }
+  /** A rule allows the last denial now: it was added since, so the denials are history. */
+  | { kind: "allowed_now"; rule: string }
+  /** `rule` allows the host but not the private address its last denial was for. */
+  | { kind: "not_private"; rule: string; target: string }
+  /**
+   * No rule opens it (an explicit deny, an address the gate never dials): the denial's
+   * message says what does, if anything.
+   */
+  | { kind: "refused" }
+  /** A private package feed: a rule alone gets its 401; the env's token opens it. */
+  | { kind: "feed"; service: string }
+  /** Other paths of the host are open: allowing all of it would undo that. */
+  | { kind: "path"; glob: string | null; write: boolean }
+  /** A rule for `target` (the host, on its port when not 80 or 443). */
+  | { kind: "allow"; target: string; how: How | null; private: boolean }
+  /** Reached only through open egress. */
+  | { kind: "keep" }
+  /** Allowed by `rule`. */
+  | { kind: "rule"; rule: string }
+  /** Allowed, by no rule it names. */
+  | { kind: "nothing" };
+
 export type GateStatus = {
   rules: number;
   ca_installed: boolean;
@@ -301,10 +337,6 @@ export type HostSummary = {
   top_paths: [string, number][];
   last_reason: string | null;
   last_message: string | null;
-  /** The rule that allows the last denial now: it was added since, so the denial is history. */
-  allowed_now: string | null;
-  /** The rule that allows the host but not the private address its last denial was for. */
-  allowed_not_private: string | null;
   last_rule: string | null;
   bytes_up: number;
   bytes_down: number;
@@ -312,7 +344,18 @@ export type HostSummary = {
   last_seen: string | null;
   wants_write: boolean;
   tls_rejected: boolean;
+  /** What its egress calls for, decided once for `luoto egress` and the UI (`judge`). */
+  fix: Fix;
 };
+
+/** How a rule must allow a host beyond reading it over HTTP(S). */
+export type How =
+  /** What isn't HTTP: an uninspected tunnel. */
+  | "tunnel"
+  /** Websockets too. */
+  | "ws"
+  /** Any method. */
+  | "write";
 
 /**
  * What the sandbox asks to have in the env besides a host: software, a preset's access, or a
@@ -459,6 +502,8 @@ export type Overview = {
   runtime: string;
   envs: EnvRow[];
   vault: VaultStatus | null;
+  /** The runtime didn't say what runs: each env's containers are `unknown`. */
+  error: string | null;
 };
 
 /** A system package the env asks for. */

@@ -328,14 +328,15 @@ fn cannot_connect(host: &str, port: u16, failed: &[String], timed_out: Timeout) 
     msg
 }
 
-/// A dialed upstream connection, and whether its server took HTTP/2.
+/// A dialed upstream connection, and whether it speaks HTTP/2.
 pub struct Dialed {
     pub io: Box<dyn Io>,
     pub h2: bool,
 }
 
-/// Dial `host`, offering HTTP/2 over TLS where `h2` (the client speaks it); otherwise, and
-/// over plain HTTP, the connection speaks HTTP/1.1.
+/// Dial `host` for HTTP/2 where `h2` (the client speaks it), else HTTP/1.1. Over TLS, HTTP/2
+/// is offered (ALPN) and the server may choose HTTP/1.1; over plain HTTP it is spoken with
+/// prior knowledge (h2c), and a server that doesn't speak it fails the request.
 pub async fn dial(
     state: &State,
     host: &str,
@@ -346,7 +347,7 @@ pub async fn dial(
 ) -> Result<Dialed, DialError> {
     let tcp = dial_tcp_to(state, host, port, reach.private, reach.private_only).await?;
     if !tls {
-        return Ok(Dialed { io: tcp, h2: false });
+        return Ok(Dialed { io: tcp, h2 });
     }
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| DialError::Failed(format!("invalid TLS name {host}")))?;
@@ -406,8 +407,8 @@ pub async fn http1_sender(io: Box<dyn Io>) -> Result<SendRequest<Body>, DialErro
 pub async fn http2_sender(io: Box<dyn Io>) -> Result<http2::SendRequest<Body>, DialError> {
     let (sender, conn) = http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
-        .initial_stream_window_size(STREAM_WINDOW)
-        .initial_connection_window_size(CONN_WINDOW)
+        .initial_stream_window_size(UP_STREAM_WINDOW)
+        .initial_connection_window_size(UP_CONN_WINDOW)
         .max_header_list_size(MAX_HEADER_LIST)
         // A connection the network dropped (a VPN switch, a NAT timeout) ends instead of
         // taking the client's next streams.
@@ -422,10 +423,19 @@ pub async fn http2_sender(io: Box<dyn Io>) -> Result<http2::SendRequest<Body>, D
     Ok(sender)
 }
 
-/// HTTP/2 flow control, both ways: how far a peer may send to the gate ahead of its reading,
-/// on one stream and on the whole connection.
+/// HTTP/2 flow control for the sandbox's clients: how far one may send to the gate ahead of
+/// its reading, on one stream and on the whole connection.
 pub const STREAM_WINDOW: u32 = 256 << 10;
 pub const CONN_WINDOW: u32 = 1 << 20;
+/// The same for an upstream, whose responses come from far: a window is the most a stream
+/// moves in a round trip, about 21 MB/s at 100 ms.
+const UP_STREAM_WINDOW: u32 = 2 << 20;
+/// The most of the responses its clients leave unread that one upstream connection holds.
+const UP_CONN_WINDOW: u32 = 8 << 20;
+// Over 20 MB/s a stream at 100 ms, and a stream its client stopped reading leaves room for
+// the connection's others.
+const _: () = assert!(UP_STREAM_WINDOW as u64 * 10 > 20_000_000);
+const _: () = assert!(UP_CONN_WINDOW >= 4 * UP_STREAM_WINDOW);
 /// What the gate buffers of a response for a client not reading it yet, per stream: with
 /// `MAX_STREAMS` of them, the most one client connection holds.
 pub const SEND_BUF: usize = 64 << 10;

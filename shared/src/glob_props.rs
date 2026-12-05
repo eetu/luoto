@@ -6,7 +6,7 @@
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
-use super::{covers, glob_match, glob_match_any_case, may_overlap};
+use super::{Tok, covers, glob_match, glob_match_any_case, may_overlap, tokenize};
 
 fn config(cases: u32) -> Config {
     Config {
@@ -95,8 +95,67 @@ fn choices() -> impl Strategy<Value = Vec<Vec<u8>>> {
     prop::collection::vec(prop::collection::vec(any::<u8>(), 1..6), 6)
 }
 
+/// The plain DP over every token of the pattern, lower-cased for `ignore_case`: what the
+/// matcher's shortcuts must agree with.
+fn reference(pattern: &str, path: &str, ignore_case: bool) -> bool {
+    let dp = |pattern: &str, s: &[u8]| {
+        let mut prev = vec![false; s.len() + 1];
+        prev[0] = true;
+        for tok in tokenize(pattern) {
+            let mut cur = vec![false; s.len() + 1];
+            if tok != Tok::Star && tok != Tok::DoubleStar {
+                for j in 1..=s.len() {
+                    cur[j] = prev[j - 1] && tok == Tok::Lit(s[j - 1]);
+                }
+            } else {
+                cur[0] = prev[0];
+                for j in 1..=s.len() {
+                    cur[j] =
+                        prev[j] || (cur[j - 1] && (tok == Tok::DoubleStar || s[j - 1] != b'/'));
+                }
+            }
+            prev = cur;
+        }
+        prev[s.len()]
+    };
+    let (pattern, path) = if ignore_case {
+        (pattern.to_ascii_lowercase(), path.to_ascii_lowercase())
+    } else {
+        (pattern.to_string(), path.to_string())
+    };
+    pattern
+        .strip_suffix("/**")
+        .is_some_and(|dir| !dir.is_empty() && dp(dir, path.as_bytes()))
+        || dp(&pattern, path.as_bytes())
+}
+
 proptest! {
     #![proptest_config(config(2048))]
+
+    #[test]
+    fn matching_agrees_with_the_plain_dp(
+        pattern in pattern(),
+        fills in choices(),
+        flips in prop::collection::vec(any::<bool>(), 1..8),
+        paths in prop::collection::vec(path(), 6),
+    ) {
+        let made: Vec<String> = fills
+            .iter()
+            .map(|f| recased(&instance(&pattern, f), &flips))
+            .chain(paths)
+            .collect();
+        // Runs of three stars too, which pair from their start.
+        for pattern in [pattern.clone(), pattern.replace('*', "***")] {
+            for p in &made {
+                prop_assert_eq!(glob_match(&pattern, p), reference(&pattern, p, false), "{} {}", pattern, p);
+                prop_assert_eq!(
+                    glob_match_any_case(&pattern, p),
+                    reference(&pattern, p, true),
+                    "{} {}", pattern, p
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_covering_pattern_matches_every_path_the_covered_one_does(

@@ -1017,9 +1017,10 @@ impl Relays {
         self.waiting.clear();
     }
 
-    pub fn keep(&mut self, ctx: &Ctx, running: &[String]) {
+    /// Run the shares `running` envs' configs (`cfgs`, read for this look) name.
+    pub fn keep(&mut self, ctx: &Ctx, running: &[String], cfgs: &crate::config::Configs) {
         let now = std::time::Instant::now();
-        let wanted = wanted(&ctx.paths, running);
+        let wanted = wanted(&ctx.paths, running, cfgs);
         for (env, name) in take_rescans(&ctx.paths) {
             if let Some((_, r)) = self.running.get(&(env, name)) {
                 r.rescan();
@@ -1069,9 +1070,17 @@ impl Relays {
         for list in by_env.values_mut() {
             list.sort_by(|a, b| a.name.cmp(&b.name));
         }
-        if self.saved.as_ref() != Some(&by_env) {
-            let _ = save(&ctx.paths, &by_env);
-            self.saved = Some(by_env);
+        self.record(&ctx.paths, by_env);
+    }
+
+    /// Save the shares' status when it changed; one that didn't save is tried again next time.
+    fn record(&mut self, paths: &Paths, by_env: BTreeMap<String, Vec<LiveStatus>>) {
+        if self.saved.as_ref() == Some(&by_env) {
+            return;
+        }
+        match save(paths, &by_env) {
+            Ok(()) => self.saved = Some(by_env),
+            Err(e) => out!("{} live shares' status not recorded: {e:#}", Utc::now()),
         }
     }
 
@@ -1168,14 +1177,14 @@ pub struct Wanted {
     pub unread: Vec<String>,
 }
 
-pub fn wanted(paths: &Paths, running: &[String]) -> Wanted {
+pub fn wanted(paths: &Paths, running: &[String], cfgs: &crate::config::Configs) -> Wanted {
     let mut out = Wanted::default();
     for env in running {
-        let Ok(f) = crate::config::EnvFile::load(paths, env) else {
+        let Some(Some(cfg)) = cfgs.get(env) else {
             out.unread.push(env.clone());
             continue;
         };
-        for (name, share) in &f.cfg.shares {
+        for (name, share) in &cfg.shares {
             out.specs
                 .extend(wanted_share(paths, running, env, name, share));
         }
@@ -1270,23 +1279,20 @@ fn prune_script(keep: &[&str]) -> String {
     )
 }
 
-/// Remove the folders in env `env`'s `/shares` its config doesn't name (shares removed while
-/// it was stopped, or while no watcher ran): best effort, as the env's user.
-pub fn prune(ctx: &Ctx, env: &str, cfg: &crate::config::EnvConfig) {
+/// The step that removes the folders in an env's `/shares` its config `cfg` doesn't name (shares
+/// removed while it was stopped, or while no watcher ran), as the env's user. `up` runs it
+/// best effort.
+pub fn prune_step(cfg: &crate::config::EnvConfig) -> luoto_shared::provision::Step {
     let keep: Vec<&str> = cfg
         .shares
         .keys()
         .map(String::as_str)
         .filter(|n| crate::shares::valid_name(n))
         .collect();
-    let script = prune_script(&keep);
-    let _ = ctx.rt.run(exec(&crate::names::dev(env)).user(UID).argv([
-        "sh",
-        "-c",
-        &script,
-        "sh",
-        crate::shares::IN_ENV,
-    ]));
+    luoto_shared::provision::Step::user(
+        UID,
+        luoto_shared::provision::sh_with(&prune_script(&keep), [crate::shares::IN_ENV]),
+    )
 }
 
 fn status_path(paths: &Paths) -> std::path::PathBuf {
@@ -1390,10 +1396,7 @@ mod tests {
             "the bytes didn't hash"
         );
 
-        assert_eq!(
-            c.frame(&Frame::Msg(Msg::Bytes(e.clone()))),
-            Verdict::Forward
-        );
+        assert_eq!(c.frame(&Frame::Msg(Msg::Bytes(e))), Verdict::Forward);
         assert_eq!(
             c.frame(&Frame::Data(b"print(1) and more")),
             Verdict::Abort,
@@ -1591,9 +1594,7 @@ mod tests {
         };
         assert!(on_receiver(done, &control, &status, &delivery));
         assert_eq!(delivery.lock().unwrap().delivered.len(), 1);
-        dec.push(&encode(&Msg::Gone {
-            path: e.path.clone(),
-        }));
+        dec.push(&encode(&Msg::Gone { path: e.path }));
         from_source(&mut dec, &mut check, &status, &delivery).unwrap();
         let d = delivery.lock().unwrap();
         assert!(d.delivered.is_empty() && d.inflight.is_empty());
@@ -2050,7 +2051,7 @@ mod tests {
         let typo = "[shares.code]\nfrom = \"api\"\n\n[shares.docs\nfrom = \"api\"\n";
         std::fs::write(paths.env_config("prod"), typo).unwrap();
         let running = vec!["api".to_string(), "prod".to_string()];
-        let w = wanted(&paths, &running);
+        let w = wanted(&paths, &running, &crate::config::configs(&paths, &running));
         assert_eq!(w.unread, ["prod"]);
         assert!(w.specs.is_empty());
 
@@ -2134,5 +2135,24 @@ mod tests {
             ]
         );
         assert!(take_rescans(&paths).is_empty());
+    }
+
+    #[test]
+    fn a_status_that_didnt_save_is_saved_at_the_next_look() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its data folder can't be made: a file holds its place.
+        std::fs::write(dir.path().join("data"), "").unwrap();
+        let mut paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data/luoto"),
+        };
+        let by_env = BTreeMap::from([("prod".to_string(), vec![LiveStatus::default()])]);
+        let mut relays = Relays::default();
+        relays.record(&paths, by_env.clone());
+        assert_eq!(relays.saved, None);
+        paths.data = dir.path().join("writable");
+        relays.record(&paths, by_env.clone());
+        assert_eq!(relays.saved, Some(by_env));
+        assert!(status_path(&paths).exists());
     }
 }

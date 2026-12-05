@@ -374,7 +374,7 @@ mod tests {
     }
 
     /// One dialer on its own socket, with `nets`; the socket's path.
-    async fn dialing(nets: &[(String, String)]) -> (Dialers, PathBuf, tempfile::TempDir) {
+    fn dialing(nets: &[(String, String)]) -> (Dialers, PathBuf, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dial.sock");
         let mut d = Dialers::new().unwrap();
@@ -398,7 +398,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_loopback_listener_is_never_reached() {
-        let (mut d, path, _dir) = dialing(&[]).await;
+        let (mut d, path, _dir) = dialing(&[]);
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         d.keep(&[("web".into(), path.clone())]);
         let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -430,7 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_with_bytes_after_its_line_or_an_overlong_line_is_dropped() {
-        let (mut d, path, _dir) = dialing(&[]).await;
+        let (mut d, path, _dir) = dialing(&[]);
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         d.keep(&[("web".into(), path.clone())]);
         for line in [

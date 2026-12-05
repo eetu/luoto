@@ -70,10 +70,20 @@ pub fn old_vault_net() -> String {
 pub const LABEL_ENV: &str = "luoto.env";
 pub const LABEL_ROLE: &str = "luoto.role";
 pub const LABEL_SPEC: &str = "luoto.spec";
+/// On a dev container made with `sudo = false`: `off`.
+pub const LABEL_SUDO: &str = "luoto.sudo";
 
 /// The env's dev container, and its ssh host alias.
 pub fn dev(env: &str) -> String {
     format!("{}-{env}", instance())
+}
+
+/// The env whose dev container `container` names.
+pub fn env_of_dev(container: &str) -> Option<&str> {
+    container
+        .strip_prefix(instance())?
+        .strip_prefix('-')
+        .filter(|e| !e.is_empty())
 }
 
 pub fn gate(env: &str) -> String {
@@ -195,5 +205,8 @@ mod tests {
         assert!(named_by("luoto-dev", "luoto-dev-web", "web", "dev"));
         assert!(!named_by("luoto", "luoto-web", "", "dev"));
         assert!(!named_by("luoto", "luoto-vault", "web", "vault"));
+        assert_eq!(env_of_dev(&dev("dev-web")), Some("dev-web"));
+        assert_eq!(env_of_dev(&format!("{}-", instance())), None);
+        assert_eq!(env_of_dev(&format!("other-{}", dev("web"))), None);
     }
 }

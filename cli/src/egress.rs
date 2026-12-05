@@ -36,8 +36,11 @@ pub fn until(window: TimeDelta) -> DateTime<Utc> {
 }
 
 /// Open the env's egress until `until`: its file says so, and a running env takes it at once.
-/// Whether it was running.
+/// Whether it was running. Refused under an organization baseline that refuses it.
 pub fn open(ctx: &Ctx, name: &str, until: DateTime<Utc>) -> Result<bool> {
+    if let Some(why) = crate::baseline::load()?.refuses_open() {
+        bail!("{why}: `luoto allow -e {name} <host>` allows a host it needs");
+    }
     EnvFile::load(&ctx.paths, name)?.set_open(Some(until))?;
     Ok(sync::reapply(ctx, name)?.is_some())
 }

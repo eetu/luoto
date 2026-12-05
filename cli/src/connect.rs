@@ -13,13 +13,35 @@ use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::{names, ssh};
 
+/// What a command that needs env `name` running says when it isn't.
+pub fn not_running(name: &str) -> anyhow::Error {
+    anyhow::anyhow!("env `{name}` is not running: `luoto up -e {name}` starts it")
+}
+
 pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
     if !ctx.rt.is_running(&names::dev(name)) {
-        bail!("env `{name}` is not running: `luoto up -e {name}` starts it");
+        return Err(not_running(name));
     }
     // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
     crate::watch::spawn(ctx);
     Ok(())
+}
+
+/// [`ensure_running`], and when env `name`'s dev container started (empty where the runtime
+/// doesn't say), from the same one call.
+pub fn started(ctx: &Ctx, name: &str) -> Result<String> {
+    let dev = names::dev(name);
+    let Some((_, at)) = ctx
+        .rt
+        .starts(std::slice::from_ref(&dev))
+        .remove(&dev)
+        .filter(|(state, _)| state == "running")
+    else {
+        return Err(not_running(name));
+    };
+    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    crate::watch::spawn(ctx);
+    Ok(at)
 }
 
 /// `sh -c LOGIN <script>` runs the script in a bash (else sh) login shell, so
@@ -43,16 +65,23 @@ fn terminal_env(term: &str) -> Vec<String> {
 
 /// Run `inner` with a login shell as the dev user.
 pub fn exec_login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    ensure_running(ctx, name)?;
-    login(ctx, name, inner)
+    let started = started(ctx, name)?;
+    login(ctx, name, inner, terminal(ctx, name, &started))
 }
 
 /// A session in the env (a shell, an agent): `inner` as [`exec_login`] runs it, then what the
 /// gate denied meanwhile, on stderr; what ran in it may not have said.
 pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    ensure_running(ctx, name)?;
-    let gate_at_start = crate::agents::GateMark::now(ctx, name);
-    let code = login(ctx, name, inner)?;
+    let started = started(ctx, name)?;
+    // Where the gate's log stands is read while the terminal is checked: each is a call into
+    // the env.
+    let (gate_at_start, terminal) = std::thread::scope(|s| {
+        let mark = s.spawn(|| crate::agents::GateMark::now(ctx, name));
+        let terminal = terminal(ctx, name, &started);
+        let mark = mark.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+        (mark, terminal)
+    });
+    let code = login(ctx, name, inner, terminal)?;
     if let Ok(evs) = gate_at_start.since(ctx, name) {
         crate::progress::summary(&crate::events::fmt_denials(
             name,
@@ -72,7 +101,7 @@ pub enum Terminal {
 }
 
 /// The `sandbox` helper in every env's tools volume.
-const HELPER: &str = "/opt/luoto/bin/sandbox";
+const HELPER: &str = luoto_shared::SANDBOX;
 
 /// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
 /// `/workspace`.
@@ -130,19 +159,19 @@ pub fn login_shell() -> String {
     format!(r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#)
 }
 
-fn login(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
-    let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-    let terminal = if tty {
-        Terminal::Here(crate::terminfo::term_for(ctx, name, UID))
+/// This terminal, named as env `name` (its dev container started at `started`) knows it, or
+/// none when this is no terminal.
+fn terminal(ctx: &Ctx, name: &str, started: &str) -> Terminal {
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        Terminal::Here(crate::terminfo::term_for(ctx, name, UID, started))
     } else {
         Terminal::None
-    };
+    }
+}
+
+fn login(ctx: &Ctx, name: &str, inner: &str, terminal: Terminal) -> Result<ExitCode> {
     let args = session_argv(name, inner, &terminal);
     let status = ctx.rt.interactive(&args)?;
-    // A session (a shell, an agent) is where builds fill the disk.
-    if tty {
-        crate::disk::hint_growth(ctx, name);
-    }
     Ok(ExitCode::from(
         status.code().unwrap_or(1).clamp(0, 255) as u8
     ))
@@ -205,8 +234,19 @@ impl Facts {
     /// The facts of `env`, as its `user` sees them: one exec. `None` where the env doesn't
     /// answer, and then nothing is held against an editor.
     pub fn of(ctx: &Ctx, env: &str, user: &str) -> Option<Facts> {
-        let script = crate::runtime::exec(&names::dev(env)).user(user).sh(FACTS);
-        ctx.rt.run(script).ok().map(|out| Facts::read(&out))
+        Facts::from(crate::provision::run(ctx, env, &Facts::step(user), None))
+    }
+
+    /// The step that reads them as `user`.
+    pub fn step(user: &str) -> luoto_shared::provision::Step {
+        luoto_shared::provision::Step::user(user, luoto_shared::provision::sh(FACTS))
+    }
+
+    /// What [`Facts::step`] read, where it answered.
+    pub fn from(o: luoto_shared::provision::Outcome) -> Option<Facts> {
+        crate::provision::output(o)
+            .ok()
+            .map(|out| Facts::read(&out))
     }
 
     fn read(output: &str) -> Facts {
@@ -379,7 +419,7 @@ fn ensure_tool(
 /// servers, extensions, tasks and terminals run in the sandbox.
 pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    ensure_running(&ctx, name)?;
+    let started = started(&ctx, name)?;
     if !ssh::authorize(&ctx, name)? {
         bail!(
             "the env image has no OpenSSH server (/usr/sbin/sshd); install openssh-server in the image"
@@ -460,7 +500,7 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     }
     // What attaches a terminal over SSH sends its name along.
     let term = (editor.launch.is_empty() || editor.in_env())
-        .then(|| crate::terminfo::term_for(&ctx, name, &user));
+        .then(|| crate::terminfo::term_for(&ctx, name, &user, &started));
     if editor.launch.is_empty() {
         out!(
             "Connect to SSH host `{host}` as `{user}` and open /workspace \
@@ -518,37 +558,47 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
 pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sftp*) for s in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do [ -x $s ] && exec $s; done ;; esac; if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
 
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
-/// sandbox) is refused server-side; agent and X11 forwarding are off.
+/// sandbox) is refused server-side; agent and X11 forwarding are off. sshd's own log is
+/// dropped; an env whose helper is older than this luoto is said on stderr, which ssh shows.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    let status = ctx
+    let args = exec(&names::dev(name)).stdin().user("0").argv([
+        "/usr/sbin/sshd",
+        "-i",
+        "-e",
+        "-o",
+        "AllowAgentForwarding=no",
+        "-o",
+        "X11Forwarding=no",
+        "-o",
+        "PermitTunnel=no",
+        "-o",
+        "AllowTcpForwarding=local",
+        "-o",
+        "AllowStreamLocalForwarding=no",
+        "-o",
+        "PasswordAuthentication=no",
+        "-o",
+        "KbdInteractiveAuthentication=no",
+        "-o",
+        &format!("ForceCommand={SSH_SESSION}"),
+    ]);
+    let mut child = ctx
         .rt
         .command()
-        .args(exec(&names::dev(name)).stdin().user("0").argv([
-            "/usr/sbin/sshd",
-            "-i",
-            "-e",
-            "-o",
-            "AllowAgentForwarding=no",
-            "-o",
-            "X11Forwarding=no",
-            "-o",
-            "PermitTunnel=no",
-            "-o",
-            "AllowTcpForwarding=local",
-            "-o",
-            "AllowStreamLocalForwarding=no",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            &format!("ForceCommand={SSH_SESSION}"),
-        ]))
+        .args(&args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::null())
-        .status()?;
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().map(crate::runtime::StderrHead::read);
+    let status = child.wait()?;
+    if !status.success()
+        && let Some(Ok(said)) = stderr.map(|s| s.kept(std::time::Duration::from_secs(1)))
+        && let Some(older) = ctx.rt.older_helper_said(&args, &said)
+    {
+        return Err(older.into());
+    }
     Ok(if status.success() {
         ExitCode::SUCCESS
     } else {

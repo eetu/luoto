@@ -10,6 +10,8 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
+use luoto_shared::provision::{As, Outcome, Step};
+
 use crate::config::GlobalConfig;
 use crate::names;
 
@@ -82,7 +84,7 @@ pub struct RunSpec {
 }
 
 /// The state (`running`, `exited`, …) of every luoto container, read in one call.
-#[derive(Default)]
+#[derive(Debug, Default, Clone)]
 pub struct States {
     by_name: HashMap<String, String>,
     /// luoto's VM is stopped: nothing in it runs or can be asked about.
@@ -243,13 +245,129 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
+/// An exec that a dev container's helper refused as one older than this luoto: it lacks the
+/// subcommand, as an env left running across an upgrade does until `up` refills its tools.
+#[derive(Debug)]
+pub struct OlderHelper {
+    pub env: String,
+    pub flavor: Flavor,
+}
+
+impl std::fmt::Display for OlderHelper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env = &self.env;
+        write!(f, "env `{env}` has an older luoto's helper: {}", self.fix())
+    }
+}
+
+impl std::error::Error for OlderHelper {}
+
+impl OlderHelper {
+    /// The `up` that updates the helper: on Apple's `container` it stops the dev container to
+    /// refill its tools volume.
+    pub fn fix(&self) -> String {
+        let fix = format!("`luoto up -e {}` updates it", self.env);
+        if self.flavor == Flavor::Apple {
+            format!("{fix}, restarting the env (what runs in it stops)")
+        } else {
+            fix
+        }
+    }
+}
+
+/// Why `env` can't run what this luoto runs in it before its helper is new, and the `up` that
+/// brings it.
+pub fn older_helper(env: &str, flavor: Flavor) -> String {
+    OlderHelper {
+        env: env.into(),
+        flavor,
+    }
+    .to_string()
+}
+
+/// The env whose dev container `args`, an [`Exec`], run the helper in, and the subcommand they
+/// give it.
+fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)> {
+    let mut rest = args.iter().map(|a| a.as_ref().to_str());
+    if rest.next()?? != "exec" {
+        return None;
+    }
+    let container = loop {
+        match rest.next()?? {
+            "-i" | "-t" => {}
+            "-u" | "-w" | "-e" => {
+                rest.next()?;
+            }
+            c => break c,
+        }
+    };
+    if rest.next()?? != luoto_shared::SANDBOX {
+        return None;
+    }
+    let sub = rest.next()??;
+    Some((names::env_of_dev(container)?.to_string(), sub.to_string()))
+}
+
+/// How much of a spawned command's stderr [`StderrHead`] keeps.
+const STDERR_HEAD: u64 = 4096;
+
+/// What a spawned command writes to stderr: its first bytes kept, the rest read and dropped so
+/// it never waits on a full pipe. Enough for [`Runtime::older_helper_said`].
+pub struct StderrHead(std::thread::JoinHandle<String>);
+
+impl StderrHead {
+    pub fn read(stderr: impl std::io::Read + Send + 'static) -> Self {
+        StderrHead(std::thread::spawn(move || {
+            use std::io::Read;
+            let mut stderr = stderr;
+            let mut head = Vec::new();
+            let _ = (&mut stderr).take(STDERR_HEAD).read_to_end(&mut head);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            String::from_utf8_lossy(&head).into_owned()
+        }))
+    }
+
+    /// What it kept, once the pipe closes within `within`; else itself, to ask again.
+    pub fn kept(self, within: std::time::Duration) -> Result<String, Self> {
+        let until = std::time::Instant::now() + within;
+        while !self.0.is_finished() {
+            if std::time::Instant::now() >= until {
+                return Err(self);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(self.0.join().unwrap_or_default())
+    }
+}
+
 fn which(bin: &str) -> bool {
-    Command::new(bin)
-        .arg("--version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    version_of(bin).is_some()
+}
+
+/// What `bin --version` prints, asked once a process: the watcher and `luoto ui` load their
+/// context again on every look. A binary of another name (a runtime changed in config.toml)
+/// is asked anew; one that failed is asked again.
+fn version_of(bin: &str) -> Option<String> {
+    static SEEN: std::sync::Mutex<std::collections::BTreeMap<String, String>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
+    if let Some(v) = SEEN.lock().ok().and_then(|m| m.get(bin).cloned()) {
+        return Some(v);
+    }
+    let args = [std::ffi::OsString::from("--version")];
+    let out = traced(&args, || {
+        Command::new(bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+    })
+    .ok()
+    .filter(|o| o.status.success())?;
+    let v = String::from_utf8_lossy(&out.stdout).into_owned();
+    if let Ok(mut m) = SEEN.lock() {
+        m.insert(bin.to_string(), v.clone());
+    }
+    Some(v)
 }
 
 impl Runtime {
@@ -285,11 +403,7 @@ impl Runtime {
         if base.is_some_and(|b| b == "container") {
             return Flavor::Apple;
         }
-        let version = Command::new(bin)
-            .arg("--version")
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase())
-            .unwrap_or_default();
+        let version = version_of(bin).unwrap_or_default().to_lowercase();
         if version.contains("podman") {
             Flavor::Podman
         } else if version.contains("container cli") {
@@ -305,6 +419,23 @@ impl Runtime {
             Flavor::Docker => "docker",
             Flavor::Apple => "container",
         }
+    }
+
+    /// Whether `stderr`, what `args` printed, is an older helper's answer: `args` run the helper
+    /// in a dev container with a subcommand it says (in clap's words) it doesn't have. Every
+    /// call that reads an exec's stderr asks, so any command names the `up` that fixes it.
+    pub fn older_helper_said<S: AsRef<std::ffi::OsStr>>(
+        &self,
+        args: &[S],
+        stderr: &str,
+    ) -> Option<OlderHelper> {
+        let (env, sub) = helper_call(args)?;
+        stderr
+            .contains(&format!("unrecognized subcommand '{sub}'"))
+            .then_some(OlderHelper {
+                env,
+                flavor: self.flavor,
+            })
     }
 
     pub fn command(&self) -> Command {
@@ -341,6 +472,9 @@ impl Runtime {
         })
         .with_context(|| format!("run {}", self.bin))?;
         if !out.status.success() {
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&out.stderr)) {
+                return Err(o.into());
+            }
             let shown: Vec<String> = args
                 .iter()
                 .take(3)
@@ -400,6 +534,9 @@ impl Runtime {
             Ok(child.wait_with_output()?)
         })?;
         if !out.status.success() {
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&out.stderr)) {
+                return Err(o.into());
+            }
             bail!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stderr).trim(),
@@ -407,6 +544,54 @@ impl Runtime {
             );
         }
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Run with `input` on stdin (none: no stdin), its stdout and stderr read as they come while
+    /// the input is written: how it ended, whatever its exit. An error only when the runtime
+    /// can't be started.
+    pub fn call<I, S>(&self, args: I, input: Option<&[u8]>) -> Result<Outcome>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let args: Vec<std::ffi::OsString> =
+            args.into_iter().map(|a| a.as_ref().to_owned()).collect();
+        traced(&args, || -> Result<Outcome> {
+            let mut child = self
+                .command()
+                .args(&args)
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| format!("run {}", self.bin))?;
+            let out = std::thread::scope(|s| {
+                if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+                    // A command that ends without reading it all only closes the pipe early.
+                    s.spawn(move || {
+                        let _ = stdin.write_all(input);
+                    });
+                }
+                child.wait_with_output()
+            })?;
+            let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if !out.status.success()
+                && let Some(o) = self.older_helper_said(&args, &stderr)
+            {
+                stderr = o.to_string();
+            }
+            Ok(Outcome {
+                ran: true,
+                code: out.status.code(),
+                stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+                stderr,
+                ..Default::default()
+            })
+        })
     }
 
     /// Start with stdin, stdout and stderr piped (a terminal of `luoto ui`), in a process group
@@ -450,6 +635,21 @@ impl Runtime {
         S: AsRef<std::ffi::OsStr>,
     {
         self.limited(args, None, limit, cap)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// [`run_limited`](Self::run_limited) for output that may not be text: its bytes.
+    pub fn run_limited_bytes<I, S>(
+        &self,
+        args: I,
+        limit: std::time::Duration,
+        cap: usize,
+    ) -> Result<Vec<u8>>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        self.limited(args, None, limit, cap)
     }
 
     /// [`run_stdin`](Self::run_stdin) given up on (and killed) once `limit` passes after
@@ -467,6 +667,7 @@ impl Runtime {
         S: AsRef<std::ffi::OsStr>,
     {
         self.limited(args, Some(input), limit, cap)
+            .map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
     fn limited<I, S>(
@@ -475,7 +676,7 @@ impl Runtime {
         input: Option<&[u8]>,
         limit: std::time::Duration,
         cap: usize,
-    ) -> Result<String>
+    ) -> Result<Vec<u8>>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
@@ -485,7 +686,7 @@ impl Runtime {
         use std::sync::atomic::{AtomicBool, Ordering};
         let args: Vec<std::ffi::OsString> =
             args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-        traced(&args, || -> Result<String> {
+        traced(&args, || -> Result<Vec<u8>> {
             let mut child = self
                 .command()
                 .args(&args)
@@ -554,13 +755,13 @@ impl Runtime {
                 bail!("{} wrote more than {cap} bytes", self.name());
             }
             if !status.success() {
-                bail!(
-                    "{} failed: {}",
-                    self.name(),
-                    String::from_utf8_lossy(&err[..err.len().min(cap)]).trim()
-                );
+                let err = String::from_utf8_lossy(&err[..err.len().min(cap)]);
+                if let Some(o) = self.older_helper_said(&args, &err) {
+                    return Err(o.into());
+                }
+                bail!("{} failed: {}", self.name(), err.trim());
             }
-            Ok(String::from_utf8_lossy(&out).into_owned())
+            Ok(out)
         })
     }
 
@@ -605,11 +806,28 @@ impl Runtime {
     {
         let args: Vec<std::ffi::OsString> =
             args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-        traced(&args, || {
+        // What an exec of the helper prints first on stderr, for an older one's answer.
+        let head = std::sync::Mutex::new(Vec::new());
+        let kept = helper_call(&args).map(|_| &head);
+        let each = |to_err: bool, chunk: &[u8]| {
+            if to_err && let Some(mut h) = kept.and_then(|k| k.lock().ok()) {
+                let room = (STDERR_HEAD as usize).saturating_sub(h.len());
+                h.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            }
+            each(to_err, chunk)
+        };
+        let status = traced(&args, || {
             let mut cmd = self.command();
             cmd.args(&args);
-            stream_watched_command(cmd, each, watch)
-        })
+            stream_watched_command(cmd, &each, watch)
+        })?;
+        if !status.success() {
+            let head = head.lock().map(|h| h.clone()).unwrap_or_default();
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&head)) {
+                return Err(o.into());
+            }
+        }
+        Ok(status)
     }
 
     /// Pull `image` as a step: a first pull can take minutes on a slow network, and the
@@ -654,7 +872,9 @@ impl Runtime {
     }
 
     pub fn version(&self) -> Result<String> {
-        Ok(self.run(["--version"])?.trim().to_string())
+        version_of(&self.bin)
+            .map(|v| v.trim().to_string())
+            .with_context(|| format!("`{} --version` failed", self.bin))
     }
 
     /// Every luoto container's state from one `ps`, for what asks about many containers
@@ -718,9 +938,32 @@ impl Runtime {
                 name,
             ])
             .ok()?;
-        let (state, value) = out.trim_end().split_once('\t')?;
-        let value = if value == "<no value>" { "" } else { value };
-        Some((state.to_string(), value.to_string()))
+        state_label(&out)
+    }
+
+    /// Each of `names` that is there: its state and when it last started (empty where the
+    /// runtime doesn't say), from one call; none when the runtime doesn't answer. A container
+    /// started again has another start.
+    pub fn starts(&self, names: &[String]) -> HashMap<String, (String, String)> {
+        if self.flavor == Flavor::Apple {
+            return self
+                .run(["ls", "-a", "--format", "json"])
+                .map(|out| apple_starts(&out, names))
+                .unwrap_or_default();
+        }
+        let mut args: Vec<String> = [
+            "container",
+            "inspect",
+            "--format",
+            "{{.Name}}\t{{.State.Status}}\t{{.State.StartedAt}}",
+        ]
+        .map(String::from)
+        .into();
+        args.extend(names.iter().cloned());
+        // One that isn't there fails the call, and the others are printed all the same.
+        self.call(&args, None)
+            .map(|o| parse_starts(&o.stdout, names))
+            .unwrap_or_default()
     }
 
     /// The image IDs of `images`, in their order; `None` unless every one is there.
@@ -1143,6 +1386,11 @@ impl Runtime {
         if !self.is_running(name) {
             return Ok(false);
         }
+        self.stop_running(name)
+    }
+
+    /// [`Runtime::stop`] of a container just seen running.
+    pub fn stop_running(&self, name: &str) -> Result<bool> {
         if let Err(e) = self.run(["stop", "-t", "5", name])
             && self.is_running(name)
         {
@@ -1173,6 +1421,13 @@ impl Runtime {
     }
 }
 
+/// `container inspect`'s `state<TAB>label` line; a label the container lacks reads as empty.
+fn state_label(out: &str) -> Option<(String, String)> {
+    let (state, value) = out.trim_end_matches(['\r', '\n']).split_once('\t')?;
+    let value = if value == "<no value>" { "" } else { value };
+    Some((state.to_string(), value.to_string()))
+}
+
 /// One `exec` into a container, so that its flags are written only here. It ends in what runs
 /// (`sh`, `sh_with`, `login_sh`, `argv`), which gives the arguments `Runtime::run`, `run_stdin`,
 /// `succeeds`, `run_limited` and `command().args` take.
@@ -1180,12 +1435,17 @@ impl Runtime {
 pub struct Exec {
     args: Vec<String>,
     container: String,
+    /// Starts through `sandbox root` (a dev container's root).
+    root: bool,
+    env: Vec<String>,
 }
 
 pub fn exec(container: &str) -> Exec {
     Exec {
         args: vec!["exec".into()],
         container: container.into(),
+        root: false,
+        env: Vec::new(),
     }
 }
 
@@ -1196,8 +1456,20 @@ impl Exec {
         self
     }
 
-    pub fn user(self, user: &str) -> Self {
-        self.flag("-u", Some(user))
+    /// As `user`. Root starts through `sandbox root` in `/`: a dev container's environment is
+    /// its image's, which may point PATH, HOME, a loader or apt's config at folders its user
+    /// writes, and its workdir is the user's, where a bare name may be a file the user wrote
+    /// (`dnf install x.rpm`).
+    pub fn user(mut self, user: &str) -> Self {
+        self.root = matches!(user.split(':').next(), Some("0" | "root"));
+        let e = self.flag("-u", Some(user));
+        if e.root { e.cwd("/") } else { e }
+    }
+
+    /// As root, in root's environment. What luoto runs as root in a dev container says so
+    /// here: a bare `exec` runs as the container's user (root) in the image's.
+    pub fn root(self) -> Self {
+        self.user("0")
     }
 
     pub fn cwd(self, dir: &str) -> Self {
@@ -1205,8 +1477,9 @@ impl Exec {
     }
 
     /// One `NAME=value` in the process's environment.
-    pub fn env(self, var: &str) -> Self {
-        self.flag("-e", Some(var))
+    pub fn env(mut self, var: &str) -> Self {
+        self.env.push(var.into());
+        self
     }
 
     /// Keep stdin open (`-i`).
@@ -1220,7 +1493,18 @@ impl Exec {
 
     /// Run `argv` as it is.
     pub fn argv<S: AsRef<str>>(mut self, argv: impl IntoIterator<Item = S>) -> Vec<String> {
-        self.args.push(self.container);
+        if self.root {
+            self.args.push(self.container);
+            self.args
+                .extend([luoto_shared::SANDBOX.into(), "root".into()]);
+            self.args.append(&mut self.env);
+            self.args.push("--".into());
+        } else {
+            for var in self.env {
+                self.args.extend(["-e".into(), var]);
+            }
+            self.args.push(self.container);
+        }
         self.args
             .extend(argv.into_iter().map(|a| a.as_ref().to_string()));
         self.args
@@ -1228,7 +1512,7 @@ impl Exec {
 
     /// `script` in `sh -c`.
     pub fn sh(self, script: &str) -> Vec<String> {
-        self.argv(["sh", "-c", script])
+        self.argv(luoto_shared::provision::sh(script))
     }
 
     /// `script` in `sh -c`, `args` its `$1`, `$2`, … (`$0` is `sh`): values never pasted into
@@ -1238,19 +1522,49 @@ impl Exec {
         script: &str,
         args: impl IntoIterator<Item = S>,
     ) -> Vec<String> {
-        let args: Vec<String> = args.into_iter().map(|a| a.as_ref().to_string()).collect();
-        self.argv(
-            ["sh", "-c", script, "sh"]
-                .into_iter()
-                .map(str::to_string)
-                .chain(args),
-        )
+        self.argv(luoto_shared::provision::sh_with(script, args))
     }
 
     /// `script` in a login `sh` (`sh -lc`: the login PATH, with mise shims and ~/.local/bin).
     pub fn login_sh(self, script: &str) -> Vec<String> {
-        self.argv(["sh", "-lc", script])
+        self.argv(luoto_shared::provision::login_sh(script))
     }
+}
+
+/// A step of `sandbox provision` run on an exec of its own, as the helper would run it.
+pub fn step_args(container: &str, step: &Step) -> Vec<String> {
+    let mut e = exec(container);
+    if step.input.is_some() {
+        e = e.stdin();
+    }
+    e = match &step.user {
+        As::Root => e.root(),
+        As::User(u) => match &step.cwd {
+            Some(dir) => e.user(u).cwd(dir),
+            None => e.user(u),
+        },
+    };
+    for var in &step.env {
+        e = e.env(var);
+    }
+    e.argv(&step.argv)
+}
+
+/// `sandbox provision` in `container`: as root in the image's environment and folder, which it
+/// gives the steps a user runs, while root's run as `sandbox root` runs them. `sandbox` is
+/// static, so no loader variable of the image's reaches it.
+pub fn provision_args(container: &str) -> Vec<String> {
+    [
+        "exec",
+        "-i",
+        "-u",
+        "0",
+        container,
+        luoto_shared::SANDBOX,
+        "provision",
+    ]
+    .map(str::to_string)
+    .to_vec()
 }
 
 /// `container run`'s arguments. Apple's CLI has no hostname, extra hosts, sysctls, security
@@ -1356,6 +1670,38 @@ fn apple_states(out: &str) -> Result<HashMap<String, String>> {
         .collect())
 }
 
+/// [`Runtime::starts`] from `container inspect`'s `name<TAB>state<TAB>started` lines (Docker
+/// puts a `/` before a name).
+fn parse_starts(out: &str, names: &[String]) -> HashMap<String, (String, String)> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.trim_end_matches('\r').splitn(3, '\t');
+            let name = f.next()?.trim_start_matches('/');
+            let state = f.next()?.to_string();
+            let started = f.next().unwrap_or_default().to_string();
+            names
+                .iter()
+                .any(|n| n == name)
+                .then(|| (name.to_string(), (state, started)))
+        })
+        .collect()
+}
+
+/// [`Runtime::starts`] from Apple's `ls -a --format json`.
+fn apple_starts(out: &str, names: &[String]) -> HashMap<String, (String, String)> {
+    json_array(out)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| {
+            let id = c["id"]
+                .as_str()
+                .filter(|id| names.iter().any(|n| n == id))?;
+            let field = |k: &str| c["status"][k].as_str().unwrap_or_default().to_string();
+            Some((id.to_string(), (field("state"), field("startedDate"))))
+        })
+        .collect()
+}
+
 /// State and one label (empty when unset) of the container `inspect` printed.
 fn apple_inspect(out: &str, label: &str) -> Option<(String, String)> {
     let c = json_array(out).ok()?.into_iter().next()?;
@@ -1448,9 +1794,92 @@ pub fn recording(dir: &std::path::Path, reply: &str) -> Runtime {
     }
 }
 
+/// A runtime whose binary, a script in `dir`, appends each call to `calls.log` as a line (its
+/// arguments, ` <`, and the start of its stdin: a control request's `op`) and answers as
+/// `answers` says, the arms of a shell `case` over that line; `$input` is a file of the call's
+/// whole stdin.
+#[cfg(all(test, unix))]
+pub fn scripted(dir: &std::path::Path, answers: &str) -> Runtime {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("runtime");
+    let d = dir.display();
+    let script = format!(
+        "#!/bin/sh\ninput='{d}/stdin.'$$\ncat > \"$input\"\n\
+         in=$(head -c 40 \"$input\" | tr -d '\\000\\n')\nline=\"$* <$in\"\n\
+         printf '%s\\n' \"$line\" >> '{d}/calls.log'\ncase \"$line\" in\n{answers}\nesac\n"
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        bin: bin.display().to_string(),
+        flavor: Flavor::Podman,
+        connection: None,
+        api: None,
+    }
+}
+
+/// The calls a [`scripted`] runtime in `dir` has taken since the last look, and none after.
+#[cfg(all(test, unix))]
+pub fn calls(dir: &std::path::Path) -> Vec<String> {
+    let log = dir.join("calls.log");
+    let text = std::fs::read_to_string(&log).unwrap_or_default();
+    let _ = std::fs::remove_file(&log);
+    text.lines().map(str::to_string).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starts_are_read_by_name_from_each_runtimes_listing() {
+        let names = ["luoto-vault".to_string(), "luoto-web".to_string()];
+        let inspect = "/luoto-vault\trunning\t2026-12-01T10:00:00.1Z\nluoto-web\texited\t\nother\trunning\tx\n";
+        let got = parse_starts(inspect, &names);
+        assert_eq!(
+            got.get("luoto-vault"),
+            Some(&("running".into(), "2026-12-01T10:00:00.1Z".into()))
+        );
+        assert_eq!(
+            got.get("luoto-web"),
+            Some(&("exited".into(), String::new()))
+        );
+        assert_eq!(got.len(), 2);
+        let ls = r#"[{"id":"luoto-vault","status":{"state":"running","startedDate":"2026-12-01T10:00:00Z"}},{"id":"luoto-web","status":{"state":"stopped"}},{"id":"x","status":{"state":"running"}}]"#;
+        let got = apple_starts(ls, &names);
+        assert_eq!(
+            got.get("luoto-vault"),
+            Some(&("running".into(), "2026-12-01T10:00:00Z".into()))
+        );
+        assert_eq!(
+            got.get("luoto-web"),
+            Some(&("stopped".into(), String::new()))
+        );
+        assert_eq!(got.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_is_asked_its_version_once_a_process() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("docker");
+        let log = dir.path().join("asked");
+        let script = format!(
+            "#!/bin/sh\necho >> '{}'\necho 'Docker version 27.0.0'\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut global = GlobalConfig::default();
+        global.runtime = Some(bin.display().to_string());
+        for _ in 0..3 {
+            let rt = Runtime::from_config(&global).unwrap();
+            assert_eq!(rt.flavor, Flavor::Docker);
+            assert_eq!(rt.version().unwrap(), "Docker version 27.0.0");
+        }
+        assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -1565,6 +1994,92 @@ mod tests {
             connection: None,
             api: None,
         }
+    }
+
+    #[test]
+    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
+        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+        assert_eq!(older_helper("web", Flavor::Podman), fix);
+        assert_eq!(older_helper("web", Flavor::Docker), fix);
+        assert_eq!(
+            older_helper("web", Flavor::Apple),
+            format!("{fix}, restarting the env (what runs in it stops)")
+        );
+    }
+
+    /// An env left running across an upgrade keeps the helper it started with, which has no
+    /// `root` or `provision`: every way an exec of it is read names the `up` that updates it.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_helpers_answer_names_the_up_that_updates_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = luoto_shared::SANDBOX;
+        let rt = scripted(
+            dir.path(),
+            &format!(
+                "*\" {s} root \"*) printf \"error: unrecognized subcommand 'root'\\n\\nUsage: \
+                 sandbox <COMMAND>\\n\" >&2; exit 2 ;;\n\
+                 *\" {s} provision \"*) echo \"error: unrecognized subcommand 'provision'\" >&2; \
+                 exit 2 ;;\n\
+                 *) echo \"error: unrecognized subcommand 'root'\" >&2; exit 2 ;;"
+            ),
+        );
+        let dev = names::dev("web");
+        let fix = older_helper("web", Flavor::Podman);
+        let root = || exec(&dev).root().argv(["cat", "/run/luoto/env.sum"]);
+        let said = |r: Result<String>| r.unwrap_err().to_string();
+        assert_eq!(said(rt.run(root())), fix);
+        assert_eq!(said(rt.run_stdin(root(), b"x")), fix);
+        let limit = std::time::Duration::from_secs(10);
+        assert_eq!(said(rt.run_limited(root(), limit, 64)), fix);
+        let streamed = rt.stream(root(), &|_, _| true).unwrap_err();
+        assert!(
+            streamed.downcast_ref::<OlderHelper>().is_some(),
+            "{streamed}"
+        );
+        assert_eq!(
+            rt.call(provision_args(&dev), Some(b"")).unwrap().stderr,
+            fix
+        );
+        let step = step_args(&dev, &Step::root(["tar", "-x"]));
+        assert_eq!(rt.call(step, None).unwrap().stderr, fix);
+        // The same words from what a new helper runs, or from anything but the helper, are
+        // that command's own.
+        let user = rt.run(exec(&dev).user("1000").argv(["git", "root"]));
+        assert!(user.unwrap_err().downcast_ref::<OlderHelper>().is_none());
+        let pty = exec(&dev).user("1000").argv([s, "pty", "check"]);
+        assert!(
+            rt.run(pty)
+                .unwrap_err()
+                .downcast_ref::<OlderHelper>()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn root_starts_through_the_helper_in_root_and_the_user_in_the_images_environment() {
+        for e in [exec("c").root(), exec("c").user("0"), exec("c").user("0:0")] {
+            let a = e.env("X=1").stdin().argv(["tar", "-x"]);
+            let at = a.iter().position(|x| x == "c").unwrap();
+            assert_eq!(
+                a[at..],
+                ["c", luoto_shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
+                "{a:?}"
+            );
+            assert!(a[..at].windows(2).any(|w| w == ["-w", "/"]), "{a:?}");
+            assert!(!a.contains(&"-e".to_string()), "{a:?}");
+        }
+        let a = exec("c").env("X=1").user("1000").argv(["tar"]);
+        assert_eq!(a, ["exec", "-u", "1000", "-e", "X=1", "c", "tar"]);
+    }
+
+    #[test]
+    fn a_label_the_container_lacks_reads_as_empty() {
+        let pair = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(state_label("running\t\n"), pair("running", ""));
+        assert_eq!(state_label("running\t<no value>\n"), pair("running", ""));
+        assert_eq!(state_label("exited\toff\r\n"), pair("exited", "off"));
+        assert_eq!(state_label(""), None);
     }
 
     #[test]

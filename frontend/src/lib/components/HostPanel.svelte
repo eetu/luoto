@@ -30,11 +30,13 @@
   /** A path picked from an attempt for the rule form; a new object each pick. */
   let pathHint = $state<{ path: string }>();
 
+  // A refresh brings every summary anew: only a later event for this host moves this.
+  const lastSeen = $derived(summary?.last_seen);
+
   $effect(() => {
     const env = app.env;
     const h = host;
-    // Re-fetch when the summary changes (new events arrived for this host).
-    void summary?.last_seen;
+    void lastSeen;
     if (!env) return;
     void api.events(env, h, app.minutes).then((evs) => {
       if (app.env === env) attempts = evs;
@@ -135,18 +137,18 @@
         Something in the sandbox looked this name up but never connected. Nothing left the sandbox.
       </p>
     {/if}
-    {#if summary.allowed_now}
+    {#if summary.fix.kind === "allowed_now"}
       <!-- What was blocked a rule allows now: the denials are history, not the state. -->
       <p class="muted small">
-        allowed now by rule <code>{summary.allowed_now}</code>, blocked {summary.denied === 1
+        allowed now by rule <code>{summary.fix.rule}</code>, blocked {summary.denied === 1
           ? "once"
           : `${summary.denied} times`} before it
       </p>
     {:else}
-      {#if summary.allowed_not_private}
+      {#if summary.fix.kind === "not_private"}
         <p class="why">
-          Rule <code>{summary.allowed_not_private}</code> allows this host, not the private address it
-          resolves to. Allow it again with "allow private address" on.
+          Rule <code>{summary.fix.rule}</code> allows this host, not the private address it resolves to.
+          Allow it again with "allow private address" on.
         </p>
       {:else if summary.last_message && summary.denied > 0}
         <p class="why">{summary.last_message}</p>

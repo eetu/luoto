@@ -94,16 +94,15 @@ pub fn limit(global: &GlobalConfig, cfg: &EnvConfig) -> Option<Duration> {
         .and_then(|d| d.to_std().ok())
 }
 
-/// What runs in the env's dev container besides its init; None if that can't be asked.
-pub fn activity(ctx: &Ctx, env: &str) -> Option<Vec<String>> {
-    let out = ctx.rt.pipe_sh(&names::dev(env), "0", PROCESSES, b"").ok()?;
-    Some(
-        out.lines()
-            .map(str::trim)
-            .filter(|c| !c.is_empty() && !LINGERING.contains(c))
-            .map(str::to_string)
-            .collect(),
-    )
+/// What runs in the env's dev container besides its init.
+pub fn activity(ctx: &Ctx, env: &str) -> anyhow::Result<Vec<String>> {
+    let out = ctx.rt.pipe_sh(&names::dev(env), "0", PROCESSES, b"")?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && !LINGERING.contains(c))
+        .map(str::to_string)
+        .collect())
 }
 
 #[cfg(test)]

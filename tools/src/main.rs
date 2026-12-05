@@ -7,7 +7,9 @@ mod gate;
 mod live;
 mod mcp;
 mod net;
+mod provision;
 mod pty;
+mod root;
 mod selftest;
 mod ssh_agent;
 #[cfg(target_os = "linux")]
@@ -154,6 +156,19 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
+    /// Run a command as luoto's root work runs: in root's own environment, not the image's
+    /// (`luoto` starts init.sh and its root execs so).
+    #[command(hide = true)]
+    Root {
+        /// NAME=value set for it.
+        #[arg(value_name = "NAME=VALUE")]
+        set: Vec<String>,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Run the steps `luoto up` sends on stdin, each as its user, and print how each ended.
+    #[command(hide = true)]
+    Provision,
     /// `luoto ui`'s terminal sessions, held here past any one viewer.
     #[command(hide = true)]
     Pty {
@@ -167,6 +182,9 @@ enum Cmd {
         /// host:port of a host-side probe listener that must be unreachable.
         #[arg(long)]
         probe: Option<String>,
+        /// The env was made with `sudo = false`: check that no way leads to root.
+        #[arg(long)]
+        no_sudo: bool,
     },
 }
 
@@ -234,8 +252,14 @@ fn main() -> ExitCode {
             agent_setup::report_status(&state, app.as_deref());
             Ok(ExitCode::SUCCESS)
         }
+        Cmd::Root { set, argv } => root::run(&set, &argv),
+        Cmd::Provision => provision::run(),
         Cmd::Pty { cmd } => pty::run(cmd),
-        Cmd::Selftest { json, probe } => return selftest::run(json, probe.as_deref()),
+        Cmd::Selftest {
+            json,
+            probe,
+            no_sudo,
+        } => return selftest::run(json, probe.as_deref(), no_sudo),
     };
     match result {
         Ok(code) => code,
@@ -272,6 +296,23 @@ where
         t.format("%Y-%m-%d %H:%M UTC").to_string()
     } else {
         t.format("%Y-%m-%d %H:%M %:z").to_string()
+    }
+}
+
+/// Where init.sh writes `off` in an env made with `sudo = false` (root's tmpfs).
+const SUDO_FILE: &str = "/run/luoto/sudo";
+
+fn sudo_off() -> bool {
+    std::fs::read_to_string(SUDO_FILE).is_ok_and(|s| s.trim() == "off")
+}
+
+fn sudo_text(off: bool) -> &'static str {
+    if off {
+        "\nsudo: off, no root here: a system package comes through an install the user\n  \
+         approves (sandbox request --package <name>); toolchains and user installs work\n  \
+         as usual\n"
+    } else {
+        ""
     }
 }
 
@@ -355,6 +396,7 @@ where
             s.credentialed_hosts.join(", ")
         ));
     }
+    out.push_str(sudo_text(sudo_off()));
     out.push_str(&live_text(&live_view()));
     if !s.recent_denials.is_empty() {
         out.push_str("\nrecent denials:\n");
@@ -1036,6 +1078,14 @@ mod tests {
             ..r
         };
         assert!(!describe_filed(&exact).contains("risks"));
+    }
+
+    #[test]
+    fn status_names_the_request_where_sudo_is_off_and_nothing_where_it_is_on() {
+        assert_eq!(sudo_text(false), "");
+        let said = sudo_text(true);
+        assert!(said.contains("sandbox request --package <name>"), "{said}");
+        assert!(said.lines().all(|l| l.chars().count() <= 80), "{said}");
     }
 
     #[test]

@@ -203,7 +203,7 @@ impl Installs {
 pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
     let p = crate::env::plan(ctx, env)?;
     let own = EnvFile::load(&ctx.paths, env)?.cfg;
-    let d = deps::merged(&ctx.global.deps, &p.cfg.deps);
+    let d = &p.cfg.deps;
     let wanted = tool_origins(ctx, &own, &p.cfg);
     let pkg_from = |name: &str| -> String {
         if own.deps.system.iter().any(|s| s == name) {
@@ -256,7 +256,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
         p.have = *have;
     }
     if !(d.system.is_empty() && d.run.is_empty()) {
-        out.deps_current = Some(held.marker.as_deref() == Some(deps::digest(&d).as_str()));
+        out.deps_current = Some(held.marker.as_deref() == Some(deps::digest(d).as_str()));
     }
     Ok(out)
 }

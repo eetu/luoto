@@ -576,12 +576,10 @@ pub struct Listed {
 
 /// The env's repos as `up` applies them: its own, then the accepted luoto.toml's it doesn't
 /// name.
-pub fn listed(ctx: &Ctx, env: &str) -> Result<Vec<Listed>> {
-    let own = EnvFile::load(&ctx.paths, env)?.cfg.workspace.repos;
-    let layered = env::layered(ctx, env)?.workspace.repos;
-    let done = EnvState::load(&ctx.paths, env)?
-        .map(|s| s.repos)
-        .unwrap_or_default();
+pub fn listed(e: &env::Env) -> Result<Vec<Listed>> {
+    let own = &e.file()?.workspace.repos;
+    let layered = e.workspace()?.repos;
+    let done = e.state()?.map(|s| s.repos.clone()).unwrap_or_default();
     Ok(layered
         .into_iter()
         .map(|(name, r)| Listed {
@@ -1211,7 +1209,7 @@ pub fn uncovered(remotes: &[String], creds: &Credentials) -> BTreeMap<Forge, Vec
                     crate::azure::decode(&r.project),
                     crate::azure::decode(&r.name)
                 );
-                extend_unique(out.entry(Forge::Azure(r.org.clone())).or_default(), [shown]);
+                extend_unique(out.entry(Forge::Azure(r.org)).or_default(), [shown]);
             }
         } else if let Some((host, name, path)) = other_remote(url) {
             let cred = creds.git.iter().find(|c| {
@@ -2363,6 +2361,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
         Forge::Git(h) => h.split(':').next().unwrap_or(h).to_string(),
     };
     if is_ssh(&url)
+        && cfg.baseline.refuses_ssh().is_none()
         && cfg
             .credentials
             .ssh
@@ -2418,7 +2417,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
 /// `luoto repo list`.
 pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    let repos = listed(&ctx, env_name)?;
+    let repos = listed(&env::Env::new(&ctx, env_name))?;
     if repos.is_empty() {
         let none = format!(
             "env `{env_name}` has no repos besides its folder (`luoto repo add -e {env_name} \

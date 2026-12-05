@@ -1,5 +1,6 @@
 import type { Page, Request, WebSocketRoute } from "@playwright/test";
 
+import type { LuotoEvent } from "../src/lib/types";
 import detect from "./fixtures/detect";
 import disk from "./fixtures/disk";
 import egress from "./fixtures/egress";
@@ -104,6 +105,44 @@ const routes: Route[] = [
     status: (req) => (privateRisk(req) ? 409 : 200),
   },
 ];
+
+/**
+ * Hold the page's event stream open (a route answers a stream whole, then it ends) and return
+ * a function that sends an event of `web`'s gate down it, as `luoto ui` streams one.
+ */
+export async function liveEvents(page: Page): Promise<(e: Partial<LuotoEvent>) => Promise<void>> {
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    const w = window as unknown as { luotoEvent: (line: string) => void };
+    window.fetch = (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url, location.href).pathname !== "/api/stream") return fetch(input, init);
+      const body = new ReadableStream<Uint8Array>({
+        start: (c) => {
+          w.luotoEvent = (line) => c.enqueue(new TextEncoder().encode(`data: ${line}\n\n`));
+        },
+      });
+      const headers = { "content-type": "text/event-stream" };
+      return Promise.resolve(new Response(body, { headers }));
+    };
+  });
+  let seq = 0;
+  return async (e) => {
+    const event: LuotoEvent = {
+      seq: ++seq,
+      run: "r1",
+      ts: null,
+      source: "gate",
+      env: "web",
+      kind: "http",
+      ...e,
+    };
+    await page.evaluate(
+      (line) => (window as unknown as { luotoEvent: (line: string) => void }).luotoEvent(line),
+      JSON.stringify(event),
+    );
+  };
+}
 
 /**
  * Serve the API from fixtures; returns the bodies of every write the UI made. A route in

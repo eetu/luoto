@@ -823,6 +823,31 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             "not in it: `up` makes a new one, and installs agents and toolchains".into(),
         );
     }
+    workspace_lines(cfg, shares, &mut line);
+    secret_lines(head, name, cfg, &mut line);
+    reach_lines(cfg, &mut line);
+    container_lines(cfg, &mut line);
+    policy_lines(cfg, &mut line);
+    if head.project.is_some() {
+        line(
+            "luoto.toml",
+            "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
+                .into(),
+        );
+    }
+    line(
+        "becomes",
+        format!(
+            "env `{name}` of {}, with a CA and vault token of its own",
+            names::instance()
+        ),
+    );
+    out
+}
+
+/// The archive's workspace and repos as written, and what of it stays behind: a pull at every
+/// stop, its shares.
+fn workspace_lines(cfg: &EnvConfig, shares: usize, line: &mut impl FnMut(&str, String)) {
     let ws = &cfg.workspace;
     match (&ws.dir, &ws.url) {
         (Some(d), _) => line(
@@ -871,6 +896,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{shares} from the machine it came from, left out (`luoto share add` here)"),
         );
     }
+}
+
+/// The secrets `up` reads here, where the gate sends each credential, and the secrets the
+/// sandbox holds itself.
+fn secret_lines(head: &Head, name: &str, cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     let refs = crate::format::quietly(&head.config)
         .map(|up| secret_refs(&up.text))
         .unwrap_or_default();
@@ -919,6 +949,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             ),
         );
     }
+}
+
+/// What reaches past the gate: git hosts' private addresses, CAs and storage, credentials
+/// lent by `[library]`, model servers.
+fn reach_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     for g in &cfg.credentials.git {
         if g.private {
             line(
@@ -955,6 +990,15 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             );
         }
     }
+    for u in &cfg.uses {
+        line(
+            "uses",
+            format!(
+                "{}: the credentials of config.toml's [library] of that name here",
+                display(u)
+            ),
+        );
+    }
     for (n, s) in &cfg.servers {
         let place = match crate::servers::Endpoint::parse(&s.url) {
             Ok(ep) if ep.this_machine() => "on this machine: the env reaches its model API",
@@ -972,6 +1016,10 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{} at {} ({place}{token})", display(n), display(&s.url)),
         );
     }
+}
+
+/// How the dev container runs: isolation, sudo, runtime, image, published ports.
+fn container_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     match cfg.isolation {
         Some(config::Isolation::Container) => line(
             "isolation",
@@ -981,6 +1029,14 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             ),
         ),
         Some(config::Isolation::Gvisor) => line("isolation", "gVisor".into()),
+        None => {}
+    }
+    match cfg.sudo {
+        Some(true) => line(
+            "sudo",
+            "ON: its user may become root, whatever config.toml says".into(),
+        ),
+        Some(false) => line("sudo", "off: no root for its user".into()),
         None => {}
     }
     if let Some(r) = &cfg.resources.oci_runtime {
@@ -1001,6 +1057,11 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("{p} (published on 127.0.0.1 on this machine)"),
         );
     }
+}
+
+/// What the env opens, trusts and runs: egress, presets, rules, mutes, deps, CAs and its
+/// commands.
+fn policy_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
     match cfg.egress.open_at(chrono::Utc::now()) {
         Ok(None) => {}
         Ok(Some(until)) => line(
@@ -1073,21 +1134,6 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             format!("`{}` (a command the env runs on `up`)", display(c)),
         );
     }
-    if head.project.is_some() {
-        line(
-            "luoto.toml",
-            "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
-                .into(),
-        );
-    }
-    line(
-        "becomes",
-        format!(
-            "env `{name}` of {}, with a CA and vault token of its own",
-            names::instance()
-        ),
-    );
-    out
 }
 
 /// Clear what an import of `name` cut short left; refuse a name something else holds.
@@ -1319,6 +1365,17 @@ fn notes(ctx: &Ctx, name: &str, head: &Head, cfg: &EnvConfig) -> Vec<String> {
     if let Some(n) = keychain_note(&head.config) {
         out.push(n);
     }
+    for u in cfg
+        .uses
+        .iter()
+        .filter(|u| !ctx.global.library.contains_key(*u))
+    {
+        out.push(format!(
+            "it uses `{}`, which config.toml's [library] here doesn't have: `luoto up` refuses \
+             until it does, or `luoto edit -e {name}` takes it out of `uses`",
+            display(u)
+        ));
+    }
     let m = &head.manifest;
     if m.instance == names::other_instance()
         && Paths::of(names::other_instance()).is_ok_and(|p| p.env_config(&m.env).exists())
@@ -1529,6 +1586,8 @@ mod tests {
     const OPENS: &str = r#"
 image = "ghcr.io/acme/img"
 isolation = "container"
+sudo = true
+uses = ["work"]
 ports = [5173]
 [egress]
 open = true
@@ -1568,6 +1627,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             "custom.api  api.example.com",
             "git-1",
             "CONTAINER: no gVisor",
+            "ON: its user may become root, whatever config.toml says",
             "ghcr.io/acme/img (pulled outside the gate",
             "5173 (published on 127.0.0.1",
             "upload.example (WRITE)",
@@ -1577,6 +1637,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             "forge.internal: trusts the CA in /nonexistent/luoto-import/ca.pem",
             "NPM_TOKEN: the secret itself",
             "sandbox_secrets.NPM_TOKEN = env:NPM_TOKEN",
+            "uses       work: the credentials of config.toml's [library] of that name here",
             "`up` reviews the workspace's as a new one",
         ] {
             assert!(s.contains(want), "{want}\n{s}");
@@ -1586,6 +1647,35 @@ NPM_TOKEN = "env:NPM_TOKEN"
                 .any(|l| l.contains("git-1") && l.contains("forge.internal")),
             "{s}"
         );
+    }
+
+    #[test]
+    fn an_import_notes_a_library_it_uses_that_this_machine_lacks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = Ctx::new(
+            Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            Default::default(),
+            rt(Flavor::Podman),
+        );
+        let text = "uses = [\"work\"]\n";
+        let cfg = EnvFile::parse("web.toml".into(), text).unwrap().cfg;
+        let h = head(text, None, Moved::default());
+        let said = notes(&ctx, "web", &h, &cfg).join("\n");
+        for want in [
+            "it uses `work`, which config.toml's [library] here doesn't have",
+            "`luoto edit -e web` takes it out of `uses`",
+        ] {
+            assert!(said.contains(want), "{want}\n{said}");
+        }
+        ctx.global = config::parse_global(
+            "[library.work.credentials.anthropic]\napi_key = \"env:WORK_KEY\"\n",
+        )
+        .unwrap();
+        let said = notes(&ctx, "web", &h, &cfg);
+        assert!(said.is_empty(), "{said:?}");
     }
 
     #[test]

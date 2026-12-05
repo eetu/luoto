@@ -32,29 +32,114 @@ fn tokenize(pattern: &str) -> Vec<Tok> {
 /// Does `path` match one of `patterns`? No patterns match every path. `ignore_case` is for
 /// hosts whose paths are case-insensitive.
 pub fn matches_any(patterns: &[String], ignore_case: bool, path: &str) -> bool {
+    let mut m = Matcher::default();
     patterns.is_empty()
-        || patterns.iter().any(|p| {
-            if ignore_case {
-                glob_match_any_case(p, path)
-            } else {
-                glob_match(p, path)
-            }
-        })
+        || patterns
+            .iter()
+            .any(|p| m.glob(p.as_bytes(), path.as_bytes(), ignore_case))
 }
 
 /// [`glob_match`] without regard to ASCII case.
 pub fn glob_match_any_case(pattern: &str, path: &str) -> bool {
-    glob_match(&pattern.to_ascii_lowercase(), &path.to_ascii_lowercase())
+    Matcher::default().glob(pattern.as_bytes(), path.as_bytes(), true)
 }
 
 /// Whole-path match of `path` (no query string) against `pattern`. A pattern ending in `/**`
 /// also matches the path it is under (`/serde/**` matches `/serde`): registries serve a
 /// package's metadata there and its files below, and a rule for one is meant for both.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    pattern
-        .strip_suffix("/**")
-        .is_some_and(|dir| !dir.is_empty() && dp_match(dir, path))
-        || dp_match(pattern, path)
+    Matcher::default().glob(pattern.as_bytes(), path.as_bytes(), false)
+}
+
+/// The DP's two rows, kept from one pattern to the next.
+#[derive(Default)]
+struct Matcher {
+    prev: Vec<bool>,
+    cur: Vec<bool>,
+}
+
+impl Matcher {
+    /// [`glob_match`], in any ASCII case where `ignore_case`.
+    fn glob(&mut self, pattern: &[u8], path: &[u8], ignore_case: bool) -> bool {
+        pattern
+            .strip_suffix(b"/**")
+            .is_some_and(|dir| !dir.is_empty() && self.whole(dir, path, ignore_case))
+            || self.whole(pattern, path, ignore_case)
+    }
+
+    /// `pattern` against all of `path`: the literals before its first `*` and after its last
+    /// must start and end the path; the DP reads only what lies between.
+    fn whole(&mut self, pattern: &[u8], path: &[u8], ignore_case: bool) -> bool {
+        let same = |a: &[u8], b: &[u8]| {
+            if ignore_case {
+                a.eq_ignore_ascii_case(b)
+            } else {
+                a == b
+            }
+        };
+        let (Some(first), Some(last)) = (
+            pattern.iter().position(|&c| c == b'*'),
+            pattern.iter().rposition(|&c| c == b'*'),
+        ) else {
+            return same(pattern, path);
+        };
+        let (head, tail) = (&pattern[..first], &pattern[last + 1..]);
+        if path.len() < head.len() + tail.len()
+            || !same(head, &path[..head.len()])
+            || !same(tail, &path[path.len() - tail.len()..])
+        {
+            return false;
+        }
+        let between = &path[head.len()..path.len() - tail.len()];
+        match &pattern[first..=last] {
+            b"**" => true,
+            b"*" => !between.contains(&b'/'),
+            stars => self.dp(stars, between, ignore_case),
+        }
+    }
+
+    /// The linear-space DP: `prev[j]` while the pattern read so far matches `s[..j]`.
+    fn dp(&mut self, pattern: &[u8], s: &[u8], ignore_case: bool) -> bool {
+        let (prev, cur) = (&mut self.prev, &mut self.cur);
+        prev.clear();
+        prev.resize(s.len() + 1, false);
+        cur.clear();
+        cur.resize(s.len() + 1, false);
+        prev[0] = true;
+        let mut i = 0;
+        while i < pattern.len() {
+            match pattern[i] {
+                b'*' if pattern.get(i + 1) == Some(&b'*') => {
+                    i += 2;
+                    cur[0] = prev[0];
+                    for j in 1..=s.len() {
+                        cur[j] = prev[j] || cur[j - 1];
+                    }
+                }
+                b'*' => {
+                    i += 1;
+                    cur[0] = prev[0];
+                    for j in 1..=s.len() {
+                        cur[j] = prev[j] || (cur[j - 1] && s[j - 1] != b'/');
+                    }
+                }
+                c => {
+                    i += 1;
+                    cur[0] = false;
+                    for j in 1..=s.len() {
+                        let hit = if ignore_case {
+                            s[j - 1].eq_ignore_ascii_case(&c)
+                        } else {
+                            s[j - 1] == c
+                        };
+                        cur[j] = prev[j - 1] && hit;
+                    }
+                }
+            }
+            std::mem::swap(prev, cur);
+        }
+        prev[s.len()]
+    }
 }
 
 /// Could one path match both `a` and `b`? A `false` is always right (their literal starts part
@@ -109,38 +194,6 @@ fn tokens_cover(outer: &[Tok], inner: &[Tok]) -> bool {
         prev = cur;
     }
     prev[inner.len()]
-}
-
-fn dp_match(pattern: &str, path: &str) -> bool {
-    let toks = tokenize(pattern);
-    let s = path.as_bytes();
-    // prev[j]: tokens[..i] match s[..j]
-    let mut prev = vec![false; s.len() + 1];
-    prev[0] = true;
-    for tok in &toks {
-        let mut cur = vec![false; s.len() + 1];
-        match tok {
-            Tok::Lit(c) => {
-                for j in 1..=s.len() {
-                    cur[j] = prev[j - 1] && s[j - 1] == *c;
-                }
-            }
-            Tok::Star => {
-                cur[0] = prev[0];
-                for j in 1..=s.len() {
-                    cur[j] = prev[j] || (cur[j - 1] && s[j - 1] != b'/');
-                }
-            }
-            Tok::DoubleStar => {
-                cur[0] = prev[0];
-                for j in 1..=s.len() {
-                    cur[j] = prev[j] || cur[j - 1];
-                }
-            }
-        }
-        prev = cur;
-    }
-    prev[s.len()]
 }
 
 #[cfg(test)]

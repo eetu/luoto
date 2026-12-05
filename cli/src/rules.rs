@@ -11,9 +11,10 @@ use luoto_shared::policy::{
 use serde::Serialize;
 use std::time::Duration;
 
+use crate::baseline::{Baseline, Refusal};
 use crate::config::{EnvFile, new_rule_id};
-use crate::env::{self, Ctx};
-use crate::runtime::States;
+use crate::env::{Ctx, Env};
+use crate::runtime::{OlderHelper, States};
 use crate::{ctl, names, sync};
 
 /// A duration as every flag that takes one writes it: a whole number and its unit, s, m, h
@@ -197,15 +198,60 @@ fn normalize(rule: &mut Rule) -> Result<()> {
     Ok(())
 }
 
-/// The risks of adding `rule` to an env with `policy`, or why it is refused: refused when
-/// it is invalid, or a tunnel over a host where the gate strips credentials, guards writes or
-/// applies a deny (see `Policy::tunnel_bypass`); a risk when it covers a host the gate puts
-/// one of your credentials on. `origin` is who asked: you, or the sandbox's request, which shows
-/// more of what it asks for as risks.
-fn risks(policy: &Policy, rule: &Rule, origin: RuleOrigin) -> Result<Vec<String>> {
-    let issues = validate_rule(rule, origin);
+/// How a rule comes to be added: `luoto allow` (or the UI's rule) in env `env`, or approving
+/// request `id` there.
+#[derive(Clone, Copy)]
+enum Asked<'a> {
+    Allow(&'a str),
+    Approve(&'a str, u64),
+}
+
+impl Asked<'_> {
+    /// Who asks: you, or the sandbox's request, which shows more of what it asks for as risks.
+    fn origin(self) -> RuleOrigin {
+        match self {
+            Asked::Allow(_) => RuleOrigin::Host,
+            Asked::Approve(..) => RuleOrigin::Request,
+        }
+    }
+
+    /// The command that adds what the organization baseline allows of `rule`.
+    fn instead(self, refusal: Refusal, rule: &Rule) -> String {
+        match (self, refusal) {
+            (Asked::Allow(env), Refusal::EveryHost) => {
+                format!("`luoto allow -e {env} <host>` allows one host")
+            }
+            (Asked::Allow(env), Refusal::Tunnel) => {
+                let inspected = Rule {
+                    mode: Mode::Inspect,
+                    ..rule.clone()
+                };
+                format!(
+                    "`luoto allow -e {env} {}` allows it inspected",
+                    allow_args(&inspected)
+                )
+            }
+            (Asked::Approve(env, id), Refusal::EveryHost) => {
+                format!("`luoto approve -e {env} {id} --host <host>` grants one host")
+            }
+            (Asked::Approve(env, id), Refusal::Tunnel) => {
+                format!("`luoto approve -e {env} {id} --inspect` grants it inspected")
+            }
+        }
+    }
+}
+
+/// The risks of adding `rule` to an env with `policy` under `baseline`, or why it is refused:
+/// refused when it is invalid, the baseline refuses it, or it is a tunnel over a host where the
+/// gate strips credentials, guards writes or applies a deny (see `Policy::tunnel_bypass`); a
+/// risk when it covers a host the gate puts one of your credentials on.
+fn risks(policy: &Policy, baseline: &Baseline, rule: &Rule, asked: Asked) -> Result<Vec<String>> {
+    let issues = validate_rule(rule, asked.origin());
     if let Some(e) = issues.iter().find(|i| i.severity == Severity::Error) {
         bail!("{}", e.message);
+    }
+    if let Some(r) = baseline.refuses(rule) {
+        bail!("{r}: {}", asked.instead(r, rule));
     }
     if rule.mode == Mode::Tunnel
         && let Some(why) = policy.tunnel_bypass(&rule.host)
@@ -229,29 +275,37 @@ impl std::fmt::Display for Risks {
 
 impl std::error::Error for Risks {}
 
-/// Add `rule` to the env, failing with [`Risks`] unless `force` accepts them. The rule as
+/// Add `rule` to env `e`, failing with [`Risks`] unless `force` accepts them. The rule as
 /// added: with an id.
-pub fn add_rule_checked(ctx: &Ctx, name: &str, rule: Rule, force: bool) -> Result<Rule> {
-    add_checked(ctx, name, rule, force, RuleOrigin::Host)
+pub fn add_rule_checked(e: &mut Env, rule: Rule, force: bool) -> Result<Rule> {
+    let asked = Asked::Allow(e.name);
+    add_checked(e, rule, force, asked)
 }
 
-fn add_checked(
-    ctx: &Ctx,
-    name: &str,
-    mut rule: Rule,
-    force: bool,
-    origin: RuleOrigin,
-) -> Result<Rule> {
+/// [`add_rule_checked`], asked as `asked` says: checked against the env's plan as `e` has it,
+/// then applied with the plan compiled anew.
+fn add_checked(e: &mut Env, mut rule: Rule, force: bool, asked: Asked) -> Result<Rule> {
+    let p = e.plan()?;
     rule.id.get_or_insert_with(new_rule_id);
     normalize(&mut rule)?;
-    let risks = risks(&env::plan(ctx, name)?.compiled.policy, &rule, origin)?;
+    let risks = risks(&p.compiled.policy, &p.cfg.baseline, &rule, asked)?;
     if !risks.is_empty() && !force {
         return Err(Risks(risks).into());
     }
-    let mut f = EnvFile::load(&ctx.paths, name)?;
-    f.add_rule(&rule)?;
-    sync::reapply(ctx, name)?;
+    e.edit(|f| f.add_rule(&rule))?;
+    reapply_rules(e)?;
     Ok(rule)
+}
+
+/// [`sync::reapply_with`] after a change to the env's rules alone. The policy reaches the gate
+/// before anything runs in the dev container, so a helper older than this luoto (an env left
+/// running across an upgrade) leaves the change applied: what it can't take, the env's
+/// variables and agents, a rule doesn't change.
+fn reapply_rules(e: &mut Env) -> Result<()> {
+    match sync::reapply_with(e) {
+        Err(err) if err.downcast_ref::<OlderHelper>().is_none() => Err(err),
+        _ => Ok(()),
+    }
 }
 
 /// What a host resolves to on this machine, asked as a rule for it is made: a rule reaches a
@@ -305,12 +359,12 @@ fn classify(addrs: &[std::net::IpAddr]) -> Resolved {
     }
 }
 
-/// Replace the env's rule `id` with `rule`, under a new id (so past events' "allowed by rule"
+/// Replace env `e`'s rule `id` with `rule`, under a new id (so past events' "allowed by rule"
 /// stays true of the rule they name), failing with [`Risks`] unless `force` accepts them; a
 /// refused rule leaves the old one in place. The rule as saved.
-pub fn replace(ctx: &Ctx, name: &str, id: &str, mut rule: Rule, force: bool) -> Result<Rule> {
-    let mut f = EnvFile::load(&ctx.paths, name)?;
-    if !f.cfg.allow.iter().any(|r| r.id.as_deref() == Some(id)) {
+pub fn replace(e: &mut Env, id: &str, mut rule: Rule, force: bool) -> Result<Rule> {
+    let name = e.name;
+    if !e.file()?.allow.iter().any(|r| r.id.as_deref() == Some(id)) {
         bail!(
             "`{name}` has no rule of yours with id `{}` (`luoto status -e {name}` lists them)",
             crate::text::display(id)
@@ -318,21 +372,23 @@ pub fn replace(ctx: &Ctx, name: &str, id: &str, mut rule: Rule, force: bool) -> 
     }
     rule.id = Some(new_rule_id());
     normalize(&mut rule)?;
+    let p = e.plan()?;
     let risks = risks(
-        &env::plan(ctx, name)?.compiled.policy,
+        &p.compiled.policy,
+        &p.cfg.baseline,
         &rule,
-        RuleOrigin::Host,
+        Asked::Allow(name),
     )?;
     if !risks.is_empty() && !force {
         return Err(Risks(risks).into());
     }
-    f.replace_rule(id, &rule)?;
-    sync::reapply(ctx, name)?;
+    e.edit(|f| f.replace_rule(id, &rule))?;
+    reapply_rules(e)?;
     Ok(rule)
 }
 
 /// `add(force)`, asking on a terminal to accept the [`Risks`] it reports.
-pub fn accepting_risks<T>(force: bool, add: impl Fn(bool) -> Result<T>) -> Result<T> {
+pub fn accepting_risks<T>(force: bool, mut add: impl FnMut(bool) -> Result<T>) -> Result<T> {
     match add(force) {
         Err(e) => match e.downcast::<Risks>() {
             Ok(Risks(risks)) => {
@@ -359,9 +415,10 @@ fn with_force() -> String {
     format!("{} {} --force", names::instance(), args.join(" "))
 }
 
-/// Remove the env's user rules with this id or host; how many there were.
-pub fn remove(ctx: &Ctx, name: &str, id_or_host: &str) -> Result<usize> {
-    let n = EnvFile::load(&ctx.paths, name)?.remove_rules(id_or_host)?;
+/// Remove env `e`'s user rules with this id or host; how many there were.
+pub fn remove(e: &mut Env, id_or_host: &str) -> Result<usize> {
+    let name = e.name;
+    let n = e.edit(|f| f.remove_rules(id_or_host))?;
     if n == 0 {
         bail!(
             "`{name}` has no rule of yours with id or host `{}` (`luoto status -e {name}` lists \
@@ -369,7 +426,7 @@ pub fn remove(ctx: &Ctx, name: &str, id_or_host: &str) -> Result<usize> {
             crate::text::display(id_or_host)
         );
     }
-    sync::reapply(ctx, name)?;
+    reapply_rules(e)?;
     Ok(n)
 }
 
@@ -412,21 +469,24 @@ pub fn requests(ctx: &Ctx, name: &str, states: &States) -> Result<Vec<AccessRequ
     ctl::gate(&ctx.rt, name, &GateCtl::Requests)
 }
 
-/// The env's gate runs, holding its requests.
-fn gate_running(ctx: &Ctx, name: &str) -> Result<()> {
+/// `ctl` of the env's gate, which holds its requests; a gate that doesn't answer for not running
+/// says so as every command does.
+fn ask_gate<T: serde::de::DeserializeOwned>(ctx: &Ctx, name: &str, ctl: &GateCtl) -> Result<T> {
     crate::config::validate_name(name)?;
     if !ctx.paths.env_config(name).exists() {
         return Err(crate::config::no_env(name));
     }
-    if !ctx.rt.is_running(&names::gate(name)) {
-        bail!("env `{name}` is not running: `luoto up -e {name}` starts it");
-    }
-    Ok(())
+    ctl::gate(&ctx.rt, name, ctl).map_err(|e| {
+        if ctx.rt.is_running(&names::gate(name)) {
+            e
+        } else {
+            crate::connect::not_running(name)
+        }
+    })
 }
 
 pub fn request(ctx: &Ctx, name: &str, id: u64) -> Result<AccessRequest> {
-    gate_running(ctx, name)?;
-    ctl::gate::<Vec<AccessRequest>>(&ctx.rt, name, &GateCtl::Requests)?
+    ask_gate::<Vec<AccessRequest>>(ctx, name, &GateCtl::Requests)?
         .into_iter()
         .find(|r| r.id == id)
         .with_context(|| format!("no request #{id} in `{name}`"))
@@ -540,8 +600,7 @@ fn granted(
 /// What [`approve`] would ask the user to confirm for `req` so granted, or why it would refuse
 /// it: the UI shows them before the user decides. Nothing for an install request.
 pub fn approval_risks(
-    ctx: &Ctx,
-    name: &str,
+    e: &Env,
     req: &AccessRequest,
     narrow: &Narrowing,
     private: bool,
@@ -549,10 +608,15 @@ pub fn approval_risks(
     if req.install.is_some() {
         return Ok(Vec::new());
     }
-    let policy = env::plan(ctx, name)?.compiled.policy;
-    let mut rule = granted(&policy, req, narrow, private)?;
+    let p = e.plan()?;
+    let mut rule = granted(&p.compiled.policy, req, narrow, private)?;
     normalize(&mut rule)?;
-    risks(&policy, &rule, RuleOrigin::Request)
+    risks(
+        &p.compiled.policy,
+        &p.cfg.baseline,
+        &rule,
+        Asked::Approve(e.name, req.id),
+    )
 }
 
 /// Approve a pending request: an access request becomes a rule, narrowed by `narrow`,
@@ -562,14 +626,14 @@ pub fn approval_risks(
 /// pending). A request for a variable is refused: only a terminal asks for its value
 /// (`vars::approve`).
 pub fn approve(
-    ctx: &Ctx,
-    name: &str,
+    e: &mut Env,
     req: &AccessRequest,
     ttl: Option<&str>,
     narrow: &Narrowing,
     private: bool,
     force: bool,
 ) -> Result<Approved> {
+    let (ctx, name) = (e.ctx, e.name);
     if let Some(var) = req.install.as_ref().and_then(Install::variable) {
         bail!(crate::vars::needs_terminal(name, req.id, var));
     }
@@ -577,8 +641,7 @@ pub fn approve(
         no_access_to_install(req, narrow, private)?;
         let mut later = |_: &[String]| crate::deps::Answer::Later;
         return approve_install(
-            ctx,
-            name,
+            e,
             req,
             Installing {
                 allow: Vec::new(),
@@ -587,11 +650,13 @@ pub fn approve(
             },
         );
     }
-    let policy = env::plan(ctx, name)?.compiled.policy;
-    let mut rule = granted(&policy, req, narrow, private)?;
+    let policy = &e.plan()?.compiled.policy;
+    let mut rule = granted(policy, req, narrow, private)?;
     rule.expires = ttl.map(parse_duration).transpose()?.map(|d| Utc::now() + d);
     rule.note = Some(format!("approved request #{}", req.id));
-    let rule = add_checked(ctx, name, rule, force, RuleOrigin::Request)?;
+    // Of the policy before the rule, which leaves the denies as they are.
+    let partly_denied = policy.partly_denied(&req.host);
+    let rule = add_checked(e, rule, force, Asked::Approve(name, req.id))?;
     // The sandbox reads the note: it learns what it got, if less or more than it asked for.
     let mut notes = Vec::new();
     if !narrow.is_empty() {
@@ -602,7 +667,7 @@ pub fn approve(
     } else if req.private {
         notes.push("not on the user's network or VPN".to_string());
     }
-    if policy.partly_denied(&req.host) {
+    if partly_denied {
         notes.push("[[deny]] rules still refuse some of it".to_string());
     }
     let note = (!notes.is_empty()).then(|| notes.join("; "));
@@ -623,24 +688,21 @@ pub fn approve(
 /// holds no package back). Hosts the gate denies the install go to `how.on_denied`; left for
 /// later, the request stays pending ([`Approved::Denied`]) and the config keeps only the hosts
 /// allowed. Otherwise it is approved, its note telling the sandbox whether the install worked.
-pub fn approve_install(
-    ctx: &Ctx,
-    name: &str,
-    req: &AccessRequest,
-    how: Installing,
-) -> Result<Approved> {
+pub fn approve_install(e: &mut Env, req: &AccessRequest, how: Installing) -> Result<Approved> {
+    let (ctx, name) = (e.ctx, e.name);
     let (install, part) = install_checked(name, req, &how.allow, how.stop)?;
     if install.is_push() {
         return crate::push::approve(ctx, name, req)
             .map(|installed| Approved::Installed { installed });
     }
-    let mut f = EnvFile::load(&ctx.paths, name)?;
     let what = crate::text::display(&install.describe());
     if let Install::Preset { name: preset } = install {
-        let mut presets = f.cfg.presets.clone();
-        crate::config::extend_unique(&mut presets, [preset.clone()]);
-        f.set_list("presets", &presets)?;
-        let note = match sync::reapply(ctx, name) {
+        e.edit(|f| {
+            let mut presets = f.cfg.presets.clone();
+            crate::config::extend_unique(&mut presets, [preset.clone()]);
+            f.set_list("presets", &presets)
+        })?;
+        let note = match sync::reapply_with(e) {
             Ok(_) => "its hosts are open; the env's config keeps it".to_string(),
             Err(e) => format!("added to the env's config; applies on `luoto up` ({e:#})"),
         };
@@ -657,10 +719,13 @@ pub fn approve_install(
             installed: format!("approved: {what}: {note}"),
         });
     }
-    let written = write_install(&mut f, install)?;
-    if !how.allow.is_empty() {
-        f.add_install_hosts(&how.allow)?;
-    }
+    let written = e.edit(|f| {
+        let written = write_install(f, install)?;
+        if !how.allow.is_empty() {
+            f.add_install_hosts(&how.allow)?;
+        }
+        Ok(written)
+    })?;
     let scope = match part {
         Some(crate::installs::Part::Packages) => crate::deps::Scope::Packages,
         _ => crate::deps::Scope::Tools,
@@ -674,7 +739,7 @@ pub fn approve_install(
         ))
     } else {
         (|| {
-            let p = crate::env::plan(ctx, name)?;
+            let p = e.plan()?;
             let home = p
                 .state
                 .as_ref()
@@ -682,6 +747,8 @@ pub fn approve_install(
             crate::deps::ensure(ctx, name, &p.cfg, &home, scope, how.on_denied)
         })()
     };
+    // An install writes the env's file (hosts allowed for installs), and may write more.
+    e.changed();
     if let Err(e) = &result
         && let Some(u) = e.downcast_ref::<crate::deps::Unanswered>()
     {
@@ -822,9 +889,8 @@ fn take_back(paths: &crate::paths::Paths, env: &str, w: &Written) -> Result<()> 
 }
 
 pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<AccessRequest> {
-    gate_running(ctx, name)?;
-    let req: AccessRequest = ctl::gate(
-        &ctx.rt,
+    let req: AccessRequest = ask_gate(
+        ctx,
         name,
         &GateCtl::Resolve {
             id,
@@ -840,6 +906,191 @@ pub fn reject(ctx: &Ctx, name: &str, id: u64, note: Option<String>) -> Result<Ac
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Request #1, pending: read access to `host`.
+    #[cfg(unix)]
+    fn read_request(host: &str) -> AccessRequest {
+        AccessRequest {
+            id: 1,
+            host: host.into(),
+            port: None,
+            mode: None,
+            access: AccessLevel::Read,
+            paths: Vec::new(),
+            private: false,
+            ws: false,
+            reason: "docs".into(),
+            status: RequestStatus::Pending,
+            created: Utc::now(),
+            resolved: None,
+            note: None,
+            install: None,
+        }
+    }
+
+    /// With the env as `up` left it, an approval is the gate's three answers: the request, the
+    /// policy with its rule, and the request approved.
+    #[cfg(unix)]
+    #[test]
+    fn an_approval_asks_the_gate_for_the_request_its_policy_and_its_answer() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let json = serde_json::to_string(&read_request("docs.rs")).unwrap();
+        let ctx = running_env(
+            d,
+            &format!(
+                "*'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[{json}]}}' ;;\n\
+                 *'\"op\":\"resolve\"'*) echo '{{\"ok\":true,\"data\":{json}}}' ;;"
+            ),
+        );
+        sync::reapply(&ctx, "e").unwrap();
+        asked(d);
+        crate::reads::take();
+        let req = request(&ctx, "e", 1).unwrap();
+        let mut e = Env::new(&ctx, "e");
+        let approved = approve(&mut e, &req, None, &Narrowing::default(), false, false);
+        assert!(matches!(approved.unwrap(), Approved::Rule(r) if r.host == "docs.rs"));
+        assert_eq!(
+            asked(d),
+            ["requests", "inspect", "apply_policy", "status", "resolve"]
+        );
+        // One plan checked, one applied after the write; the file read for each, the rest once.
+        let reads = crate::reads::Reads {
+            file: 2,
+            accepted: 1,
+            state: 1,
+            compile: 2,
+        };
+        assert_eq!(crate::reads::take(), reads);
+        let f = EnvFile::load(&ctx.paths, "e").unwrap();
+        assert_eq!(f.cfg.allow.len(), 1);
+    }
+
+    /// The UI's rule edit: the new rule under a new id in the file and the gate, the old one
+    /// gone; a refused rule leaves the file as it was.
+    #[cfg(unix)]
+    #[test]
+    fn an_edited_rule_replaces_the_old_under_a_new_id_and_a_refused_one_changes_nothing() {
+        use crate::sync::tests::{asked, running_env};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        let old = add_rule_checked(
+            &mut Env::new(&ctx, "e"),
+            allowed(&["docs.rs"]).unwrap(),
+            false,
+        )
+        .unwrap();
+        let old_id = old.id.clone().unwrap();
+        let policies = || -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .filter(|f| f.file_name().to_string_lossy().starts_with("stdin."))
+                .filter_map(|f| {
+                    let text = std::fs::read_to_string(f.path()).ok();
+                    std::fs::remove_file(f.path()).unwrap();
+                    text
+                })
+                .filter(|t| t.contains(r#""op":"apply_policy""#))
+                .collect()
+        };
+        policies();
+        asked(d);
+        crate::reads::take();
+
+        let new = allowed(&["crates.io"]).unwrap();
+        let new = replace(&mut Env::new(&ctx, "e"), &old_id, new, false).unwrap();
+        // One plan checked, one applied after the write; the file read for each, the rest once.
+        let reads = crate::reads::Reads {
+            file: 2,
+            accepted: 1,
+            state: 1,
+            compile: 2,
+        };
+        assert_eq!(crate::reads::take(), reads);
+        assert_eq!(asked(d), ["inspect", "apply_policy", "status"]);
+        // The gate gets the policy as edited.
+        let sent = policies();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("crates.io") && !sent[0].contains("docs.rs"));
+        let new_id = new.id.unwrap();
+        assert_ne!(new_id, old_id);
+        let f = EnvFile::load(&ctx.paths, "e").unwrap();
+        let ids: Vec<(&str, Option<&str>)> = f
+            .cfg
+            .allow
+            .iter()
+            .map(|r| (r.host.as_str(), r.id.as_deref()))
+            .collect();
+        assert_eq!(ids, [("crates.io", Some(new_id.as_str()))]);
+
+        // `*` with any method, not accepted: refused, and the file is as it was.
+        let before = std::fs::read(ctx.paths.env_config("e")).unwrap();
+        let every = allowed(&["*", "--write"]).unwrap();
+        let e = replace(&mut Env::new(&ctx, "e"), &new_id, every, false).unwrap_err();
+        assert!(e.downcast_ref::<Risks>().is_some(), "{e:#}");
+        assert_eq!(std::fs::read(ctx.paths.env_config("e")).unwrap(), before);
+        assert!(!asked(d).contains(&"apply_policy".to_string()));
+
+        let e = replace(&mut Env::new(&ctx, "e"), "nope", old, false).unwrap_err();
+        assert!(format!("{e:#}").contains("`luoto status -e e`"), "{e:#}");
+    }
+
+    /// An env left running across an upgrade keeps the helper it started with, which can't run
+    /// root's steps: a rule still lands in the file and the gate, all a rule changes, and its
+    /// request is answered; nothing runs in the dev container once the helper said so.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_lands_where_the_helper_is_older_and_its_request_is_answered() {
+        use crate::sync::tests::{asked, running_env_with};
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let s = luoto_shared::SANDBOX;
+        let json = serde_json::to_string(&read_request("docs.rs")).unwrap();
+        let ctx = running_env_with(
+            d,
+            &format!(
+                "*\" {s} root \"*|*\" {s} provision \"*) echo \"error: unrecognized subcommand \
+                 'root'\" >&2; exit 2 ;;\n"
+            ),
+            &format!(
+                "*'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[{json}]}}' ;;\n\
+                 *'\"op\":\"resolve\"'*) echo '{{\"ok\":true,\"data\":{json}}}' ;;"
+            ),
+        );
+        let rule = allowed(&["crates.io"]).unwrap();
+        add_rule_checked(&mut Env::new(&ctx, "e"), rule, false).unwrap();
+        // The env has no record of what it holds: the look at it is the last call.
+        assert_eq!(asked(d).last().map(String::as_str), Some("cat"));
+        assert_eq!(EnvFile::load(&ctx.paths, "e").unwrap().cfg.allow.len(), 1);
+
+        let req = request(&ctx, "e", 1).unwrap();
+        let mut e = Env::new(&ctx, "e");
+        let approved = approve(&mut e, &req, None, &Narrowing::default(), false, false);
+        assert!(matches!(approved.unwrap(), Approved::Rule(r) if r.host == "docs.rs"));
+        let calls = asked(d);
+        assert!(calls.contains(&"apply_policy".to_string()), "{calls:?}");
+        assert_eq!(
+            calls.last().map(String::as_str),
+            Some("resolve"),
+            "{calls:?}"
+        );
+        assert_eq!(EnvFile::load(&ctx.paths, "e").unwrap().cfg.allow.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_doesnt_answer_for_not_running_is_said_so_as_every_command_does() {
+        let dir = tempfile::tempdir().unwrap();
+        // Its requests go unanswered, and the inspect after that doesn't find it running.
+        let ctx = crate::sync::tests::running_env(dir.path(), "*) exit 1 ;;");
+        let e = format!("{:#}", request(&ctx, "e", 1).unwrap_err());
+        assert_eq!(e, "env `e` is not running: `luoto up -e e` starts it");
+        let e = format!("{:#}", reject(&ctx, "nope", 1, None).unwrap_err());
+        assert!(e.contains("no env `nope`"), "{e}");
+    }
 
     fn allowed(args: &[&str]) -> Result<Rule> {
         #[derive(clap::Parser)]
@@ -985,19 +1236,32 @@ mod tests {
         let policy = crate::compile::compile("t", &cfg, None, &[])
             .unwrap()
             .policy;
+        let open = Baseline::default();
         let rule = |host: &str| Rule {
             host: host.into(),
             ..Rule::default()
         };
-        let graph = risks(&policy, &rule("graph.microsoft.com"), RuleOrigin::Host).unwrap();
+        let graph = risks(
+            &policy,
+            &open,
+            &rule("graph.microsoft.com"),
+            Asked::Allow("t"),
+        )
+        .unwrap();
         assert_eq!(
             graph,
             ["requests it allows to graph.microsoft.com carry your `azure-graph` credential"]
         );
-        let arm = risks(&policy, &rule("management.azure.com"), RuleOrigin::Host).unwrap();
+        let arm = risks(
+            &policy,
+            &open,
+            &rule("management.azure.com"),
+            Asked::Allow("t"),
+        )
+        .unwrap();
         assert!(arm[0].contains("`azure-arm`"), "{arm:?}");
         assert!(
-            risks(&policy, &rule("docs.rs"), RuleOrigin::Host)
+            risks(&policy, &open, &rule("docs.rs"), Asked::Allow("t"))
                 .unwrap()
                 .is_empty()
         );
@@ -1005,7 +1269,44 @@ mod tests {
             mode: Mode::Tunnel,
             ..rule("graph.microsoft.com")
         };
-        assert!(risks(&policy, &tunnel, RuleOrigin::Host).is_err());
+        assert!(risks(&policy, &open, &tunnel, Asked::Allow("t")).is_err());
+    }
+
+    #[test]
+    fn the_baseline_refuses_as_risks_do_and_names_what_it_allows() {
+        let policy = Policy::default();
+        let held = crate::baseline::parse("any_host = false\ntunnels = false\n").unwrap();
+        let every = Rule {
+            host: "*".into(),
+            ..Rule::default()
+        };
+        let e = risks(&policy, &held, &every, Asked::Allow("t"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("organization baseline"), "{e}");
+        assert!(e.contains("`luoto allow -e t <host>`"), "{e}");
+        assert!(risks(&policy, &Baseline::default(), &every, Asked::Allow("t")).is_ok());
+
+        let db = pending("db.example.com", false);
+        let none = Narrowing::default();
+        let tunnel = granted(&policy, &db, &none, false).unwrap();
+        let e = risks(&policy, &held, &tunnel, Asked::Approve("t", db.id))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("`luoto approve -e t 3 --inspect`"), "{e}");
+        let e = risks(&policy, &held, &tunnel, Asked::Allow("t"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains("`luoto allow -e t db.example.com --port 6443` allows it inspected"),
+            "{e}"
+        );
+        let inspect = Narrowing {
+            inspect: true,
+            ..Default::default()
+        };
+        let inspected = granted(&policy, &db, &inspect, false).unwrap();
+        assert!(risks(&policy, &held, &inspected, Asked::Approve("t", db.id)).is_ok());
     }
 
     #[test]
@@ -1177,7 +1478,7 @@ mod tests {
         assert!(e.contains("`luoto approve -e web 3`"), "{e}");
         let done = AccessRequest {
             status: RequestStatus::Approved,
-            ..libgbm1.clone()
+            ..libgbm1
         };
         assert!(check(&done, &[], false).is_err());
 

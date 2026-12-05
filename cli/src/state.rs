@@ -77,6 +77,7 @@ impl EnvState {
     }
 
     pub fn load(paths: &Paths, env: &str) -> Result<Option<Self>> {
+        crate::reads::add(|r| r.state += 1);
         let p = Self::path(paths, env);
         match std::fs::read(&p) {
             Ok(b) => Ok(Some(
@@ -329,6 +330,22 @@ mod tests {
                 let shells = crate::terminal::recorded(&paths, "web");
                 assert_eq!(shells.len(), 2, "{at}");
                 assert_eq!(shells[1].1, 2, "{at}");
+            }
+
+            // The terminals its dev container knows (0.8.5 on), for the start they were found.
+            let state_dir = paths.env_state("web");
+            if state_dir.join("terminfo.json").exists() {
+                let started = "2026-12-05T09:30:00.123456789Z";
+                let known = crate::terminfo::known(&paths, "web", started);
+                assert!(known.contains("ubuntu:xterm-ghostty"), "{at}: {known:?}");
+            }
+
+            // What reapply had the vault and the dev container hold (0.8.5 on).
+            if let Ok(applied) = std::fs::read(state_dir.join("applied.json")) {
+                let held: std::collections::BTreeMap<String, crate::sync::Held> =
+                    serde_json::from_slice(&applied).unwrap_or_else(|e| panic!("{at}: {e}"));
+                let parts: Vec<&str> = held.keys().map(String::as_str).collect();
+                assert_eq!(parts, ["bound", "runtime_env"], "{at}");
             }
         }
         assert!(seen >= 1, "only {seen} fixtures");

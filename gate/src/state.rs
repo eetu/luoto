@@ -54,6 +54,7 @@ pub struct State {
     /// Apple: the host's dialer for private addresses (`hostdial.rs`), set once at start.
     pub host_dial: std::sync::OnceLock<crate::hostdial::HostDial>,
     pub redirects: crate::redirects::Permits,
+    pub pool: Arc<crate::pool::Pool>,
 }
 
 impl State {
@@ -90,12 +91,20 @@ impl State {
             host_tls,
             host_dial: std::sync::OnceLock::new(),
             redirects: Default::default(),
+            pool: Default::default(),
             cfg,
         }))
     }
 
     pub fn policy(&self) -> Arc<Policy> {
         read(&self.policy).clone()
+    }
+
+    /// The policy in force with the pool generation it goes with ([`crate::pool::Pool`]): a
+    /// connection stamped with it was dialed for a request this policy allowed.
+    pub fn policy_pooled(&self) -> (Arc<Policy>, u64) {
+        let policy = read(&self.policy);
+        (policy.clone(), self.pool.generation())
     }
 
     pub fn ca(&self) -> Option<Arc<Ca>> {
@@ -139,8 +148,13 @@ impl State {
             &self.cfg.state_dir.join("policy.json"),
             serde_json::to_vec_pretty(&policy)?.as_slice(),
         )?;
-        *write(&self.policy) = Arc::new(policy);
+        // All under the policy's lock, which `policy_pooled` reads under: a request reading the
+        // new generation was decided by the new policy and dials with its CAs.
+        let mut current = write(&self.policy);
         *write(&self.host_tls) = tls;
+        *current = Arc::new(policy);
+        self.pool.flush();
+        drop(current);
         self.redirects.clear();
         if let Some(v) = self.vault() {
             v.flush();

@@ -67,6 +67,10 @@ pub struct InitOpts {
     /// with builds about 1.6× faster.
     #[arg(long, value_enum)]
     pub isolation: Option<config::Isolation>,
+    /// Leave the env's user no way to root: system packages come only through installs you
+    /// approve (`luoto sudo on` turns it back on). Not on Apple's `container` yet.
+    #[arg(long)]
+    pub no_sudo: bool,
     /// Let the env reach any HTTP(S) host for an hour to see what it needs; `luoto egress
     /// keep` keeps that, `luoto egress close` ends it sooner.
     #[arg(long, conflicts_with = "open_for")]
@@ -192,12 +196,16 @@ pub struct Proposal {
     pub project_error: Option<String>,
     /// gVisor is set up, so it is the default isolation.
     pub gvisor: bool,
-    /// The runtime is Apple's `container`: each container a VM of its own.
-    pub apple: bool,
+    /// The runtime setup chose, podman before it chose one.
+    pub flavor: crate::runtime::Flavor,
+    /// The env's user gets no way to root (`--no-sudo`, config.toml or the luoto.toml).
+    pub sudo_off: bool,
     /// The folder is missing (`make_folder` creates it) or empty: nothing to detect.
     pub new_folder: bool,
     /// How long the env's egress is open from its creation (`--open`).
     pub open: Option<String>,
+    /// The organization baseline the env will run under.
+    pub baseline: crate::baseline::Baseline,
 }
 
 /// Defaults plus what the folder says about itself; explicit options replace both. Touches
@@ -297,7 +305,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     // The folder and the host folders of its repos, each repo's files under its name.
     let mut roots: Vec<(String, std::path::PathBuf)> = Vec::new();
     if !new_folder && !remote && !virtual_ws {
-        roots.push((String::new(), dir.clone()));
+        roots.push((String::new(), dir));
     }
     roots.extend(
         workspace
@@ -329,6 +337,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
             .entry(t.tool.clone())
             .or_insert_with(|| toml::Value::String(t.version.clone()));
     }
+    let baseline = crate::baseline::load()?;
     let cfg = EnvConfig {
         image: o.image.clone(),
         workspace,
@@ -337,9 +346,30 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         agents: config::Agents::from_names(o.agents.clone()),
         ports: o.ports.clone(),
         isolation: o.isolation,
+        sudo: o.no_sudo.then_some(false),
+        baseline: baseline.clone(),
         ..Default::default()
     };
     let global = config::load_global(paths)?;
+    let flavor = crate::setup::configured(&global).unwrap_or(crate::runtime::Flavor::Podman);
+    if o.no_sudo && flavor == crate::runtime::Flavor::Apple {
+        bail!("{}", crate::env::SUDO_OFF_ON_APPLE);
+    }
+    if let Some(i) = o.isolation
+        && let Some(why) = baseline.refuses_isolation(flavor, i)
+    {
+        bail!("{why}: leave out `--isolation container`");
+    }
+    if o.open_window().is_some()
+        && let Some(why) = baseline.refuses_open()
+    {
+        bail!("{why}: leave out `--open`, and `luoto allow` the hosts the env needs");
+    }
+    let sudo_off = !cfg
+        .sudo
+        .or(project.as_ref().and_then(|(_, p)| p.sudo))
+        .or(global.sudo)
+        .unwrap_or(true);
     let p = Proposal {
         name,
         cfg,
@@ -347,7 +377,8 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         project,
         project_error,
         gvisor: global.gvisor.is_some(),
-        apple: crate::setup::configured(&global) == Some(crate::runtime::Flavor::Apple),
+        flavor,
+        sudo_off,
         new_folder,
         open: o
             .open_window()
@@ -357,6 +388,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
                     .context("--open-for")
             })
             .transpose()?,
+        baseline,
     };
     check(&p)?;
     Ok(p)
@@ -509,8 +541,11 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
     row!(
         "  isolation  {}",
-        isolation_text(p.apple, p.cfg.isolation, p.gvisor)
+        isolation_text(p.flavor, p.cfg.isolation, p.gvisor, &p.baseline)
     );
+    if p.sudo_off {
+        row!("  sudo       off: no root for the env's user");
+    }
     let presets: Vec<String> = p
         .cfg
         .presets
@@ -586,20 +621,33 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
     if let Some((_, pc)) = &p.project {
         row!("  luoto.toml settings written in the repository, so review them:");
-        project::print_entries(&project::summary(pc), "               ");
+        project::print_entries(&project::summary_under(pc, &p.baseline), "               ");
     }
     if let Some(e) = &p.project_error {
         row!("  luoto.toml not used: {}", crate::text::display(e));
     }
 }
 
-/// How an env is separated from luoto's VM, as `init`, `status` and the UI say it. `apple`:
-/// the runtime is Apple's `container`, where `isolation` doesn't apply.
+/// How an env is separated from luoto's VM, as `init`, `status` and the UI say it, on runtime
+/// `flavor` (on Apple's `container`, `isolation` doesn't apply).
 pub fn isolation_text(
-    apple: bool,
+    flavor: crate::runtime::Flavor,
     chosen: Option<config::Isolation>,
     gvisor: bool,
-) -> &'static str {
+    baseline: &crate::baseline::Baseline,
+) -> String {
+    let apple = flavor == crate::runtime::Flavor::Apple;
+    if baseline.gvisor && !apple {
+        if let Some(why) = baseline.refuses_start(flavor, gvisor) {
+            return format!("can't start: {why}");
+        }
+        let why = if chosen == Some(config::Isolation::Container) {
+            "the organization baseline requires it; the env asks for a container"
+        } else {
+            "the organization baseline requires it"
+        };
+        return format!("gVisor: its own user-space kernel ({why})");
+    }
     // podman and Docker have a VM around them on macOS and Windows only.
     let vm = crate::machine::supported();
     match chosen {
@@ -615,6 +663,7 @@ pub fn isolation_text(
         None if vm => "container: shares the VM's kernel (no gVisor set up)",
         None => "container: shares this machine's kernel (no gVisor set up)",
     }
+    .into()
 }
 
 /// The env whose folder is `dir` itself.
@@ -847,7 +896,7 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
     }
     // The luoto.toml accepted by now: the folder's, or the clone's if `up` asked about it.
     if let Some((_, pc)) = project::accepted(&ctx, &name) {
-        let cfg = EnvFile::load(&ctx.paths, &name)?.cfg;
+        let cfg = crate::env::own(&ctx, &name)?;
         let missing =
             crate::needs::snippets(&name, &pc.needs, &cfg, &crate::repos::declined(&ctx, &name));
         if crate::prompt::interactive() {
@@ -877,6 +926,9 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
 /// own copy while it runs (work happens there), else the folder; an env cloned from a remote
 /// (`dir` is `None`) has only the copy, so it is started first.
 fn redetect(ctx: &Ctx, name: &str, dir: Option<&Path>, o: &InitOpts) -> Result<ExitCode> {
+    if o.no_sudo && env::layered(ctx, name)?.sudo(&ctx.global) {
+        let _ = crate::commands::sudo(name, false)?;
+    }
     if let Some(w) = o.open_window() {
         let until = crate::egress::until(crate::egress::parse_window(w).context("--open-for")?);
         crate::egress::open(ctx, name, until)?;
@@ -1151,6 +1203,30 @@ mod tests {
             config: tempfile::tempdir().unwrap().keep(),
             data: tempfile::tempdir().unwrap().keep(),
         }
+    }
+
+    #[test]
+    fn sudo_off_is_proposed_from_the_flag_or_from_config_toml() {
+        let paths = paths();
+        let remote = || InitOpts {
+            dir: Some("https://github.com/acme/web.git".into()),
+            ..Default::default()
+        };
+        let p = propose(&paths, &remote()).unwrap();
+        assert_eq!((p.cfg.sudo, p.sudo_off), (None, false));
+        let flag = InitOpts {
+            no_sudo: true,
+            ..remote()
+        };
+        let p = propose(&paths, &flag).unwrap();
+        assert_eq!((p.cfg.sudo, p.sudo_off), (Some(false), true));
+        std::fs::write(paths.config.join("config.toml"), "sudo = false\n").unwrap();
+        let p = propose(&paths, &remote()).unwrap();
+        assert_eq!(
+            (p.cfg.sudo, p.sudo_off),
+            (None, true),
+            "config.toml's, not written"
+        );
     }
 
     #[test]
