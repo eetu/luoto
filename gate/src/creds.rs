@@ -3,14 +3,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use chrono::Utc;
 use http::{HeaderName, HeaderValue, request::Parts};
 use http_body_util::BodyExt;
+use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use luoto_shared::api::AgentMessage;
 use luoto_shared::creds::{
@@ -21,7 +22,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 
-use crate::body::full;
+use crate::body::{Body, full};
 use crate::state::lock;
 
 /// How long a static value is reused before re-asking the vault (so revocation and
@@ -35,6 +36,14 @@ struct Cached {
     fetched: Instant,
 }
 
+/// A fetch of one binding's value under way, which every request that misses meanwhile waits
+/// on instead of asking the vault again.
+type Flight = Arc<tokio::sync::OnceCell<Result<String, CredentialError>>>;
+
+/// Connections to the vault kept between calls. On Apple each holds one of the few links the
+/// host keeps open to the gate (`uplink.rs`).
+const KEPT: usize = 2;
+
 pub struct VaultClient {
     socket: PathBuf,
     token: String,
@@ -42,6 +51,9 @@ pub struct VaultClient {
     /// Bumped by every flush: a fetch that started before one isn't cached after it, so a
     /// changed credential can't come back from a request that was in flight.
     generation: AtomicU64,
+    /// By binding; a flush drops them, so a request after it asks anew.
+    fetching: Mutex<HashMap<String, Flight>>,
+    kept: Mutex<Vec<SendRequest<Body>>>,
 }
 
 impl VaultClient {
@@ -51,6 +63,8 @@ impl VaultClient {
             token,
             cache: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            fetching: Mutex::new(HashMap::new()),
+            kept: Mutex::new(Vec::new()),
         }
     }
 
@@ -58,6 +72,7 @@ impl VaultClient {
         let mut cache = lock(&self.cache);
         self.generation.fetch_add(1, Ordering::SeqCst);
         cache.clear();
+        lock(&self.fetching).clear();
     }
 
     pub async fn get(&self, binding: &str) -> Result<String, CredentialError> {
@@ -73,6 +88,23 @@ impl VaultClient {
                 }
             }
         }
+        let flight = lock(&self.fetching)
+            .entry(binding.to_string())
+            .or_default()
+            .clone();
+        // A request that gives up hands the fetch to one still waiting.
+        let got = flight.get_or_init(|| self.fetch(binding)).await.clone();
+        let mut fetching = lock(&self.fetching);
+        if fetching
+            .get(binding)
+            .is_some_and(|f| Arc::ptr_eq(f, &flight))
+        {
+            fetching.remove(binding);
+        }
+        got
+    }
+
+    async fn fetch(&self, binding: &str) -> Result<String, CredentialError> {
         let started = self.generation.load(Ordering::SeqCst);
         let request = CredentialRequest {
             binding: binding.to_string(),
@@ -105,12 +137,59 @@ impl VaultClient {
         self.call(VAULT_AGENT_PATH, &request).await
     }
 
-    /// POST `req` to the vault's `path` as this env; its answer, or why there is none.
+    /// POST `req` to the vault's `path` as this env; its answer, or why there is none. A kept
+    /// connection the vault has closed since fails before any answer, and the call goes again
+    /// on another.
     async fn call<Req: Serialize, Resp: DeserializeOwned>(
         &self,
         path: &str,
         req: &Req,
     ) -> Result<Resp, CredentialError> {
+        let failed = CredentialError::Failed;
+        let body = serde_json::to_vec(req).unwrap_or_default();
+        let mut tries = 0;
+        let resp = loop {
+            let kept = (tries < KEPT).then(|| self.take_kept()).flatten();
+            tries += 1;
+            let reused = kept.is_some();
+            let mut sender = match kept {
+                Some(s) => s,
+                None => self.connect().await?,
+            };
+            let req = http::Request::post(path)
+                .header(http::header::HOST, "vault")
+                .header(
+                    http::header::AUTHORIZATION,
+                    format!("Bearer {}", self.token),
+                )
+                .header(http::header::CONTENT_TYPE, "application/json")
+                .body(full(body.clone()))
+                .map_err(|e| failed(e.to_string()))?;
+            match tokio::time::timeout(Duration::from_secs(20), sender.send_request(req)).await {
+                Err(_) => return Err(failed("vault request timed out".into())),
+                Ok(Err(_)) if reused => {}
+                Ok(Err(e)) => return Err(failed(format!("no answer from the vault: {e}"))),
+                Ok(Ok(resp)) => break (resp, sender),
+            }
+        };
+        let (resp, sender) = resp;
+        let status = resp.status().as_u16();
+        let bytes = resp
+            .into_body()
+            .collect()
+            .await
+            .map_err(|e| failed(e.to_string()))?
+            .to_bytes();
+        // Read to its end, the connection carries the next call.
+        self.keep(sender);
+        if status != 200 {
+            return Err(CredentialError::from_status(status, &bytes));
+        }
+        serde_json::from_slice(&bytes).map_err(|e| failed(format!("bad vault response: {e}")))
+    }
+
+    /// A new connection to the vault's socket for this env.
+    async fn connect(&self) -> Result<SendRequest<Body>, CredentialError> {
         let failed = CredentialError::Failed;
         let stream =
             tokio::time::timeout(Duration::from_secs(5), UnixStream::connect(&self.socket))
@@ -123,35 +202,29 @@ impl VaultClient {
                     }
                     _ => failed(format!("vault unreachable: {e}")),
                 })?;
-        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
+        let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
             .await
             .map_err(|e| failed(e.to_string()))?;
         tokio::spawn(conn);
-        let body = serde_json::to_vec(req).unwrap_or_default();
-        let req = http::Request::post(path)
-            .header(http::header::HOST, "vault")
-            .header(
-                http::header::AUTHORIZATION,
-                format!("Bearer {}", self.token),
-            )
-            .header(http::header::CONTENT_TYPE, "application/json")
-            .body(full(body))
-            .map_err(|e| failed(e.to_string()))?;
-        let resp = tokio::time::timeout(Duration::from_secs(20), sender.send_request(req))
-            .await
-            .map_err(|_| failed("vault request timed out".into()))?
-            .map_err(|e| failed(format!("no answer from the vault: {e}")))?;
-        let status = resp.status().as_u16();
-        let bytes = resp
-            .into_body()
-            .collect()
-            .await
-            .map_err(|e| failed(e.to_string()))?
-            .to_bytes();
-        if status != 200 {
-            return Err(CredentialError::from_status(status, &bytes));
+        Ok(sender)
+    }
+
+    /// The newest kept connection still open.
+    fn take_kept(&self) -> Option<SendRequest<Body>> {
+        let mut kept = lock(&self.kept);
+        while let Some(s) = kept.pop() {
+            if !s.is_closed() {
+                return Some(s);
+            }
         }
-        serde_json::from_slice(&bytes).map_err(|e| failed(format!("bad vault response: {e}")))
+        None
+    }
+
+    fn keep(&self, sender: SendRequest<Body>) {
+        let mut kept = lock(&self.kept);
+        if !sender.is_closed() && kept.len() < KEPT {
+            kept.push(sender);
+        }
     }
 }
 
@@ -338,6 +411,86 @@ mod tests {
         assert_eq!(client.get("b").await.unwrap(), "v2");
         assert_eq!(client.get("b").await.unwrap(), "v2", "cached");
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    /// A vault that keeps connections open, answering value `v<n>` to the nth request, the
+    /// first held until `release` is notified; how many requests and connections it has had.
+    fn kept_alive_vault(
+        sock: &std::path::Path,
+        release: Arc<tokio::sync::Notify>,
+    ) -> (Arc<AtomicU64>, Arc<AtomicU64>) {
+        let listener = tokio::net::UnixListener::bind(sock).unwrap();
+        let (asked, conns) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+        let (count, opened) = (asked.clone(), conns.clone());
+        tokio::spawn(async move {
+            loop {
+                let (s, _) = listener.accept().await.unwrap();
+                opened.fetch_add(1, Ordering::SeqCst);
+                let (count, release) = (count.clone(), release.clone());
+                let svc = hyper::service::service_fn(move |req: http::Request<_>| {
+                    let (count, release) = (count.clone(), release.clone());
+                    async move {
+                        let _ = BodyExt::collect(req.into_body()).await;
+                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                        if n == 1 {
+                            release.notified().await;
+                        }
+                        let body = bytes::Bytes::from(format!(r#"{{"value":"v{n}"}}"#));
+                        Ok::<_, std::convert::Infallible>(http::Response::new(
+                            http_body_util::Full::new(body),
+                        ))
+                    }
+                });
+                tokio::spawn(
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(s), svc),
+                );
+            }
+        });
+        (asked, conns)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn misses_for_one_binding_at_once_ask_the_vault_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vault.sock");
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (asked, _) = kept_alive_vault(&sock, release.clone());
+        let client = Arc::new(VaultClient::new(sock, "t".into()));
+        let gets: Vec<_> = (0..8)
+            .map(|_| {
+                let c = client.clone();
+                tokio::spawn(async move { c.get("b").await })
+            })
+            .collect();
+        let start = Instant::now();
+        while asked.load(Ordering::SeqCst) == 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "never asked");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Time for the others to miss too.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        release.notify_one();
+        for g in gets {
+            assert_eq!(g.await.unwrap().unwrap(), "v1");
+        }
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn calls_go_on_a_kept_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vault.sock");
+        let release = Arc::new(tokio::sync::Notify::new());
+        release.notify_one();
+        let (asked, conns) = kept_alive_vault(&sock, release);
+        let client = VaultClient::new(sock, "t".into());
+        assert_eq!(client.get("a").await.unwrap(), "v1");
+        assert_eq!(client.get("b").await.unwrap(), "v2");
+        client.flush();
+        assert_eq!(client.get("a").await.unwrap(), "v3");
+        let counts = (asked.load(Ordering::SeqCst), conns.load(Ordering::SeqCst));
+        assert_eq!(counts, (3, 1));
     }
 
     #[test]

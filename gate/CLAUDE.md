@@ -70,7 +70,8 @@ sockets, then drops to uid 65534 (`system.rs`).
   gate refuses to start with forwarding on.
 - `creds.rs` asks the vault over HTTP on the env's unix socket (`LUOTO_VAULT_SOCKET`, by
   default `luoto_shared::VAULT_SOCKET`) with the env's token; a missing or refusing socket is
-  an unbound env. With `LUOTO_VAULT_UPLINK` (Apple) `uplink.rs` serves that socket itself,
+  an unbound env. One fetch per binding at a time (requests that miss meanwhile wait on it),
+  over at most `KEPT` connections kept between calls. With `LUOTO_VAULT_UPLINK` (Apple) `uplink.rs` serves that socket itself,
   pairing each connection with an idle link the host opened to the uplink socket (both bound
   as root before the drop); with none within 8 s the call fails closed. With `LUOTO_HOST_DIAL`
   (Apple) `hostdial.rs` dials an address an `allow_private` rule allows, private or

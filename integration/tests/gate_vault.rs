@@ -530,14 +530,24 @@ fn link_to_vault(uplink: &Path, vault: &Path, stop: &AtomicBool) {
         let mut v = UnixStream::connect(vault).unwrap();
         v.write_all(format!("{ENV}\n").as_bytes()).unwrap();
         v.write_all(&buf[..n]).unwrap();
-        let (mut g2, mut v2) = (g.try_clone().unwrap(), v.try_clone().unwrap());
-        let back = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut v2, &mut g2);
-            let _ = g2.shutdown(std::net::Shutdown::Both);
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // As the watcher's links do, a joined one ends once it stops.
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) && !ended.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let _ = g.shutdown(std::net::Shutdown::Both);
+                let _ = v.shutdown(std::net::Shutdown::Both);
+            });
+            s.spawn(|| {
+                let _ = std::io::copy(&mut &v, &mut &g);
+                let _ = g.shutdown(std::net::Shutdown::Both);
+            });
+            let _ = std::io::copy(&mut &g, &mut &v);
+            let _ = v.shutdown(std::net::Shutdown::Both);
+            ended.store(true, Ordering::Relaxed);
         });
-        let _ = std::io::copy(&mut g, &mut v);
-        let _ = v.shutdown(std::net::Shutdown::Both);
-        let _ = back.join();
     }
 }
 
