@@ -1,0 +1,14 @@
+# luoto env `api`. Edit freely; apply with `luoto up -e api`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 2
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+]
+sudo = false
+
+[workspace]
+dir = "/Users/me/dev/api"

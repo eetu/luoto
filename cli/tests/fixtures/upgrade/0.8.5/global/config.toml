@@ -1,0 +1,22 @@
+version = 2
+runtime = "podman"
+connection = "luoto"
+gvisor = "/usr/local/lib/gvisor/luoto-runsc"
+sudo = false
+cas = ["/Users/me/.config/luoto/cas/mac.pem"]
+
+[deps]
+system = ["jq"]
+
+[sources.op]
+
+[library.work.credentials.anthropic]
+api_key = "op://Work/anthropic/key"
+
+[[library.work.credentials.github]]
+token = "op://Work/github/token"
+repos = ["acme/*"]
+
+[library.work.credentials.ssh]
+key = "op://Work/github-ssh/private key?ssh-format=openssh"
+hosts = ["github.com"]

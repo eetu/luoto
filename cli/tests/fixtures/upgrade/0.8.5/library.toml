@@ -1,0 +1,20 @@
+# luoto env `web`. Edit freely; apply with `luoto up -e web`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 2
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+    "npm",
+]
+agents = ["claude"]
+uses = ["work"]               # config.toml's [library.work]
+sudo = true                   # over config.toml's `sudo = false`, as `luoto sudo on` writes it
+
+[workspace]
+dir = "/Users/me/dev/web"
+
+[credentials.anthropic]       # its own, over the library's
+oauth_token = "op://Private/claude/token"

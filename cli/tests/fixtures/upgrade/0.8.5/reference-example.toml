@@ -1,0 +1,135 @@
+presets = ["debian", "github", "github-releases", "toolchains", "npm"]   # see ../shared/presets/
+agents = ["claude"]           # with options: [agents.claude] tables (guides/agent-settings.md)
+ports = [5173]                # published by the gate itself (servers listening on all interfaces);
+                              # never luoto ui's own, 47878 and 47879
+# isolation = "container"     # default gVisor; this shares the VM's kernel, builds ~1.6× faster
+# sudo = false                # no way to root for the env's user (`luoto sudo off`)
+# idle_stop = "2h"            # default 30m; "off" disables
+# auto_forward = false        # don't forward listening ports to localhost here
+# transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
+
+[tools]                       # default toolchains; the project's own version files win
+node = "lts"
+
+[workspace]
+dir = "/Users/me/dev/web"     # the project folder, copied in on the first `up`
+# url = "acme/web"            # instead of `dir`: a remote cloned into the env (`branch = "dev"`)
+# dangerously_pull_on_stop = true   # every stop pulls into the folder, unreviewed
+
+[[allow]]
+host = "docs.rs"
+paths = ["/serde/**"]         # /serde and below; `*` stays within one path segment
+expires = "2026-12-01T00:00:00Z"
+# idle = "2h"                 # how long it may sit silent before the gate closes it (see Limits in the README)
+# ca = "/Users/me/certs/internal-ca.pem"   # an internal service's CA, trusted for this host only
+# access = "write"            # every method, or a list (`["POST"]`); default: GET, HEAD, OPTIONS
+# port = 8443                 # that port only; default 80 and 443
+# mode = "tunnel"             # uninspected, for what isn't HTTP; `ws = true`: websockets
+# allow_private = true        # a host on your network or VPN (`luoto allow --private`)
+# note = "docs"               # why it is there; `luoto allow` writes all of these
+
+[egress]                      # open: any HTTP(S) host no rule allows (`luoto egress open`)
+open_until = "2026-12-01T15:00:00Z"   # or `open = true`: until you remove it
+
+[[deny]]                      # refused whatever allows it, a preset included
+host = "registry.npmjs.org"
+paths = ["/-/npm/v1/security/**"]   # matched in any case; none: the whole host
+methods = ["POST"]            # none: every method
+
+[[mute]]                      # still denied, but left out of `luoto egress` and the UI
+host = "telemetry.example.com"   # `paths` mutes only those
+
+[credentials.github]          # a GitHub App: tokens minted per env, scoped to these repos
+app_id = "123456"             # (or `token = "<ref>"` for a fine-grained token)
+installation_id = 7890123
+private_key = "op://Dev/luoto-github-app/private key"
+repos = ["owner/repo"]        # read and write: pushes, pull requests
+read_repos = ["owner/lib"]    # fetched and read only (an App mints a read-only token for them)
+permissions = { contents = "write", pull_requests = "write" }
+protected_branches = ["main"]
+# allow_tags = true           # tag pushes too, refused without it (also Azure DevOps', git's)
+
+[credentials.azure_devops]    # Azure DevOps git over HTTPS, and its package feeds
+token = "op://Dev/ado/pat"    # a PAT with Code (Read & write), Packaging (Read) for feeds
+repos = ["fabrikam/Apps/web"]    # `org/project/repo`, or the clone URL
+# read_repos = ["fabrikam/Apps/lib"]   # fetched only
+# feeds = ["fabrikam/Apps/packages"]   # installed from; `luoto feed add` writes these
+protected_branches = ["main"]
+
+[credentials.azure]           # Azure: az, terraform and the SDKs see a managed identity
+subscriptions = ["<subscription id>"]   # Resource Manager paths the env may reach
+access = "read"               # GET, HEAD, OPTIONS; "write": every method, as your Azure role allows
+# tenant = "contoso.onmicrosoft.com"    # required with a service principal; else az's current
+# key_vaults = ["kv-prod"]    # data planes, by name: read or write as `access` says
+# storage_accounts = ["acct"] # its blob, queue, table, file and dfs hosts
+# graph = true                # Microsoft Graph, read-only
+# role_assignments = true     # under write, also what gives access: role assignments and
+                              # definitions, PIM requests and policies, federated identity
+                              # credentials, Lighthouse, key vault access policies, elevateAccess
+# deployments = true          # under write, also template deployments, deployment scripts and
+                              # stacks, which act with all of the identity's roles, anywhere
+# client_id = "<app id>"      # a service principal instead of your `az login` on this machine
+# client_secret = "op://Dev/azure-sp/secret"
+
+[[credentials.git]]           # git over HTTPS on any other host: GitLab, Forgejo, Gitea, …
+host = "gitlab.example.com"   # `host:port` for another port
+token = "op://Dev/gitlab/token"
+username = "oauth2"           # sent with the token: GitLab takes oauth2; Forgejo, the token's owner
+repos = ["group/api"]         # pushes, under the same guard; `read_repos` to fetch only
+# private = true              # a self-hosted one on a private network
+# ca = "~/certs/corp-ca.pem"  # the internal CA its certificate is signed by
+# feeds = ["/api/v4/projects/12"]   # package feeds installed from (Gitea: /api/packages/<owner>)
+# storage_hosts = ["minio.example.com"]  # exact hosts its feeds' downloads redirect to
+
+[credentials.ssh]             # git over SSH: the vault keeps the key and signs logins
+key = "op://Private/github-ssh/private key?ssh-format=openssh"
+hosts = ["github.com"]        # GitHub's and Azure DevOps' host keys are pinned
+# host_keys = ["git.example.com ssh-ed25519 AAAA…"]   # known_hosts lines for other hosts
+# github_port = 443           # GitHub over ssh.github.com:443, where port 22 is blocked
+
+[credentials.anthropic]       # or openai, openrouter, gemini, mistral, groq, copilot
+oauth_token = "op://Private/claude-code/token"
+
+[credentials.hetzner]         # or upcloud, digitalocean, cloudflare: their CLI and terraform
+token = "op://Dev/hcloud-web/token"
+# write = true                # every method (apply); without it GET, HEAD and OPTIONS only
+
+[credentials.custom.stripe]   # any API: inject a header on one host
+host = "api.stripe.com"
+secret = "op://Dev/stripe-test/key"
+placeholder_env = { STRIPE_API_KEY = "sk_test_luoto_placeholder" }   # what the code reads
+# header = "authorization", format = "Bearer {secret}" are the defaults
+write = true
+
+[servers.ocr]                 # a server code in the env calls: `luoto server add`
+url = "http://localhost:9000" # as this machine reaches it; the env calls host.docker.internal
+paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
+token = "keyring:luoto/ocr"   # added by the gate; none for a keyless server
+# api = ["openai"]            # a known API's inference endpoints: anthropic, openai, ollama
+# param = "key"               # the token in the query instead of `authorization: Bearer`
+# ws = true                   # websockets too
+# placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
+
+[sandbox_secrets]             # deliberately exposed to code in the sandbox (env vars)
+DATABASE_URL = "op://Dev/local-db/url"
+
+[env]                         # plain environment variables in the env's shells
+RUST_LOG = "debug"
+
+[shares.code]                 # a folder kept live at /shares/<name>: `luoto share add`
+from = "pipeline"             # an env, `pipeline:/workspace/jobs`, or a folder of this machine
+exclude = [".envrc"]          # left out besides what .gitignore leaves out
+include = ["dist/client/**"]  # taken back from what .gitignore leaves out
+
+[cas.corp]                    # an internal CA, trusted for these hosts only
+hosts = ["*.corp.example", "nexus.tools.example"]
+file = "~/certs/corp-ca.pem"  # or `pem = """…"""`, as accepting a project's [needs.ca] writes it
+
+[resources]                   # the dev container's share of the VM; not with gVisor on podman
+cpus = 4
+memory = "8g"
+
+[deps]                        # installed in the env on `up`
+system = ["postgresql-client"]                  # apt / apk / dnf, whichever the image has
+run = ["git config --global pull.rebase true"]  # as you, in your home; keep them repeatable
+hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run

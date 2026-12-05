@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::env::Ctx;
 use crate::names;
-use crate::paths::write_private;
+use crate::paths::{Paths, write_private};
 use crate::runtime::exec;
 
 /// What a session is told where its terminal's own name can't be used.
@@ -110,14 +110,14 @@ struct Known {
 }
 
 impl Known {
-    fn path(ctx: &Ctx, env: &str) -> std::path::PathBuf {
-        ctx.paths.env_state(env).join("terminfo.json")
+    fn path(paths: &Paths, env: &str) -> std::path::PathBuf {
+        paths.env_state(env).join("terminfo.json")
     }
 
     /// What is known of the container started at `started` (nothing where the runtime doesn't
     /// say when).
-    fn of(ctx: &Ctx, env: &str, started: &str) -> Known {
-        std::fs::read(Self::path(ctx, env))
+    fn of(paths: &Paths, env: &str, started: &str) -> Known {
+        std::fs::read(Self::path(paths, env))
             .ok()
             .and_then(|b| serde_json::from_slice::<Known>(&b).ok())
             .filter(|k| !started.is_empty() && k.started == started)
@@ -133,9 +133,15 @@ impl Known {
             return;
         }
         if let Ok(json) = serde_json::to_vec(&self) {
-            let _ = write_private(&Self::path(ctx, env), &json);
+            let _ = write_private(&Self::path(&ctx.paths, env), &json);
         }
     }
+}
+
+/// The terminals env `env`'s dev container, started at `started`, was found to know.
+#[cfg(test)]
+pub(crate) fn known(paths: &Paths, env: &str, started: &str) -> BTreeSet<String> {
+    Known::of(paths, env, started).terms
 }
 
 /// The `TERM` for a terminal session of `user` in `env`, whose dev container started at
@@ -150,7 +156,7 @@ pub fn term_for(ctx: &Ctx, env: &str, user: &str, started: &str) -> String {
 fn term_of(ctx: &Ctx, env: &str, user: &str, started: &str, here: Option<String>) -> String {
     let dev = names::dev(env);
     let key = |t: &str| format!("{user}:{t}");
-    let known = Known::of(ctx, env, started);
+    let known = Known::of(&ctx.paths, env, started);
     let (term, entry) = crate::progress::wait("checking the env knows this terminal", || {
         plan(
             here.as_deref(),

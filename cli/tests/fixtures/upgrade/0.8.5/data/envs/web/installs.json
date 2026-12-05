@@ -1,0 +1,15 @@
+{
+  "packages": {
+    "at": "2026-12-01T09:41:07.512334Z",
+    "failed": null,
+    "denied": []
+  },
+  "tools": {
+    "at": "2026-12-01T09:41:07.512334Z",
+    "failed": "toolchains not installed (mise install failed)",
+    "denied": [
+      "nodejs.org"
+    ]
+  },
+  "commands": null
+}
