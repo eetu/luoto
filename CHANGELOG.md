@@ -39,6 +39,8 @@ release may break.
   requests; the UI says it didn't answer.
 - `luoto ui` waited without end for the project status of an env that didn't answer; it gives
   up after 15 s.
+- A download over HTTP/2 from a distant server was held to about 2.5 MB/s (at 100 ms); the
+  gate lets it run about eight times as fast.
 
 ### Security
 

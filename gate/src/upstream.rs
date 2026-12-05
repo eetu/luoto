@@ -407,8 +407,8 @@ pub async fn http1_sender(io: Box<dyn Io>) -> Result<SendRequest<Body>, DialErro
 pub async fn http2_sender(io: Box<dyn Io>) -> Result<http2::SendRequest<Body>, DialError> {
     let (sender, conn) = http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
-        .initial_stream_window_size(STREAM_WINDOW)
-        .initial_connection_window_size(CONN_WINDOW)
+        .initial_stream_window_size(UP_STREAM_WINDOW)
+        .initial_connection_window_size(UP_CONN_WINDOW)
         .max_header_list_size(MAX_HEADER_LIST)
         // A connection the network dropped (a VPN switch, a NAT timeout) ends instead of
         // taking the client's next streams.
@@ -423,10 +423,19 @@ pub async fn http2_sender(io: Box<dyn Io>) -> Result<http2::SendRequest<Body>, D
     Ok(sender)
 }
 
-/// HTTP/2 flow control, both ways: how far a peer may send to the gate ahead of its reading,
-/// on one stream and on the whole connection.
+/// HTTP/2 flow control for the sandbox's clients: how far one may send to the gate ahead of
+/// its reading, on one stream and on the whole connection.
 pub const STREAM_WINDOW: u32 = 256 << 10;
 pub const CONN_WINDOW: u32 = 1 << 20;
+/// The same for an upstream, whose responses come from far: a window is the most a stream
+/// moves in a round trip, about 21 MB/s at 100 ms.
+const UP_STREAM_WINDOW: u32 = 2 << 20;
+/// The most of the responses its clients leave unread that one upstream connection holds.
+const UP_CONN_WINDOW: u32 = 8 << 20;
+// Over 20 MB/s a stream at 100 ms, and a stream its client stopped reading leaves room for
+// the connection's others.
+const _: () = assert!(UP_STREAM_WINDOW as u64 * 10 > 20_000_000);
+const _: () = assert!(UP_CONN_WINDOW >= 4 * UP_STREAM_WINDOW);
 /// What the gate buffers of a response for a client not reading it yet, per stream: with
 /// `MAX_STREAMS` of them, the most one client connection holds.
 pub const SEND_BUF: usize = 64 << 10;
