@@ -1017,9 +1017,10 @@ impl Relays {
         self.waiting.clear();
     }
 
-    pub fn keep(&mut self, ctx: &Ctx, running: &[String]) {
+    /// Run the shares `running` envs' configs (`cfgs`, read for this look) name.
+    pub fn keep(&mut self, ctx: &Ctx, running: &[String], cfgs: &crate::config::Configs) {
         let now = std::time::Instant::now();
-        let wanted = wanted(&ctx.paths, running);
+        let wanted = wanted(&ctx.paths, running, cfgs);
         for (env, name) in take_rescans(&ctx.paths) {
             if let Some((_, r)) = self.running.get(&(env, name)) {
                 r.rescan();
@@ -1176,14 +1177,14 @@ pub struct Wanted {
     pub unread: Vec<String>,
 }
 
-pub fn wanted(paths: &Paths, running: &[String]) -> Wanted {
+pub fn wanted(paths: &Paths, running: &[String], cfgs: &crate::config::Configs) -> Wanted {
     let mut out = Wanted::default();
     for env in running {
-        let Ok(f) = crate::config::EnvFile::load(paths, env) else {
+        let Some(Some(cfg)) = cfgs.get(env) else {
             out.unread.push(env.clone());
             continue;
         };
-        for (name, share) in &f.cfg.shares {
+        for (name, share) in &cfg.shares {
             out.specs
                 .extend(wanted_share(paths, running, env, name, share));
         }
@@ -2055,7 +2056,7 @@ mod tests {
         let typo = "[shares.code]\nfrom = \"api\"\n\n[shares.docs\nfrom = \"api\"\n";
         std::fs::write(paths.env_config("prod"), typo).unwrap();
         let running = vec!["api".to_string(), "prod".to_string()];
-        let w = wanted(&paths, &running);
+        let w = wanted(&paths, &running, &crate::config::configs(&paths, &running));
         assert_eq!(w.unread, ["prod"]);
         assert!(w.specs.is_empty());
 

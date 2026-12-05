@@ -1,9 +1,11 @@
 //! The background watcher: one per config dir, started by `up`, `down` and commands that work
-//! in an env. Every 2 s it forwards the ports running envs listen on (see `ports`), on Apple
-//! joins their tun links and their gates' links to the vault (see `tunlink`), and posts
-//! desktop notifications (see `notify`); every 30 s it reads again the credentials upstreams
-//! refused, from sources that need no one, and the Azure CLI's tokens the vault holds before
-//! they expire; every minute it stops envs that have been idle for
+//! in an env. Every 2 s it lists luoto's containers, forwards the ports running envs listen
+//! on (see `ports`), on Apple joins their tun links and their gates' links to the vault (see
+//! `tunlink`), and posts desktop notifications (see `notify`); what an env listens on and
+//! what its gate logs come from one long-lived `exec` and one `logs -f` each, not a call per
+//! look. Every 30 s it reads again the credentials upstreams refused, from sources that need
+//! no one, and the Azure CLI's tokens the vault holds before they expire; every 5 minutes it
+//! looks at the disk; every minute it stops envs that have been idle for
 //! `idle_stop` (see `idle`), and luoto's VM once no env has run for that long. It exits when
 //! nothing is left to watch. A new luoto (its binary rebuilt, or a command run from another,
 //! as after a Homebrew upgrade) takes over: this one closes what runs through it and starts
@@ -18,7 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 
-use crate::config::{self, EnvFile};
+use crate::config;
 use crate::env::{self, Ctx};
 use crate::paths::Paths;
 use crate::{autopull, azure_identity, events, idle, machine, names, notify, ports, secrets, sync};
@@ -269,16 +271,17 @@ pub fn watch() -> Result<ExitCode> {
     // Apple restarts nothing on its own: a gate seen stopped under a running dev container
     // (since when, and when it was last started here).
     let mut gate_down: HashMap<String, (Instant, Option<Instant>)> = HashMap::new();
-    // Apple: one long-lived look at each running dev container's listening ports.
+    // One long-lived look at each running dev container's listening ports.
     let mut listeners: HashMap<String, ports::Listening> = HashMap::new();
     let mut refused: HashSet<(String, u16)> = HashSet::new();
     let mut recorded: Option<BTreeMap<String, ports::Watched>> = None;
+    // Follows each running gate's events: what notifications tell, and the credentials
+    // upstreams refused.
     let notices = notify::Notices::default();
     let mut idle_since: HashMap<String, Instant> = HashMap::new();
     let mut idle_checked = Instant::now();
     let mut no_env_since: Option<Instant> = None;
     let mut creds_checked = Instant::now();
-    let mut creds_since: HashMap<String, DateTime<Utc>> = HashMap::new();
     let mut reread: HashMap<String, Instant> = HashMap::new();
     let mut azcli = Azcli::default();
     let mut disk_checked: Option<Instant> = None;
@@ -373,7 +376,10 @@ pub fn watch() -> Result<ExitCode> {
             }
         }
         ran.clone_from(&running);
-        live.keep(&ctx, &running);
+        // Each running env's file, read once for everything below.
+        let cfgs = config::configs(&ctx.paths, &running);
+        let cfg = |name: &str| cfgs.get(name).and_then(Option::as_ref);
+        live.keep(&ctx, &running, &cfgs);
         #[cfg(unix)]
         if ctx.rt.flavor == crate::runtime::Flavor::Apple {
             links.retain(|e, _| running.contains(e));
@@ -449,10 +455,9 @@ pub fn watch() -> Result<ExitCode> {
         no_env_since = None;
 
         let notifying = ctx.global.notifications.unwrap_or(true);
-        if notifying {
-            for name in running.iter().filter(|e| states.running(&names::gate(e))) {
-                notices.follow(&ctx.rt, name, env::mutes(&ctx, name).unwrap_or_default());
-            }
+        for name in running.iter().filter(|e| states.running(&names::gate(e))) {
+            let mutes = cfg(name).map(|c| events::Mutes::new(&ctx.global.mutes_for(c)));
+            notices.follow(&ctx.rt, name, mutes);
         }
         notices.flush(notifying);
         if disk_checked.is_none_or(|t| t.elapsed() >= DISK_EVERY) {
@@ -469,25 +474,21 @@ pub fn watch() -> Result<ExitCode> {
         // Forwards follow what each env listens on.
         let mut wanted: HashSet<(String, u16)> = HashSet::new();
         for name in &running {
-            let auto = EnvFile::load(&ctx.paths, name)
-                .ok()
-                .and_then(|f| f.cfg.auto_forward)
+            let auto = cfg(name)
+                .and_then(|c| c.auto_forward)
                 .or(ctx.global.auto_forward)
                 .unwrap_or(true);
             if !auto {
+                listeners.remove(name);
                 continue;
             }
             let dev = names::dev(name);
-            let open = if ctx.rt.flavor == crate::runtime::Flavor::Apple {
-                if listeners.get_mut(name).is_none_or(|l| !l.alive())
-                    && let Some(l) = ports::Listening::start(&ctx.rt, &dev)
-                {
-                    listeners.insert(name.clone(), l);
-                }
-                listeners.get_mut(name).and_then(ports::Listening::current)
-            } else {
-                ports::listening(&ctx.rt, &dev)
-            };
+            if listeners.get_mut(name).is_none_or(|l| !l.alive())
+                && let Some(l) = ports::Listening::start(&ctx.rt, &dev)
+            {
+                listeners.insert(name.clone(), l);
+            }
+            let open = listeners.get_mut(name).and_then(ports::Listening::current);
             let Some(open) = open else {
                 // A failed look (the runtime busy) keeps what is forwarded, and what is taken:
                 // dropping a forward would refuse the next connections.
@@ -531,9 +532,7 @@ pub fn watch() -> Result<ExitCode> {
         // Open egress ends by this machine's clock: the gate checks the VM's, which can lag
         // after this machine sleeps. Its policy is applied again without it, once.
         for name in &running {
-            let until = config::EnvFile::load(&ctx.paths, name)
-                .ok()
-                .and_then(|f| f.cfg.egress.open_until);
+            let until = cfg(name).and_then(|c| c.egress.open_until);
             if let Some(until) = until.filter(|u| *u <= Utc::now())
                 && closed.get(name) != Some(&until)
                 && crate::sync::reapply(&ctx, name).is_ok()
@@ -545,8 +544,8 @@ pub fn watch() -> Result<ExitCode> {
 
         if creds_checked.elapsed() >= CREDS_EVERY {
             creds_checked = Instant::now();
-            reread_refused(&ctx, &running, &mut creds_since, &mut reread);
-            azcli.renew(&ctx, &running);
+            reread_refused(&ctx, notices.take_refused(), &mut reread);
+            azcli.renew(&ctx, &running, &cfgs);
         }
 
         if idle_checked.elapsed() < IDLE_EVERY {
@@ -557,9 +556,7 @@ pub fn watch() -> Result<ExitCode> {
             if stopping.contains_key(name) {
                 continue;
             }
-            let limit = EnvFile::load(&ctx.paths, name)
-                .ok()
-                .and_then(|f| idle::limit(&ctx.global, &f.cfg));
+            let limit = cfg(name).and_then(|c| idle::limit(&ctx.global, c));
             let activity = idle::activity(&ctx, name);
             if activity.as_ref().is_some_and(|a| !a.is_empty()) {
                 crate::used::touch(&ctx.paths, name);
@@ -665,10 +662,16 @@ struct Azcli {
 
 impl Azcli {
     /// Read again the tokens that expire within [`AZCLI_RENEW`], and any not read yet, if the
-    /// vault holds them: one it doesn't hold (locked) stays unloaded.
-    fn renew(&mut self, ctx: &Ctx, running: &[String]) {
+    /// vault holds them: one it doesn't hold (locked) stays unloaded. Only an env's own
+    /// `[credentials.azure]` names `azcli:` tokens, so only an env with one is compiled.
+    fn renew(&mut self, ctx: &Ctx, running: &[String], cfgs: &config::Configs) {
         let mut refs = BTreeSet::new();
-        for name in running {
+        let has_azure = |name: &str| {
+            cfgs.get(name)
+                .and_then(Option::as_ref)
+                .is_some_and(|c| c.credentials.azure.is_some())
+        };
+        for name in running.iter().filter(|e| has_azure(e)) {
             if let Ok(plan) = env::plan(ctx, name) {
                 refs.extend(
                     plan.compiled
@@ -728,38 +731,21 @@ impl Azcli {
     }
 }
 
-/// Credentials an upstream refused (401) since the last look: read again from the secret
-/// store when that needs no one there (`secrets::unattended`), else named in the log for
-/// `luoto vault reload`; only those the vault holds (`sync::renew`). Each reference at most
-/// once per [`REREAD_AFTER`].
+/// Credentials an upstream refused (401) since the last look (`refused`: their bindings, by
+/// env, as the gates' follows saw them): read again from the secret store when that needs no
+/// one there (`secrets::unattended`), else named in the log for `luoto vault reload`; only
+/// those the vault holds (`sync::renew`). Each reference at most once per [`REREAD_AFTER`].
 fn reread_refused(
     ctx: &Ctx,
-    running: &[String],
-    since: &mut HashMap<String, DateTime<Utc>>,
+    refused: HashMap<String, BTreeSet<String>>,
     tried: &mut HashMap<String, Instant>,
 ) {
     let mut due = BTreeSet::new();
-    for name in running {
-        let now = Utc::now();
-        // A minute's overlap for the VM's clock; a 401 seen twice meets the limit.
-        let from = *since.get(name).unwrap_or(&now) - TimeDelta::minutes(1);
-        let Ok(evs) = events::gate_events(&ctx.rt, name, Some(&from.to_rfc3339())) else {
+    for (name, refused) in refused {
+        let Ok(plan) = env::plan(ctx, &name) else {
             continue;
         };
-        since.insert(name.clone(), now);
-        let refused: BTreeSet<&str> = evs
-            .iter()
-            .filter(|e| e.status == Some(401))
-            .filter_map(|e| e.binding.as_deref())
-            .flat_map(|b| b.split(','))
-            .collect();
-        if refused.is_empty() {
-            continue;
-        }
-        let Ok(plan) = env::plan(ctx, name) else {
-            continue;
-        };
-        for b in refused {
+        for b in &refused {
             let Some(spec) = plan.compiled.bindings.get(b) else {
                 continue;
             };

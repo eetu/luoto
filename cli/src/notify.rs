@@ -4,7 +4,7 @@
 //! sandbox, so it is cleaned and capped, and reaches the OS's notifier as an argument, never
 //! inside a script.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -107,10 +107,10 @@ impl EnvNews {
         }
     }
 
-    /// Take in one event; `announce` is off for history.
-    fn take(&mut self, ev: &Event, announce: bool) {
+    /// Take in one event; `announce` is off for history. Whether it was new.
+    fn take(&mut self, ev: &Event, announce: bool) -> bool {
         if !self.is_new(ev) {
-            return;
+            return false;
         }
         self.last = Some(Mark {
             run: ev.run.clone(),
@@ -144,6 +144,7 @@ impl EnvNews {
         {
             self.hosts.push(clean(&host));
         }
+        true
     }
 
     /// Note a denied host; whether it is new.
@@ -299,6 +300,10 @@ fn agents_note(env: &str, agents: &BTreeMap<String, String>) -> Note {
 struct Inner {
     envs: HashMap<String, EnvNews>,
     following: HashSet<String>,
+    /// Each env's `[[mute]]`s as its file last read.
+    mutes: HashMap<String, Mutes>,
+    /// The credentials upstreams refused (401) since the watcher last took them, by env.
+    refused: HashMap<String, BTreeSet<String>>,
 }
 
 /// What the watcher has to tell, filled by one follower thread per running gate.
@@ -310,19 +315,52 @@ impl Notices {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Follow `env`'s gate events in the background, unless that runs already.
-    pub fn follow(&self, rt: &Runtime, env: &str, mutes: Mutes) {
-        if !self.lock().following.insert(env.to_string()) {
+    /// Follow `env`'s gate events in the background, unless that runs already, hiding what
+    /// `mutes` hides from now on (none: its file didn't read, so the last ones stay).
+    pub fn follow(&self, rt: &Runtime, env: &str, mutes: Option<Mutes>) {
+        let mut inner = self.lock();
+        if let Some(m) = mutes {
+            inner.mutes.insert(env.to_string(), m);
+        }
+        if !inner.following.insert(env.to_string()) {
             return;
         }
+        drop(inner);
         let (me, rt, env) = (self.clone(), rt.clone(), env.to_string());
         std::thread::spawn(move || {
-            me.read(&rt, &env, &mutes);
+            me.read(&rt, &env);
             me.lock().following.remove(&env);
         });
     }
 
-    fn read(&self, rt: &Runtime, env: &str, mutes: &Mutes) {
+    /// The credentials upstreams refused since the last call, by env: their binding names.
+    pub fn take_refused(&self) -> HashMap<String, BTreeSet<String>> {
+        std::mem::take(&mut self.lock().refused)
+    }
+
+    /// Take in one event of `env`'s gate as it is followed.
+    fn followed(&self, env: &str, ev: &Event) {
+        let mut inner = self.lock();
+        let Inner {
+            envs,
+            mutes,
+            refused,
+            ..
+        } = &mut *inner;
+        let hidden = mutes.get(env).is_some_and(|m| m.hides(ev));
+        let Some(news) = envs.get_mut(env) else {
+            return;
+        };
+        if news.take(ev, !hidden) && ev.status == Some(401) {
+            let bindings = ev.binding.as_deref().unwrap_or_default().split(',');
+            refused
+                .entry(env.to_string())
+                .or_default()
+                .extend(bindings.filter(|b| !b.is_empty()).map(str::to_string));
+        }
+    }
+
+    fn read(&self, rt: &Runtime, env: &str) {
         let seeded = self.lock().envs.get(env).is_some_and(|n| n.seeded);
         if !seeded {
             // A day back: requests filed then, and hosts denied then, are not news.
@@ -348,9 +386,7 @@ impl Notices {
             - TimeDelta::minutes(1);
         let since = since.timestamp().to_string();
         let _ = events::follow(rt, &names::gate(env), Some(&since), |ev| {
-            if let Some(news) = self.lock().envs.get_mut(env) {
-                news.take(&ev, !mutes.hides(&ev));
-            }
+            self.followed(env, &ev);
             true
         });
     }
@@ -646,6 +682,60 @@ mod tests {
         assert!(n.due("web", t0 + Duration::from_secs(5)).is_empty());
         let held = n.due("web", t0 + AGENTS_EVERY);
         assert_eq!(held[0].body.lines().count(), MAX_AGENTS);
+    }
+
+    /// A follow that already runs, as the watcher's next tick finds it.
+    fn following(n: &Notices, env: &str) {
+        let mut inner = n.lock();
+        inner.following.insert(env.into());
+        inner.envs.entry(env.into()).or_default().seeded = true;
+    }
+
+    #[test]
+    fn a_mute_added_while_the_gate_is_followed_hides_its_host_from_then_on() {
+        let n = Notices::default();
+        let rt = crate::runtime::Runtime {
+            bin: "/nonexistent/runtime".into(),
+            flavor: crate::runtime::Flavor::Podman,
+            connection: None,
+            api: None,
+        };
+        following(&n, "web");
+        n.follow(&rt, "web", Some(Mutes::default()));
+        n.followed("web", &denied(1, "a.example"));
+        let mute = luoto_shared::policy::Mute {
+            host: "b.example".into(),
+            paths: Vec::new(),
+            note: None,
+        };
+        n.follow(&rt, "web", Some(Mutes::new(&[mute])));
+        n.followed("web", &denied(2, "b.example"));
+        // A file that didn't read keeps the mutes it had.
+        n.follow(&rt, "web", None);
+        n.followed("web", &denied(3, "b.example"));
+        assert_eq!(n.lock().envs["web"].hosts.named, ["a.example"]);
+    }
+
+    #[test]
+    fn a_refused_credential_is_taken_once_from_the_follow() {
+        let n = Notices::default();
+        following(&n, "web");
+        let refused = |seq: u64, binding: &str| Event {
+            status: Some(401),
+            binding: Some(binding.into()),
+            ..ev(seq, EventKind::Http, Some(Verdict::Allow), "api.github.com")
+        };
+        n.followed("web", &refused(1, "github,github-app"));
+        // Read again where a follow starts over: seen already.
+        n.followed("web", &refused(1, "github,github-app"));
+        n.followed(
+            "web",
+            &ev(2, EventKind::Http, Some(Verdict::Allow), "x.example"),
+        );
+        let taken = n.take_refused();
+        let want = BTreeSet::from(["github".to_string(), "github-app".to_string()]);
+        assert_eq!(taken, HashMap::from([("web".to_string(), want)]));
+        assert!(n.take_refused().is_empty());
     }
 
     #[test]

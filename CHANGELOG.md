@@ -47,6 +47,8 @@ release may break.
   it once; the watcher tries again.
 - `luoto list`, `status` and `requests` showed every container absent and no requests when the
   runtime didn't answer; they fail with the runtime's error.
+- A `[[mute]]` added while an env ran didn't hide its denials from desktop notifications until
+  the env's gate restarted.
 
 ### Security
 

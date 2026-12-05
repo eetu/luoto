@@ -116,28 +116,12 @@ pub fn url(port: u16) -> String {
     format!("http://localhost:{port}")
 }
 
-/// TCP ports something listens on in the env's dev container; None if that can't be asked.
-/// The sandbox writes what the look prints and decides how long it takes: both are bounded.
-pub fn listening(rt: &Runtime, dev: &str) -> Option<BTreeSet<u16>> {
-    let out = rt
-        .run_limited(
-            exec(dev)
-                .root()
-                .argv(["cat", "/proc/net/tcp", "/proc/net/tcp6"]),
-            LISTENING_WAIT,
-            LISTENING_CAP,
-        )
-        .ok()?;
-    Some(parse_listening(&out))
-}
-
-/// How long one look at an env's ports may take.
-const LISTENING_WAIT: Duration = Duration::from_secs(20);
-
-/// The ports a dev container listens on, from one `exec` that prints its tables every 2 s
-/// (Apple logs each `exec` in the VM's console log, which nothing caps, so a look per tick
-/// would grow it all day). Dropping it ends the `exec` here; inside, the loop ends once a newer
-/// one started, since a process the runtime runs outlives the `exec` that started it there.
+/// The TCP ports a dev container listens on, from one `exec` that prints its tables every 2 s:
+/// a look per tick would be a round trip into the VM every 2 s for each env, and Apple logs
+/// each `exec` in the VM's console log, which nothing caps. The sandbox writes what the loop
+/// prints: a printing is bounded. Dropping it ends the `exec` here; inside, the loop ends once
+/// a newer one started, since a process the runtime runs outlives the `exec` that started it
+/// there.
 pub struct Listening {
     child: std::process::Child,
     open: Arc<std::sync::Mutex<Option<BTreeSet<u16>>>>,

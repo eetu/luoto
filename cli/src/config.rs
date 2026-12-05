@@ -1181,6 +1181,17 @@ pub fn list_envs(paths: &Paths) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// Envs' configs read once for what looks at them many times (the watcher's tick), by name;
+/// `None` where a file doesn't read (a typo, a save under way).
+pub type Configs = BTreeMap<String, Option<EnvConfig>>;
+
+/// [`Configs`] of `envs`, read only.
+pub fn configs(paths: &Paths, envs: &[String]) -> Configs {
+    envs.iter()
+        .map(|e| (e.clone(), EnvConfig::load(paths, e).ok()))
+        .collect()
+}
+
 pub struct EnvFile {
     pub path: PathBuf,
     pub doc: DocumentMut,
