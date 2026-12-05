@@ -584,6 +584,38 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
 }
 
 #[test]
+fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refused() {
+    let h = Home::new();
+    let global = h.dir.path().join("luoto/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!("{text}\n[library.work.credentials.anthropic]\napi_key = \"env:WORK_KEY\"\n"),
+    )
+    .unwrap();
+    h.write_env(
+        "web",
+        "version = 2\nagents = [\"claude\"]\nuses = [\"work\"]\n",
+    );
+    let list = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(list.contains("env:WORK_KEY"), "{list}");
+
+    h.write_env(
+        "web",
+        "version = 2\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
+    );
+    let refused = h.run(&["agent", "list", "-e", "web"]);
+    assert_eq!(refused.code, 1, "{}", refused.all());
+    assert!(
+        refused
+            .all()
+            .contains("config.toml's [library] doesn't have"),
+        "{}",
+        refused.all()
+    );
+}
+
+#[test]
 fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
     let h = Home::new();
     h.write_env("web", ENV);

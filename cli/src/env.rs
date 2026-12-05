@@ -354,11 +354,19 @@ pub struct Plan {
     pub image: String,
 }
 
-/// The env's config as `up` applies it: the user's file with the accepted luoto.toml layered
-/// in, config.toml's options for its agents, denies, mutes and `[deps]`, and then what the
-/// user's file drops (`-name`) left out.
-pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
+/// The env's own file with the credentials of the libraries it `uses` (`library::lend`): what
+/// it has, as a check for a credential reads it. A change is written to its file alone.
+pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     let mut cfg = EnvFile::load(&ctx.paths, env)?.cfg;
+    crate::library::lend(&ctx.global, env, &mut cfg)?;
+    Ok(cfg)
+}
+
+/// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
+/// accepted luoto.toml layered in, config.toml's options for its agents, denies, mutes and
+/// `[deps]`, and then what the user's file drops (`-name`) left out.
+pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
+    let mut cfg = own(ctx, env)?;
     if let Some((_, p)) = project::accepted(ctx, env) {
         project::layer(&mut cfg, &p);
     }

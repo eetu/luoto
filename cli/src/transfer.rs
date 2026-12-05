@@ -955,6 +955,15 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
             );
         }
     }
+    for u in &cfg.uses {
+        line(
+            "uses",
+            format!(
+                "{}: the credentials of config.toml's [library] of that name here",
+                display(u)
+            ),
+        );
+    }
     for (n, s) in &cfg.servers {
         let place = match crate::servers::Endpoint::parse(&s.url) {
             Ok(ep) if ep.this_machine() => "on this machine: the env reaches its model API",
@@ -1326,6 +1335,17 @@ fn notes(ctx: &Ctx, name: &str, head: &Head, cfg: &EnvConfig) -> Vec<String> {
     }
     if let Some(n) = keychain_note(&head.config) {
         out.push(n);
+    }
+    for u in cfg
+        .uses
+        .iter()
+        .filter(|u| !ctx.global.library.contains_key(*u))
+    {
+        out.push(format!(
+            "it uses `{}`, which config.toml's [library] here doesn't have: `luoto up` refuses \
+             until it does, or `luoto edit -e {name}` takes it out of `uses`",
+            display(u)
+        ));
     }
     let m = &head.manifest;
     if m.instance == names::other_instance()

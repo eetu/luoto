@@ -79,10 +79,18 @@ pub fn of(
             };
             hosts.sort();
             hosts.dedup();
-            let (what, change) = match compiled.origins.get(binding) {
+            let (mut what, change) = match compiled.origins.get(binding) {
                 Some(o) => describe(env, cfg, binding, o),
                 None => (binding.clone(), None),
             };
+            if let Some(lib) = compiled
+                .origins
+                .get(binding)
+                .and_then(lent_key)
+                .and_then(|k| cfg.lent.get(&k))
+            {
+                what = format!("{what}, from library {}", crate::text::display(lib));
+            }
             Credential {
                 env: env.to_string(),
                 binding: binding.clone(),
@@ -200,6 +208,20 @@ fn describe(
     }
 }
 
+/// The `library::key` of the credential a binding came from; none for a server's token.
+fn lent_key(origin: &Origin) -> Option<String> {
+    use crate::library::key;
+    Some(match origin {
+        Origin::GitHub(i) => key("github", i),
+        Origin::Git(i) => key("git", i),
+        Origin::AzureDevops => key("azure_devops", ""),
+        Origin::Ssh => key("ssh", ""),
+        Origin::Custom(name) => key("custom", name),
+        Origin::Provider { provider, .. } => key("provider", provider),
+        Origin::Azure(_) | Origin::Server(_) => return None,
+    })
+}
+
 fn list(items: &[&String]) -> String {
     match items {
         [] => "no repos".into(),
@@ -288,5 +310,19 @@ secret = "op://Dev/billing/key"
         };
         assert!(all(Some(&locked), CredState::Locked));
         assert!(all(None, CredState::NotUp));
+    }
+
+    #[test]
+    fn a_credential_a_library_lent_says_which() {
+        let global = crate::config::parse_global(
+            "[library.work.credentials.custom.billing]\nhost = \"api.example.com\"\n\
+             secret = \"op://Work/billing/key\"\n",
+        )
+        .unwrap();
+        let mut cfg: EnvConfig = toml::from_str("uses = [\"work\"]").unwrap();
+        crate::library::lend(&global, "web", &mut cfg).unwrap();
+        let c = crate::compile::compile("web", &cfg, None, &[]).unwrap();
+        let rows = of("web", &cfg, &c, None);
+        assert_eq!(rows[0].what, "custom credential billing, from library work");
     }
 }

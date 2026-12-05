@@ -80,7 +80,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   stays empty. Gates share no network with each other or the vault: each reaches the vault
   on a unix socket of its env's (a folder of the vault's socket volume that only its gate
   mounts; on Apple's `container`, links the background watcher opens to the gate and joins
-  to the vault under the env's name), and the vault takes only that env's token there. A gate
+  to the vault under the env's name), and the vault takes only that env's token there. An env
+  has only the credentials its own file names, itself or through a `config.toml` library it
+  `uses` (never an Azure identity, never from a `luoto.toml`). A gate
   receives only its env's bindings, as short-lived values
   (GitHub installation tokens restricted to the env's repositories and permissions). On a
   credentialed host the gate removes any credential the client sent before injecting its own

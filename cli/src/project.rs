@@ -918,7 +918,7 @@ fn accepts_unasked(state: State, old: impl FnOnce() -> Option<String>, text: &st
 }
 
 pub fn status(ctx: &Ctx, env: &str) -> Result<Status> {
-    let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
+    let cfg = crate::env::own(ctx, env)?;
     let public = crate::repos::declined(ctx, env);
     let missing = |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, &cfg, &public);
     let old = accepted(ctx, env);

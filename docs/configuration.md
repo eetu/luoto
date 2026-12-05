@@ -162,7 +162,31 @@ agents = ["-codex"]
 system = ["-jq"]              # config.toml's jq, but not in this env
 ```
 
-Credentials go only in each env's own file, and so does `dangerously_pull_on_stop`
+Credentials go in each env's own file, so none reaches an env that doesn't name it. Ones that
+several envs share can be kept once in `config.toml`'s `[library.<name>]`, in the same tables
+but `azure` (an Azure identity is one env's own), and each env that names it in `uses` gets
+them under its own: its own credential of a kind
+wins, per provider, custom name, git host and GitHub owner (of two libraries, the first
+named). The UI's credentials say which came from a library.
+
+```toml
+# config.toml
+[library.work.credentials.github]
+token = "op://Work/github/token"
+repos = ["acme/*"]
+
+[library.work.credentials.anthropic]
+api_key = "op://Work/anthropic/key"
+```
+
+```toml
+uses = ["work"]               # in an env's file
+
+[credentials.anthropic]       # its own, over the library's
+oauth_token = "op://Private/claude/token"
+```
+
+So does `dangerously_pull_on_stop` go only in each env's own file
 (`luoto pull --on-stop on|off` writes it;
 [headless runs](guides/headless.md#its-changes-in-your-folder) say what it writes and holds
 back, a project's manifests among the latter): `config.toml` and a `luoto.toml` refuse it,

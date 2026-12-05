@@ -357,7 +357,7 @@ fn summary(env_name: &str, name: &str, a: &profiles::Agent, cfg: &EnvConfig) -> 
 /// The agents `cfg` lists (the accepted luoto.toml's included) that have no credential and
 /// weren't left for later in this command.
 fn lacking(ctx: &Ctx, env_name: &str, cfg: &EnvConfig) -> Result<Vec<String>> {
-    let own = EnvFile::load(&ctx.paths, env_name)?.cfg;
+    let own = env::own(ctx, env_name)?;
     Ok(cfg
         .agents
         .names()
@@ -421,7 +421,7 @@ pub fn ensure(ctx: &Ctx, env_name: &str, agents: &[String], quiet: bool) -> Resu
         .run(exec(&dev).user(UID).login_sh(&script))
         .context("look for the env's agents")?;
     let missing: Vec<&str> = out.lines().map(str::trim).collect();
-    let cfg = EnvFile::load(&ctx.paths, env_name)?.cfg;
+    let cfg = env::own(ctx, env_name)?;
     // One agent that fails to install leaves the others to try.
     let mut failed = Vec::new();
     for (name, a) in &wanted {
@@ -476,7 +476,7 @@ fn credentials(ctx: &Ctx, env_name: &str, agents: &[String], interactive: bool) 
             continue;
         };
         // An answer for an earlier agent may serve this one: they share a provider.
-        if has_credential(&EnvFile::load(&ctx.paths, env_name)?.cfg, &a) {
+        if has_credential(&env::own(ctx, env_name)?, &a) {
             continue;
         }
         if interactive {
@@ -961,7 +961,7 @@ pub fn add(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exit
     };
     env::up(&ctx, env_name, &up)?;
     if there {
-        let cfg = EnvFile::load(&ctx.paths, env_name)?.cfg;
+        let cfg = env::own(&ctx, env_name)?;
         out_text!("{}", installed_line(&cfg, env_name, agent, &a));
     }
     Ok(ExitCode::SUCCESS)
@@ -1174,7 +1174,7 @@ pub fn headless(
     if !up.success() {
         bail!("`luoto up -e {env_name}` failed");
     }
-    if !has_credential(&EnvFile::load(&ctx.paths, env_name)?.cfg, &a) {
+    if !has_credential(&env::own(&ctx, env_name)?, &a) {
         bail!(
             "{} has no credential in `{env_name}` (the note above says how to set one)",
             a.description
@@ -1792,7 +1792,7 @@ pub fn run(env_name: &str, agent: &str, yolo: bool, args: &[String]) -> Result<E
     let a = profile(agent)?;
     let added = list_agent(&ctx, env_name, agent)?;
     let dev = names::dev(env_name);
-    let cfg = EnvFile::load(&ctx.paths, env_name)?.cfg;
+    let cfg = env::own(&ctx, env_name)?;
     if added || !ctx.rt.is_running(&dev) || !has_credential(&cfg, &a) || !installed(&ctx, &dev, &a)
     {
         env::up(
@@ -1807,7 +1807,7 @@ pub fn run(env_name: &str, agent: &str, yolo: bool, args: &[String]) -> Result<E
         ready(&ctx, env_name)?;
     }
     // `up` asked, or without a terminal said how to set one.
-    if !has_credential(&EnvFile::load(&ctx.paths, env_name)?.cfg, &a) {
+    if !has_credential(&env::own(&ctx, env_name)?, &a) {
         err!("Then run `luoto agent run -e {env_name} {agent}` again.");
         return Ok(ExitCode::FAILURE);
     }

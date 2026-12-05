@@ -130,6 +130,11 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   exact text the user accepted (kept in the env's state); changes need a fresh accept. Never
   let it carry secret refs or mutes or skip `RuleOrigin::Sandbox` validation, and print its
   strings through `text::display`.
+- `library.rs` owns config.toml's `[library.<name>]`: credentials (never `azure`) lent to an
+  env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
+  `env::layered`). A check whether the env has a credential reads `env::own`; a change writes
+  its file alone. An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers
+  under it give (`config::Drops`, applied last in `env::layered`); nowhere else takes one.
 - `trust.rs` owns the CAs trusted besides the public roots: an env's `[cas]` for the hosts it
   names (never a public suffix or a host the gate adds a credential on) and config.toml's `cas`
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies

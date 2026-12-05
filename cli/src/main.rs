@@ -33,6 +33,7 @@ mod hostdial;
 mod idle;
 mod init;
 mod installs;
+mod library;
 mod liverelay;
 mod logs;
 mod machine;

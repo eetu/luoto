@@ -104,6 +104,17 @@ pub struct GlobalConfig {
     _workspace: (),
     #[serde(default)]
     pub sources: Sources,
+    /// Credentials kept once here, lent to each env that names them in `uses` (`library.rs`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub library: BTreeMap<String, Library>,
+}
+
+/// `[library.<name>]` in config.toml: what an env that `uses` it gets under its own.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Library {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub credentials: Credentials,
 }
 
 /// `[workspace]` in config.toml: where an env's files come from and go is that env's own.
@@ -118,7 +129,8 @@ fn workspace_per_env<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Er
 /// doesn't name.
 fn env_only<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
-        "credentials go in each env's own file (envs/<env>.toml), not in config.toml",
+        "credentials go in each env's own file (envs/<env>.toml), or in config.toml under \
+         [library.<name>.credentials] for the envs whose `uses` names it",
     ))
 }
 
@@ -735,6 +747,13 @@ pub struct EnvConfig {
     pub mute: Vec<Mute>,
     #[serde(default, skip_serializing_if = "is_default")]
     pub credentials: Credentials,
+    /// Entries of config.toml's `[library]` whose credentials this env gets under its own
+    /// (`library::lend`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
+    /// Which of `credentials` came from a library, by `library::key`; set by `library::lend`.
+    #[serde(skip)]
+    pub lent: BTreeMap<String, String>,
     /// Model servers agents can use beside their providers (`servers.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub servers: BTreeMap<String, Server>,
@@ -1099,6 +1118,16 @@ pub fn parse_global(text: &str) -> Result<GlobalConfig> {
         if r.is_some_and(|r| r.starts_with(crate::azure_identity::AZCLI)) {
             bail!("{key}: an `azcli:` ref is only for [credentials.azure], which writes its own");
         }
+    }
+    if let Some((name, _)) = cfg
+        .library
+        .iter()
+        .find(|(_, l)| l.credentials.azure.is_some())
+    {
+        bail!(
+            "library.{name}.credentials.azure: an Azure identity is one env's own; \
+             [credentials.azure] goes in its file (envs/<env>.toml)"
+        );
     }
     no_drops(
         "config.toml",
