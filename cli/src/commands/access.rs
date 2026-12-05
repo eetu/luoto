@@ -8,7 +8,7 @@ use luoto_shared::api::{AccessRequest, Narrowing, RequestStatus};
 use super::states;
 use crate::config::{self};
 use crate::egress;
-use crate::env::Ctx;
+use crate::env::{Ctx, Env};
 use crate::prompt::confirm;
 use crate::rules::{self, AllowOpts};
 
@@ -46,8 +46,9 @@ pub fn allow(name: &str, o: AllowOpts) -> Result<ExitCode> {
     rows.push(("rule", id.clone()));
     rows.push(("revoke it", format!("luoto revoke -e {name} {id}")));
     let title = format!("allowed {}", rule.host);
+    // Each try reads the env anew: others may write while the user answers.
     rules::accepting_risks(o.force, |force| {
-        rules::add_rule_checked(&ctx, name, rule.clone(), force)
+        rules::add_rule_checked(&mut Env::new(&ctx, name), rule.clone(), force)
     })?;
     block!("{}", crate::prompt::summary(&title, &rows));
     if !private.is_empty() && !rule.allow_private {
@@ -62,7 +63,7 @@ pub fn allow(name: &str, o: AllowOpts) -> Result<ExitCode> {
 }
 
 pub fn revoke(name: &str, rule: &str) -> Result<ExitCode> {
-    let n = rules::remove(&Ctx::load()?, name, rule)?;
+    let n = rules::remove(&mut Env::new(&Ctx::load()?, name), rule)?;
     head!("removed {n} rule(s)");
     Ok(ExitCode::SUCCESS)
 }
@@ -332,7 +333,7 @@ pub fn approve(
         name,
         &req,
         how,
-        |private| rules::approval_risks(&ctx, name, &req, narrow, private),
+        |private| rules::approval_risks(&Env::new(&ctx, name), &req, narrow, private),
         || rules::resolve(host).private,
         |asked| match asked {
             Ask::Private => confirm(&format!(
@@ -362,8 +363,7 @@ pub fn approve(
         // request stays pending, for the command below.
         let mut ask = crate::deps::ask_terminal(name, crate::deps::Answer::Later);
         rules::approve_install(
-            &ctx,
-            name,
+            &mut Env::new(&ctx, name),
             &req,
             rules::Installing {
                 allow: install_hosts.to_vec(),
@@ -373,7 +373,7 @@ pub fn approve(
         )?
     } else {
         rules::accepting_risks(force, |force| {
-            rules::approve(&ctx, name, &req, ttl, narrow, private, force)
+            rules::approve(&mut Env::new(&ctx, name), &req, ttl, narrow, private, force)
         })?
     };
     match approved {

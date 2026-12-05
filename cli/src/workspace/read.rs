@@ -120,19 +120,19 @@ mod tests {
         let bin = dir.join("runtime");
         std::fs::write(&bin, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        Ctx {
-            paths: Paths {
+        Ctx::new(
+            Paths {
                 config: dir.join("config"),
                 data: dir.join("data"),
             },
-            global: Default::default(),
-            rt: crate::runtime::Runtime {
+            Default::default(),
+            crate::runtime::Runtime {
                 bin: bin.display().to_string(),
                 flavor: crate::runtime::Flavor::Podman,
                 connection: None,
                 api: None,
             },
-        }
+        )
     }
 
     #[cfg(unix)]

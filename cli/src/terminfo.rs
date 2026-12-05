@@ -224,14 +224,14 @@ mod tests {
     fn a_terminal_the_env_knows_is_asked_about_once_a_container_start() {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let ctx = Ctx {
-            paths: crate::paths::Paths {
+        let ctx = Ctx::new(
+            crate::paths::Paths {
                 config: d.join("config"),
                 data: d.join("data"),
             },
-            global: Default::default(),
-            rt: crate::runtime::scripted(d, ""),
-        };
+            Default::default(),
+            crate::runtime::scripted(d, ""),
+        );
         std::fs::create_dir_all(ctx.paths.env_state("e")).unwrap();
         let term = |started: &str, here: &str| {
             let t = term_of(&ctx, "e", "1000", started, Some(here.into()));

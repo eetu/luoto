@@ -422,17 +422,17 @@ mod tests {
     #[test]
     fn a_variable_cant_take_a_name_luoto_sets_for_a_credential() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            paths: paths(&dir),
-            global: Default::default(),
+        let ctx = Ctx::new(
+            paths(&dir),
+            Default::default(),
             // What is asked here never reaches a runtime.
-            rt: crate::runtime::Runtime {
+            crate::runtime::Runtime {
                 bin: dir.path().join("no-runtime").display().to_string(),
                 flavor: crate::runtime::Flavor::Podman,
                 connection: None,
                 api: None,
             },
-        };
+        );
         std::fs::write(
             ctx.paths.env_config("web"),
             "[credentials.github]\napp_id = \"1\"\ninstallation_id = 2\n\

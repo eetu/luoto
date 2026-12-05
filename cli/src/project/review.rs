@@ -126,6 +126,7 @@ pub fn declined_path(ctx: &Ctx, env: &str) -> PathBuf {
 
 /// The accepted text and its settings, if the user accepted one.
 pub fn accepted(ctx: &Ctx, env: &str) -> Option<(String, ProjectConfig)> {
+    crate::reads::add(|r| r.accepted += 1);
     let text = std::fs::read_to_string(snapshot_path(ctx, env)).ok()?;
     match parse(&text) {
         Ok(p) => Some((text, p)),

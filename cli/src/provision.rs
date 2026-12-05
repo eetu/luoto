@@ -176,14 +176,14 @@ mod tests {
     use super::*;
 
     fn ctx(dir: &std::path::Path, reply: &str) -> Ctx {
-        Ctx {
-            paths: crate::paths::Paths {
+        Ctx::new(
+            crate::paths::Paths {
                 config: dir.join("config"),
                 data: dir.join("data"),
             },
-            global: crate::config::GlobalConfig::default(),
-            rt: crate::runtime::recording(dir, reply),
-        }
+            crate::config::GlobalConfig::default(),
+            crate::runtime::recording(dir, reply),
+        )
     }
 
     fn line(o: &Outcome) -> String {

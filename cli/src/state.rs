@@ -77,6 +77,7 @@ impl EnvState {
     }
 
     pub fn load(paths: &Paths, env: &str) -> Result<Option<Self>> {
+        crate::reads::add(|r| r.state += 1);
         let p = Self::path(paths, env);
         match std::fs::read(&p) {
             Ok(b) => Ok(Some(

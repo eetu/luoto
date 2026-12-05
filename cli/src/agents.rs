@@ -175,13 +175,16 @@ pub fn install(ctx: &Ctx, env_name: &str, agent: &str) -> Result<()> {
             );
         }
     }
+    let e = env::Env::new(ctx, env_name);
     configure(
         ctx,
         env_name,
-        &env::layered(ctx, env_name)?,
+        e.layered()?,
+        e.state()?,
         Some(agent),
         Write::All,
     )
+    .map(drop)
 }
 
 /// How an agent's model API authenticates in an env.
@@ -747,22 +750,28 @@ pub fn settings(
 }
 
 /// Write [`settings`] into the config of each agent `cfg` lists (`only` that one) in the
-/// running env; `all` sets up those with nothing to write too (home files may have replaced
-/// their config). An agent that fails is a warning.
+/// running env, whose `state` says what was written before; `all` sets up those with nothing to
+/// write too (home files may have replaced their config). An agent that fails is a warning.
+/// Whether the env's state changed (and was saved).
 pub fn configure(
     ctx: &Ctx,
     env_name: &str,
     cfg: &EnvConfig,
+    state: Option<&EnvState>,
     only: Option<&str>,
     write: Write,
-) -> Result<()> {
-    let mut done = Configured::of(EnvState::load(&ctx.paths, env_name)?);
+) -> Result<bool> {
+    let mut done = Configured::of(state);
     done.configure(cfg, only, write, |a, sets| {
         register(ctx, env_name, a, sets).inspect_err(|e| {
             crate::progress::warn(&format!("{} not set up for luoto ({e:#})", a.description));
         })
     });
-    done.save(ctx, env_name)
+    if done == Configured::of(state) {
+        return Ok(false);
+    }
+    done.save(ctx, env_name)?;
+    Ok(true)
 }
 
 /// What [`configure`] keeps in the env's state, by agent: what it has written for model
@@ -785,13 +794,10 @@ struct Wanted {
 
 impl Configured {
     /// What the env's state has recorded.
-    fn of(state: Option<EnvState>) -> Self {
+    fn of(state: Option<&EnvState>) -> Self {
         Configured {
-            written: state
-                .as_ref()
-                .map(|s| s.agent_servers.clone())
-                .unwrap_or_default(),
-            sums: state.map(|s| s.agent_sets).unwrap_or_default(),
+            written: state.map(|s| s.agent_servers.clone()).unwrap_or_default(),
+            sums: state.map(|s| s.agent_sets.clone()).unwrap_or_default(),
         }
     }
 
@@ -882,7 +888,7 @@ pub fn configure_steps(
     after: Ix,
     home: Option<Ix>,
 ) -> Result<Configuring> {
-    let done = Configured::of(EnvState::load(&ctx.paths, env_name)?);
+    let done = Configured::of(EnvState::load(&ctx.paths, env_name)?.as_ref());
     let mut steps = Vec::new();
     for w in done.wanted(cfg, None) {
         let step = register_step(&w.agent, &w.sets).after(after);
@@ -2056,14 +2062,14 @@ mod tests {
     #[test]
     fn up_sets_up_an_agent_with_options_and_the_others_only_once_home_files_are_copied() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            paths: crate::paths::Paths {
+        let ctx = Ctx::new(
+            crate::paths::Paths {
                 config: dir.path().join("config"),
                 data: dir.path().join("data"),
             },
-            global: Default::default(),
-            rt: crate::runtime::recording(dir.path(), ""),
-        };
+            Default::default(),
+            crate::runtime::recording(dir.path(), ""),
+        );
         let mut cfg = claude_env(&on_server(), true);
         for name in profiles::agent_names().filter(|n| *n != "claude") {
             cfg.agents.0.push((name.into(), Default::default()));

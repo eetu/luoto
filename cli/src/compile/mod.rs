@@ -168,6 +168,7 @@ pub fn compile(
     gate_ip: Option<Ipv4Addr>,
     aliases: &[(String, String)],
 ) -> Result<Compiled> {
+    crate::reads::add(|r| r.compile += 1);
     let mut b = Builder::default();
     crate::repos::check(&cfg.workspace)?;
     // Published on this machine at the same port, `ports` included a luoto.toml's.

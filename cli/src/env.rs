@@ -2,6 +2,7 @@
 //! and verify isolation from inside before declaring the env ready. `sync` keeps a running
 //! env's gate and vault in line with its config; `state` is what the host keeps of it.
 
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -34,11 +35,15 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    pub fn new(paths: Paths, global: GlobalConfig, rt: Runtime) -> Self {
+        Ctx { paths, global, rt }
+    }
+
     pub fn load() -> Result<Self> {
         let paths = Paths::get()?;
         let global = config::load_global(&paths)?;
         let rt = Runtime::from_config(&global)?;
-        Ok(Ctx { paths, global, rt })
+        Ok(Ctx::new(paths, global, rt))
     }
 
     pub fn image(&self, component: &str) -> String {
@@ -359,9 +364,7 @@ pub struct Plan {
 /// The env's own file with the credentials of the libraries it `uses` (`library::lend`): what
 /// it has, as a check for a credential reads it. A change is written to its file alone.
 pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
-    let mut cfg = EnvConfig::load(&ctx.paths, env)?;
-    crate::library::lend(&ctx.global, env, &mut cfg)?;
-    Ok(cfg)
+    Env::new(ctx, env).into_own()
 }
 
 /// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
@@ -369,54 +372,252 @@ pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
 /// `[deps]`, what the user's file drops (`-name`) left out, and the organization baseline over
 /// all of them.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
-    let mut cfg = own(ctx, env)?;
-    if let Some((_, p)) = project::accepted(ctx, env) {
-        project::layer(&mut cfg, &p);
-    }
-    cfg.agents.fill_options(&ctx.global.agents);
-    ctx.global.layer_under(&mut cfg);
-    cfg.drops.clone().apply(&mut cfg);
-    cfg.baseline = crate::baseline::load()?;
-    Ok(cfg)
+    Env::new(ctx, env).into_layered()
 }
 
 /// The env's workspace as `up` applies it: its file's, with the accepted luoto.toml's repos.
 /// Read without the libraries it `uses` or the organization baseline, which bind what it starts
 /// and reaches, never bringing its work back.
 pub fn workspace(ctx: &Ctx, env: &str) -> Result<crate::config::Workspace> {
-    let mut cfg = EnvConfig::load(&ctx.paths, env)?;
-    if let Some((_, p)) = project::accepted(ctx, env) {
-        project::layer(&mut cfg, &p);
-    }
-    Ok(cfg.workspace)
+    Env::new(ctx, env).workspace()
 }
 
 /// What the env's egress views leave out.
 pub fn mutes(ctx: &Ctx, env: &str) -> Result<Mutes> {
-    let cfg = EnvConfig::load(&ctx.paths, env)?;
-    Ok(Mutes::new(&ctx.global.mutes_for(&cfg)))
+    Env::new(ctx, env).mutes()
 }
 
 /// What the env's config compiles to, changing nothing: expired grants are left out here (`up`
 /// drops them from the file), and an env that was never up has no gate address in its policy.
 pub fn plan(ctx: &Ctx, env: &str) -> Result<Plan> {
-    let cfg = layered(ctx, env)?;
-    let state = EnvState::load(&ctx.paths, env)?;
-    let gate = state.as_ref().map(|s| names::addrs(s.octet).gate);
-    let compiled = compile(env, &cfg, gate, &azure::aliases(&cfg.workspace))?;
-    for r in compiled.vault_refs() {
-        secrets::check_vault_ref(&r)?;
+    Env::new(ctx, env).into_plan()
+}
+
+/// One env as a command reads it: its file, [`own`], its accepted luoto.toml, [`layered`], its
+/// state and [`plan`], each read (or compiled) once, from what it read before. A write through
+/// it ([`Env::edit`]) clears what depends on what it wrote, and the borrow checker keeps a
+/// value read before from being used after; a write elsewhere, by a helper given the env's
+/// name, is followed by the `changed_*` that matches it. Others may write while the user
+/// answers a question, so a handle never lives across one. A read that fails is not kept:
+/// asked again, it fails again, as it did.
+pub struct Env<'a> {
+    pub ctx: &'a Ctx,
+    pub name: &'a str,
+    file: OnceCell<EnvConfig>,
+    own: OnceCell<EnvConfig>,
+    accepted: OnceCell<Option<(String, project::ProjectConfig)>>,
+    layered: OnceCell<EnvConfig>,
+    state: OnceCell<Option<EnvState>>,
+    plan: OnceCell<Plan>,
+}
+
+/// The value `cell` holds, or `make`'s, kept there when it succeeds.
+fn memo<T>(cell: &OnceCell<T>, make: impl FnOnce() -> Result<T>) -> Result<&T> {
+    if let Some(v) = cell.get() {
+        return Ok(v);
     }
-    for r in compiled.sandbox_refs.values() {
-        secrets::check_ref(r)?;
+    let v = make()?;
+    Ok(cell.get_or_init(|| v))
+}
+
+impl<'a> Env<'a> {
+    pub fn new(ctx: &'a Ctx, name: &'a str) -> Self {
+        Env {
+            ctx,
+            name,
+            file: OnceCell::new(),
+            own: OnceCell::new(),
+            accepted: OnceCell::new(),
+            layered: OnceCell::new(),
+            state: OnceCell::new(),
+            plan: OnceCell::new(),
+        }
     }
-    Ok(Plan {
-        path: ctx.paths.env_config(env),
-        image: env_image(ctx, &cfg),
-        cfg,
-        state,
-        compiled,
-    })
+
+    /// The env's file as the user wrote it (`EnvConfig::load`).
+    pub fn file(&self) -> Result<&EnvConfig> {
+        memo(&self.file, || EnvConfig::load(&self.ctx.paths, self.name))
+    }
+
+    /// Where its file is.
+    pub fn path(&self) -> PathBuf {
+        self.ctx.paths.env_config(self.name)
+    }
+
+    /// [`own`]: its file with its libraries' credentials.
+    pub fn own(&self) -> Result<&EnvConfig> {
+        memo(&self.own, || self.lent(self.file()?.clone()))
+    }
+
+    /// The accepted luoto.toml's text and settings (`project::accepted`).
+    pub fn accepted(&self) -> Option<&(String, project::ProjectConfig)> {
+        self.accepted
+            .get_or_init(|| project::accepted(self.ctx, self.name))
+            .as_ref()
+    }
+
+    /// [`layered`]: its config as `up` applies it.
+    pub fn layered(&self) -> Result<&EnvConfig> {
+        memo(&self.layered, || self.layer(self.own()?.clone()))
+    }
+
+    /// [`workspace`].
+    pub fn workspace(&self) -> Result<crate::config::Workspace> {
+        let mut cfg = self.file()?.clone();
+        if let Some((_, p)) = self.accepted() {
+            project::layer(&mut cfg, p);
+        }
+        Ok(cfg.workspace)
+    }
+
+    /// [`mutes`].
+    pub fn mutes(&self) -> Result<Mutes> {
+        Ok(Mutes::new(&self.ctx.global.mutes_for(self.file()?)))
+    }
+
+    /// Its state; `None` until its first `up`.
+    pub fn state(&self) -> Result<Option<&EnvState>> {
+        Ok(memo(&self.state, || EnvState::load(&self.ctx.paths, self.name))?.as_ref())
+    }
+
+    /// [`plan`]: what its config compiles to.
+    pub fn plan(&self) -> Result<&Plan> {
+        memo(&self.plan, || self.compile_plan())
+    }
+
+    fn compile_plan(&self) -> Result<Plan> {
+        let cfg = self.layered()?.clone();
+        let state = self.state()?.cloned();
+        self.compiled(cfg, state)
+    }
+
+    /// [`Env::own`], taken: what it holds is not cloned.
+    pub fn into_own(mut self) -> Result<EnvConfig> {
+        match self.own.take() {
+            Some(cfg) => Ok(cfg),
+            None => {
+                let file = self.take_file()?;
+                self.lent(file)
+            }
+        }
+    }
+
+    /// [`Env::layered`], taken.
+    pub fn into_layered(mut self) -> Result<EnvConfig> {
+        self.take_layered()
+    }
+
+    /// [`Env::plan`], taken.
+    pub fn into_plan(mut self) -> Result<Plan> {
+        if let Some(p) = self.plan.take() {
+            return Ok(p);
+        }
+        let cfg = self.take_layered()?;
+        let state = match self.state.take() {
+            Some(s) => s,
+            None => EnvState::load(&self.ctx.paths, self.name)?,
+        };
+        self.compiled(cfg, state)
+    }
+
+    /// [`Env::plan`], taken out of the handle, which keeps what it was compiled from: asked
+    /// again, it is compiled again.
+    pub fn take_plan(&mut self) -> Result<Plan> {
+        match self.plan.take() {
+            Some(p) => Ok(p),
+            None => self.compile_plan(),
+        }
+    }
+
+    fn take_file(&mut self) -> Result<EnvConfig> {
+        match self.file.take() {
+            Some(cfg) => Ok(cfg),
+            None => EnvConfig::load(&self.ctx.paths, self.name),
+        }
+    }
+
+    fn take_layered(&mut self) -> Result<EnvConfig> {
+        if let Some(cfg) = self.layered.take() {
+            return Ok(cfg);
+        }
+        let own = match self.own.take() {
+            Some(cfg) => cfg,
+            None => {
+                let file = self.take_file()?;
+                self.lent(file)?
+            }
+        };
+        self.layer(own)
+    }
+
+    /// `cfg`, its file, with its libraries' credentials.
+    fn lent(&self, mut cfg: EnvConfig) -> Result<EnvConfig> {
+        crate::library::lend(&self.ctx.global, self.name, &mut cfg)?;
+        Ok(cfg)
+    }
+
+    /// `cfg`, its own, as `up` applies it.
+    fn layer(&self, mut cfg: EnvConfig) -> Result<EnvConfig> {
+        let ctx = self.ctx;
+        if let Some((_, p)) = self.accepted() {
+            project::layer(&mut cfg, p);
+        }
+        cfg.agents.fill_options(&ctx.global.agents);
+        ctx.global.layer_under(&mut cfg);
+        cfg.drops.clone().apply(&mut cfg);
+        cfg.baseline = crate::baseline::load()?;
+        Ok(cfg)
+    }
+
+    /// `cfg`, layered, compiled for an env in `state`.
+    fn compiled(&self, cfg: EnvConfig, state: Option<EnvState>) -> Result<Plan> {
+        let gate = state.as_ref().map(|s| names::addrs(s.octet).gate);
+        let compiled = compile(self.name, &cfg, gate, &azure::aliases(&cfg.workspace))?;
+        for r in compiled.vault_refs() {
+            secrets::check_vault_ref(&r)?;
+        }
+        for r in compiled.sandbox_refs.values() {
+            secrets::check_ref(r)?;
+        }
+        Ok(Plan {
+            path: self.path(),
+            image: env_image(self.ctx, &cfg),
+            cfg,
+            state,
+            compiled,
+        })
+    }
+
+    /// Change the env's file with `f` (`EnvFile` saves what it changes). What was read of it
+    /// is cleared; once `f` succeeds its file is what `f` left, as written.
+    pub fn edit<T>(&mut self, f: impl FnOnce(&mut EnvFile) -> Result<T>) -> Result<T> {
+        let mut file = EnvFile::load(&self.ctx.paths, self.name)?;
+        let done = f(&mut file);
+        self.changed_file();
+        if done.is_ok() {
+            let _ = self.file.set(file.cfg);
+        }
+        done
+    }
+
+    /// Its file was written elsewhere.
+    pub fn changed_file(&mut self) {
+        self.file.take();
+        self.own.take();
+        self.layered.take();
+        self.plan.take();
+    }
+
+    /// Its state was written elsewhere.
+    pub fn changed_state(&mut self) {
+        self.state.take();
+        self.plan.take();
+    }
+
+    /// Any part of it may have been written elsewhere (by code that takes no handle).
+    pub fn changed(&mut self) {
+        *self = Env::new(self.ctx, self.name);
+    }
 }
 
 /// Fill the tools volume from the tools image (`tools_id`), with `ca_pem`, unless it holds them
@@ -2061,6 +2262,121 @@ pub fn forget(ctx: &Ctx, env: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reads::{self, Reads};
+
+    /// A context in `dir` with env `web`, its file `text`, and no runtime.
+    fn with_env(dir: &Path, text: &str) -> Ctx {
+        let ctx = Ctx::new(
+            Paths {
+                config: dir.join("config"),
+                data: dir.join("data"),
+            },
+            GlobalConfig::default(),
+            Runtime {
+                bin: dir.join("no-runtime").display().to_string(),
+                flavor: Flavor::Podman,
+                connection: None,
+                api: None,
+            },
+        );
+        std::fs::create_dir_all(ctx.paths.envs_dir()).unwrap();
+        std::fs::write(ctx.paths.env_config("web"), text).unwrap();
+        ctx
+    }
+
+    #[test]
+    fn a_handle_reads_each_part_of_an_env_once_and_a_write_through_it_anew() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = with_env(dir.path(), "version = 2\npresets = [\"npm\"]\n");
+        EnvState::fresh(7, None).save(&ctx.paths, "web").unwrap();
+        reads::take();
+        let mut e = Env::new(&ctx, "web");
+        for _ in 0..2 {
+            assert_eq!(e.file().unwrap().presets, ["npm"]);
+            e.own().unwrap();
+            e.layered().unwrap();
+            e.workspace().unwrap();
+            e.mutes().unwrap();
+            assert!(e.plan().unwrap().compiled.policy.rules.len() > 1);
+            assert_eq!(e.state().unwrap().map(|s| s.octet), Some(7));
+        }
+        let once = Reads {
+            file: 1,
+            accepted: 1,
+            state: 1,
+            compile: 1,
+        };
+        assert_eq!(reads::take(), once);
+
+        // A plan taken before the file is written is never the one served after it.
+        let rule = luoto_shared::policy::Rule::read("docs.rs");
+        e.edit(|f| f.add_rule(&rule)).unwrap();
+        assert_eq!(e.file().unwrap().allow.len(), 1, "what the edit wrote");
+        let hosts = |p: &Plan| {
+            p.compiled
+                .policy
+                .rules
+                .iter()
+                .any(|r| r.rule.host == "docs.rs")
+        };
+        assert!(hosts(e.plan().unwrap()));
+        // Its file was read to be changed, and compiled again; its state and luoto.toml stand.
+        let edited = Reads {
+            file: 1,
+            compile: 1,
+            ..Reads::default()
+        };
+        assert_eq!(reads::take(), edited);
+
+        EnvState::update(&ctx.paths, "web", |s| s.octet = 8).unwrap();
+        assert_eq!(
+            e.state().unwrap().map(|s| s.octet),
+            Some(7),
+            "kept until told"
+        );
+        e.changed_state();
+        assert_eq!(e.state().unwrap().map(|s| s.octet), Some(8));
+        e.plan().unwrap();
+        let state = Reads {
+            state: 2,
+            compile: 1,
+            ..Reads::default()
+        };
+        assert_eq!(reads::take(), state, "updated, then read once");
+
+        std::fs::write(ctx.paths.env_config("web"), "version = 2\n").unwrap();
+        assert_eq!(e.file().unwrap().presets, ["npm"], "kept until told");
+        e.changed_file();
+        assert!(e.file().unwrap().presets.is_empty());
+        e.changed();
+        e.layered().unwrap();
+        e.state().unwrap();
+        let again = Reads {
+            file: 2,
+            accepted: 1,
+            state: 1,
+            compile: 0,
+        };
+        assert_eq!(reads::take(), again);
+    }
+
+    #[test]
+    fn a_handle_says_a_file_that_doesnt_read_as_often_as_it_is_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = with_env(dir.path(), "version = 2\npresets = 3\n");
+        let err = |r: Result<_>| r.map(drop).map_err(|e| format!("{e:#}")).unwrap_err();
+        let e = Env::new(&ctx, "web");
+        let first = err(e.plan().map(drop));
+        assert_eq!(err(e.plan().map(drop)), first);
+        assert_eq!(err(plan(&ctx, "web").map(drop)), first);
+        assert!(first.contains("web.toml"), "{first}");
+        // Its file is reported before a state that doesn't parse either, as `plan` did.
+        std::fs::create_dir_all(ctx.paths.env_state("web")).unwrap();
+        std::fs::write(ctx.paths.env_state("web").join("state.json"), "{").unwrap();
+        assert_eq!(err(Env::new(&ctx, "web").plan().map(drop)), first);
+        let none = err(Env::new(&ctx, "none").file().map(drop));
+        assert_eq!(none, format!("{:#}", config::no_env("none")));
+    }
 
     #[test]
     fn a_dev_container_keeps_podmans_default_capabilities_on_every_runtime() {

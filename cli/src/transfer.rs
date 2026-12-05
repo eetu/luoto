@@ -1652,14 +1652,14 @@ NPM_TOKEN = "env:NPM_TOKEN"
     #[test]
     fn an_import_notes_a_library_it_uses_that_this_machine_lacks() {
         let dir = tempfile::tempdir().unwrap();
-        let mut ctx = Ctx {
-            paths: Paths {
+        let mut ctx = Ctx::new(
+            Paths {
                 config: dir.path().join("config"),
                 data: dir.path().join("data"),
             },
-            global: Default::default(),
-            rt: rt(Flavor::Podman),
-        };
+            Default::default(),
+            rt(Flavor::Podman),
+        );
         let text = "uses = [\"work\"]\n";
         let cfg = EnvFile::parse("web.toml".into(), text).unwrap().cfg;
         let h = head(text, None, Moved::default());

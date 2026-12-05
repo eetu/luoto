@@ -153,6 +153,7 @@ impl EnvConfig {
     /// Env `name`'s config as [`EnvFile::load`] reads it, for a caller that changes nothing:
     /// a file in the current format is parsed once.
     pub fn load(paths: &Paths, name: &str) -> Result<Self> {
+        crate::reads::add(|r| r.file += 1);
         validate_name(name)?;
         let path = paths.env_config(name);
         if !path.exists() {
@@ -182,6 +183,7 @@ impl EnvConfig {
 
 impl EnvFile {
     pub fn load(paths: &Paths, name: &str) -> Result<Self> {
+        crate::reads::add(|r| r.file += 1);
         validate_name(name)?;
         let path = paths.env_config(name);
         if !path.exists() {

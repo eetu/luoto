@@ -709,7 +709,7 @@ fn finish(
     #[cfg(not(target_os = "macos"))]
     let roots: Option<String> = None;
     config::save_global(&paths, &global)?;
-    let ctx = Ctx { paths, global, rt };
+    let ctx = Ctx::new(paths, global, rt);
     let held = env::ensure_vault(&ctx)?;
     crate::sync::rebind_running(&ctx, None, &held);
     if new_images {

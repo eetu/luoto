@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use super::Ui;
 use crate::config::{self, EnvFile};
-use crate::env::{self, Ctx, UpOptions};
+use crate::env::{self, Ctx, Env, UpOptions};
 use crate::{
     ctl, detect, disk, egress, events, init, names, ports, project, rules, setup, sync, workspace,
 };
@@ -838,8 +838,7 @@ fn approve_shown(ctx: &Ctx, name: &str, id: u64, d: Decision) -> anyhow::Result<
         // Hosts denied again are the panel's to ask about: the request stays pending.
         let mut later = |_: &[String]| crate::deps::Answer::Later;
         return rules::approve_install(
-            ctx,
-            name,
+            &mut Env::new(ctx, name),
             &req,
             rules::Installing {
                 allow: d.install_hosts,
@@ -849,8 +848,7 @@ fn approve_shown(ctx: &Ctx, name: &str, id: u64, d: Decision) -> anyhow::Result<
         );
     }
     rules::approve(
-        ctx,
-        name,
+        &mut Env::new(ctx, name),
         &req,
         d.ttl.as_deref(),
         &d.narrow,
@@ -909,7 +907,7 @@ async fn approval_risks(
         // Asked as each choice changes: the request as the UI read it, not the gate again.
         let req = ui.cache.request(&ctx, &name, id, d.created)?;
         filed_at(&req, d.created)?;
-        rules::approval_risks(&ctx, &name, &req, &d.narrow, d.private)
+        rules::approval_risks(&Env::new(&ctx, &name), &req, &d.narrow, d.private)
     })
     .await
     .map(Json)
@@ -952,22 +950,28 @@ struct NewRule {
 }
 
 async fn add_rule(Path(name): Path<String>, Json(n): Json<NewRule>) -> ApiResult<Rule> {
-    blocking(move || rules::add_rule_checked(&Ctx::load()?, &name, n.rule, n.force))
-        .await
-        .map(Json)
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        rules::add_rule_checked(&mut Env::new(&ctx, &name), n.rule, n.force)
+    })
+    .await
+    .map(Json)
 }
 
 async fn replace_rule(
     Path((name, id)): Path<(String, String)>,
     Json(n): Json<NewRule>,
 ) -> ApiResult<Rule> {
-    blocking(move || rules::replace(&Ctx::load()?, &name, &id, n.rule, n.force))
-        .await
-        .map(Json)
+    blocking(move || {
+        let ctx = Ctx::load()?;
+        rules::replace(&mut Env::new(&ctx, &name), &id, n.rule, n.force)
+    })
+    .await
+    .map(Json)
 }
 
 async fn delete_rule(Path((name, id)): Path<(String, String)>) -> ApiResult<usize> {
-    blocking(move || rules::remove(&Ctx::load()?, &name, &id))
+    blocking(move || rules::remove(&mut Env::new(&Ctx::load()?, &name), &id))
         .await
         .map(Json)
 }

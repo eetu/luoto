@@ -16,7 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::azure_identity::{self, AZCLI};
 use crate::compile::Compiled;
 use crate::config::{self, EnvFile};
-use crate::env::{self, Ctx, Plan};
+use crate::env::{self, Ctx, Env, Plan};
 use crate::paths::{Paths, write_private};
 use crate::runtime::exec;
 use crate::state::EnvState;
@@ -196,7 +196,15 @@ pub fn apply_policy(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()> {
 /// Of the vault and the dev container, only what differs from what they hold ([`Applied`]) is
 /// asked or sent: a rule change is the policy alone.
 pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
-    let p = env::plan(ctx, env)?;
+    reapply_with(&mut Env::new(ctx, env))
+}
+
+/// [`reapply`] with what `e` has read of the env: its plan, compiled anew after a write
+/// through `e`, is the one applied and returned (and no longer `e`'s). An env that is down
+/// leaves it there.
+pub fn reapply_with(e: &mut Env) -> Result<Option<Plan>> {
+    let (ctx, env) = (e.ctx, e.name);
+    let p = e.plan()?;
     let Some(state) = &p.state else {
         return Ok(None);
     };
@@ -251,7 +259,18 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
         hold.change(|a| a.runtime_env = written)?;
     }
     // The agents' options and model servers, as the config has them now.
-    crate::agents::configure(ctx, env, &p.cfg, None, crate::agents::Write::Changed)?;
+    let wrote = crate::agents::configure(
+        ctx,
+        env,
+        &p.cfg,
+        Some(state),
+        None,
+        crate::agents::Write::Changed,
+    )?;
+    let p = e.take_plan()?;
+    if wrote {
+        e.changed_state();
+    }
     Ok(Some(p))
 }
 
@@ -427,12 +446,14 @@ pub fn with_grants<T>(
         return Ok(f());
     }
     let grants = grants(rules, ttl, note, Utc::now());
-    EnvFile::load(&ctx.paths, env)?.add_rules(&grants)?;
-    let push = || -> Result<()> { apply_policy(ctx, env, &env::plan(ctx, env)?.compiled) };
-    push()?;
+    let mut e = Env::new(ctx, env);
+    e.edit(|f| f.add_rules(&grants))?;
+    apply_policy(ctx, env, &e.plan()?.compiled)?;
     let out = f();
-    revoke(&mut EnvFile::load(&ctx.paths, env)?, &grants)?;
-    push()?;
+    // `f` may write any part of the env (hosts allowed for installs stay): read it anew.
+    let mut e = Env::new(ctx, env);
+    e.edit(|f| revoke(f, &grants))?;
+    apply_policy(ctx, env, &e.plan()?.compiled)?;
     Ok(out)
 }
 
@@ -650,14 +671,14 @@ pub(crate) mod tests {
     /// A context on `rt` with no config, and an empty compile.
     #[cfg(unix)]
     fn bare(dir: &std::path::Path, rt: crate::runtime::Runtime) -> (Ctx, Compiled) {
-        let ctx = Ctx {
-            paths: crate::paths::Paths {
+        let ctx = Ctx::new(
+            crate::paths::Paths {
                 config: dir.join("config"),
                 data: dir.join("data"),
             },
-            global: config::GlobalConfig::default(),
+            config::GlobalConfig::default(),
             rt,
-        };
+        );
         let compiled = Compiled {
             policy: Default::default(),
             bindings: BTreeMap::new(),

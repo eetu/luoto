@@ -824,20 +824,20 @@ mod tests {
     #[test]
     fn an_env_that_cant_be_checked_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            paths: crate::paths::Paths {
+        let ctx = Ctx::new(
+            crate::paths::Paths {
                 config: dir.path().join("config"),
                 data: dir.path().join("data"),
             },
-            global: GlobalConfig::default(),
+            GlobalConfig::default(),
             // What is asked here never reaches a runtime.
-            rt: crate::runtime::Runtime {
+            crate::runtime::Runtime {
                 bin: dir.path().join("no-runtime").display().to_string(),
                 flavor: crate::runtime::Flavor::Podman,
                 connection: None,
                 api: None,
             },
-        };
+        );
         let p = &ctx.paths;
         std::fs::create_dir_all(p.env_state("web")).unwrap();
         std::fs::create_dir_all(p.envs_dir()).unwrap();

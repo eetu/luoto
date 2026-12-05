@@ -54,6 +54,7 @@ mod prompt;
 mod provision;
 mod prune;
 mod push;
+mod reads;
 mod release;
 mod report;
 mod repos;

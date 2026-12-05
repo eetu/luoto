@@ -971,14 +971,14 @@ mod tests {
     #[test]
     fn up_reads_ahead_the_steps_ensure_reads_in_its_scope() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Ctx {
-            paths: crate::paths::Paths {
+        let ctx = Ctx::new(
+            crate::paths::Paths {
                 config: dir.path().join("config"),
                 data: dir.path().join("data"),
             },
-            global: Default::default(),
-            rt: crate::runtime::recording(dir.path(), ""),
-        };
+            Default::default(),
+            crate::runtime::recording(dir.path(), ""),
+        );
         let e = Env::new(&ctx, "web", "/home/dev");
         let (probe, mise) = (probe_step(), mise_step());
         let (files, missing) = (files_step(), e.missing_step("/workspace"));
