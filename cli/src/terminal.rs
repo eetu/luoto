@@ -24,7 +24,7 @@ use crate::connect::{self, Terminal};
 use crate::env::Ctx;
 use crate::names;
 use crate::paths::Paths;
-use crate::runtime::{Flavor, Runtime};
+use crate::runtime::{Runtime, older_helper};
 
 /// A terminal to open: its size.
 #[derive(Debug, Clone, Deserialize)]
@@ -591,17 +591,6 @@ fn told(out: &FromEnv) -> Option<serde_json::Value> {
     })
 }
 
-/// Why `env` can't open a terminal before its helper is new, and the `up` that brings it: on
-/// Apple's `container` that `up` stops the dev container to refill its tools volume.
-fn older_helper(env: &str, flavor: Flavor) -> String {
-    let fix = format!("env `{env}` has an older luoto's helper: `luoto up -e {env}` updates it");
-    if flavor == Flavor::Apple {
-        format!("{fix}, restarting the env (what runs in it stops)")
-    } else {
-        fix
-    }
-}
-
 /// One attach: the `exec` and the socket, until either ends or `end` says so.
 async fn session(
     socket: WebSocket,
@@ -931,16 +920,5 @@ mod tests {
         );
         assert!(said(FromEnv::Frame(Frame::Detached(Detached::Version))).contains("another luoto"));
         assert!(told(&FromEnv::Frame(Frame::Reset)).is_none());
-    }
-
-    #[test]
-    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
-        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
-        assert_eq!(older_helper("web", Flavor::Podman), fix);
-        assert_eq!(older_helper("web", Flavor::Docker), fix);
-        assert_eq!(
-            older_helper("web", Flavor::Apple),
-            format!("{fix}, restarting the env (what runs in it stops)")
-        );
     }
 }

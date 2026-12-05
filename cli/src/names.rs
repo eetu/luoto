@@ -78,6 +78,14 @@ pub fn dev(env: &str) -> String {
     format!("{}-{env}", instance())
 }
 
+/// The env whose dev container `container` names.
+pub fn env_of_dev(container: &str) -> Option<&str> {
+    container
+        .strip_prefix(instance())?
+        .strip_prefix('-')
+        .filter(|e| !e.is_empty())
+}
+
 pub fn gate(env: &str) -> String {
     format!("{}-{env}-gate", instance())
 }
@@ -197,5 +205,8 @@ mod tests {
         assert!(named_by("luoto-dev", "luoto-dev-web", "web", "dev"));
         assert!(!named_by("luoto", "luoto-web", "", "dev"));
         assert!(!named_by("luoto", "luoto-vault", "web", "vault"));
+        assert_eq!(env_of_dev(&dev("dev-web")), Some("dev-web"));
+        assert_eq!(env_of_dev(&format!("{}-", instance())), None);
+        assert_eq!(env_of_dev(&format!("other-{}", dev("web"))), None);
     }
 }

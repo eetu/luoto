@@ -558,37 +558,47 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
 pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sftp*) for s in /usr/lib/openssh/sftp-server /usr/libexec/openssh/sftp-server /usr/lib/ssh/sftp-server /usr/libexec/sftp-server; do [ -x $s ] && exec $s; done ;; esac; if [ -n \"$SSH_ORIGINAL_COMMAND\" ]; then set -- -lc \"$SSH_ORIGINAL_COMMAND\"; elif [ -n \"$SSH_TTY\" ]; then exec \"$SHELL\" -l; else set -- -l; fi; if command -v bash >/dev/null; then exec bash \"$@\"; else exec sh \"$@\"; fi'";
 
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
-/// sandbox) is refused server-side; agent and X11 forwarding are off.
+/// sandbox) is refused server-side; agent and X11 forwarding are off. sshd's own log is
+/// dropped; an env whose helper is older than this luoto is said on stderr, which ssh shows.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
-    let status = ctx
+    let args = exec(&names::dev(name)).stdin().user("0").argv([
+        "/usr/sbin/sshd",
+        "-i",
+        "-e",
+        "-o",
+        "AllowAgentForwarding=no",
+        "-o",
+        "X11Forwarding=no",
+        "-o",
+        "PermitTunnel=no",
+        "-o",
+        "AllowTcpForwarding=local",
+        "-o",
+        "AllowStreamLocalForwarding=no",
+        "-o",
+        "PasswordAuthentication=no",
+        "-o",
+        "KbdInteractiveAuthentication=no",
+        "-o",
+        &format!("ForceCommand={SSH_SESSION}"),
+    ]);
+    let mut child = ctx
         .rt
         .command()
-        .args(exec(&names::dev(name)).stdin().user("0").argv([
-            "/usr/sbin/sshd",
-            "-i",
-            "-e",
-            "-o",
-            "AllowAgentForwarding=no",
-            "-o",
-            "X11Forwarding=no",
-            "-o",
-            "PermitTunnel=no",
-            "-o",
-            "AllowTcpForwarding=local",
-            "-o",
-            "AllowStreamLocalForwarding=no",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            &format!("ForceCommand={SSH_SESSION}"),
-        ]))
+        .args(&args)
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::null())
-        .status()?;
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stderr = child.stderr.take().map(crate::runtime::StderrHead::read);
+    let status = child.wait()?;
+    if !status.success()
+        && let Some(Ok(said)) = stderr.map(|s| s.kept(std::time::Duration::from_secs(1)))
+        && let Some(older) = ctx.rt.older_helper_said(&args, &said)
+    {
+        return Err(older.into());
+    }
     Ok(if status.success() {
         ExitCode::SUCCESS
     } else {

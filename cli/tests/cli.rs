@@ -1758,6 +1758,59 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
     assert_eq!(code, 404);
 }
 
+/// A runtime whose env runs on the helper of a release before `sandbox root`: it refuses
+/// `root` and `provision` as clap does, while the gate and the vault answer every request.
+const OLDER_HELPER_STUB: &str = r#"#!/bin/sh
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container)
+    [ "$2" = inspect ] || exit 0
+    case "$4" in
+      *StartedAt*) shift 4; for c in "$@"; do printf '%s\trunning\tt1\n' "$c"; done ;;
+      *) echo running ;;
+    esac ;;
+  exec)
+    case " $* " in
+      *" /opt/luoto/bin/sandbox root "*)
+        echo "error: unrecognized subcommand 'root'" >&2; exit 2 ;;
+      *" /opt/luoto/bin/sandbox provision "*)
+        echo "error: unrecognized subcommand 'provision'" >&2; exit 2 ;;
+      *-gate*) cat >/dev/null; echo '{"ok":true,"data":0}' ;;
+      *) cat >/dev/null; echo '{"ok":true,"data":true}' ;;
+    esac ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn an_env_running_an_older_helper_names_the_up_that_updates_it() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let state = h.dir.path().join("luoto/data/envs/web");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("state.json"),
+        r#"{"octet": 130, "home": "/home/dev", "vault_token": "t"}"#,
+    )
+    .unwrap();
+    h.stub(OLDER_HELPER_STUB);
+    let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+    for args in [
+        &["allow", "-e", "web", "docs.rs"][..],
+        &["ssh-proxy", "web"],
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "luoto {args:?}:\n{}", out.all());
+        assert!(
+            flat(&out.stderr).contains(fix),
+            "luoto {args:?}:\n{}",
+            out.all()
+        );
+    }
+}
+
 #[test]
 fn an_env_removed_with_yes_is_gone_from_the_list() {
     let h = Home::new();

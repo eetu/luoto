@@ -24,6 +24,8 @@ release may break.
 
 ### Changed
 
+- An env left running across the upgrade to this release needs one `luoto up` before SSH, port
+  forwarding, installs and rule changes work in it; each says so until then.
 - An unchanged `luoto up` makes 3 calls into the env instead of up to 14, and takes about a third
   less time.
 - `luoto ui` reads again only what an event changed, at most every 2 s, and polls nothing while

@@ -11,6 +11,8 @@ container images are signed and pinned by digest in the binary.
 `scoop update luoto`); `luoto upgrade --check` only says whether a newer one is out. After an
 update, the next `luoto up` pulls the release's images, showing progress, and moves the env's
 gate and the vault onto them; `luoto up --recreate` moves its dev container too, keeping its volumes.
+Until that `up`, an env left running keeps the older release's helper in it: what needs the new
+one says so, naming that `up`.
 The images it replaced stay in luoto's VM until `luoto prune` removes them (`up` says how much
 they take).
 What each release changed is in [CHANGELOG.md](../CHANGELOG.md).

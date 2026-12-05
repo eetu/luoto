@@ -948,6 +948,31 @@ mod tests {
         assert_eq!(f.cfg.allow.len(), 1);
     }
 
+    /// An env left running across an upgrade keeps the helper it started with, which can't run
+    /// root's steps: the rule lands in the file and the gate, and the error names the `up` that
+    /// updates the helper.
+    #[cfg(unix)]
+    #[test]
+    fn a_rule_added_where_the_helper_is_older_names_the_up_that_updates_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = luoto_shared::SANDBOX;
+        let ctx = crate::sync::tests::running_env(
+            dir.path(),
+            &format!(
+                "*\" {s} root \"*|*\" {s} provision \"*) echo \"error: unrecognized subcommand \
+                 'root'\" >&2; exit 2 ;;"
+            ),
+        );
+        // What the env holds can't be read, so its runtime env is written.
+        std::fs::remove_file(dir.path().join("env.sum")).unwrap();
+        let e = add_rule_checked(&ctx, "e", allowed(&["docs.rs"]).unwrap(), false).unwrap_err();
+        assert_eq!(
+            format!("{e:#}"),
+            "env `e` has an older luoto's helper: `luoto up -e e` updates it"
+        );
+        assert_eq!(EnvFile::load(&ctx.paths, "e").unwrap().cfg.allow.len(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_gate_that_doesnt_answer_for_not_running_is_said_so_as_every_command_does() {

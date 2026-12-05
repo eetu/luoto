@@ -23,6 +23,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crate::config;
 use crate::env::{self, Ctx};
 use crate::paths::Paths;
+use crate::runtime::OlderHelper;
+use crate::state::EnvState;
 use crate::{autopull, azure_identity, events, idle, machine, names, notify, ports, secrets, sync};
 
 const TICK: Duration = Duration::from_secs(2);
@@ -272,7 +274,8 @@ pub fn watch() -> Result<ExitCode> {
     // (since when, and when it was last started here).
     let mut gate_down: HashMap<String, (Instant, Option<Instant>)> = HashMap::new();
     // One long-lived look at each running dev container's listening ports.
-    let mut listeners: HashMap<String, ports::Listening> = HashMap::new();
+    let mut listeners = ports::Listeners::default();
+    let mut older = Older::default();
     let mut refused: HashSet<(String, u16)> = HashSet::new();
     let mut recorded: Option<BTreeMap<String, ports::Watched>> = None;
     // Follows each running gate's events: what notifications tell, and the credentials
@@ -425,7 +428,8 @@ pub fn watch() -> Result<ExitCode> {
         if ctx.rt.flavor == crate::runtime::Flavor::Apple {
             restart_gates(&ctx, &states, &running, &mut gate_down);
         }
-        listeners.retain(|e, _| running.contains(e));
+        listeners.retain(|e| running.iter().any(|r| r == e));
+        older.0.retain(|e, _| running.contains(e));
         if running.is_empty() {
             forwards.clear();
             live.clear();
@@ -483,12 +487,18 @@ pub fn watch() -> Result<ExitCode> {
                 continue;
             }
             let dev = names::dev(name);
-            if listeners.get_mut(name).is_none_or(|l| !l.alive())
-                && let Some(l) = ports::Listening::start(&ctx.rt, &dev)
-            {
-                listeners.insert(name.clone(), l);
-            }
-            let open = listeners.get_mut(name).and_then(ports::Listening::current);
+            let open = if older.holds(&ctx.paths, name) {
+                None
+            } else {
+                match listeners.look(&ctx.rt, name, Instant::now()) {
+                    ports::Listened::Ports(open) => Some(open),
+                    ports::Listened::Unknown => None,
+                    ports::Listened::Older(o) => {
+                        older.found(&ctx.paths, &o, notifying);
+                        None
+                    }
+                }
+            };
             let Some(open) = open else {
                 // A failed look (the runtime busy) keeps what is forwarded, and what is taken:
                 // dropping a forward would refuse the next connections.
@@ -557,7 +567,17 @@ pub fn watch() -> Result<ExitCode> {
                 continue;
             }
             let limit = cfg(name).and_then(|c| idle::limit(&ctx.global, c));
-            let activity = idle::activity(&ctx, name);
+            let activity = if older.holds(&ctx.paths, name) {
+                None
+            } else {
+                idle::activity(&ctx, name)
+                    .inspect_err(|e| {
+                        if let Some(o) = e.downcast_ref::<OlderHelper>() {
+                            older.found(&ctx.paths, o, notifying);
+                        }
+                    })
+                    .ok()
+            };
             if activity.as_ref().is_some_and(|a| !a.is_empty()) {
                 crate::used::touch(&ctx.paths, name);
             }
@@ -587,6 +607,58 @@ pub fn watch() -> Result<ExitCode> {
                 Err(e) => out!("{} could not stop `{name}`: {e}", Utc::now()),
             }
         }
+    }
+}
+
+/// Running envs whose helper answered as one older than this luoto, each by the tools it was
+/// found with ([`EnvState::tools`]): their ports and idle look, which need the new helper, wait
+/// until `up` refills the tools volume.
+#[derive(Default)]
+struct Older(HashMap<String, Option<String>>);
+
+impl Older {
+    fn tools(paths: &Paths, env: &str) -> Option<String> {
+        EnvState::load(paths, env).ok().flatten()?.tools
+    }
+
+    /// Whether `env`'s helper was found older and its tools are as they were then.
+    fn holds(&mut self, paths: &Paths, env: &str) -> bool {
+        let Some(found) = self.0.get(env) else {
+            return false;
+        };
+        if *found == Self::tools(paths, env) {
+            return true;
+        }
+        self.0.remove(env);
+        false
+    }
+
+    /// An env's helper answered as `older` does: said once in the log, and as a notification
+    /// with `notifying`.
+    fn found(&mut self, paths: &Paths, older: &OlderHelper, notifying: bool) {
+        let tools = Self::tools(paths, &older.env);
+        if self.0.insert(older.env.clone(), tools).is_some() {
+            return;
+        }
+        println!("{} {older}", Utc::now());
+        if notifying {
+            notify::show_logged(&older_note(older));
+        }
+    }
+}
+
+/// What a notification says of an env whose helper is older than this luoto.
+fn older_note(older: &OlderHelper) -> notify::Note {
+    notify::Note {
+        title: format!(
+            "{}: env `{}` has an older luoto's helper",
+            names::instance(),
+            older.env
+        ),
+        body: format!(
+            "{}. Until then its ports aren't forwarded and it doesn't stop when idle.",
+            older.fix()
+        ),
     }
 }
 
@@ -806,5 +878,33 @@ mod tests {
         assert!(gave_up(&mut long, &none));
         let linked = HashMap::from([("web".to_string(), ())]);
         assert!(!gave_up(&mut long, &linked));
+    }
+
+    #[test]
+    fn an_older_helper_is_looked_past_until_up_refills_the_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        let mut state = EnvState::fresh(1, None);
+        state.tools = Some("0.8.4".into());
+        state.save(&paths, "web").unwrap();
+        let o = OlderHelper {
+            env: "web".into(),
+            flavor: crate::runtime::Flavor::Podman,
+        };
+        let mut older = Older::default();
+        assert!(!older.holds(&paths, "web"));
+        older.found(&paths, &o, false);
+        assert!(older.holds(&paths, "web") && !older.holds(&paths, "api"));
+        EnvState::update(&paths, "web", |s| s.tools = Some("0.8.5".into())).unwrap();
+        assert!(!older.holds(&paths, "web"));
+        assert!(older.0.is_empty());
+        let note = older_note(&o);
+        assert!(
+            note.body.starts_with("`luoto up -e web` updates it."),
+            "{note:?}"
+        );
     }
 }

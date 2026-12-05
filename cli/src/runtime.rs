@@ -245,6 +245,101 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
+/// An exec that a dev container's helper refused as one older than this luoto: it lacks the
+/// subcommand, as an env left running across an upgrade does until `up` refills its tools.
+#[derive(Debug)]
+pub struct OlderHelper {
+    pub env: String,
+    pub flavor: Flavor,
+}
+
+impl std::fmt::Display for OlderHelper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env = &self.env;
+        write!(f, "env `{env}` has an older luoto's helper: {}", self.fix())
+    }
+}
+
+impl std::error::Error for OlderHelper {}
+
+impl OlderHelper {
+    /// The `up` that updates the helper: on Apple's `container` it stops the dev container to
+    /// refill its tools volume.
+    pub fn fix(&self) -> String {
+        let fix = format!("`luoto up -e {}` updates it", self.env);
+        if self.flavor == Flavor::Apple {
+            format!("{fix}, restarting the env (what runs in it stops)")
+        } else {
+            fix
+        }
+    }
+}
+
+/// Why `env` can't run what this luoto runs in it before its helper is new, and the `up` that
+/// brings it.
+pub fn older_helper(env: &str, flavor: Flavor) -> String {
+    OlderHelper {
+        env: env.into(),
+        flavor,
+    }
+    .to_string()
+}
+
+/// The env whose dev container `args`, an [`Exec`], run the helper in, and the subcommand they
+/// give it.
+fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)> {
+    let mut rest = args.iter().map(|a| a.as_ref().to_str());
+    if rest.next()?? != "exec" {
+        return None;
+    }
+    let container = loop {
+        match rest.next()?? {
+            "-i" | "-t" => {}
+            "-u" | "-w" | "-e" => {
+                rest.next()?;
+            }
+            c => break c,
+        }
+    };
+    if rest.next()?? != luoto_shared::SANDBOX {
+        return None;
+    }
+    let sub = rest.next()??;
+    Some((names::env_of_dev(container)?.to_string(), sub.to_string()))
+}
+
+/// How much of a spawned command's stderr [`StderrHead`] keeps.
+const STDERR_HEAD: u64 = 4096;
+
+/// What a spawned command writes to stderr: its first bytes kept, the rest read and dropped so
+/// it never waits on a full pipe. Enough for [`Runtime::older_helper_said`].
+pub struct StderrHead(std::thread::JoinHandle<String>);
+
+impl StderrHead {
+    pub fn read(stderr: impl std::io::Read + Send + 'static) -> Self {
+        StderrHead(std::thread::spawn(move || {
+            use std::io::Read;
+            let mut stderr = stderr;
+            let mut head = Vec::new();
+            let _ = (&mut stderr).take(STDERR_HEAD).read_to_end(&mut head);
+            let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+            String::from_utf8_lossy(&head).into_owned()
+        }))
+    }
+
+    /// What it kept, once the pipe closes within `within`; else itself, to ask again.
+    pub fn kept(self, within: std::time::Duration) -> Result<String, Self> {
+        let until = std::time::Instant::now() + within;
+        while !self.0.is_finished() {
+            if std::time::Instant::now() >= until {
+                return Err(self);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        Ok(self.0.join().unwrap_or_default())
+    }
+}
+
 fn which(bin: &str) -> bool {
     version_of(bin).is_some()
 }
@@ -326,6 +421,23 @@ impl Runtime {
         }
     }
 
+    /// Whether `stderr`, what `args` printed, is an older helper's answer: `args` run the helper
+    /// in a dev container with a subcommand it says (in clap's words) it doesn't have. Every
+    /// call that reads an exec's stderr asks, so any command names the `up` that fixes it.
+    pub fn older_helper_said<S: AsRef<std::ffi::OsStr>>(
+        &self,
+        args: &[S],
+        stderr: &str,
+    ) -> Option<OlderHelper> {
+        let (env, sub) = helper_call(args)?;
+        stderr
+            .contains(&format!("unrecognized subcommand '{sub}'"))
+            .then_some(OlderHelper {
+                env,
+                flavor: self.flavor,
+            })
+    }
+
     pub fn command(&self) -> Command {
         let mut c = Command::new(&self.bin);
         if self.flavor == Flavor::Apple {
@@ -360,6 +472,9 @@ impl Runtime {
         })
         .with_context(|| format!("run {}", self.bin))?;
         if !out.status.success() {
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&out.stderr)) {
+                return Err(o.into());
+            }
             let shown: Vec<String> = args
                 .iter()
                 .take(3)
@@ -419,6 +534,9 @@ impl Runtime {
             Ok(child.wait_with_output()?)
         })?;
         if !out.status.success() {
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&out.stderr)) {
+                return Err(o.into());
+            }
             bail!(
                 "{}{}",
                 String::from_utf8_lossy(&out.stderr).trim(),
@@ -460,11 +578,17 @@ impl Runtime {
                 }
                 child.wait_with_output()
             })?;
+            let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            if !out.status.success()
+                && let Some(o) = self.older_helper_said(&args, &stderr)
+            {
+                stderr = o.to_string();
+            }
             Ok(Outcome {
                 ran: true,
                 code: out.status.code(),
                 stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                stderr,
                 ..Default::default()
             })
         })
@@ -631,11 +755,11 @@ impl Runtime {
                 bail!("{} wrote more than {cap} bytes", self.name());
             }
             if !status.success() {
-                bail!(
-                    "{} failed: {}",
-                    self.name(),
-                    String::from_utf8_lossy(&err[..err.len().min(cap)]).trim()
-                );
+                let err = String::from_utf8_lossy(&err[..err.len().min(cap)]);
+                if let Some(o) = self.older_helper_said(&args, &err) {
+                    return Err(o.into());
+                }
+                bail!("{} failed: {}", self.name(), err.trim());
             }
             Ok(out)
         })
@@ -682,11 +806,28 @@ impl Runtime {
     {
         let args: Vec<std::ffi::OsString> =
             args.into_iter().map(|a| a.as_ref().to_owned()).collect();
-        traced(&args, || {
+        // What an exec of the helper prints first on stderr, for an older one's answer.
+        let head = std::sync::Mutex::new(Vec::new());
+        let kept = helper_call(&args).map(|_| &head);
+        let each = |to_err: bool, chunk: &[u8]| {
+            if to_err && let Some(mut h) = kept.and_then(|k| k.lock().ok()) {
+                let room = (STDERR_HEAD as usize).saturating_sub(h.len());
+                h.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            }
+            each(to_err, chunk)
+        };
+        let status = traced(&args, || {
             let mut cmd = self.command();
             cmd.args(&args);
-            stream_watched_command(cmd, each, watch)
-        })
+            stream_watched_command(cmd, &each, watch)
+        })?;
+        if !status.success() {
+            let head = head.lock().map(|h| h.clone()).unwrap_or_default();
+            if let Some(o) = self.older_helper_said(&args, &String::from_utf8_lossy(&head)) {
+                return Err(o.into());
+            }
+        }
+        Ok(status)
     }
 
     /// Pull `image` as a step: a first pull can take minutes on a slow network, and the
@@ -1848,6 +1989,66 @@ mod tests {
             connection: None,
             api: None,
         }
+    }
+
+    #[test]
+    fn the_older_helpers_fix_says_where_it_restarts_the_env() {
+        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+        assert_eq!(older_helper("web", Flavor::Podman), fix);
+        assert_eq!(older_helper("web", Flavor::Docker), fix);
+        assert_eq!(
+            older_helper("web", Flavor::Apple),
+            format!("{fix}, restarting the env (what runs in it stops)")
+        );
+    }
+
+    /// An env left running across an upgrade keeps the helper it started with, which has no
+    /// `root` or `provision`: every way an exec of it is read names the `up` that updates it.
+    #[cfg(unix)]
+    #[test]
+    fn an_older_helpers_answer_names_the_up_that_updates_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = luoto_shared::SANDBOX;
+        let rt = scripted(
+            dir.path(),
+            &format!(
+                "*\" {s} root \"*) printf \"error: unrecognized subcommand 'root'\\n\\nUsage: \
+                 sandbox <COMMAND>\\n\" >&2; exit 2 ;;\n\
+                 *\" {s} provision \"*) echo \"error: unrecognized subcommand 'provision'\" >&2; \
+                 exit 2 ;;\n\
+                 *) echo \"error: unrecognized subcommand 'root'\" >&2; exit 2 ;;"
+            ),
+        );
+        let dev = names::dev("web");
+        let fix = older_helper("web", Flavor::Podman);
+        let root = || exec(&dev).root().argv(["cat", "/run/luoto/env.sum"]);
+        let said = |r: Result<String>| r.unwrap_err().to_string();
+        assert_eq!(said(rt.run(root())), fix);
+        assert_eq!(said(rt.run_stdin(root(), b"x")), fix);
+        let limit = std::time::Duration::from_secs(10);
+        assert_eq!(said(rt.run_limited(root(), limit, 64)), fix);
+        let streamed = rt.stream(root(), &|_, _| true).unwrap_err();
+        assert!(
+            streamed.downcast_ref::<OlderHelper>().is_some(),
+            "{streamed}"
+        );
+        assert_eq!(
+            rt.call(provision_args(&dev), Some(b"")).unwrap().stderr,
+            fix
+        );
+        let step = step_args(&dev, &Step::root(["tar", "-x"]));
+        assert_eq!(rt.call(step, None).unwrap().stderr, fix);
+        // The same words from what a new helper runs, or from anything but the helper, are
+        // that command's own.
+        let user = rt.run(exec(&dev).user("1000").argv(["git", "root"]));
+        assert!(user.unwrap_err().downcast_ref::<OlderHelper>().is_none());
+        let pty = exec(&dev).user("1000").argv([s, "pty", "check"]);
+        assert!(
+            rt.run(pty)
+                .unwrap_err()
+                .downcast_ref::<OlderHelper>()
+                .is_none()
+        );
     }
 
     #[test]
