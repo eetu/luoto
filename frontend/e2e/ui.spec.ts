@@ -3,7 +3,7 @@ import { expect, type Locator, type Page, test, type WebSocketRoute } from "@pla
 import type { Pulled, PullPlans, PushReview, Reloaded, SelftestReport } from "../src/lib/types";
 import { command, known } from "./commands";
 import egressHosts from "./fixtures/egress";
-import { binary, fixture, mockApi, PROMPT } from "./mock";
+import { binary, fixture, liveEvents, mockApi, PROMPT } from "./mock";
 
 const open = (page: import("@playwright/test").Page) => page.goto(`/#token=${"ab".repeat(16)}`);
 
@@ -169,6 +169,200 @@ test("a runtime that didn't answer is said beside the envs and on the env", asyn
   await page.getByRole("button", { name: /^web/ }).click();
   await expect(page.getByText("dev unknown, gate unknown")).toBeVisible();
   await expect(page.locator(".panel .warn").filter({ hasText: error })).toBeVisible();
+});
+
+/** The API's GETs per path from the page (its event stream aside), and waits on them. */
+const watchReads = (page: Page) => {
+  const reads = new Map<string, number>();
+  let inFlight = 0;
+  let started = 0;
+  const counted = (r: import("@playwright/test").Request) => {
+    const path = new URL(r.url()).pathname;
+    return path.startsWith("/api/") && path !== "/api/stream" ? path : null;
+  };
+  page.on("request", (r) => {
+    const path = counted(r);
+    if (!path) return;
+    inFlight += 1;
+    started += 1;
+    if (r.method() === "GET") reads.set(path, (reads.get(path) ?? 0) + 1);
+  });
+  const done = (r: import("@playwright/test").Request) => {
+    if (counted(r)) inFlight -= 1;
+  };
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  /** Until no read is in flight and none started for a moment. */
+  const quiet = () =>
+    expect
+      .poll(async () => {
+        const before = started;
+        await new Promise((r) => setTimeout(r, 150));
+        return inFlight === 0 && started === before;
+      })
+      .toBe(true);
+  return {
+    of: (path: string) => reads.get(path) ?? 0,
+    paths: () => [...reads.keys()].sort(),
+    clear: () => reads.clear(),
+    quiet,
+    /**
+     * Move the paused clock `ms` on in steps, each step's reads done before the next, as
+     * they would be in the time a step stands for.
+     */
+    advance: async (ms: number, step = 500) => {
+      for (let t = 0; t < ms; t += step) {
+        await page.clock.runFor(Math.min(step, ms - t));
+        await quiet();
+      }
+    },
+  };
+};
+
+const T0 = new Date("2026-12-05T10:00:00Z").getTime();
+
+/**
+ * Open the page on a clock of the test's, then stop the clock once the env shows: from there
+ * only `advance` moves it. What the pause made due is read, and forgotten, before this returns.
+ */
+const openPaused = async (page: Page, reads: ReturnType<typeof watchReads>) => {
+  await page.clock.install({ time: T0 });
+  await open(page);
+  await expect(page.locator(".panel")).toContainText("web");
+  await page.clock.pauseAt(T0 + 120_000);
+  await reads.advance(100);
+  reads.clear();
+};
+
+const setHidden = (page: Page, hidden: boolean) =>
+  page.evaluate((hidden) => {
+    Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+    Object.defineProperty(document, "visibilityState", {
+      value: hidden ? "hidden" : "visible",
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, hidden);
+
+test("a live event reads again only what it touches, one refresh at a time", async ({ page }) => {
+  const send = await liveEvents(page);
+  const reads = watchReads(page);
+  await mockApi(page);
+  await openPaused(page, reads);
+
+  await send({ kind: "http", verdict: "allow", host: "deb.debian.org" });
+  await reads.advance(2500);
+  expect(reads.paths()).toEqual(["/api/envs/web/egress"]);
+  expect(reads.of("/api/envs/web/egress")).toBe(1);
+
+  // Within 2 s of the last refresh, the next waits.
+  await send({ kind: "request", request_id: 7 });
+  await reads.advance(1000);
+  expect(reads.of("/api/envs/web/requests")).toBe(0);
+  await reads.advance(1000);
+  expect(reads.of("/api/envs/web/requests")).toBe(1);
+  expect(reads.of("/api/overview")).toBe(1);
+
+  await send({ kind: "lifecycle", message: "policy reloaded" });
+  await reads.advance(2000);
+  expect(reads.of("/api/envs/web")).toBe(1);
+  expect(reads.of("/api/envs/web/project")).toBe(1);
+  expect(reads.of("/api/envs/web/egress")).toBe(1);
+  expect(reads.of("/api/envs/web/requests")).toBe(1);
+});
+
+test("nothing is read while the tab is hidden, and what it missed is read on its return", async ({
+  page,
+}) => {
+  const reads = watchReads(page);
+  await mockApi(page);
+  await openPaused(page, reads);
+
+  await setHidden(page, true);
+  await reads.advance(30_000, 5000);
+  expect(reads.paths()).toEqual([]);
+
+  await setHidden(page, false);
+  await reads.advance(500);
+  expect(reads.paths()).toEqual([
+    "/api/envs/web",
+    "/api/envs/web/egress",
+    "/api/envs/web/requests",
+    "/api/overview",
+  ]);
+});
+
+test("with browser notifications on, a hidden tab reads the overview alone", async ({ page }) => {
+  await page.addInitScript(() => {
+    class Granted {
+      static permission = "granted";
+      static requestPermission = () => Promise.resolve("granted");
+    }
+    Object.defineProperty(window, "Notification", { value: Granted });
+  });
+  const reads = watchReads(page);
+  await mockApi(page);
+  await openPaused(page, reads);
+
+  await setHidden(page, true);
+  await reads.advance(30_000, 5000);
+  expect(reads.paths()).toEqual(["/api/overview"]);
+});
+
+test("a stopped env is read again only once it starts", async ({ page }) => {
+  let state = "exited";
+  const overview = fixture("overview");
+  const reads = watchReads(page);
+  await mockApi(page, [
+    {
+      method: "GET",
+      path: /^\/api\/overview$/,
+      body: () => ({
+        ...overview,
+        envs: overview.envs.map((e) => ({ ...e, dev: state, gate: state })),
+      }),
+    },
+    {
+      method: "GET",
+      path: /^\/api\/envs\/web$/,
+      body: () => ({ ...fixture("env"), dev: state, gate: state }),
+    },
+  ]);
+  await openPaused(page, reads);
+
+  await reads.advance(70_000, 5000);
+  expect(reads.paths()).toEqual(["/api/overview"]);
+
+  // Started elsewhere: the next overview says so, and everything the env shows is read.
+  state = "running";
+  reads.clear();
+  await reads.advance(8000);
+  for (const part of ["", "/egress", "/requests", "/project"]) {
+    expect(reads.of(`/api/envs/web${part}`)).toBe(1);
+  }
+});
+
+test("a host's attempts are read again only when its egress moved", async ({ page }) => {
+  let hosts = fixture("egress");
+  const reads = watchReads(page);
+  await mockApi(page, [
+    { method: "GET", path: /^\/api\/envs\/web\/egress$/, body: () => hosts },
+    { method: "GET", path: /^\/api\/envs\/web\/events$/, body: () => [] },
+  ]);
+  await openPaused(page, reads);
+  await page.getByRole("row", { name: /example\.com/ }).click();
+  await expect(page.locator(".panel")).toContainText("example.com");
+  await reads.quiet();
+  reads.clear();
+
+  await reads.advance(10_000);
+  expect(reads.of("/api/envs/web/egress")).toBe(1);
+  expect(reads.of("/api/envs/web/events")).toBe(0);
+
+  hosts = hosts.map((h) => ({ ...h, denied: h.denied + 1, last_seen: "2026-12-05T10:02:00Z" }));
+  await reads.advance(10_000);
+  expect(reads.of("/api/envs/web/egress")).toBe(2);
+  expect(reads.of("/api/envs/web/events")).toBe(1);
 });
 
 test("the env panel shows how to connect", async ({ page }) => {

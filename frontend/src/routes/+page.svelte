@@ -232,7 +232,9 @@
 
   onMount(() => {
     bootToken();
-    return startSync();
+    return startSync({
+      whileHidden: () => notifications.on && !app.overview?.desktop_notifications,
+    });
   });
 
   // Escape ladder for the page: a credential falls back to the vault, a host or rule to where it

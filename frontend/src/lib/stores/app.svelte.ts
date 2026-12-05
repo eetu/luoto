@@ -8,6 +8,7 @@ import type {
   Approved,
   EnvDetail,
   EnvDisk,
+  EventKind,
   HostSummary,
   Install,
   LuotoEvent,
@@ -160,21 +161,64 @@ export async function refreshOverview(): Promise<void> {
   }
 }
 
-export async function refreshEnv(): Promise<void> {
+/** What the UI reads of the selected env, each on its own route. */
+const ENV_PARTS = ["detail", "egress", "requests", "project"] as const;
+type EnvPart = (typeof ENV_PARTS)[number];
+
+// The newest read of each part; an older one's answer, coming later, is dropped.
+const newest: Record<EnvPart, number> = { detail: 0, egress: 0, requests: 0, project: 0 };
+let reads = 0;
+
+const read = async <T>(
+  part: EnvPart,
+  name: string,
+  get: () => Promise<T>,
+  put: (value: T) => void,
+): Promise<void> => {
+  const n = (newest[part] = ++reads);
+  const value = await get();
+  if (app.env === name && newest[part] === n) put(value);
+};
+
+const readPart = (name: string, part: EnvPart): Promise<void> => {
+  switch (part) {
+    case "detail":
+      return read(
+        part,
+        name,
+        () => api.env(name),
+        (v) => (app.detail = v),
+      );
+    case "egress":
+      return read(
+        part,
+        name,
+        () => api.egress(name, app.minutes),
+        (v) => (app.egress = v),
+      );
+    case "requests":
+      return read(
+        part,
+        name,
+        () => api.requests(name),
+        (v) => (app.requests = v),
+      );
+    case "project":
+      return read(
+        part,
+        name,
+        () => api.projectStatus(name).catch(() => null),
+        (v) => (app.project = v),
+      );
+  }
+};
+
+/** Read `parts` of the selected env now: all of them unless given. */
+export async function refreshEnv(parts: readonly EnvPart[] = ENV_PARTS): Promise<void> {
   const name = app.env;
   if (!name) return;
   try {
-    const [detail, egress, requests, project] = await Promise.all([
-      api.env(name),
-      api.egress(name, app.minutes),
-      api.requests(name),
-      api.projectStatus(name).catch(() => null),
-    ]);
-    if (app.env !== name) return;
-    app.detail = detail;
-    app.project = project;
-    app.egress = egress;
-    app.requests = requests;
+    await Promise.all(parts.map((p) => readPart(name, p)));
   } catch (e) {
     failed(e);
   }
@@ -310,19 +354,106 @@ export const vaultAction = async (action: VaultAction): Promise<void> => {
   if (app.view === "vault") await refreshVault();
 };
 
-/** Poll as a fallback and refresh promptly on live events. Returns a stop function. */
-export function startSync(): () => void {
+/** What a refresh reads: a part of the selected env, every env's row, or the vault view. */
+type Part = EnvPart | "overview" | "vault";
+
+/** Refreshes run one at a time, this far apart at least. */
+const GAP = 2000;
+/** Events come in bursts: a refresh waits this long for the rest of one. */
+const SETTLE = 400;
+
+/** What a gate's event of the selected env changes. */
+const TOUCHES: Record<EventKind, Part[]> = {
+  dns: ["egress"],
+  http: ["egress"],
+  tunnel: ["egress"],
+  direct: ["egress"],
+  tls_reject: ["egress"],
+  request: ["requests"],
+  resolve: ["requests"],
+  creds: [],
+  lifecycle: ["detail", "project"],
+  agent: [],
+};
+
+/** Events of any env its row in the overview shows: requests, state, agents. */
+const ROW_KINDS: EventKind[] = ["request", "resolve", "lifecycle", "agent"];
+
+/** What an event changes; a kind this page doesn't know may change anything. */
+const touched = (e: LuotoEvent): Part[] => {
+  if (e.source === "vault") return e.kind === "creds" ? [] : ["detail", "overview", "vault"];
+  const parts: Part[] = e.env !== app.env ? [] : e.kind ? [...TOUCHES[e.kind]] : [...ENV_PARTS];
+  // The row counts recent denials too.
+  if (!e.kind || ROW_KINDS.includes(e.kind) || e.verdict === "deny") parts.push("overview");
+  return parts;
+};
+
+/** Whether the selected env's gate runs, as the overview last said: else nothing it shows
+ * changes but by a lifecycle event or the state the overview reads. */
+const selectedRuns = (): boolean =>
+  app.overview?.envs.find((e) => e.name === app.env)?.gate === "running";
+
+export type SyncOptions = {
+  /** Read the overview while the tab is hidden too, as browser notifications need. */
+  whileHidden?: () => boolean;
+};
+
+/**
+ * Refresh on live events and poll as a fallback: what an event or poll touches is marked,
+ * then read in one refresh at a time, `GAP` apart, and nothing while the tab is hidden but
+ * the overview `whileHidden` asks for. Returns a stop function.
+ */
+export function startSync({ whileHidden = () => false }: SyncOptions = {}): () => void {
   const ctrl = new AbortController();
-  let pendingRefresh: ReturnType<typeof setTimeout> | null = null;
-  const onEvent = (e: LuotoEvent) => {
-    if (e.env === app.env || e.source === "vault") {
-      pendingRefresh ??= setTimeout(() => {
-        pendingRefresh = null;
-        void refreshEnv();
-        if (app.view === "vault") void refreshVault();
-      }, 400);
+  // eslint-disable-next-line svelte/prefer-svelte-reactivity -- the scheduler's own, never shown
+  const marked = new Set<Part>();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let running = false;
+  let ended = -GAP;
+  // The selected env and its containers' states at the last overview read.
+  let seen = "";
+
+  const readable = (p: Part) => !document.hidden || (p === "overview" && whileHidden());
+  const schedule = (delay: number) => {
+    if (timer || running || ![...marked].some(readable)) return;
+    timer = setTimeout(() => void flush(), Math.max(delay, ended + GAP - Date.now()));
+  };
+  const mark = (parts: Part[], delay = 0) => {
+    for (const p of parts) marked.add(p);
+    schedule(delay);
+  };
+  const flush = async () => {
+    timer = null;
+    const parts = [...marked].filter(readable);
+    for (const p of parts) marked.delete(p);
+    running = true;
+    try {
+      const env = ENV_PARTS.filter((p) => parts.includes(p));
+      await Promise.all([
+        parts.includes("overview") && refreshOverview(),
+        env.length > 0 && refreshEnv(env),
+        parts.includes("vault") && app.view === "vault" && refreshVault(),
+      ]);
+      const row = app.overview?.envs.find((e) => e.name === app.env);
+      const now = row ? `${row.name} ${row.dev} ${row.gate}` : "";
+      // Started or stopped elsewhere: everything the env shows may have changed.
+      if (row && seen.startsWith(`${row.name} `) && seen !== now) {
+        for (const p of ENV_PARTS) marked.add(p);
+      }
+      seen = now;
+    } finally {
+      running = false;
+      ended = Date.now();
+      schedule(0);
     }
   };
+
+  const onEvent = (e: LuotoEvent) => mark(touched(e), SETTLE);
+  const onVisible = () => schedule(0);
+  const onFocus = () => mark(["project"]);
+  document.addEventListener("visibilitychange", onVisible);
+  window.addEventListener("focus", onFocus);
+
   const connect = async () => {
     while (!ctrl.signal.aborted) {
       try {
@@ -339,17 +470,21 @@ export function startSync(): () => void {
   void refreshOverview();
   void api.meta().then((m) => (app.meta = m), failed);
   void refreshVmDisk();
-  const overviewTimer = setInterval(() => void refreshOverview(), 5000);
-  const envTimer = setInterval(() => {
-    void refreshEnv();
-    if (app.view === "vault") void refreshVault();
-  }, 8000);
-  const diskTimer = setInterval(() => void refreshVmDisk(), 300_000);
+  const timers = [
+    setInterval(() => mark(["overview"]), 5000),
+    setInterval(() => {
+      if (selectedRuns()) mark(["detail", "egress", "requests"]);
+      if (app.view === "vault") mark(["vault"]);
+    }, 8000),
+    setInterval(() => selectedRuns() && mark(["project"]), 60_000),
+    setInterval(() => !document.hidden && void refreshVmDisk(), 300_000),
+  ];
   return () => {
     ctrl.abort();
-    clearInterval(overviewTimer);
-    clearInterval(envTimer);
-    clearInterval(diskTimer);
+    if (timer) clearTimeout(timer);
+    timers.forEach(clearInterval);
+    document.removeEventListener("visibilitychange", onVisible);
+    window.removeEventListener("focus", onFocus);
   };
 }
 

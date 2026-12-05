@@ -30,11 +30,13 @@
   /** A path picked from an attempt for the rule form; a new object each pick. */
   let pathHint = $state<{ path: string }>();
 
+  // A refresh brings every summary anew: only a later event for this host moves this.
+  const lastSeen = $derived(summary?.last_seen);
+
   $effect(() => {
     const env = app.env;
     const h = host;
-    // Re-fetch when the summary changes (new events arrived for this host).
-    void summary?.last_seen;
+    void lastSeen;
     if (!env) return;
     void api.events(env, h, app.minutes).then((evs) => {
       if (app.env === env) attempts = evs;
