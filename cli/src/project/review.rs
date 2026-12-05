@@ -462,12 +462,14 @@ fn read_committed(output: &str) -> Option<bool> {
     }
 }
 
-pub fn folder_copy(ctx: &Ctx, env: &str) -> Result<FolderCopy> {
+/// Where the env's folder's luoto.toml stands against the env's copy, which is read only while
+/// its dev container runs (`running`, asked only of an env with a folder).
+pub fn folder_copy(ctx: &Ctx, env: &str, running: impl FnOnce() -> bool) -> Result<FolderCopy> {
     let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
     let Some(dir) = cfg.workspace.dir.as_deref() else {
         return Ok(FolderCopy::Same);
     };
-    if !ctx.rt.is_running(&names::dev(env)) {
+    if !running() {
         return Ok(FolderCopy::Same);
     }
     let Some(host) = read_host(&workspace::canonical(dir)?)? else {
@@ -510,9 +512,14 @@ fn compare_copies(
 /// on `up` after a yes, with `luoto project apply` at once. Where the env's copy stands
 /// against it (the env changed it too, or the user kept it), a terminal is asked which to go
 /// on with and nothing is overwritten without one. The text taken, if any; either way the
-/// copy the env then has is reviewed as any other.
-pub fn take_from_folder(ctx: &Ctx, env: &str, take: Take) -> Result<Option<String>> {
-    let (folder, copy) = match folder_copy(ctx, env)? {
+/// copy the env then has is reviewed as any other. `running`: whether its dev container runs.
+pub fn take_from_folder(
+    ctx: &Ctx,
+    env: &str,
+    take: Take,
+    running: impl FnOnce() -> bool,
+) -> Result<Option<String>> {
+    let (folder, copy) = match folder_copy(ctx, env, running)? {
         FolderCopy::Same => return Ok(None),
         FolderCopy::Newer(folder) => (folder, None),
         FolderCopy::Both { folder, env } => (folder, Some(env)),
@@ -617,9 +624,10 @@ pub fn taken_intact(took: Option<&str>, read: Option<&str>) -> bool {
 /// On `up`: let the user decide on a luoto.toml the workspace changed. Never applies anything
 /// without a yes on a terminal. Whether the user applied a change.
 pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
-    take_from_folder(ctx, env, Take::Asking)?;
     // `up` reviews once its dev container runs.
-    let st = status_of(&Env::new(ctx, env), true)?;
+    take_from_folder(ctx, env, Take::Asking, || true)?;
+    let e = Env::new(ctx, env);
+    let st = status_of(&e, true)?;
     let text = st.text.as_deref().unwrap_or_default();
     match st.state {
         State::Invalid => crate::progress::warn(&format!(
@@ -633,7 +641,7 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
         ),
         // Only formatting or comments changed, or the file sets nothing: nothing is granted.
         State::Accepted | State::New
-            if accepts_unasked(st.state, || accepted(ctx, env).map(|(t, _)| t), text) =>
+            if accepts_unasked(st.state, || e.accepted().map(|(t, _)| t.clone()), text) =>
         {
             accept(ctx, env, text)?;
         }

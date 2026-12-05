@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use anyhow::{Result, bail};
 
 use crate::config::EnvFile;
-use crate::env::Ctx;
+use crate::env::{Ctx, Env};
 use crate::prompt::confirm;
 use crate::{names, project, sync, workspace};
 
@@ -24,15 +24,21 @@ pub fn project(
         return Ok(ExitCode::SUCCESS);
     }
     let mut took = None;
-    if let Some(take) = apply {
-        took = project::take_from_folder(&ctx, name, take)?;
-    } else if let project::FolderCopy::Newer(_) = project::folder_copy(&ctx, name)? {
-        out!(
-            "luoto.toml in your folder changed since the env took its copy: `luoto project \
-             apply -e {name}` takes it in"
-        );
-    }
-    let st = project::status(&ctx, name)?;
+    let dev_runs = || ctx.rt.is_running(&names::dev(name));
+    let st = if let Some(take) = apply {
+        took = project::take_from_folder(&ctx, name, take, dev_runs)?;
+        // Asked anew: taking it may have asked a question.
+        project::status(&ctx, name)?
+    } else {
+        let running = dev_runs();
+        if let project::FolderCopy::Newer(_) = project::folder_copy(&ctx, name, || running)? {
+            out!(
+                "luoto.toml in your folder changed since the env took its copy: `luoto project \
+                 apply -e {name}` takes it in"
+            );
+        }
+        project::status_of(&Env::new(&ctx, name), running)?
+    };
     // What was taken is what is reviewed and applied, not what the env made of it since.
     if !project::taken_intact(took.as_deref(), st.text.as_deref()) {
         bail!(

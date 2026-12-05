@@ -1212,8 +1212,10 @@ fn offer_suggestions(
                     format!("the repos cloned into `{env}` suggest:")
                 };
                 if crate::init::offer(ctx, env, &found, &heading, false, true)? {
-                    sync::reapply(ctx, env)?;
-                    *p = plan(ctx, env)?;
+                    *p = match sync::reapply(ctx, env)? {
+                        Some(applied) => applied,
+                        None => plan(ctx, env)?,
+                    };
                 }
                 if installs_pending {
                     install = ask_installs(ctx, env, &p.cfg, &found, opts.accept_installs);
