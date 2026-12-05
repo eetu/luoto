@@ -526,6 +526,52 @@ mod tests {
         assert_eq!(fresh.after(next, 10).1.len(), 1);
     }
 
+    /// The first follow of a gate reads back to the store's last event of it when that is
+    /// older than a day (days no watcher kept it, as under a luoto whose UI alone wrote the
+    /// store), and stores what it read.
+    #[cfg(unix)]
+    #[test]
+    fn a_first_follow_fills_the_store_back_to_its_last_event_of_the_gate() {
+        use luoto_shared::events::Source;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let paths = Paths {
+            config: d.join("config"),
+            data: d.join("data"),
+        };
+        let gated = |run: &str, days: i64, host: &str| Event {
+            ts: Some(Utc::now() - TimeDelta::days(days)),
+            source: Some(Source::Gate),
+            host: Some(host.into()),
+            ..event(run, 1)
+        };
+        let held = gated("r0", 3, "held.example");
+        let since = held.ts.unwrap();
+        Store::open(&paths.events_db())
+            .unwrap()
+            .insert_all(vec![held]);
+        let gate = names::gate("e");
+        let missed = serde_json::to_string(&gated("r1", 2, "missed.example")).unwrap();
+        // The gate's log answers with the missed event; its follow ends at once.
+        let rt = crate::runtime::scripted(d, &format!("\"logs --since \"*) echo '{missed}' ;;"));
+        let notices = Notices::default();
+        let f = Followers::new(&paths, notices.clone());
+        f.read_gate(&rt, "e");
+        f.flush();
+        let calls = crate::runtime::calls(d);
+        let read = format!("logs --since {} {gate} <", since.timestamp());
+        assert_eq!(calls.first(), Some(&read), "{calls:?}");
+        let hosts: Vec<Option<String>> = Store::open(&paths.events_db())
+            .unwrap()
+            .query("e", since - TimeDelta::minutes(1), None, 10)
+            .into_iter()
+            .map(|e| e.host)
+            .collect();
+        let hosts: Vec<Option<&str>> = hosts.iter().map(Option::as_deref).collect();
+        assert_eq!(hosts, [Some("held.example"), Some("missed.example")]);
+        assert!(notices.seeded("e"));
+    }
+
     #[test]
     fn pruning_keeps_the_newest_row_so_no_id_is_given_again() {
         let dir = tempfile::tempdir().unwrap();
