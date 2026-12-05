@@ -56,9 +56,6 @@ pub struct EnvState {
     /// only what changed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_sets: BTreeMap<String, String>,
-    /// What `sync::reapply` last had the vault and the dev container hold.
-    #[serde(default, skip_serializing_if = "crate::sync::Applied::is_empty")]
-    pub applied: crate::sync::Applied,
 }
 
 impl EnvState {
@@ -155,7 +152,6 @@ impl EnvState {
             discard: BTreeSet::new(),
             agent_servers: BTreeMap::new(),
             agent_sets: BTreeMap::new(),
-            applied: Default::default(),
         }
     }
 }

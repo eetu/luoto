@@ -2,6 +2,7 @@
 //! bindings and secrets, the sandbox's runtime env, and grants that expire on their own.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -16,29 +17,68 @@ use crate::azure_identity::{self, AZCLI};
 use crate::compile::Compiled;
 use crate::config::{self, EnvFile};
 use crate::env::{self, Ctx, Plan};
+use crate::paths::{Paths, write_private};
 use crate::runtime::exec;
 use crate::state::EnvState;
 use crate::{ctl, names, provision, secrets};
 
 /// What [`reapply`] last had the vault and the dev container hold, each with the start of the
-/// container holding it: one started since holds none of it. What else binds, loads or writes
-/// there clears it first ([`bind_vault`], [`lock_all`], [`runtime_env_input`]).
+/// container holding it: one started since holds none of it. What else binds, locks or writes
+/// there clears it first ([`bind_vault`], [`lock_all`], [`write_runtime_env`]). Kept in
+/// `<state>/applied.json`, read and written only under [`Hold`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Applied {
+struct Applied {
     /// The env's bindings, as the vault took them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bound: Option<Held>,
+    bound: Option<Held>,
     /// The refs they need, all loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub loaded: Option<Held>,
+    loaded: Option<Held>,
     /// The runtime env's sum, as written in the dev container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_env: Option<Held>,
+    runtime_env: Option<Held>,
+    /// How often [`lock_all`] wiped the vault: a load that one crossed is not recorded.
+    #[serde(default)]
+    wipes: u64,
 }
 
-impl Applied {
-    pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+/// An env's [`Applied`] under its lock (`<state>/applied.lock`). [`reapply`] holds it from
+/// reading the record through the bind or write it decides on to recording that, and every
+/// other writer from clearing its part through its own bind, wipe or write, so neither records
+/// what the other changed. Never held while the user is asked.
+struct Hold {
+    _lock: std::fs::File,
+    path: PathBuf,
+    applied: Applied,
+}
+
+impl Hold {
+    fn take(paths: &Paths, env: &str) -> Result<Hold> {
+        let dir = paths.env_state(env);
+        std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+        let lock = std::fs::File::create(dir.join("applied.lock"))?;
+        if lock.try_lock().is_err() {
+            let _waiting = crate::progress::waiting(&format!(
+                "waiting for another luoto to be done with `{env}`"
+            ));
+            lock.lock().context("lock what the env's containers hold")?;
+        }
+        let path = dir.join("applied.json");
+        let applied = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Ok(Hold {
+            _lock: lock,
+            path,
+            applied,
+        })
+    }
+
+    /// Change the record with `f`, written at once.
+    fn change(&mut self, f: impl FnOnce(&mut Applied)) -> Result<()> {
+        f(&mut self.applied);
+        write_private(&self.path, &serde_json::to_vec(&self.applied)?)
     }
 }
 
@@ -59,11 +99,6 @@ impl Held {
     }
 }
 
-/// Change the env's [`Applied`] with `f`.
-fn record(ctx: &Ctx, env: &str, f: impl FnOnce(&mut Applied)) -> Result<()> {
-    EnvState::update(&ctx.paths, env, |s| f(&mut s.applied))
-}
-
 fn sum_of(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
@@ -72,7 +107,12 @@ fn sum_of(text: &str) -> String {
 /// `apply_policy`: applying flushes the gate's credential cache, and whatever the gate fetches
 /// after that must come from the new bindings, not refill the cache with the old value.
 pub fn bind_vault(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -> Result<()> {
-    record(ctx, env, |a| a.bound = None)?;
+    let mut hold = Hold::take(&ctx.paths, env)?;
+    hold.change(|a| a.bound = None)?;
+    bind(ctx, env, state, compiled)
+}
+
+fn bind(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -> Result<()> {
     ctl::vault::<bool>(
         &ctx.rt,
         &VaultCtl::Bind {
@@ -175,26 +215,34 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
         return Ok(None);
     };
     let vault_at = started(&vault).unwrap_or_default();
-    let held = &state.applied;
     let bindings = Held::new(bindings_sum(state, &p.compiled), vault_at);
+    let mut hold = Hold::take(&ctx.paths, env)?;
+    let held = hold.applied.clone();
     // The policy lands even when the vault can't be reached.
     let bound = if bindings.is_some() && held.bound == bindings {
         Ok(())
     } else {
-        bind_vault(ctx, env, state, &p.compiled)
-            .and_then(|()| record(ctx, env, |a| a.bound = bindings))
+        hold.change(|a| a.bound = None)
+            .and_then(|()| bind(ctx, env, state, &p.compiled))
+            .and_then(|()| hold.change(|a| a.bound = bindings))
     };
+    drop(hold);
     apply_policy(ctx, env, &p.compiled)?;
     bound?;
     let refs = p.compiled.vault_refs();
     let loaded = Held::new(refs_sum(&refs), vault_at);
     if loaded.is_none() || held.loaded != loaded {
+        // It may ask the secret store, so it is recorded only if no wipe came meanwhile.
         load_secrets(ctx, &refs, &format!("`{env}`"), false)?;
-        record(ctx, env, |a| a.loaded = loaded)?;
+        let mut hold = Hold::take(&ctx.paths, env)?;
+        if hold.applied.wipes == held.wipes {
+            hold.change(|a| a.loaded = loaded)?;
+        }
     }
     let sum = runtime_env_sum(&p.compiled);
     let written = Held::new(sum.clone(), dev_at);
     if written.is_none() || held.runtime_env != written {
+        let mut hold = Hold::take(&ctx.paths, env)?;
         let applied = ctx
             .rt
             .run(
@@ -204,9 +252,14 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
             )
             .unwrap_or_default();
         if applied.trim() != sum {
-            write_runtime_env(ctx, env, &p.compiled)?;
+            // Its secrets may ask the secret store: read before the hold is taken again.
+            drop(hold);
+            let input = runtime_env_input(ctx, env, &p.compiled)?;
+            hold = Hold::take(&ctx.paths, env)?;
+            hold.change(|a| a.runtime_env = None)?;
+            write_input(ctx, env, &input)?;
         }
-        record(ctx, env, |a| a.runtime_env = written)?;
+        hold.change(|a| a.runtime_env = written)?;
     }
     // The agents' options and model servers, as the config has them now.
     crate::agents::configure(ctx, env, &p.cfg, None, crate::agents::Write::Changed)?;
@@ -216,13 +269,23 @@ pub fn reapply(ctx: &Ctx, env: &str) -> Result<Option<Plan>> {
 /// Wipe credentials from the vault and from every running gate's cache. Best effort: one
 /// failure must not leave the others holding credentials. Returns what failed.
 pub fn lock_all(ctx: &Ctx) -> Result<Vec<String>> {
+    // Every env's hold, in one order, across the wipe: none loads and records meanwhile.
+    let mut holds = Vec::new();
     for env in config::list_envs(&ctx.paths)? {
-        record(ctx, &env, |a| a.loaded = None)?;
+        if ctx.paths.env_state(&env).exists() {
+            let mut hold = Hold::take(&ctx.paths, &env)?;
+            hold.change(|a| {
+                a.loaded = None;
+                a.wipes += 1;
+            })?;
+            holds.push(hold);
+        }
     }
     let mut failed = Vec::new();
     if let Err(e) = ctl::vault::<bool>(&ctx.rt, &VaultCtl::Lock) {
         failed.push(format!("vault: {e:#}"));
     }
+    drop(holds);
     failed.extend(flush_gates(ctx)?);
     Ok(failed)
 }
@@ -526,7 +589,23 @@ fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
 
 pub fn write_runtime_env(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<()> {
     let input = runtime_env_input(ctx, env, compiled)?;
-    runtime_env_written(provision::run(ctx, env, &runtime_env_step(), Some(&input)))
+    let _writing = runtime_env_writing(ctx, env)?;
+    write_input(ctx, env, &input)
+}
+
+fn write_input(ctx: &Ctx, env: &str, input: &[u8]) -> Result<()> {
+    runtime_env_written(provision::run(ctx, env, &runtime_env_step(), Some(input)))
+}
+
+/// What is held while the runtime env is written by other than [`reapply`]: its record
+/// cleared, and no reapply recording what it found until the write is done.
+pub struct Writing(#[allow(dead_code)] Hold);
+
+/// Hold env `env`'s record, cleared of its runtime env, for a write of it ([`runtime_env_step`]).
+pub fn runtime_env_writing(ctx: &Ctx, env: &str) -> Result<Writing> {
+    let mut hold = Hold::take(&ctx.paths, env)?;
+    hold.change(|a| a.runtime_env = None)?;
+    Ok(Writing(hold))
 }
 
 /// The step that writes the runtime env, [`runtime_env_input`] on its stdin.
@@ -541,9 +620,9 @@ pub fn runtime_env_written(o: Outcome) -> Result<()> {
 
 /// What [`runtime_env_step`] extracts: git's remote rewrites and SSH's pinned host keys (the
 /// system configs init.sh writes read them from here), the shells' env and last its fingerprint.
-/// It goes over stdin, so the secrets in env.sh touch neither argv nor a disk.
+/// It goes over stdin, so the secrets in env.sh touch neither argv nor a disk. Reading them may
+/// ask the secret store: the write that follows holds [`runtime_env_writing`].
 pub fn runtime_env_input(ctx: &Ctx, env: &str, compiled: &Compiled) -> Result<Zeroizing<Vec<u8>>> {
-    record(ctx, env, |a| a.runtime_env = None)?;
     let mut vars = runtime_env(ctx, compiled)?;
     let shells = vars_sum(compiled);
     let (script, fish) = env_scripts(&vars, &shells);
@@ -649,7 +728,8 @@ pub(crate) mod tests {
 
     /// Env `e` with a credential and a state, on a scripted runtime: its vault, gate and dev
     /// container run, started as the files `vault.at` and `dev.at` in `dir` say, and the dev
-    /// container holds the runtime env its config compiles to.
+    /// container holds the runtime env its config compiles to. The vault keeps the last bind it
+    /// took in `vault.last`, after the seconds the file `bind.wait` says.
     #[cfg(unix)]
     pub(crate) fn running_env(dir: &std::path::Path, more: &str) -> Ctx {
         let (vault, gate, dev) = (names::vault(), names::gate("e"), names::dev("e"));
@@ -662,7 +742,9 @@ pub(crate) mod tests {
              {dev}\\trunning\\t%s\\n' \"$(cat '{d}/vault.at')\" \"$(cat '{d}/dev.at')\" ;;\n\
              *env.sum*) cat '{d}/env.sum' ;;\n\
              *'\"op\":\"status\"'*) echo '{{\"ok\":true,\"data\":{status}}}' ;;\n\
-             *'\"op\":\"bind\"'*|*'\"op\":\"lock\"'*) echo '{{\"ok\":true,\"data\":true}}' ;;\n\
+             *'\"op\":\"bind\"'*) sleep \"$(cat '{d}/bind.wait' 2>/dev/null || echo 0)\"; \
+             cp \"$input\" '{d}/vault.last'; echo '{{\"ok\":true,\"data\":true}}' ;;\n\
+             *'\"op\":\"lock\"'*) echo '{{\"ok\":true,\"data\":true}}' ;;\n\
              *'\"op\":\"apply_policy\"'*) echo '{{\"ok\":true,\"data\":0}}' ;;\n{more}"
         );
         let (ctx, _) = bare(dir, crate::runtime::scripted(dir, &answers));
@@ -700,6 +782,36 @@ pub(crate) mod tests {
                 }
             })
             .collect()
+    }
+
+    /// Another bind (an `up`) while reapply binds: what reapply records is what the vault took
+    /// last, or nothing, so a later reapply never skips a bind the vault needs.
+    #[cfg(unix)]
+    #[test]
+    fn a_bind_beside_a_reapply_leaves_no_record_the_vault_doesnt_hold() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let ctx = running_env(d, "");
+        let p = env::plan(&ctx, "e").unwrap();
+        let mine = p.state.as_ref().unwrap();
+        let other = EnvState::fresh(1, None);
+        std::fs::write(d.join("bind.wait"), "0.6").unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| reapply(&ctx, "e").unwrap());
+            // Reapply is binding by now; this bind lands after its own.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            bind_vault(&ctx, "e", &other, &p.compiled).unwrap();
+        });
+        let last = std::fs::read_to_string(d.join("vault.last")).unwrap();
+        let token = |s: &EnvState| hex::encode(Sha256::digest(s.vault_token.as_bytes()));
+        if Hold::take(&ctx.paths, "e").unwrap().applied.bound.is_some() {
+            assert!(
+                last.contains(&token(mine)),
+                "a record of a bind the vault no longer holds"
+            );
+        } else {
+            assert!(last.contains(&token(&other)));
+        }
     }
 
     #[cfg(unix)]

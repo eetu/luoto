@@ -1650,14 +1650,16 @@ pub fn recording(dir: &std::path::Path, reply: &str) -> Runtime {
 
 /// A runtime whose binary, a script in `dir`, appends each call to `calls.log` as a line (its
 /// arguments, ` <`, and the start of its stdin: a control request's `op`) and answers as
-/// `answers` says, the arms of a shell `case` over that line.
+/// `answers` says, the arms of a shell `case` over that line; `$input` is a file of the call's
+/// whole stdin.
 #[cfg(all(test, unix))]
 pub fn scripted(dir: &std::path::Path, answers: &str) -> Runtime {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("runtime");
     let d = dir.display();
     let script = format!(
-        "#!/bin/sh\nin=$(head -c 40 | tr -d '\\000\\n'; cat >/dev/null)\nline=\"$* <$in\"\n\
+        "#!/bin/sh\ninput='{d}/stdin.'$$\ncat > \"$input\"\n\
+         in=$(head -c 40 \"$input\" | tr -d '\\000\\n')\nline=\"$* <$in\"\n\
          printf '%s\\n' \"$line\" >> '{d}/calls.log'\ncase \"$line\" in\n{answers}\nesac\n"
     );
     std::fs::write(&bin, script).unwrap();

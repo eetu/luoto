@@ -1716,7 +1716,9 @@ fn after_start(
     let ssh = ssh::authorize_step(ctx).map(|(s, key)| b.add_input(s.after(runtime_env), key));
     // Shares removed while the env was stopped: their folders go (best effort).
     b.add(crate::liverelay::prune_step(&p.cfg).after(runtime_env));
+    let writing = sync::runtime_env_writing(ctx, env)?;
     let mut ran = b.run(ctx, env);
+    drop(writing);
     sync::runtime_env_written(ran.take(runtime_env))?;
     // The login name is read back from the sandbox and ends up in the ssh_config the user
     // includes, so only a plain POSIX user name is kept.
