@@ -60,7 +60,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   clone, nothing reaches the host but `read_files` text, luoto.toml and the bundle of a push
   request (`push.rs`), and nothing it wrote
   runs, installs or is granted before the user's yes to its luoto.toml (`project::review`)
-  and to its installs (`env::ask_installs`). `workspace.rs` owns env-from-cwd resolution and
+  and to its installs (`env::ask_installs`). `workspace/` owns env-from-cwd resolution and
   push/pull (tar over exec, so no VM file sharing needed). Anything that brings
   sandbox-written files to the host goes through its `risky_nested()` and path/symlink checks;
   `pull` never writes into the home folder or one that holds it.
