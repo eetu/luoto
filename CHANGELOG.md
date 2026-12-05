@@ -36,6 +36,8 @@ release may break.
   the DNS lookup, connect and TLS handshake; applying a policy closes them.
 - `luoto approve` makes 4 calls into luoto's VM instead of 9, and `luoto allow` and other rule
   changes 2 instead of 6 (one more for an env with secrets).
+- `luoto down` makes 3 fewer calls into luoto's VM and the UI's env page 1 fewer each refresh;
+  `luoto up` and `luoto project` 1 fewer for an env with a folder.
 - `luoto shell` and agent sessions wait on 2 calls into luoto's VM before the prompt instead of 3,
   and 1 as they end instead of up to 4: the watcher notifies of the VM disk's growth instead
   (with notifications off, the next `up` or `down` says it).

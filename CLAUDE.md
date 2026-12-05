@@ -133,10 +133,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   strings through `text::display`.
 - `library.rs` owns config.toml's `[library.<name>]`: credentials (never `azure`) lent to an
   env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
-  `env::layered`). A check whether the env has a credential reads `env::own`; a change writes
-  its file alone. An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers
-  under it give (`Drops` in `config/types.rs`, applied in `env::layered`); nowhere else
-  takes one.
+  `env::layered`, which a command reads once through an `env::Env`, never across a question).
+  A check whether the env has a credential reads `env::own`; a change writes its file alone.
+  An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers under it give
+  (`Drops` in `config/types.rs`, applied in `env::layered`); nowhere else takes one.
 - `baseline.rs` owns the organization baseline (`paths::baseline`, a file of the machine's):
   `env::layered` puts it on the config, `compile` leaves out what it refuses (`left_out`,
   each line with its removal command), `rules::risks` refuses it, and opening egress,
