@@ -631,6 +631,25 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
 }
 
 #[test]
+fn agent_rm_of_an_agent_its_own_file_and_luoto_toml_both_give_drops_it() {
+    let h = Home::new();
+    h.accept_project("web", "agents = [\"claude\"]\n");
+    h.write_env("web", "version = 2\nagents = [\"claude\"]\n");
+    let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
+    assert!(
+        rm.contains("drops `claude`, which its luoto.toml gives")
+            && rm.contains("luoto agent add claude -e web"),
+        "{rm}"
+    );
+    let file = h.read_env("web");
+    assert!(file.contains("agents = [\"-claude\"]"), "{file}");
+    let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
+    assert!(agents.contains("has no agents"), "{agents}");
+    let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
+    assert!(shown.contains("claude (luoto.toml, dropped)"), "{shown}");
+}
+
+#[test]
 fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refused() {
     let h = Home::new();
     let global = h.dir.path().join("luoto/config/config.toml");

@@ -1872,21 +1872,25 @@ pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let a = profile(agent)?;
     let mut f = EnvFile::load(&ctx.paths, env_name)?;
-    if !f.cfg.agents.contains(agent) {
-        if env::layered(&ctx, env_name)?.agents.contains(agent) {
-            f.add_agent(&format!("-{agent}"))?;
-            sync::reapply(&ctx, env_name)?;
-            let title = format!("env `{env_name}` drops `{agent}`, which its luoto.toml gives");
-            let rows = [("add back", format!("luoto agent add {agent} -e {env_name}"))];
-            block!("{}", crate::prompt::summary(&title, &rows));
-            return Ok(ExitCode::SUCCESS);
-        }
+    let own = f.cfg.agents.contains(agent);
+    if own {
+        f.remove_agent(agent)?;
+    }
+    // Its luoto.toml gives it too, or alone: the env's own file drops it.
+    if env::layered(&ctx, env_name)?.agents.contains(agent) {
+        f.add_agent(&format!("-{agent}"))?;
+        sync::reapply(&ctx, env_name)?;
+        let title = format!("env `{env_name}` drops `{agent}`, which its luoto.toml gives");
+        let rows = [("add back", format!("luoto agent add {agent} -e {env_name}"))];
+        block!("{}", crate::prompt::summary(&title, &rows));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !own {
         bail!(
             "env `{env_name}` has no agent `{agent}` (`luoto agent list -e {env_name}` lists \
              its agents)"
         );
     }
-    f.remove_agent(agent)?;
     sync::reapply(&ctx, env_name)?;
     out!(
         "removed agent `{agent}` from env `{env_name}`; its files stay in the env's home \
