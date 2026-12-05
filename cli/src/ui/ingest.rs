@@ -4,8 +4,8 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -30,6 +30,21 @@ const RETAIN_DAYS: i64 = 7;
 /// Agents listed per env: code in the sandbox can report as any.
 const MAX_AGENTS: usize = 8;
 
+/// How long the writer gathers events before it stores them, in one transaction.
+const BATCH: Duration = Duration::from_millis(100);
+
+/// [`Store::denied_since`]'s rows: its `json_extract` is `events_env_verdict_ts`'s.
+const DENIED_SINCE: &str = "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
+       AND json_extract(json, '$.verdict') = 'deny'
+       AND (host IS NULL OR (host <> ?3 AND substr(host, -length(?4)) <> ?4))";
+
+/// [`Store::agents`]' rows: its `json_extract` is `events_env_kind_ts`'s.
+const AGENTS: &str = "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
+       AND json_extract(json, '$.kind') = 'agent'
+       AND run = (SELECT run FROM events WHERE env = ?1 AND source = 'gate'
+                  ORDER BY ts DESC LIMIT 1)
+     ORDER BY ts DESC, seq DESC LIMIT 500";
+
 /// What an agent in an env last reported (`sandbox state`).
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct AgentNow {
@@ -46,13 +61,21 @@ impl Store {
             std::fs::create_dir_all(p)?;
         }
         let conn = Connection::open(path)?;
+        // History, not a ledger: a crash may lose the last batch, which the next follower
+        // reads again from the gate. The expression indexes serve the overview's per-env
+        // looks (`agents`, `denied_since`) without reading each event.
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
              CREATE TABLE IF NOT EXISTS events (
                env TEXT NOT NULL, source TEXT NOT NULL, run TEXT NOT NULL, seq INTEGER NOT NULL,
                ts TEXT NOT NULL, host TEXT, json TEXT NOT NULL,
                PRIMARY KEY (env, source, run, seq));
-             CREATE INDEX IF NOT EXISTS events_env_ts ON events(env, ts);",
+             CREATE INDEX IF NOT EXISTS events_env_ts ON events(env, ts);
+             CREATE INDEX IF NOT EXISTS events_env_kind_ts
+               ON events(env, json_extract(json, '$.kind'), ts);
+             CREATE INDEX IF NOT EXISTS events_env_verdict_ts
+               ON events(env, json_extract(json, '$.verdict'), ts);",
         )?;
         let (tx, _) = broadcast::channel(1024);
         Ok(Store {
@@ -65,23 +88,64 @@ impl Store {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Insert unless already stored; returns whether it was new.
-    pub fn insert(&self, e: &Event) -> bool {
-        let source = e
-            .source
-            .map(|s| format!("{s:?}").to_lowercase())
-            .unwrap_or_default();
-        let ts = e.ts.unwrap_or_else(Utc::now).to_rfc3339();
-        let Ok(json) = serde_json::to_string(e) else {
-            return false;
+    /// Store `events` in one transaction, those already stored left out; returns the new ones.
+    pub fn insert_all(&self, events: Vec<Event>) -> Vec<Event> {
+        let rows: Vec<(Event, String, String, String)> = events
+            .into_iter()
+            .filter_map(|e| {
+                let source = e
+                    .source
+                    .map(|s| format!("{s:?}").to_lowercase())
+                    .unwrap_or_default();
+                let ts = e.ts.unwrap_or_else(Utc::now).to_rfc3339();
+                let json = serde_json::to_string(&e).ok()?;
+                Some((e, source, ts, json))
+            })
+            .collect();
+        let mut conn = self.lock();
+        let Ok(tx) = conn.transaction() else {
+            return Vec::new();
         };
-        self.lock()
-            .execute(
+        let mut new = Vec::new();
+        {
+            let Ok(mut insert) = tx.prepare_cached(
                 "INSERT OR IGNORE INTO events (env, source, run, seq, ts, host, json) VALUES (?1,?2,?3,?4,?5,?6,?7)",
-                params![e.env, source, e.run, e.seq as i64, ts, e.host, json],
-            )
-            .map(|n| n > 0)
-            .unwrap_or(false)
+            ) else {
+                return Vec::new();
+            };
+            for (e, source, ts, json) in rows {
+                let stored = insert
+                    .execute(params![
+                        e.env,
+                        source,
+                        e.run,
+                        e.seq as i64,
+                        ts,
+                        e.host,
+                        json
+                    ])
+                    .is_ok_and(|n| n > 0);
+                if stored {
+                    new.push(e);
+                }
+            }
+        }
+        if tx.commit().is_err() {
+            return Vec::new();
+        }
+        new
+    }
+
+    /// The first column of what `sql` selects, read under the lock: parsing it is the caller's,
+    /// after the lock is let go.
+    fn texts(&self, sql: &str, params: impl rusqlite::Params) -> Vec<String> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare_cached(sql) else {
+            return Vec::new();
+        };
+        stmt.query_map(params, |r| r.get::<_, String>(0))
+            .map(|rows| rows.flatten().collect())
+            .unwrap_or_default()
     }
 
     pub fn last_ts(&self, env: &str, source: &str) -> Option<DateTime<Utc>> {
@@ -104,26 +168,16 @@ impl Store {
         host: Option<&str>,
         limit: usize,
     ) -> Vec<Event> {
-        let conn = self.lock();
-        let mut out = Vec::new();
         let sql = if host.is_some() {
             "SELECT json FROM events WHERE env = ?1 AND ts >= ?2 AND host = ?3 ORDER BY ts DESC LIMIT ?4"
         } else {
             "SELECT json FROM events WHERE env = ?1 AND ts >= ?2 AND ?3 IS NULL ORDER BY ts DESC LIMIT ?4"
         };
-        let Ok(mut stmt) = conn.prepare(sql) else {
-            return out;
-        };
-        let rows = stmt.query_map(params![env, since.to_rfc3339(), host, limit as i64], |r| {
-            r.get::<_, String>(0)
-        });
-        if let Ok(rows) = rows {
-            for json in rows.flatten() {
-                if let Ok(e) = serde_json::from_str::<Event>(&json) {
-                    out.push(e);
-                }
-            }
-        }
+        let rows = self.texts(sql, params![env, since.to_rfc3339(), host, limit as i64]);
+        let mut out: Vec<Event> = rows
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .collect();
         out.reverse();
         out
     }
@@ -131,51 +185,29 @@ impl Store {
     /// Denied attempts in `env` since `since`, the self-test's probes and what `mutes` hides
     /// left out.
     pub fn denied_since(&self, env: &str, since: DateTime<Utc>, mutes: &Mutes) -> usize {
-        let conn = self.lock();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
-               AND json_extract(json, '$.verdict') = 'deny'
-               AND (host IS NULL OR (host <> ?3 AND substr(host, -length(?4)) <> ?4))",
-        ) else {
-            return 0;
-        };
-        let rows = stmt.query_map(
+        self.texts(
+            DENIED_SINCE,
             params![
                 env,
                 since.to_rfc3339(),
                 SELFTEST_DOMAIN,
                 format!(".{SELFTEST_DOMAIN}")
             ],
-            |r| r.get::<_, String>(0),
-        );
-        rows.map_or(0, |rows| {
-            rows.flatten()
-                .filter_map(|json| serde_json::from_str::<Event>(&json).ok())
-                .filter(|e| !mutes.hides(e))
-                .count()
-        })
+        )
+        .iter()
+        .filter_map(|json| serde_json::from_str::<Event>(json).ok())
+        .filter(|e| !mutes.hides(e))
+        .count()
     }
 
     /// Each agent's last report in `env` since `since`, by name, from the env's gate as it runs
     /// now: a stop ends what its agents reported. One last reporting `idle` is left out.
     pub fn agents(&self, env: &str, since: DateTime<Utc>) -> Vec<AgentNow> {
-        let conn = self.lock();
-        let Ok(mut stmt) = conn.prepare(
-            "SELECT json FROM events WHERE env = ?1 AND ts >= ?2
-               AND json_extract(json, '$.kind') = 'agent'
-               AND run = (SELECT run FROM events WHERE env = ?1 AND source = 'gate'
-                          ORDER BY ts DESC LIMIT 1)
-             ORDER BY ts DESC, seq DESC LIMIT 500",
-        ) else {
-            return Vec::new();
-        };
-        let rows = stmt.query_map(params![env, since.to_rfc3339()], |r| r.get::<_, String>(0));
+        let rows = self.texts(AGENTS, params![env, since.to_rfc3339()]);
         let mut seen = HashSet::new();
         let mut out: Vec<AgentNow> = rows
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|json| serde_json::from_str::<Event>(&json).ok())
+            .iter()
+            .filter_map(|json| serde_json::from_str::<Event>(json).ok())
             .filter(|e| seen.insert(e.agent.clone()))
             .filter_map(|e| {
                 Some(AgentNow {
@@ -198,9 +230,32 @@ impl Store {
     }
 }
 
+/// Store what followers send, a batch at a time, and broadcast what was new once it is stored:
+/// a browser that reads on hearing of an event finds it.
+fn spawn_writer(store: Store) -> mpsc::Sender<Event> {
+    let (tx, rx) = mpsc::channel::<Event>();
+    std::thread::spawn(move || {
+        while let Ok(first) = rx.recv() {
+            let until = Instant::now() + BATCH;
+            let mut batch = vec![first];
+            while let Some(left) = until.checked_duration_since(Instant::now()) {
+                match rx.recv_timeout(left) {
+                    Ok(e) => batch.push(e),
+                    Err(_) => break,
+                }
+            }
+            for e in store.insert_all(batch) {
+                let _ = store.tx.send(e);
+            }
+        }
+    });
+    tx
+}
+
 /// Keep one log follower per running gate (and the vault); restart them as containers come
 /// and go.
 pub fn spawn_supervisor(store: Store) {
+    let writer = spawn_writer(store.clone());
     std::thread::spawn(move || {
         let active: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
         let mut ticks = 0u64;
@@ -222,6 +277,7 @@ pub fn spawn_supervisor(store: Store) {
                         continue;
                     }
                     let store = store.clone();
+                    let writer = writer.clone();
                     let rt = ctx.rt.clone();
                     let active = active.clone();
                     std::thread::spawn(move || {
@@ -234,10 +290,7 @@ pub fn spawn_supervisor(store: Store) {
                                     .to_string()
                             });
                         let _ = events::follow(&rt, &container, Some(&since), |ev| {
-                            if store.insert(&ev) {
-                                let _ = store.tx.send(ev);
-                            }
-                            true
+                            writer.send(ev).is_ok()
                         });
                         active
                             .lock()
@@ -261,6 +314,79 @@ mod tests {
     use luoto_shared::events::Verdict;
 
     use super::*;
+
+    fn event(run: &str, seq: u64) -> Event {
+        Event {
+            seq,
+            run: run.into(),
+            env: "e".into(),
+            ts: Some(Utc::now()),
+            host: Some("x.example".into()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_batch_stores_each_event_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("events.db")).unwrap();
+        let new = store.insert_all(vec![event("r", 1), event("r", 2), event("r", 1)]);
+        assert_eq!(new.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        // A follower that starts again reads what was stored before.
+        let new = store.insert_all(vec![event("r", 2), event("r", 3)]);
+        assert_eq!(new.iter().map(|e| e.seq).collect::<Vec<_>>(), [3]);
+        let since = Utc::now() - TimeDelta::minutes(1);
+        assert_eq!(store.query("e", since, None, 10).len(), 3);
+    }
+
+    #[test]
+    fn an_event_is_stored_before_a_browser_hears_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("events.db")).unwrap();
+        let mut heard = store.tx.subscribe();
+        let writer = spawn_writer(store.clone());
+        writer.send(event("r", 1)).unwrap();
+        writer.send(event("r", 1)).unwrap();
+        writer.send(event("r", 2)).unwrap();
+        let since = Utc::now() - TimeDelta::minutes(1);
+        for seq in [1, 2] {
+            assert_eq!(heard.blocking_recv().unwrap().seq, seq);
+            assert_eq!(store.query("e", since, None, 10).len() as u64, 2);
+        }
+        // What was stored already is no news.
+        writer.send(event("r", 2)).unwrap();
+        writer.send(event("r", 3)).unwrap();
+        assert_eq!(heard.blocking_recv().unwrap().seq, 3);
+    }
+
+    #[test]
+    fn the_overviews_looks_read_through_their_indexes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("events.db")).unwrap();
+        for (sql, index) in [
+            (DENIED_SINCE, "events_env_verdict_ts"),
+            (AGENTS, "events_env_kind_ts"),
+        ] {
+            let conn = store.lock();
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let detail: Vec<String> = stmt
+                .query_map(
+                    rusqlite::params_from_iter(
+                        ["e", "2026-01-01T00:00:00Z", "a", "b"]
+                            .into_iter()
+                            .take(stmt.parameter_count()),
+                    ),
+                    |r| r.get::<_, String>(3),
+                )
+                .unwrap()
+                .flatten()
+                .collect();
+            assert!(
+                detail.iter().any(|d| d.contains(index)),
+                "{index} unused: {detail:?}"
+            );
+        }
+    }
 
     #[test]
     fn counts_recent_denials_without_the_selftest() {
@@ -286,7 +412,7 @@ mod tests {
             ev(7, Some("old.example"), Verdict::Deny, 60),
             ev(8, Some("telemetry.example"), Verdict::Deny, 1),
         ] {
-            assert!(store.insert(&e));
+            assert_eq!(store.insert_all(vec![e]).len(), 1);
         }
         let since = now - TimeDelta::minutes(15);
         let none = Mutes::default();
@@ -323,7 +449,7 @@ mod tests {
             ev("r", 5, Some("opencode"), "idle", 1),
             ev("r", 6, None, "done", 1),
         ] {
-            assert!(store.insert(&e));
+            assert_eq!(store.insert_all(vec![e]).len(), 1);
         }
         let shown = |store: &Store| -> Vec<(Option<String>, String)> {
             store
@@ -347,12 +473,13 @@ mod tests {
             agent: None,
             ..ev("r2", 1, None, "", 0)
         };
-        assert!(store.insert(&started));
+        assert_eq!(store.insert_all(vec![started]).len(), 1);
         assert!(shown(&store).is_empty());
 
         // Code in the sandbox can report as any agent: the list stays short.
         for i in 0..12 {
-            assert!(store.insert(&ev("r2", 2 + i, Some(&format!("a{i:02}")), "done", 0)));
+            let e = ev("r2", 2 + i, Some(&format!("a{i:02}")), "done", 0);
+            assert_eq!(store.insert_all(vec![e]).len(), 1);
         }
         assert_eq!(shown(&store).len(), MAX_AGENTS);
     }
