@@ -2412,6 +2412,49 @@ mod tests {
         assert_eq!(stops, stopped);
     }
 
+    /// A stop as the one look finds the env: only what runs is stopped, its terminals hang up
+    /// only while its dev container runs, and an env with nothing running wasn't (its last use
+    /// stands).
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_stops_only_what_the_look_found_running() {
+        use crate::sync::tests::running_env;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut ctx = running_env(d, "");
+        let (vault, gate, dev) = (names::vault(), names::gate("e"), names::dev("e"));
+        // `container inspect` prints the file `look` and exits as `look.code` says.
+        let p = d.display();
+        ctx.rt = crate::runtime::scripted(
+            d,
+            &format!("*'container inspect'*) cat '{p}/look'; exit \"$(cat '{p}/look.code')\" ;;"),
+        );
+        let stop = |look: &str, code: i32| {
+            std::fs::write(d.join("look"), look).unwrap();
+            std::fs::write(d.join("look.code"), code.to_string()).unwrap();
+            let _ = std::fs::remove_file(ctx.paths.env_state("e").join("used"));
+            let was = down(&ctx, "e").unwrap();
+            let calls = crate::runtime::calls(d);
+            let inspects = calls.iter().filter(|c| c.contains("container inspect"));
+            assert_eq!(inspects.count(), 1, "{calls:?}");
+            let hung_up = calls.iter().any(|c| c.contains("pty close --all"));
+            let stops: Vec<String> = calls
+                .iter()
+                .filter_map(|c| c.strip_prefix("stop -t 5 "))
+                .map(|c| c.trim_end_matches(" <").to_string())
+                .collect();
+            let touched = matches!(crate::used::of(&ctx.paths, "e"), crate::used::Used::At(_));
+            (was, hung_up, stops, touched)
+        };
+        let all_exited = format!("{vault}\texited\tv\n{gate}\texited\tg\n{dev}\texited\td\n");
+        assert_eq!(stop(&all_exited, 0), (false, false, vec![], false));
+        let gate_runs = format!("{vault}\trunning\tv\n{gate}\trunning\tg\n{dev}\texited\td\n");
+        assert_eq!(stop(&gate_runs, 0), (true, false, vec![gate.clone()], true));
+        // The vault isn't there: the call fails, and prints the two that are.
+        let no_vault = format!("{gate}\trunning\tg\n{dev}\trunning\td\n");
+        assert_eq!(stop(&no_vault, 1), (true, true, vec![dev, gate], true));
+    }
+
     #[test]
     fn a_handle_says_a_file_that_doesnt_read_as_often_as_it_is_asked() {
         let dir = tempfile::tempdir().unwrap();
