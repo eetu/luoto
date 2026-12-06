@@ -7,10 +7,13 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 luoto becomes umpio (Finnish: a sealed vessel) in the release with the configuration change
 below; a Finnish company named Luoto works in the same field.
 
-- **A bridge release first:** the last luoto, cut before the repo moves, whose `luoto upgrade`
-  installs umpio. An older luoto's installer fetches `luoto-*` archives and checks provenance
-  against `eetu/luoto`, so it can't. For one release the binary also answers to `luoto`, and
-  says the new name once.
+- **0.8.6 is the bridge:** its `luoto upgrade` and install.sh look in `umpio/umpio` first, take
+  the product from the archive SHA256SUMS lists, check provenance against the repository that
+  product is built in, and leave `luoto` a link to `umpio`. umpio's releases keep to that:
+  `umpio-<version>-<target>.tar.gz` holding `umpio-<version>-<target>/umpio`, built in
+  `umpio/umpio`. An older luoto's `luoto upgrade` finds no `luoto-*` archive there, so umpio's
+  install line must also link a `luoto` it finds. For one release the binary also answers to
+  `luoto`, and says the new name once.
 - **Every channel forwards:** the repo moves to `umpio/umpio` (GitHub redirects the old URLs),
   `eetu/homebrew-tap` renames the formula (`formula_renames.json`), the Scoop bucket gets
   `umpio.json` and a last `luoto.json` saying how to move, and images publish to

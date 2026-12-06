@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Changed
+
+- luoto is being renamed umpio: once umpio is out, `luoto upgrade` and install.sh install it
+  from its new repository, checked as before, and leave `luoto` a link to it.
+
 ## [0.8.5] - 2026-12-05
 
 ### Added

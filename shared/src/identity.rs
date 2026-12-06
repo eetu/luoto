@@ -21,6 +21,12 @@ pub const DEV_INSTANCE: &str = "luoto-dev";
 /// The GitHub repository releases come from (`install.sh` and the release workflow name it
 /// too).
 pub const REPO: &str = "eetu/luoto";
+/// The product's next name, and the repository [`REPO`] moves to with it: an upgrade finds
+/// its releases there and installs it under that name (`install.sh` names both too).
+pub const RENAMED: &str = "umpio";
+pub const RENAMED_REPO: &str = "umpio/umpio";
+/// Where releases are looked for, in order.
+pub const RELEASE_REPOS: [&str; 2] = [RENAMED_REPO, REPO];
 
 /// [`PROJECT_FILE`] as a literal, for `concat!`.
 #[macro_export]

@@ -1,21 +1,26 @@
 #!/bin/sh
 # Install luoto from a GitHub release: the build for this OS and CPU, checked against the
 # release's SHA256SUMS and, when the GitHub CLI is logged in, its build provenance (that the
-# release workflow of eetu/luoto built it).
+# release workflow of its repository built it). A release of umpio, luoto's next name,
+# installs umpio, and a `luoto` already here becomes a link to it.
 #
 #   curl -fsSL https://raw.githubusercontent.com/eetu/luoto/main/install.sh | sh
 #
 # Run it again (or `luoto upgrade`) to update. LUOTO_VERSION=0.1.0 picks a release (default:
-# the latest), LUOTO_INSTALL_DIR the directory (default: ~/.local/bin). Nothing runs as root.
+# the latest), LUOTO_INSTALL_DIR the directory (default: ~/.local/bin), LUOTO_GITHUB_URL a
+# mirror of github.com. Nothing runs as root.
 # Windows: use Scoop (see the README).
 set -eu
 
-repo=eetu/luoto
+# Where releases are looked for, in order: the repository moves to umpio/umpio with the name.
+repos="umpio/umpio eetu/luoto"
+github="${LUOTO_GITHUB_URL:-https://github.com}"
 dir="${LUOTO_INSTALL_DIR:-$HOME/.local/bin}"
+product=luoto
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
-  say "luoto install: $*"
+  say "$product install: $*"
   exit 1
 }
 
@@ -31,59 +36,91 @@ case "$(uname -m)" in
 esac
 target="$arch-$os"
 
-if [ -n "${LUOTO_VERSION:-}" ]; then
-  version="${LUOTO_VERSION#v}"
-else
-  # GitHub redirects the latest release to its tag's page.
-  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") ||
-    die "cannot reach GitHub"
-  case "$url" in
-    */tag/v*) version="${url##*/tag/v}" ;;
-    *) die "no release published yet" ;;
-  esac
-fi
-case "$version" in
-  "" | *[!0-9A-Za-z.+-]*) die "unexpected version '$version'" ;;
-esac
-if [ "$("$dir/luoto" --version 2>/dev/null || true)" = "luoto $version" ]; then
-  say "luoto $version is already installed in $dir"
-  exit 0
-fi
-
-name="luoto-$version-$target"
-base="https://github.com/$repo/releases/download/v$version"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-say "downloading luoto $version for $target"
-curl -fsSL -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || die "no $target build in v$version"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || die "v$version has no SHA256SUMS"
+# The release and its SHA256SUMS, from the first repository that has it.
+find_release() {
+  for r in $repos; do
+    if [ -n "${LUOTO_VERSION:-}" ]; then
+      v="${LUOTO_VERSION#v}"
+    else
+      # GitHub redirects the latest release to its tag's page.
+      url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$github/$r/releases/latest" \
+        2>/dev/null) || continue
+      case "$url" in
+        */tag/v*) v="${url##*/tag/v}" ;;
+        *) continue ;;
+      esac
+    fi
+    case "$v" in
+      "" | *[!0-9A-Za-z.+-]*) die "unexpected version '$v'" ;;
+    esac
+    if curl -fsSL -o "$tmp/SHA256SUMS" "$github/$r/releases/download/v$v/SHA256SUMS" \
+      2>/dev/null; then
+      repo=$r
+      version=$v
+      return 0
+    fi
+  done
+  return 1
+}
+find_release || die "no release ${LUOTO_VERSION:+v${LUOTO_VERSION#v} }found, or GitHub can't be reached"
 
-want=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
-if command -v sha256sum >/dev/null 2>&1; then
-  got=$(sha256sum "$tmp/$name.tar.gz" | awk '{ print $1 }')
+# The archive the release lists for this target names the product it ships.
+listed() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS"; }
+for p in umpio luoto; do
+  if [ -n "$(listed "$p-$version-$target.tar.gz")" ]; then
+    product=$p
+    break
+  fi
+done
+name="$product-$version-$target"
+want=$(listed "$name.tar.gz")
+[ -n "$want" ] || die "no $target build in v$version"
+# A build's provenance names its repository as it was named when it was built.
+case "$product" in
+  umpio) built_in=umpio/umpio ;;
+  *) built_in=eetu/luoto ;;
+esac
+
+if [ "$("$dir/$product" --version 2>/dev/null || true)" = "$product $version" ]; then
+  say "$product $version is already installed in $dir"
 else
-  got=$(shasum -a 256 "$tmp/$name.tar.gz" | awk '{ print $1 }')
-fi
-[ -n "$want" ] && [ "$want" = "$got" ] || die "checksum mismatch for $name.tar.gz"
-say "checksum ok"
+  say "downloading $product $version for $target"
+  curl -fsSL -o "$tmp/$name.tar.gz" "$github/$repo/releases/download/v$version/$name.tar.gz" ||
+    die "no $target build in v$version"
+  if command -v sha256sum >/dev/null 2>&1; then
+    got=$(sha256sum "$tmp/$name.tar.gz" | awk '{ print $1 }')
+  else
+    got=$(shasum -a 256 "$tmp/$name.tar.gz" | awk '{ print $1 }')
+  fi
+  [ "$want" = "$got" ] || die "checksum mismatch for $name.tar.gz"
+  say "checksum ok"
 
-if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-  gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" >/dev/null 2>&1 ||
-    die "build provenance check failed: not built by $repo's release workflow"
-  say "build provenance ok"
-else
-  say "skipped the build provenance check (needs the GitHub CLI, logged in)"
+  if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    gh attestation verify "$tmp/$name.tar.gz" --repo "$built_in" >/dev/null 2>&1 ||
+      die "build provenance check failed: not built by $built_in's release workflow"
+    say "build provenance ok"
+  else
+    say "skipped the build provenance check (needs the GitHub CLI, logged in)"
+  fi
+
+  tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
+  mkdir -p "$dir"
+  # A rename replaces a running binary safely (`luoto upgrade` runs this script).
+  install -m 755 "$tmp/$name/$product" "$dir/.$product.new"
+  mv -f "$dir/.$product.new" "$dir/$product"
+  say "installed $product $version in $dir"
 fi
 
-tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
-mkdir -p "$dir"
-# A rename replaces a running luoto safely (`luoto upgrade` runs this script).
-install -m 755 "$tmp/$name/luoto" "$dir/.luoto.new"
-mv -f "$dir/.luoto.new" "$dir/luoto"
-say "installed luoto $version in $dir"
+if [ "$product" != luoto ] && [ -e "$dir/luoto" ] && [ ! -L "$dir/luoto" ]; then
+  ln -sf "$product" "$dir/.luoto.new"
+  mv -f "$dir/.luoto.new" "$dir/luoto"
+  say "luoto is now $product: \`luoto\` in $dir runs it too"
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "add $dir to your PATH" ;;
 esac
-say "next: luoto setup"
+say "next: $product setup"

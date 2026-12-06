@@ -9,38 +9,51 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 
 const INSTALLER: &str = include_str!("../../install.sh");
-const REPO: &str = shared::identity::REPO;
 
-/// The latest release's version, from GitHub's redirect to its tag; None before the first
+/// The latest release's version, from GitHub's redirect to its tag in the first of
+/// [`RELEASE_REPOS`](shared::identity::RELEASE_REPOS) that has one; None before the first
 /// release. An error means GitHub couldn't be asked.
 pub fn latest() -> Result<Option<String>> {
     let _waiting = crate::progress::waiting("checking for a newer release");
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
-    let out = Command::new("curl")
-        .args([
-            "-fsSLI",
-            "--max-time",
-            "10",
-            "-o",
-            null,
-            "-w",
-            "%{url_effective}",
-        ])
-        .arg(format!("https://github.com/{REPO}/releases/latest"))
-        .stderr(Stdio::null())
-        .output()
-        .context("run curl")?;
-    if !out.status.success() {
-        bail!("cannot reach GitHub");
+    for repo in shared::identity::RELEASE_REPOS {
+        let out = Command::new("curl")
+            .args([
+                "-sSLI",
+                "--max-time",
+                "10",
+                "-o",
+                null,
+                "-w",
+                "%{http_code} %{url_effective}",
+            ])
+            .arg(format!("https://github.com/{repo}/releases/latest"))
+            .stderr(Stdio::null())
+            .output()
+            .context("run curl")?;
+        let said = String::from_utf8_lossy(&out.stdout);
+        let (code, url) = said.split_once(' ').unwrap_or_default();
+        match code {
+            _ if !out.status.success() => bail!("cannot reach GitHub"),
+            // No such repository (yet).
+            "404" => continue,
+            c if c.starts_with('2') => {}
+            c => bail!("GitHub answered {c}"),
+        }
+        if let Some(v) = tag_version(url) {
+            return Ok(Some(v));
+        }
     }
-    let url = String::from_utf8_lossy(&out.stdout).into_owned();
-    let Some((_, v)) = url.split_once("/tag/v") else {
-        return Ok(None);
-    };
+    Ok(None)
+}
+
+/// The version in a release tag page's URL.
+fn tag_version(url: &str) -> Option<String> {
+    let (_, v) = url.split_once("/tag/v")?;
     let ok = !v.is_empty()
         && v.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-'));
-    Ok(ok.then(|| v.to_string()))
+    ok.then(|| v.to_string())
 }
 
 /// Whether `candidate` is a later version than `current` (dotted numbers; a pre-release part
@@ -57,19 +70,19 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 pub fn upgrade(check: bool) -> Result<ExitCode> {
     let current = shared::VERSION;
     let Some(latest) = latest()? else {
-        println!("no luoto release is published yet");
+        println!("no release is published yet");
         return Ok(ExitCode::SUCCESS);
     };
     if newer(current, &latest) {
-        println!("luoto {current} is newer than the latest release, {latest}");
+        println!("{current} is newer than the latest release, {latest}");
         return Ok(ExitCode::SUCCESS);
     }
     if !newer(&latest, current) {
-        println!("luoto {current} is the latest release");
+        println!("{current} is the latest release");
         return Ok(ExitCode::SUCCESS);
     }
     if check {
-        out!("luoto {latest} is out ({current} here); `luoto upgrade` installs it");
+        out!("{latest} is out ({current} here); `luoto upgrade` installs it");
         return Ok(ExitCode::SUCCESS);
     }
     let exe = std::env::current_exe()?.canonicalize()?;
@@ -87,7 +100,7 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
         None
     };
     if let Some(how) = managed {
-        println!("luoto {latest} is out ({current} here); {how}");
+        println!("{latest} is out ({current} here); {how}");
         return Ok(ExitCode::SUCCESS);
     }
     let dir = exe.parent().context("the binary's directory")?;
@@ -104,18 +117,54 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
         .context("installer stdin")?
         .write_all(INSTALLER.as_bytes())?;
     if !child.wait()?.success() {
-        bail!("the upgrade failed; luoto {current} is unchanged");
+        bail!("the upgrade failed; {current} is unchanged");
     }
+    let now = installed_as(dir);
     out!(
-        "next: `luoto setup` gets this version's images, then `luoto up --recreate` moves each \
+        "next: `{now} setup` gets this version's images, then `{now} up --recreate` moves each \
          env onto them (its volumes are kept)"
     );
     Ok(ExitCode::SUCCESS)
 }
 
+/// The name the installer left this binary's command under: the next one once a release of
+/// it made this name a link to it.
+fn installed_as(dir: &std::path::Path) -> &'static str {
+    use shared::identity::{NAME, RENAMED};
+    let link = std::fs::read_link(dir.join(NAME)).ok();
+    if link.is_some_and(|to| to == std::path::Path::new(RENAMED)) {
+        RENAMED
+    } else {
+        NAME
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tag_page_names_the_version_and_nothing_else_does() {
+        let tag = "https://github.com/umpio/umpio/releases/tag/v0.9.0";
+        assert_eq!(tag_version(tag).as_deref(), Some("0.9.0"));
+        assert_eq!(tag_version("https://github.com/eetu/luoto/releases"), None);
+        assert_eq!(
+            tag_version("https://github.com/x/y/releases/tag/v1;rm"),
+            None
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_command_is_the_next_name_once_it_links_there() {
+        use shared::identity::{NAME, RENAMED};
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(NAME), "").unwrap();
+        assert_eq!(installed_as(dir.path()), NAME);
+        std::fs::remove_file(dir.path().join(NAME)).unwrap();
+        std::os::unix::fs::symlink(RENAMED, dir.path().join(NAME)).unwrap();
+        assert_eq!(installed_as(dir.path()), RENAMED);
+    }
 
     #[test]
     fn versions_order_numerically_and_pre_releases_first() {
