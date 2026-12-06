@@ -6,15 +6,15 @@ use std::sync::Arc;
 use chrono::Utc;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
-use luoto_shared::api::{
+use serde::de::DeserializeOwned;
+use shared::api::{
     API_PREFIX, AgentMessage, AgentReport, CheckQuery, CheckResult, Install, MAX_AGENT_MESSAGE,
     NewAccessRequest, OpenEgress, RuleSummary, SSH_AGENT_PATH, STATE_PATH, SandboxStatus,
 };
-use luoto_shared::creds::{CredentialError, SSH_BINDING};
-use luoto_shared::events::{Event, EventKind};
-use luoto_shared::host::split_authority;
-use luoto_shared::policy::{Decision, RequestInfo};
-use serde::de::DeserializeOwned;
+use shared::creds::{CredentialError, SSH_BINDING};
+use shared::events::{Event, EventKind};
+use shared::host::split_authority;
+use shared::policy::{Decision, RequestInfo};
 
 use crate::body::{Body, collect_limited};
 use crate::handler::canonical_request;
@@ -178,7 +178,7 @@ fn status(state: &State) -> SandboxStatus {
     credentialed_hosts.dedup();
     SandboxStatus {
         env: state.cfg.env.clone(),
-        gate_version: luoto_shared::VERSION.into(),
+        gate_version: shared::VERSION.into(),
         credentials_locked: state.vault().is_none() && !policy.injections.is_empty(),
         rules,
         credentialed_hosts,

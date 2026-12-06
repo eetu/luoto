@@ -2,11 +2,11 @@
 //! gets a bounded queue so requests can't be used to wear the user down.
 
 use chrono::Utc;
-use luoto_shared::api::{
+use shared::api::{
     AccessRequest, MAX_PENDING_REQUESTS, MAX_REASON_LEN, NewAccessRequest, RequestStatus,
     requested_rule,
 };
-use luoto_shared::policy::{Access, AccessLevel};
+use shared::policy::{Access, AccessLevel};
 
 const KEEP: usize = 100;
 
@@ -184,8 +184,8 @@ impl Requests {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::api::Install;
-    use luoto_shared::policy::Mode;
+    use shared::api::Install;
+    use shared::policy::Mode;
 
     fn new(host: &str) -> NewAccessRequest {
         NewAccessRequest {
@@ -352,14 +352,14 @@ mod tests {
         let v = r.create(ask(var("DATABASE_URL", None))).unwrap();
         assert_eq!(r.create(ask(var("DATABASE_URL", None))).unwrap().id, v.id);
         assert!(r.create(ask(var("RUST_LOG", Some("debug")))).is_ok());
-        let long = "x".repeat(luoto_shared::api::MAX_SUGGESTED_VALUE + 1);
+        let long = "x".repeat(shared::api::MAX_SUGGESTED_VALUE + 1);
         for bad in [
             var("HTTPS_PROXY", None),
             var("SSL_CERT_FILE", None),
             var("UID", None),
             var("A", Some("x\u{202e}y")),
             var("A B", None),
-            var("LUOTO_ENV", None),
+            var(shared::identity::vars::ENV, None),
             var("1X", None),
             var("A=B", None),
             var("A", Some("two\nlines")),

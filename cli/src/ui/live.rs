@@ -2,13 +2,13 @@
 //! into the event store (`history`), and the UI follows none: every [`LOOK_EVERY`] it reads the
 //! rows stored since its last look, forgets what they say changed (`Cache::heard`) and tells
 //! connected browsers. A look is a read of a local file, never a call into the VM, and needs
-//! nothing of the watcher but the file, so a watcher that hands over to a newer luoto or
+//! nothing of the watcher but the file, so a watcher that hands over to a newer binary or
 //! starts again goes unnoticed. While an env runs, it keeps a watcher running.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use luoto_shared::events::Event;
+use shared::events::Event;
 use tokio::sync::broadcast;
 
 use super::cache::Cache;
@@ -81,7 +81,7 @@ struct Keeper {
 /// What a look at the watcher does.
 #[derive(Debug, PartialEq, Eq)]
 enum Act {
-    /// Start this luoto's watcher: one of an older luoto hands over to it.
+    /// Start this binary's watcher: one of an older binary hands over to it.
     Spawn,
     /// Start the one the latest command named, unless one runs.
     KeepRunning,
@@ -142,7 +142,7 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use luoto_shared::events::{EventKind, Source};
+    use shared::events::{EventKind, Source};
 
     use super::*;
 
@@ -179,7 +179,7 @@ mod tests {
     #[test]
     fn the_keeper_starts_its_own_watcher_first_then_one_that_doesnt_run_and_says_so_once() {
         let s = Duration::from_secs;
-        // The first look starts this luoto's, so an older one running hands over to it.
+        // The first look starts this binary's, so an older one running hands over to it.
         assert_eq!(act(true, None, || true, false), Act::Spawn);
         assert_eq!(act(true, Some(s(2)), || false, false), Act::Nothing);
         assert_eq!(act(true, Some(s(6)), || false, false), Act::Say);

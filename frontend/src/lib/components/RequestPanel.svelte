@@ -27,7 +27,7 @@
 
   const req = $derived(app.requests.find((r) => r.id === id) ?? null);
   let ttl = $state(60);
-  // What approving as chosen asks to confirm, or why luoto refuses it: the check `luoto
+  // What approving as chosen asks to confirm, or why the backend refuses it: the check `luoto
   // approve` makes, run again as the choice changes; the last answer stays until the next.
   let risks = $state<string[]>([]);
   let refused = $state<string | null>(null);
@@ -154,7 +154,7 @@
     return args.join(" ");
   });
 
-  /** What a preset opens, from luoto's own data: the request carries only its name. */
+  /** What a preset opens, from the backend's preset data: the request carries only its name. */
   function presetHosts(name: string): string[] {
     return app.meta?.presets.find((p) => p.name === name)?.hosts ?? [];
   }

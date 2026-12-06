@@ -23,7 +23,7 @@ pub use self::pull::{PullOpts, pull, pull_on_stop, pull_targets, unpulled};
 pub use self::status::{StatusAs, config_show, installs, list, logs, status};
 pub use self::vault::{lock, reload, unlock, vault_status};
 
-/// The repos luoto put at `/workspace/<name>` in `name`. A state that won't load must not
+/// The repos seeded at `/workspace/<name>` in `name`. A state that won't load must not
 /// keep an env from being removed.
 fn seeded_repos(ctx: &Ctx, name: &str) -> std::collections::BTreeSet<String> {
     EnvState::load(&ctx.paths, name)

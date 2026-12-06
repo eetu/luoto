@@ -3,7 +3,7 @@
 //!
 //! Whoever can write the repository writes this file, code in the sandbox included (it writes
 //! the env's copy, and a `git pull` there brings any commit). So it only proposes: the user
-//! reviews it, luoto keeps the exact accepted text in the env's state, and a changed file
+//! reviews it, the CLI keeps the exact accepted text in the env's state, and a changed file
 //! applies only after the user accepts the difference. It cannot hold credentials or secret
 //! refs, and its rules pass the same checks as the sandbox's access requests. Its denies only
 //! tighten; it can't mute, which would hide denials from the user.
@@ -27,7 +27,7 @@ pub use self::review::{
 pub use self::show::{deny_line, diff, print_entries, rule_line, summary_under};
 pub use self::suggest::suggest;
 
-pub const FILE: &str = "luoto.toml";
+pub const FILE: &str = shared::identity::PROJECT_FILE;
 
 /// Where an env stands with its project's luoto.toml.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

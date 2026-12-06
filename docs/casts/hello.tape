@@ -19,7 +19,7 @@ Hide
 Type "source docs/casts/setup.fish" Enter
 Wait+Screen@600s /demo ❯/
 # The env builds luoto's tests once it is up, so Claude's run of them builds only its change.
-Type "set -x LUOTO_CAST_WARM 'mkdir -p frontend/dist && cargo test -q -p luoto --no-run'" Enter
+Type "set -x LUOTO_CAST_WARM 'mkdir -p frontend/dist && cargo test -q -p cli --no-run'" Enter
 Type "set -x LUOTO_CAST_CLEAR 1" Enter
 Type "cd luoto && clear" Enter
 Sleep 500ms
@@ -95,7 +95,7 @@ Sleep 1500ms
 
 # The pulled code is built, so the setup about to run starts at once.
 Hide
-Type "cargo build -q -p luoto; and clear" Enter
+Type "cargo build -q -p cli; and clear" Enter
 Wait+Screen@600s /^~\/demo\/luoto ❯\s*$/
 Show
 

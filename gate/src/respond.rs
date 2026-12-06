@@ -2,8 +2,9 @@
 //! user can allow it — the text is read by humans and by agents in the sandbox alike.
 
 use http::{HeaderValue, Response, StatusCode, header};
-use luoto_shared::policy::{DenyReason, READ_METHODS};
 use serde::Serialize;
+use shared::identity::{BLOCKED_BY, DENIED_HEADER, NAME, OPT_DIR};
+use shared::policy::{DenyReason, READ_METHODS};
 
 use crate::body::{Body, empty, full};
 
@@ -32,12 +33,9 @@ pub fn deny(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    h.insert(
-        "x-proxy-error",
-        HeaderValue::from_static("blocked-by-luoto"),
-    );
+    h.insert("x-proxy-error", HeaderValue::from_static(BLOCKED_BY));
     if let Ok(v) = HeaderValue::from_str(reason.code()) {
-        h.insert("x-luoto-denied", v);
+        h.insert(DENIED_HEADER, v);
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.extensions_mut()
@@ -59,7 +57,7 @@ pub fn deny_grpc(
     let text = denial(env, method, url, host, path, reason);
     let mut resp = grpc(GRPC_PERMISSION_DENIED, text.trim_end());
     if let Ok(v) = HeaderValue::from_str(reason.code()) {
-        resp.headers_mut().insert("x-luoto-denied", v);
+        resp.headers_mut().insert(DENIED_HEADER, v);
     }
     resp
 }
@@ -75,11 +73,11 @@ fn denial(
     let message = reason.message(host);
     let fix = fix(env, method, url, host, path, reason);
     format!(
-        "luoto: egress blocked by the sandbox policy of env \"{env}\"\n\
+        "{NAME}: egress blocked by the sandbox policy of env \"{env}\"\n\
          request: {method} {url}\n\
          reason:  {message}\n\n\
          {fix}\n\n\
-         Agents: this is an intentional security boundary (see /opt/luoto/AGENTS.md).\n\
+         Agents: this is an intentional security boundary (see {OPT_DIR}/AGENTS.md).\n\
          Do not try to work around it; explain to the user what you need and why.\n"
     )
 }
@@ -120,7 +118,7 @@ fn grpc_message(message: &str) -> String {
 /// How the user can allow what `reason` denied. A CONNECT denied for its address is a tunnel
 /// rule's (`url` is `host:port`): any other is decided inside, per request.
 fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &DenyReason) -> String {
-    let port = luoto_shared::host::split_target(url)
+    let port = shared::host::split_target(url)
         .1
         .and_then(|p| p.parse::<u16>().ok());
     let at = |p: u16| match host.contains(':') {
@@ -151,7 +149,7 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
         // for some): allowing all of it would undo that, so the fix names a path, and the
         // method too, or the next denial would offer writes to the whole host.
         DenyReason::PathNotAllowed => {
-            let glob = luoto_shared::host::path_glob(path).unwrap_or_else(|| "<path glob>".into());
+            let glob = shared::host::path_glob(path).unwrap_or_else(|| "<path glob>".into());
             let write = if READ_METHODS.contains(&method) {
                 ""
             } else {

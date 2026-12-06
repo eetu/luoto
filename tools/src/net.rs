@@ -9,7 +9,7 @@ use anyhow::Result;
 #[cfg(target_os = "linux")]
 pub fn serve(socket: &Path) -> Result<()> {
     use anyhow::Context;
-    use luoto_shared::tun;
+    use shared::tun;
 
     let dev = tun::create(tun::NAME, tun::DEV_ADDR, tun::GATE_ADDR).context("create tun0")?;
     tun::default_route(tun::NAME).context("route through tun0")?;

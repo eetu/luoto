@@ -1,5 +1,5 @@
 //! `sandbox live-watch` and `sandbox live-apply`: the two ends of a live share inside envs,
-//! joined by luoto's background watcher over `exec` (`luoto_shared::live` has the stream).
+//! joined by the host's background watcher over `exec` (`shared::live` has the stream).
 //!
 //! The watching end lists a folder and sends what changes, told by inotify, within the
 //! credit the host grants on stdin; stdin's end ends it. The applying end writes what it is
@@ -38,12 +38,12 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
-    use luoto_shared::frame::{Decoder, MAX_FRAME};
-    use luoto_shared::live::source::{Caps, Filter, Source};
-    use luoto_shared::live::{
+    use sha2::{Digest, Sha256};
+    use shared::frame::{Decoder, MAX_FRAME};
+    use shared::live::source::{Caps, Filter, Source};
+    use shared::live::{
         self, Entry, Frame, Kind, Msg, TEMP_PREFIX, check_entry, check_path, permissions,
     };
-    use sha2::{Digest, Sha256};
 
     /// stdout as a plain file: the standard one is line-buffered, and the stream is binary.
     fn stdout() -> ManuallyDrop<File> {

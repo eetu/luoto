@@ -6,7 +6,8 @@ use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use ipnet::IpNet;
-use luoto_shared::TRANSPARENT_PORT;
+use shared::TRANSPARENT_PORT;
+use shared::identity::vars;
 
 use crate::config::Config;
 
@@ -49,9 +50,9 @@ pub fn install_redirects(cfg: &Config) -> Result<()> {
     let subnet: IpNet = cfg
         .internal_subnet
         .as_deref()
-        .context("LUOTO_INTERNAL_SUBNET is required for transparent mode")?
+        .with_context(|| format!("{} is required for transparent mode", vars::INTERNAL_SUBNET))?
         .parse()
-        .context("LUOTO_INTERNAL_SUBNET")?;
+        .context(vars::INTERNAL_SUBNET)?;
     let gate = cfg.gate_ip;
     // Addresses, a subnet and ports: no argument has a space in it.
     let rules = [
@@ -85,9 +86,9 @@ pub fn install_redirects(cfg: &Config) -> Result<()> {
 }
 
 /// The gate's end of the tun link: tun0 up with the gate's address, and the socket the host
-/// joins to the dev's bound. Served by `luoto_shared::tun::serve`.
+/// joins to the dev's bound. Served by `shared::tun::serve`.
 pub fn tun_link(socket: &Path) -> Result<(std::fs::File, std::os::unix::net::UnixListener)> {
-    use luoto_shared::tun;
+    use shared::tun;
     // The sandbox writes whole packets into this link: the gate must never route them on.
     for f in [
         "/proc/sys/net/ipv4/ip_forward",

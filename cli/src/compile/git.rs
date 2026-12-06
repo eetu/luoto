@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::forges;
-use luoto_shared::policy::{Access, GitGuard, Rule};
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::forges;
+use shared::policy::{Access, GitGuard, Rule};
 
 use super::cas::git_ca;
 use super::feeds::compile_forge_feeds;
@@ -173,7 +173,7 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::tests::{GATE, cfg};
     use chrono::Utc;
-    use luoto_shared::policy::{Decision, RequestInfo};
+    use shared::policy::{Decision, RequestInfo};
 
     #[test]
     fn any_git_host_gets_its_token_on_its_repos_only() {

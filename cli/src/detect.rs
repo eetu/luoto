@@ -9,8 +9,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use luoto_shared::presets;
 use serde::Serialize;
+use shared::presets;
 
 /// The most of one file detection reads: pins sit at the top.
 pub const READ_CAP: usize = 256 * 1024;

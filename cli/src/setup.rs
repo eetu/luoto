@@ -1,6 +1,6 @@
-//! `luoto setup` / `luoto doctor`: detect the host and the container runtimes it has, set luoto
-//! up on the one chosen, prepare luoto's images, and verify isolation of every env. Installing
-//! a runtime is the user's: setup names what luoto runs on and runs no package manager.
+//! `luoto setup` / `luoto doctor`: detect the host and the container runtimes it has, configure
+//! the one chosen, prepare the images, and verify isolation of every env. Installing a runtime
+//! is the user's: setup names the runtimes it supports and runs no package manager.
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
@@ -15,7 +15,7 @@ use crate::names;
 use crate::paths::Paths;
 use crate::release;
 use crate::runtime::{Flavor, Runtime};
-use luoto_shared::ctl::LookupReply;
+use shared::ctl::LookupReply;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeInfo {
@@ -36,7 +36,7 @@ pub struct Detection {
     pub wsl: Option<String>,
 }
 
-/// The oldest podman and Docker luoto runs on; Apple's is [`machine::APPLE_MIN`].
+/// The oldest podman and Docker supported; Apple's is [`machine::APPLE_MIN`].
 const PODMAN_MIN: (u32, u32, u32) = (5, 2, 0);
 const DOCKER_MIN: (u32, u32, u32) = (28, 0, 0);
 
@@ -87,7 +87,7 @@ fn probe_runtime(flavor: Flavor, min: (u32, u32, u32)) -> Option<RuntimeInfo> {
     let version = parse_version(&rt.version().ok()?);
     let version_ok = version.is_some_and(|v| v >= min);
     let (reachable, detail) = match flavor {
-        // luoto starts its own machine there; podman's default one doesn't matter.
+        // The CLI starts its own machine there; podman's default one doesn't matter.
         Flavor::Podman if crate::machine::supported() => {
             (true, "podman (luoto runs envs in its own VM)".to_string())
         }
@@ -210,7 +210,7 @@ pub fn probe_apple() -> Option<Option<RuntimeInfo>> {
     machine::apple_host().then(|| probe_runtime(Flavor::Apple, machine::APPLE_MIN))
 }
 
-/// A runtime luoto runs on, as this machine has it: a row of setup's listing, of its menu
+/// A supported runtime, as this machine has it: a row of setup's listing, of its menu
 /// where it is ready, and of the UI's choice.
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeOption {
@@ -218,11 +218,11 @@ pub struct RuntimeOption {
     pub label: String,
     /// How it isolates an env.
     pub description: String,
-    /// The oldest version luoto runs on.
+    /// The oldest version supported.
     pub min: String,
     /// Its own install page.
     pub url: String,
-    /// What was found of it: its version, and what keeps luoto from using it.
+    /// What was found of it: its version, and what keeps it from being used.
     pub status: String,
     /// Setup can use it: installed, new enough, and running unless setup starts it.
     pub ready: bool,
@@ -301,7 +301,7 @@ fn option(runtime: RuntimeChoice, found: Option<&RuntimeInfo>, os: &str) -> Runt
     }
 }
 
-/// The runtimes luoto runs on here, in the order setup lists and prefers them: Apple's
+/// The runtimes supported here, in the order setup lists and prefers them: Apple's
 /// `container` where it can run (`apple` from [`probe_apple`]), podman, Docker.
 pub fn runtime_options(
     d: &Detection,
@@ -329,7 +329,7 @@ pub fn runtime_options(
     options
 }
 
-/// What setup says where no runtime is ready: each one luoto runs on with its oldest
+/// What setup says where no runtime is ready: each supported one with its oldest
 /// version, what was found of it, how it isolates an env and its own install page. `wsl` is
 /// what Windows said of WSL.
 pub fn listing(options: &[RuntimeOption], wsl: Option<&str>) -> String {
@@ -431,7 +431,7 @@ pub fn configured(global: &config::GlobalConfig) -> Option<Flavor> {
     }
 }
 
-/// What setup says once envs run on Docker, where luoto adds no VM and no gVisor of its
+/// What setup says once envs run on Docker, where setup adds no VM and no gVisor of its
 /// own: which kernel a dev container is on, and the one way to put gVisor under it.
 fn docker_note(os: &str) -> String {
     let kernel = if matches!(os, "macos" | "windows") {
@@ -641,7 +641,7 @@ fn podman_ready(
     } else if rt.flavor == Flavor::Podman {
         global.gvisor = match which("runsc") {
             Some(runsc) => {
-                let wrapper = paths.data.join("luoto-runsc");
+                let wrapper = paths.data.join(shared::identity::RUNSC_WRAPPER);
                 std::fs::create_dir_all(&paths.data)?;
                 std::fs::write(&wrapper, machine::runsc_wrapper(&runsc))?;
                 #[cfg(unix)]
@@ -736,7 +736,7 @@ fn finish(
 }
 
 /// The root CAs this Mac trusts beyond the public ones (a company's, which a network that
-/// inspects TLS needs for every upstream), offered for every env: written to a file of luoto's
+/// inspects TLS needs for every upstream), offered for every env: written to a file of the CLI's
 /// that config.toml's `cas` names, which later setups keep in step with the Mac. Its summary
 /// row, once trusted.
 #[cfg(target_os = "macos")]
@@ -843,7 +843,7 @@ enum Network {
     NoDns,
     /// The container didn't say: why.
     Unknown(String),
-    /// No luoto image to start a container from.
+    /// Neither the tools nor the base image to start a container from.
     NoImage,
 }
 
@@ -901,7 +901,7 @@ fn network_line(flavor: Flavor, found: &Network) -> (bool, String) {
     }
 }
 
-/// Whether a container reaches the internet, where containers run in VMs luoto doesn't
+/// Whether a container reaches the internet, where containers run in VMs the CLI doesn't
 /// see into (Apple's, luoto's own): a throwaway one from an image that is here, on the
 /// runtime's own network, tries a public address and a name. `None` on other runtimes.
 fn network_check(ctx: &Ctx) -> Option<(bool, String)> {
@@ -985,7 +985,7 @@ pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Resul
 /// its own rules name.
 fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
-    out.say(format!("luoto {}", luoto_shared::VERSION));
+    out.say(format!("{} {}", shared::identity::NAME, shared::VERSION));
     let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
     let outdated = crate::format::outdated(&ctx.paths);
     if outdated.is_empty() {
@@ -1168,7 +1168,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         Err(_) => out.say("vault: not running (starts with the first `luoto up`)".into()),
     }
     let probe_port = 47_000 + (rand::random::<u16>() % 1000);
-    let probe_name = format!("luoto-probe-{probe_port}");
+    let probe_name = format!("{}-{probe_port}", shared::identity::PROBE_BANNER);
     // A host-network listener on the env's gateway; Apple's dev containers have no network.
     let probe = crate::progress::wait("starting a probe for the self-tests", || {
         if ctx.rt.flavor == Flavor::Apple {
@@ -1185,7 +1185,10 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             &ctx.image("tools"),
             "sh",
             "-c",
-            &format!("while true; do echo luoto-probe | nc -l -p {probe_port}; done"),
+            &format!(
+                "while true; do echo {} | nc -l -p {probe_port}; done",
+                shared::identity::PROBE_BANNER
+            ),
         ])
     });
     for env_name in config::list_envs(&ctx.paths)? {
@@ -1292,9 +1295,9 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
     (false, line("FAIL", detail))
 }
 
-/// Where luoto's containers run has swap: whether the vault stays out of it, and what can be
+/// Where the envs' containers run has swap: whether the vault stays out of it, and what can be
 /// paged to it anyway. Nothing without swap (luoto's VM, Apple's VMs).
-fn swap_line(v: &luoto_shared::ctl::VaultStatus) -> Option<String> {
+fn swap_line(v: &shared::ctl::VaultStatus) -> Option<String> {
     if v.swap_kib == 0 {
         return None;
     }
@@ -1420,7 +1423,7 @@ mod tests {
 
     #[test]
     fn swap_is_named_only_where_there_is_some() {
-        let v = |swap_kib, swap_max: Option<&str>| luoto_shared::ctl::VaultStatus {
+        let v = |swap_kib, swap_max: Option<&str>| shared::ctl::VaultStatus {
             version: "x".into(),
             started: chrono::Utc::now(),
             locked: false,

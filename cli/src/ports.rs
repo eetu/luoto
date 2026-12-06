@@ -31,7 +31,7 @@ pub const MAX_QUIET: usize = 64;
 /// in the one watcher all envs share.
 pub const MAX_FORWARDS: usize = 256;
 
-/// Whether the watcher forwards `port` on its own: any above the privileged ones but luoto's
+/// Whether the watcher forwards `port` on its own: any above the privileged ones but the
 /// UI ports, so no env serves a page on the UI's origin.
 pub fn forwards_on_its_own(port: u16) -> bool {
     port >= 1024 && !crate::names::ui_ports().contains(&port)
@@ -134,11 +134,11 @@ pub struct Listening {
 }
 
 /// The line that ends one printing of the tables.
-const LISTENING_END: &str = "--luoto-end--";
+const LISTENING_END: &str = concat!("--", shared::product!(), "-end--");
 /// The most one printing may hold: the sandbox writes what that `exec` prints.
 const LISTENING_CAP: usize = 1 << 20;
 /// Where the newest loop keeps its pid (the tmpfs every dev container has, root's).
-const LISTENING_PID: &str = "/run/luoto/listening.pid";
+const LISTENING_PID: &str = shared::dir!(run, "listening.pid");
 
 /// The loop printing the tables every 2 s while `pid_file` names it. One that can't write or
 /// read the file runs on.
@@ -276,7 +276,7 @@ pub enum Listened {
     Ports(BTreeSet<u16>),
     /// Nothing now: before the first printing, or while its `exec` waits to start again.
     Unknown,
-    /// Its `exec` ended as the env's helper answers when older than this luoto; it isn't
+    /// Its `exec` ended as the env's helper answers when older than this CLI; it isn't
     /// started again until asked anew.
     Older(OlderHelper),
 }
@@ -542,7 +542,7 @@ fn held_copy(from: &mut impl Read, to: &TcpStream) -> bool {
     ended
 }
 
-/// `LOCAL:ENV`, or one port for both; never a local port of luoto's UI.
+/// `LOCAL:ENV`, or one port for both; never a local port of the UI.
 pub fn parse_spec(spec: &str) -> Result<(u16, u16)> {
     let parse = |p: &str| {
         p.trim()
@@ -559,7 +559,7 @@ pub fn parse_spec(spec: &str) -> Result<(u16, u16)> {
     Ok((local, env))
 }
 
-/// A page an env serves on luoto's UI port would share the UI's origin, where it can act as
+/// A page an env serves on the UI's port would share the UI's origin, where it can act as
 /// the UI: no env is published or forwarded there.
 pub fn ui_port_refused(port: u16) -> Result<()> {
     if crate::names::ui_ports().contains(&port) {
@@ -710,7 +710,7 @@ mod tests {
             dir.path(),
             &format!(
                 "*\" {} root \"*) echo \"error: unrecognized subcommand 'root'\" >&2; exit 2 ;;",
-                luoto_shared::SANDBOX
+                shared::SANDBOX
             ),
         );
         let (t0, mut l) = (Instant::now(), Listeners::default());

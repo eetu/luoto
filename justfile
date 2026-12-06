@@ -1,4 +1,4 @@
-# luoto task runner. `just` with no args lists recipes.
+# Task runner. `just` with no args lists recipes.
 
 yarn := "node " + (justfile_directory() / "frontend" / `awk '/^yarnPath:/{print $2}' frontend/.yarnrc.yml`)
 # macOS and Windows: luoto's own VM (`luoto setup` creates it).
@@ -15,7 +15,7 @@ default:
 install:
     cd frontend && {{yarn}} install
 
-# Build the UI bundle (embedded into the luoto binary).
+# Build the UI bundle (embedded into the CLI binary).
 ui-build:
     cd frontend && {{yarn}} build
 
@@ -23,7 +23,7 @@ ui-build:
 build: ui-build
     cargo build --release --workspace
 
-# Install the luoto CLI from this checkout.
+# Install the CLI from this checkout.
 install-cli: ui-build
     cargo install --path cli --locked
 
@@ -31,11 +31,11 @@ install-cli: ui-build
 # an installed release in the same VM. Debug builds read the UI from frontend/dist.
 # Link ~/.local/bin/luoto-dev to this checkout's debug build, so it runs the latest build.
 link-dev:
-    cargo build -p luoto
+    cargo build -p cli
     mkdir -p ~/.local/bin
     ln -sfn "{{target}}/debug/luoto" ~/.local/bin/luoto-dev
 
-# Build the gate, vault, tools and base images where luoto runs them.
+# Build the gate, vault, tools and base images where the CLI runs them.
 images:
     {{runtime}} build {{builder}} -f Containerfile --target gate -t localhost/luoto-gate:dev .
     {{runtime}} build {{builder}} -f Containerfile --target vault -t localhost/luoto-vault:dev .
@@ -60,7 +60,7 @@ dev:
         done
     }
     trap cleanup INT TERM EXIT
-    cargo run -p luoto -- ui --no-open --port 7878 &
+    cargo run -p cli -- ui --no-open --port 7878 &
     pids="$pids $!"
     ( cd frontend && exec {{yarn}} dev ) &
     pids="$pids $!"
@@ -79,17 +79,17 @@ test:
 
 # Generate the UI's TypeScript types from the API's Rust types (`cargo test` checks them).
 types:
-    LUOTO_WRITE_TYPES=1 cargo test -p luoto --test api_types
+    LUOTO_WRITE_TYPES=1 cargo test -p cli --test api_types
 
 # Gate + vault integration tests (spawned binaries, local test upstreams).
 it:
-    cargo test -p luoto-integration -- --ignored --test-threads=1
+    cargo test -p integration -- --ignored --test-threads=1
 
 # End to end, pull-on-stop, gRPC, shares, servers, an older config format and the UI's
 # terminal: envs made and removed in this build's instance (`luoto-dev`). Needs a container
 # runtime and `just images`.
 e2e:
-    cargo test -p luoto --test pull_on_stop --test grpc --test shares --test servers --test old_config --test terminal --test sudo -- --ignored --nocapture
+    cargo test -p cli --test pull_on_stop --test grpc --test shares --test servers --test old_config --test terminal --test sudo -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:
@@ -98,7 +98,7 @@ test-ui:
 # The built UI in a real `luoto ui` (the debug build) on a stub runtime: the guard, the CSP and
 # a terminal's socket, which `test-ui`'s mocks stand in for.
 test-ui-live: ui-build
-    cargo build -p luoto
+    cargo build -p cli
     cd frontend && LUOTO_BIN="{{target}}/debug/luoto" {{yarn}} test:live
 
 # UI review: corner cases × settings, probed for UX problems, as a contact sheet (not a gate).
@@ -142,7 +142,7 @@ casts:
     set -euo pipefail
     # LUOTO_CAST_BIN=luoto records with an installed release (its images, `luoto-<env>` names).
     if [ -z "${LUOTO_CAST_BIN:-}" ]; then
-        cargo build -p luoto
+        cargo build -p cli
         export LUOTO_CAST_BIN="$PWD/target/debug/luoto"
     fi
     # A full path: in the recording, docs/casts/bin/luoto (which runs this) is first on PATH.
@@ -181,7 +181,7 @@ casts:
 shots *args: ui-build
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build -p luoto
+    cargo build -p cli
     luoto="$PWD/target/debug/luoto"
     if "$luoto" status -e demo >/dev/null 2>&1; then
         echo "luoto-dev has an env \`demo\`; remove it first" >&2

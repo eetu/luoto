@@ -14,7 +14,7 @@ type Step = fn(&mut DocumentMut) -> Vec<String>;
 /// `MIGRATIONS[i]` upgrades format `i + 1` to `i + 2`.
 const MIGRATIONS: &[Step] = &[servers_and_shares];
 
-/// The format this luoto reads and writes.
+/// The format this version reads and writes.
 pub const CURRENT: u32 = MIGRATIONS.len() as u32 + 1;
 
 /// Format 1 to 2: `[model_servers]` is `[servers]`, which holds any API code in the env calls;
@@ -76,7 +76,7 @@ fn first_saying(path: &Path) -> bool {
 }
 
 /// `text` (the file at `path`) in the current format; what an upgrade changed is said once a
-/// file, when the command ends. Refuses a file written by a newer luoto, whose keys this one
+/// file, when the command ends. Refuses a file written by a newer version, whose keys this one
 /// would misread.
 pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
     let up = upgrade_with(path, text, MIGRATIONS)?;
@@ -129,7 +129,7 @@ pub fn quietly(text: &str) -> Result<Upgraded> {
     upgrade_with(Path::new("config"), text, MIGRATIONS)
 }
 
-/// The config files of this luoto that an upgrade changes, with what it changes: config.toml
+/// The config files of this instance that an upgrade changes, with what it changes: config.toml
 /// and every env's file. The caller says so; loading them later in this process doesn't.
 pub fn outdated(paths: &crate::paths::Paths) -> Vec<(std::path::PathBuf, Upgraded)> {
     let envs = crate::config::list_envs(paths).unwrap_or_default();

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use luoto_shared::profiles;
 use serde::{Deserialize, Serialize};
+use shared::identity::PROJECT_FILE;
+use shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::deps;
@@ -40,7 +41,7 @@ impl Part {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ended {
     pub at: DateTime<Utc>,
-    /// Why it failed, as luoto said it; none when it worked.
+    /// Why it failed, as the CLI said it; none when it worked.
     pub failed: Option<String>,
     /// Hosts the gate denied it that installs may not reach.
     #[serde(default)]
@@ -135,7 +136,7 @@ pub fn record(paths: &Paths, env: &str, worked: &[Part], failed: Option<(Part, &
 pub enum Have {
     Installed,
     Missing,
-    /// Not read: the env isn't running, or has no package manager luoto knows.
+    /// Not read: the env isn't running, or has no known package manager.
     Unknown,
 }
 
@@ -176,7 +177,7 @@ pub struct Package {
 #[derive(Clone, Debug, Serialize)]
 pub struct Installs {
     /// What the env holds was read: it runs. Otherwise every `have` is unknown, and the
-    /// toolchains are only those luoto asks for (the project's pins are read in the env).
+    /// toolchains are only those the config asks for (the project's pins are read in the env).
     pub read: bool,
     pub tools: Vec<Tool>,
     pub packages: Vec<Package>,
@@ -211,7 +212,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
         } else if ctx.global.deps.system.iter().any(|s| s == name) {
             "config.toml"
         } else {
-            "luoto.toml"
+            PROJECT_FILE
         }
         .into()
     };
@@ -261,7 +262,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
     Ok(out)
 }
 
-/// luoto's own `[tools]` ([`deps::tools_for`]): each tool's version and where it is asked for.
+/// The config's own `[tools]` ([`deps::tools_for`]): each tool's version and where it is asked for.
 fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String, (String, String)> {
     deps::tools_for(ctx, cfg)
         .into_iter()
@@ -269,14 +270,17 @@ fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String,
             let from = if own.tools.contains_key(&name) {
                 "this env".to_string()
             } else if cfg.tools.contains_key(&name) {
-                "luoto.toml".to_string()
+                PROJECT_FILE.to_string()
             } else if ctx.global.tools.contains_key(&name) {
                 "config.toml".to_string()
             } else {
                 cfg.agents
                     .names()
                     .find(|a| profiles::agent(a).is_some_and(|p| p.tools.contains_key(&name)))
-                    .map_or_else(|| "luoto".to_string(), |a| format!("agent {a}"))
+                    .map_or_else(
+                        || shared::identity::NAME.to_string(),
+                        |a| format!("agent {a}"),
+                    )
             };
             let wanted = match v {
                 toml::Value::String(s) => s,
@@ -288,8 +292,9 @@ fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String,
 }
 
 /// The toolchains as mise sees them in the env: what it uses in each folder that pins some
-/// (the project's pins over luoto's), then luoto's own that no folder uses, installed when
-/// mise holds any version of it. Names and paths are mise's, from the env, so shown escaped.
+/// (the project's pins over the config's), then the config's own that no folder uses,
+/// installed when mise holds any version of it. Names and paths are mise's, from the env, so
+/// shown escaped.
 fn tool_rows(
     wanted: &BTreeMap<String, (String, String)>,
     held: &deps::Held,
@@ -305,7 +310,7 @@ fn tool_rows(
                 let from = match source {
                     Some(deps::MISE_CONF) => wanted
                         .get(name)
-                        .map_or_else(|| "luoto".to_string(), |(_, f)| f.clone()),
+                        .map_or_else(|| shared::identity::NAME.to_string(), |(_, f)| f.clone()),
                     Some(path) => show(&source_shown(path, home)),
                     None => "mise".to_string(),
                 };
@@ -498,7 +503,7 @@ mod tests {
                 version: Some("24.11.1".into()),
             }
         );
-        // luoto's own config names where the env's file asked for it.
+        // A tool from the config names the file that asks for it: this env's.
         assert_eq!(
             (row("emsdk").from.as_str(), row("emsdk").have),
             ("this env", Have::Missing)

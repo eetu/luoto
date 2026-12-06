@@ -1,4 +1,4 @@
-//! `luoto export` and `luoto import`: an env moved to another luoto (a release and a source
+//! `luoto export` and `luoto import`: an env moved to another instance (a release and a source
 //! build are separate instances in one VM, `names::instance`) or another machine, as one file
 //! (`archive.rs`). Each volume streams through a container in the env's user namespace
 //! (`env::dev_id_map`; on Apple's `container`, a VM of its own), so the archive holds the
@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use shared::identity::PROJECT_FILE;
 
 use crate::archive::{self, Head, Manifest, Moved, Part};
 use crate::config::{self, EnvConfig, EnvFile};
@@ -63,7 +64,7 @@ fn caps(write: bool) -> &'static [&'static str] {
     }
 }
 
-/// A container of luoto's tools image with the volume `vol` alone, in the env's user
+/// A container of the tools image with the volume `vol` alone, in the env's user
 /// namespace (`id_map`): no network, a read-only root and only [`caps`]. Each command runs
 /// in a container of its own, whose output isn't logged: it is the volume's contents.
 /// Apple's `container` logs a container's output to a file on this machine, but not an
@@ -204,7 +205,7 @@ fn keep_this_machines_own(cfg: &mut EnvFile) {
     cfg.cfg.workspace.dangerously_pull_on_stop = false;
 }
 
-/// Apple's helper for env's volume `what`: a `.` no env or container name of luoto's has
+/// Apple's helper for env's volume `what`: a `.` no env or container name of the CLI's has
 /// keeps it apart from them.
 fn helper_name(env: &str, what: &str) -> String {
     format!("{}.{what}.move", names::dev(env))
@@ -360,7 +361,7 @@ impl Progress {
 
 /// The archive's path: `file`, or `<env>.luoto.tar` in it when it is a folder, or here.
 fn destination(file: Option<&str>, env: &str) -> Result<PathBuf> {
-    let name = format!("{env}.luoto.tar");
+    let name = format!("{env}{}", shared::identity::ARCHIVE_SUFFIX);
     let path = match file {
         None => PathBuf::from(&name),
         Some(f) => {
@@ -450,7 +451,7 @@ pub fn export(env: &str, file: Option<&str>, no_home: bool, yes: bool) -> Result
         "  config     {}{}, its repos and your answers about them",
         crate::ssh::tilde(&cfg_path),
         if project.is_some() {
-            ", the accepted luoto.toml"
+            concat!(", the accepted ", shared::project_file!())
         } else {
             ""
         }
@@ -769,7 +770,7 @@ fn credential_hosts(name: &str, cfg: &EnvConfig) -> Result<Vec<(String, String)>
                 config::extend_unique(&mut hosts, [display(&i.host)]);
             }
             let to = match spec {
-                luoto_shared::creds::BindingSpec::SshAgent { .. } => format!(
+                shared::creds::BindingSpec::SshAgent { .. } => format!(
                     "logs in to {}",
                     cfg.credentials
                         .ssh
@@ -830,7 +831,7 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
     policy_lines(cfg, &mut line);
     if head.project.is_some() {
         line(
-            "luoto.toml",
+            PROJECT_FILE,
             "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
                 .into(),
         );
@@ -1183,7 +1184,7 @@ fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig) -> EnvState {
         .0
         .iter()
         .filter_map(|(n, o)| {
-            let a = luoto_shared::profiles::agent(n)?;
+            let a = shared::profiles::agent(n)?;
             let (_, w) = crate::agents::settings(&a, o, cfg, &Default::default());
             (!w.is_empty()).then(|| (n.clone(), w))
         })
@@ -1505,7 +1506,7 @@ mod tests {
         assert!(write.contains(&format!("--uidmap 0:{start}:65536")));
         assert!(write.ends_with("-v luoto-web-home:/v img tar -x --numeric-owner -f - -C /v"));
 
-        // Docker's dev containers have no ID map of luoto's, nor do these.
+        // Docker's dev containers get no ID map, nor do these.
         let docker = tar_args(&rt(Flavor::Docker), "img", "v", Some(start), true).join(" ");
         assert!(!docker.contains("--uidmap"));
         // Each octet its own range, as the dev container's.

@@ -1,9 +1,9 @@
-//! `sandbox root -- <argv>`: how luoto starts what it runs as root in a dev container, init.sh
+//! `sandbox root -- <argv>`: how the host starts what it runs as root in a dev container, init.sh
 //! and every root `exec` (`runtime::Exec::root` on the host). The container's environment is
 //! the image's, which may point HOME, a loader, an interpreter or apt's config at folders the
 //! env's user writes. This binary is static, so no loader variable reaches it, and it replaces
 //! itself with `argv` in root's own environment: [`path`], `HOME=/root`, `/` as its folder, and
-//! the variables luoto sets on the container (`luoto_shared::luoto_sets`).
+//! the variables the host sets on the container (`shared::luoto_sets`).
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
+use shared::identity::vars;
 
 /// Run `argv` as described above, with `set` (`NAME=value`) added; returns only when it can't.
 pub fn run(set: &[String], argv: &[String]) -> Result<ExitCode> {
@@ -40,7 +41,7 @@ pub fn command(set: &[String], argv: &[String]) -> Result<std::process::Command>
     Ok(c)
 }
 
-/// Root's environment from the container's (`from`): the variables luoto sets, then PATH,
+/// Root's environment from the container's (`from`): the variables the host sets, then PATH,
 /// HOME and `set`.
 fn environment(
     from: impl IntoIterator<Item = (OsString, OsString)>,
@@ -49,12 +50,12 @@ fn environment(
 ) -> Result<Vec<(OsString, OsString)>> {
     let from: Vec<(OsString, OsString)> = from.into_iter().collect();
     let var = |name: &str| from.iter().find(|(n, _)| n == name).map(|(_, v)| v);
-    let sudo_off = var("LUOTO_SUDO").is_some_and(|v| v == "off");
+    let sudo_off = var(vars::SUDO).is_some_and(|v| v == "off");
     let image = var("PATH").and_then(|v| v.to_str()).unwrap_or_default();
     let root_path = path(image, sudo_off, writable);
     let mut env: Vec<(OsString, OsString)> = from
         .iter()
-        .filter(|(n, _)| n.to_str().is_some_and(luoto_shared::luoto_sets))
+        .filter(|(n, _)| n.to_str().is_some_and(shared::luoto_sets))
         .cloned()
         .collect();
     env.push(("PATH".into(), root_path.into()));
@@ -68,11 +69,11 @@ fn environment(
     Ok(env)
 }
 
-/// Root's PATH: [`luoto_shared::ROOT_PATH`], then the folders of the image's own (`image`) it
+/// Root's PATH: [`shared::ROOT_PATH`], then the folders of the image's own (`image`) it
 /// lacks, for an image that keeps its tools elsewhere (`/opt/conda/bin`): all of them while the
 /// env's user may become root anyway, else only those nobody else can change (`writable`).
 pub fn path(image: &str, sudo_off: bool, writable: impl Fn(&Path) -> bool) -> String {
-    let mut dirs: Vec<&str> = luoto_shared::ROOT_PATH.split(':').collect();
+    let mut dirs: Vec<&str> = shared::ROOT_PATH.split(':').collect();
     for d in image.split(':') {
         if d.starts_with('/')
             && !dirs.contains(&d)
@@ -210,10 +211,15 @@ mod tests {
             ("PATH", "/home/dev/.local/bin:/usr/bin"),
             ("HTTPS_PROXY", "http://gate:3128"),
             ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
-            ("LUOTO_SUDO", "off"),
+            (vars::SUDO, "off"),
         ]
         .map(|(n, v)| (OsString::from(n), OsString::from(v)));
-        let env = environment(image, &["LUOTO_PROBE=1".into()], |_| true).unwrap();
+        let env = environment(
+            image,
+            &[concat!(shared::env_var!("PROBE"), "=1").into()],
+            |_| true,
+        )
+        .unwrap();
         let got: Vec<(&str, &str)> = env
             .iter()
             .map(|(n, v)| (n.to_str().unwrap(), v.to_str().unwrap()))
@@ -223,10 +229,10 @@ mod tests {
             [
                 ("HTTPS_PROXY", "http://gate:3128"),
                 ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
-                ("LUOTO_SUDO", "off"),
-                ("PATH", luoto_shared::ROOT_PATH),
+                (vars::SUDO, "off"),
+                ("PATH", shared::ROOT_PATH),
                 ("HOME", "/root"),
-                ("LUOTO_PROBE", "1"),
+                (vars::PROBE, "1"),
             ]
         );
         assert!(environment([], &["X".into()], |_| false).is_err());
@@ -238,7 +244,7 @@ mod tests {
         let sys = t.at("sys/bin").display().to_string();
         let open = t.at("open/bin").display().to_string();
         let image = format!("{open}:/usr/bin:relative::{sys}");
-        let base = luoto_shared::ROOT_PATH;
+        let base = shared::ROOT_PATH;
         assert_eq!(
             path(&image, false, t.writable()),
             format!("{base}:{open}:{sys}")

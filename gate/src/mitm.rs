@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
-use luoto_shared::events::{EventKind, Intake};
-use luoto_shared::host::normalize_host;
-use luoto_shared::policy::DenyReason;
 use rustls::AlertDescription;
+use shared::events::{EventKind, Intake};
+use shared::host::normalize_host;
+use shared::policy::DenyReason;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::time::timeout;
 use tokio_rustls::LazyConfigAcceptor;

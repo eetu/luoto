@@ -38,8 +38,8 @@ allows more on the API host gets it without the token.
 
 The token's own permissions are the other limit, and the only one under write: a Hetzner Read
 token, a DigitalOcean Read Only or custom-scoped token, Cloudflare permissions on only the
-zones and accounts the env works on. UpCloud tokens have no read-only kind, so luoto's read is
-their only read limit; a subaccount's permissions narrow them.
+zones and accounts the env works on. UpCloud tokens have no read-only kind, so the gate's
+read access is their only read limit; a subaccount's permissions narrow them.
 
 Write is a way out of the env: a server's user data, a Worker's script or anything else you
 create runs outside it, with the internet, carrying what code in the env gave it. Give write

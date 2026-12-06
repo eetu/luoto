@@ -17,10 +17,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use luoto_shared::ignore::Ignore;
-use luoto_shared::live::{Kind, TEMP_PREFIX, permissions};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
+use shared::ignore::Ignore;
+use shared::live::{Kind, TEMP_PREFIX, permissions};
 
 use super::*;
 
@@ -42,9 +42,9 @@ const MARK: &[u8] = b"SECRET-KEY-0c0ffee";
 fn config(cases: u32) -> Config {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok());
     Config {
-        cases: env("LUOTO_SIM_CASES").map_or(cases, |n: u64| n as u32),
+        cases: env(shared::env_var!("SIM_CASES")).map_or(cases, |n: u64| n as u32),
         failure_persistence: None,
-        rng_seed: RngSeed::Fixed(env("LUOTO_SIM_SEED").unwrap_or(0x006c_756f_746f)),
+        rng_seed: RngSeed::Fixed(env(shared::env_var!("SIM_SEED")).unwrap_or(0x006c_756f_746f)),
         ..Config::default()
     }
 }
@@ -1800,7 +1800,7 @@ impl Hostile {
             }
             Bad::Raw(bytes) => out.extend_from_slice(bytes),
             Bad::Body(body) => {
-                if luoto_shared::frame::encode(body, &mut out).is_err() {
+                if shared::frame::encode(body, &mut out).is_err() {
                     out.extend_from_slice(&[0, 0]);
                 }
             }

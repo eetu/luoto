@@ -3,6 +3,7 @@
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
+use shared::identity::PROJECT_FILE;
 
 use crate::config::EnvFile;
 use crate::env::{Ctx, Env};
@@ -20,7 +21,7 @@ pub fn project(
     let ctx = Ctx::load()?;
     if forget {
         project::ignore(&ctx, name)?;
-        out!("`{name}` no longer applies the project's luoto.toml");
+        out!("`{name}` no longer applies the project's {PROJECT_FILE}");
         return Ok(ExitCode::SUCCESS);
     }
     let mut took = None;
@@ -33,7 +34,7 @@ pub fn project(
         let running = dev_runs();
         if let project::FolderCopy::Newer(_) = project::folder_copy(&ctx, name, || running)? {
             out!(
-                "luoto.toml in your folder changed since the env took its copy: `luoto project \
+                "{PROJECT_FILE} in your folder changed since the env took its copy: `luoto project \
                  apply -e {name}` takes it in"
             );
         }
@@ -42,47 +43,49 @@ pub fn project(
     // What was taken is what is reviewed and applied, not what the env made of it since.
     if !project::taken_intact(took.as_deref(), st.text.as_deref()) {
         bail!(
-            "luoto.toml in `{name}` is no longer the text taken from your folder: something in \
+            "{PROJECT_FILE} in `{name}` is no longer the text taken from your folder: something in \
              the env changed it meanwhile. Nothing is applied; `luoto project apply -e {name}` \
              reviews what is there"
         );
     }
     let show = |lines: &[(String, String)]| project::print_entries(lines, "  ");
     match st.state {
-        project::State::None => println!("the project has no luoto.toml"),
+        project::State::None => println!("the project has no {PROJECT_FILE}"),
         project::State::Invalid => println!(
             "{}",
             crate::text::hang(
-                "the project's luoto.toml is not applied: ",
+                &format!("the project's {PROJECT_FILE} is not applied: "),
                 st.error.as_deref().unwrap_or(""),
                 crate::text::columns()
             )
         ),
         project::State::Removed => {
-            println!("the project no longer has luoto.toml; these accepted settings still apply:");
+            println!(
+                "the project no longer has {PROJECT_FILE}; these accepted settings still apply:"
+            );
             show(&st.accepted);
         }
         project::State::Accepted => {
-            out!("luoto.toml is accepted and applies to `{name}`:");
+            out!("{PROJECT_FILE} is accepted and applies to `{name}`:");
             show(&st.current);
         }
         project::State::Declined => {
-            out!("luoto.toml is ignored for `{name}` (this version):");
+            out!("{PROJECT_FILE} is ignored for `{name}` (this version):");
             show(&st.current);
         }
         project::State::Changed => {
-            println!("luoto.toml changed since you accepted it:");
+            println!("{PROJECT_FILE} changed since you accepted it:");
             for l in &st.diff {
                 println!("  {l}");
             }
         }
         project::State::New => {
-            println!("luoto.toml (not accepted; written in the repository, so review it):");
+            println!("{PROJECT_FILE} (not accepted; written in the repository, so review it):");
             show(&st.current);
         }
         project::State::Unread => {
             out!(
-                "env `{name}` is not running, and its luoto.toml is only in the env: `luoto up \
+                "env `{name}` is not running, and its {PROJECT_FILE} is only in the env: `luoto up \
                  -e {name}` reads it"
             );
             if !st.accepted.is_empty() {
@@ -148,7 +151,7 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
     }
     if cfg.workspace.dir.is_none() && cfg.workspace.url.is_none() {
         bail!(
-            "a virtual workspace has no luoto.toml to write; `luoto project suggest -e {name}` \
+            "a virtual workspace has no {PROJECT_FILE} to write; `luoto project suggest -e {name}` \
              prints one for a repository of the team's"
         );
     }

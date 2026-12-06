@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use luoto_shared::api::{AccessRequest, Install, RequestStatus};
-use luoto_shared::ctl::GateCtl;
+use shared::api::{AccessRequest, Install, RequestStatus};
+use shared::ctl::GateCtl;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::env::Ctx;
@@ -57,13 +57,13 @@ pub fn of(cfg: &EnvConfig) -> BTreeMap<String, Value> {
 
 /// What is wrong with `name` as a variable of the env's.
 pub fn check_name(name: &str) -> Result<()> {
-    match luoto_shared::variable_refused(name) {
+    match shared::variable_refused(name) {
         Some(why) => bail!("{}", display(&why)),
         None => Ok(()),
     }
 }
 
-/// What luoto sets in the env's shells besides its own variables: credentials' placeholders
+/// What the CLI sets in the env's shells besides its own variables: credentials' placeholders
 /// and agents' settings. A value of the env's own in their place would replace a placeholder,
 /// and could put the real secret where the gate keeps it out.
 pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTreeSet<String> {
@@ -75,7 +75,7 @@ pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTre
         .collect()
 }
 
-/// [`check_name`], and that luoto sets no `name` of its own in `env`.
+/// [`check_name`], and that the CLI sets no `name` of its own in `env`.
 fn check_free(ctx: &Ctx, env: &str, name: &str) -> Result<()> {
     check_name(name)?;
     let p = crate::env::plan(ctx, env)?;
@@ -129,7 +129,7 @@ pub fn ask(ctx: &Ctx, mode: Mode, env: &str, name: &str, own: &EnvConfig) -> Res
     let label = format!("`{}`", display(name));
     // The env's own: the same name in another env never offers this one's.
     let acct = format!("sandbox.{env}.{name}");
-    let title = format!("luoto {env} {name}");
+    let title = format!("{} {env} {name}", shared::identity::NAME);
     let help = crate::prompt::menu_help(mode.esc());
     let ask = crate::wizard::SecretAsk {
         label: &label,
@@ -448,7 +448,7 @@ mod tests {
             host: String::new(),
             port: None,
             mode: None,
-            access: luoto_shared::policy::AccessLevel::Read,
+            access: shared::policy::AccessLevel::Read,
             paths: vec![],
             private: false,
             ws: false,

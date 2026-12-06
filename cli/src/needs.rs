@@ -10,8 +10,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
-use luoto_shared::profiles;
 use serde::{Deserialize, Serialize};
+use shared::identity::PROJECT_FILE;
+use shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::env::Ctx;
@@ -154,7 +155,7 @@ impl Need {
             )),
             Need::Azure { subscriptions } => match subscriptions
                 .iter()
-                .find(|s| !luoto_shared::azure_identity::is_guid(s))
+                .find(|s| !shared::azure_identity::is_guid(s))
             {
                 Some(s) => Err(format!(
                     "needs.azure.subscriptions: `{}` is not a subscription ID",
@@ -298,7 +299,7 @@ impl Need {
         match self {
             Need::Github(r) => {
                 let line = format!(
-                    "{} (GitHub, named by the project's luoto.toml) has no credential, so the \
+                    "{} (GitHub, named by the project's {PROJECT_FILE}) has no credential, so the \
                      env can only fetch it if it is public.",
                     display(r)
                 );
@@ -361,7 +362,7 @@ fn ask_ca(
     let certs = crate::trust::certs(pem).map_err(anyhow::Error::msg)?;
     let covers = scopes(hosts).into_iter().collect::<Vec<_>>().join(", ");
     let line = format!(
-        "The project's luoto.toml asks you to trust its CA `{}` for {covers}: the gate then \
+        "The project's {PROJECT_FILE} asks you to trust its CA `{}` for {covers}: the gate then \
          accepts the certificates it signs there, and the env trusts it for what reaches it \
          unread (a tunnel). Check its fingerprint with whoever runs it.",
         display(name)
@@ -449,14 +450,14 @@ fn github_url(repo: &str) -> String {
 }
 
 fn exact_host(h: &str) -> bool {
-    !h.contains(['*', '/', ' ']) && luoto_shared::host::normalize_host(h.trim()).is_ok()
+    !h.contains(['*', '/', ' ']) && shared::host::normalize_host(h.trim()).is_ok()
 }
 
 /// What is wrong with `n`, a luoto.toml's.
 pub fn check(n: &Needs) -> Result<()> {
     for need in Need::all(n) {
         if let Err(e) = need.check() {
-            bail!("luoto.toml: {e}");
+            bail!("{PROJECT_FILE}: {e}");
         }
     }
     Ok(())
@@ -521,7 +522,7 @@ static LATER: std::sync::Mutex<BTreeSet<(String, String)>> = std::sync::Mutex::n
 pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
     let Some((_, p)) = crate::project::accepted(ctx, env) else {
         if mode == Mode::Change {
-            out!("env `{env}` has no accepted luoto.toml, so nothing it needs");
+            out!("env `{env}` has no accepted {PROJECT_FILE}, so nothing it needs");
         }
         return Ok(false);
     };
@@ -540,7 +541,7 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
         .collect();
     if asked.is_empty() {
         if mode == Mode::Change {
-            println!("the project's luoto.toml needs nothing only you add");
+            println!("the project's {PROJECT_FILE} needs nothing only you add");
         }
         return Ok(false);
     }
@@ -571,9 +572,11 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
         println!(
             "\n{}",
             text::wrap(
-                "The project's luoto.toml needs credentials only you can add: the gate adds them \
-                 to requests, and the sandbox sees a placeholder (a sandbox secret is the \
-                 exception).",
+                &format!(
+                    "The project's {PROJECT_FILE} needs credentials only you can add: the gate adds them \
+                     to requests, and the sandbox sees a placeholder (a sandbox secret is the \
+                     exception)."
+                ),
                 "",
                 text::columns()
             )
@@ -604,7 +607,7 @@ fn ask_provider(ctx: &Ctx, mode: Mode, env: &str, name: &str, own: &EnvConfig) -
     use crate::agents::Auth;
     let Some(p) = profiles::provider(name) else {
         out!(
-            "luoto.toml: needs.credentials: no provider `{}`",
+            "{PROJECT_FILE}: needs.credentials: no provider `{}`",
             display(name)
         );
         return Ok(false);
@@ -769,7 +772,7 @@ fn ask_azure(ctx: &Ctx, mode: Mode, env: &str, own: &EnvConfig, named: &[String]
             mode.esc()
         ))
         .with_validator(|v: &str| {
-            Ok(if luoto_shared::azure_identity::is_guid(v.trim()) {
+            Ok(if shared::azure_identity::is_guid(v.trim()) {
                 inquire::validator::Validation::Valid
             } else {
                 inquire::validator::Validation::Invalid("a subscription ID".into())

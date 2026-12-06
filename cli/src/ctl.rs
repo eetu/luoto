@@ -1,9 +1,10 @@
 //! Talking to the gate and vault control sockets through the runtime's `exec -i`.
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, VaultCtl, VaultStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, VaultCtl, VaultStatus};
+use shared::identity::{GATE_BIN, VAULT_BIN};
 
 use crate::names;
 use crate::runtime::{Runtime, exec};
@@ -21,7 +22,7 @@ fn call<T: DeserializeOwned>(
     op: &impl Serialize,
 ) -> Result<T> {
     // `ctl` reads stdin to its end: no line break needed, so the buffer is exactly the JSON.
-    let body = luoto_shared::ctl::to_json(op)?;
+    let body = shared::ctl::to_json(op)?;
     let args = exec(container).stdin().argv(argv);
     let res = rt.run_stdin_limited(&args, &body, LIMIT, CAP);
     drop(body);
@@ -50,13 +51,13 @@ pub fn gate<T: DeserializeOwned>(rt: &Runtime, env: &str, op: &GateCtl) -> Resul
     call(
         rt,
         &names::gate(env),
-        &["/usr/local/bin/luoto-gate", "ctl"],
+        &[&format!("/usr/local/bin/{GATE_BIN}"), "ctl"],
         op,
     )
 }
 
 pub fn vault<T: DeserializeOwned>(rt: &Runtime, op: &VaultCtl) -> Result<T> {
-    call(rt, &names::vault(), &["/luoto-vault", "ctl"], op)
+    call(rt, &names::vault(), &[&format!("/{VAULT_BIN}"), "ctl"], op)
 }
 
 pub fn gate_status(rt: &Runtime, env: &str) -> Result<GateStatus> {
@@ -88,9 +89,9 @@ mod tests {
         };
         assert_eq!(vault::<usize>(&rt, &op).unwrap(), 1);
         let argv = std::fs::read_to_string(dir.path().join("argv.log")).unwrap();
-        assert!(argv.contains("/luoto-vault\nctl\n"), "{argv}");
+        assert!(argv.contains(&format!("/{VAULT_BIN}\nctl\n")), "{argv}");
         assert!(!argv.contains("s3cr3t"), "{argv}");
         let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
-        assert_eq!(stdin, *luoto_shared::ctl::to_json(&op).unwrap());
+        assert_eq!(stdin, *shared::ctl::to_json(&op).unwrap());
     }
 }

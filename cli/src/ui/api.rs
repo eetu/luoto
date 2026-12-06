@@ -13,12 +13,13 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::Stream;
-use luoto_shared::api::{AccessRequest, Narrowing, OpenEgress, RequestStatus};
-use luoto_shared::ctl::{GateStatus, VaultStatus};
-use luoto_shared::policy::{CompiledRule, Rule};
-use luoto_shared::{presets, profiles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use shared::api::{AccessRequest, Narrowing, OpenEgress, RequestStatus};
+use shared::ctl::{GateStatus, VaultStatus};
+use shared::identity::PROJECT_FILE;
+use shared::policy::{CompiledRule, Rule};
+use shared::{presets, profiles};
 
 use super::Ui;
 use crate::config;
@@ -297,7 +298,7 @@ async fn meta() -> Json<Meta> {
 #[derive(Serialize)]
 struct SetupInfo {
     detection: setup::Detection,
-    /// The runtimes luoto runs on here, as found, in the order setup prefers them.
+    /// The runtimes supported here, as found, in the order setup prefers them.
     runtimes: Vec<setup::RuntimeOption>,
     /// The gate, vault and tools images are there.
     images_ok: bool,
@@ -345,8 +346,8 @@ struct NewEnv {
 fn check_reviewed(text: &str, reviewed: Option<&str>) -> anyhow::Result<()> {
     match reviewed {
         Some(s) if s == project::sha(text) => Ok(()),
-        Some(_) => anyhow::bail!("luoto.toml changed since you reviewed it; review it again"),
-        None => anyhow::bail!("there is a luoto.toml you haven't reviewed; review it first"),
+        Some(_) => anyhow::bail!("{PROJECT_FILE} changed since you reviewed it; review it again"),
+        None => anyhow::bail!("there is a {PROJECT_FILE} you haven't reviewed; review it first"),
     }
 }
 
@@ -559,7 +560,7 @@ struct EnvDetail {
     credentials: Vec<crate::credentials::Credential>,
     /// The env's own variables (`[env]`, `[sandbox_secrets]`).
     variables: Vec<crate::vars::EnvVar>,
-    /// What luoto sets in the env's shells besides them (credentials' placeholders, agents'
+    /// What the CLI sets in the env's shells besides them (credentials' placeholders, agents'
     /// settings), by name.
     luoto_variables: Vec<String>,
     ports: ports::EnvPorts,
@@ -699,7 +700,7 @@ async fn env_events(
     State(ui): State<Ui>,
     Path(name): Path<String>,
     Query(q): Query<Since>,
-) -> ApiResult<Vec<luoto_shared::events::Event>> {
+) -> ApiResult<Vec<shared::events::Event>> {
     let since = Utc::now() - TimeDelta::minutes(q.minutes.unwrap_or(1440));
     blocking(move || {
         let mutes = env::mutes(&Ctx::load()?, &name)?;
@@ -748,7 +749,7 @@ async fn terminal_attach(
         .into_response();
     }
     let max = crate::terminal::MAX_MESSAGE;
-    ws.protocols(["luoto"])
+    ws.protocols([shared::identity::NAME])
         .max_message_size(max)
         .max_frame_size(max)
         .on_upgrade(move |socket| ui.terminals.clone().run(socket, name, id, size))

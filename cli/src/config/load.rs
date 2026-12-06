@@ -217,7 +217,7 @@ impl EnvFile {
         let header = format!(
             "# luoto env `{name}`. Edit freely; apply with `luoto up -e {name}`.\n\
              # Reference: presets {:?}\n\n",
-            luoto_shared::presets::names().collect::<Vec<_>>()
+            shared::presets::names().collect::<Vec<_>>()
         );
         let cfg = EnvConfig {
             version: Some(crate::format::CURRENT),

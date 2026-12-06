@@ -4,7 +4,7 @@
   import { act, ago, app, copyText, expiresIn, TTLS } from "$lib/stores/app.svelte";
   import type { HostSummary } from "$lib/types";
 
-  /** The host's chip, from the fix luoto decided for it. */
+  /** The host's chip, from the fix the backend decided for it. */
   function decision(h: HostSummary): { text: string; cls: string } {
     switch (h.fix.kind) {
       case "looked_up":

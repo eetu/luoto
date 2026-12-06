@@ -1,9 +1,9 @@
 //! `[servers]`, and the checks that two credentials never set one header or parameter.
 
 use anyhow::{Result, bail};
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::policy::{Access, AccessLevel, BodyDeny, Rule};
-use luoto_shared::profiles;
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::policy::{Access, AccessLevel, BodyDeny, Rule};
+use shared::profiles;
 
 use super::{Builder, Origin};
 use crate::config::EnvConfig;
@@ -24,7 +24,7 @@ pub(super) fn check_server_tokens(injections: &[Injection]) -> Result<()> {
         let clash = injections.iter().find(|o| {
             o.binding != s.binding
                 && o.port.is_none_or(|p| p == port)
-                && luoto_shared::host::host_matches(&o.host, &s.host)
+                && shared::host::host_matches(&o.host, &s.host)
         });
         if let Some(o) = clash {
             let name = &s.binding[SERVER_BINDING.len()..];
@@ -54,7 +54,7 @@ fn paths_meet(a: &[String], b: &[String]) -> bool {
     a.is_empty()
         || b.is_empty()
         || a.iter()
-            .any(|p| b.iter().any(|q| luoto_shared::glob::may_overlap(p, q)))
+            .any(|p| b.iter().any(|q| shared::glob::may_overlap(p, q)))
 }
 
 /// A `[credentials.custom]` and another credential would set the same header or parameter on
@@ -66,7 +66,7 @@ pub(super) fn check_custom_credentials(injections: &[Injection]) -> Result<()> {
     {
         let clash = injections.iter().find(|o| {
             o.binding != c.binding
-                && luoto_shared::host::host_matches(&o.host, &c.host)
+                && shared::host::host_matches(&o.host, &c.host)
                 && (o.port.is_none() || c.port.is_none() || o.port == c.port)
                 && written_in(o) == written_in(c)
                 && (o.methods.is_empty()
@@ -160,7 +160,7 @@ pub(super) fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
         let for_agents = s
             .api
             .iter()
-            .filter_map(|a| luoto_shared::apis::get(a))
+            .filter_map(|a| shared::apis::get(a))
             .any(|a| a.agents);
         if for_agents {
             b.dev_env
@@ -252,7 +252,7 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::tests::{GATE, cfg};
     use chrono::Utc;
-    use luoto_shared::policy::{Decision, RequestInfo};
+    use shared::policy::{Decision, RequestInfo};
 
     #[test]
     fn a_model_server_opens_its_model_endpoints_alone() {

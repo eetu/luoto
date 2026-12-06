@@ -2,9 +2,11 @@
 // browser's. The tokens (halo.css) key off `<html data-theme>`, the theme shown; app.html
 // writes it before the first paint, this module from then on.
 
+import { storageKey } from "$lib/identity";
+
 export type Theme = "auto" | "light" | "dark";
 
-const KEY = "luoto:theme";
+const KEY = storageKey("theme");
 
 const stored = (): Theme => {
   try {

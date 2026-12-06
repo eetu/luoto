@@ -1,11 +1,11 @@
 //! `sudo = false` end to end, against the container runtime this build's instance uses
 //! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
 //! `e2e-sudo-<pid>`, and removes it again. On Apple's `container`, which can't keep a user from
-//! root yet, it checks that luoto refuses instead.
+//! root yet, it checks that the CLI refuses instead.
 //!
 //! What only a real env shows: a dev container made with `no-new-privileges` passing its
 //! self-test, sudo leading nowhere, a system package the user approves installed all the
-//! same, programs the user plants first on its PATH never run by luoto's root work, init.sh
+//! same, programs the user plants first on its PATH never run by the CLI's root work, init.sh
 //! writing the user's files as the user, and `luoto sudo on` with a recreate giving sudo back.
 
 #![cfg(unix)]
@@ -30,7 +30,7 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// stdout and stderr of a luoto that must have exited with `code`.
+/// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
     let out = luoto(args);
     assert_eq!(
@@ -57,7 +57,7 @@ impl Drop for Cleanup {
     }
 }
 
-/// For every program on root's PATH (`luoto_shared::ROOT_PATH`), one of the same name first on
+/// For every program on root's PATH (`shared::ROOT_PATH`), one of the same name first on
 /// the user's that leaves a mark when root runs it and otherwise runs the real one; their names
 /// in `~/.planted`.
 const PLANT: &str = r##"mkdir -p ~/.local/bin && : >~/.planted
@@ -122,7 +122,7 @@ fn with_sudo_off_the_envs_user_has_no_way_to_root() {
         assert!(!tried.starts_with("0\n"), "{root}: {tried}");
     }
 
-    // luoto's root work (an install the user approves, its reads at `up`, the install probe,
+    // The CLI's root work (an install the user approves, its reads at `up`, the install probe,
     // the port watch, the self-test) runs on root's own PATH, never the user's.
     assert_eq!(peek(e, PLANT), "planted");
     let asked = peek(

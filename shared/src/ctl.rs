@@ -11,7 +11,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::creds::BindingSpec;
 use crate::policy::Policy;
 
-pub const CTL_SOCKET: &str = "/run/luoto/ctl.sock";
+pub const CTL_SOCKET: &str = crate::dir!(run, "ctl.sock");
 pub const MAX_REQUEST: usize = 16 << 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -335,7 +335,8 @@ pub fn client(bin: &str) -> std::process::ExitCode {
             return ExitCode::from(2);
         }
     };
-    let socket = std::env::var("LUOTO_CTL_SOCKET").unwrap_or_else(|_| CTL_SOCKET.into());
+    let socket =
+        std::env::var(crate::identity::vars::CTL_SOCKET).unwrap_or_else(|_| CTL_SOCKET.into());
     let mut stream = match std::os::unix::net::UnixStream::connect(&socket) {
         Ok(s) => s,
         Err(e) => {

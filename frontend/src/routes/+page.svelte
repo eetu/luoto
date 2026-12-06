@@ -30,6 +30,7 @@
   import VaultPanel from "$lib/components/VaultPanel.svelte";
   import VaultView from "$lib/components/VaultView.svelte";
   import Wordmark from "$lib/components/Wordmark.svelte";
+  import { NAME } from "$lib/identity";
   import { layout, REGION_KEY, regionKey, saveLayout, toggleRegion } from "$lib/layout.svelte";
   import { noticeRequests, notifications, toggleNotifications } from "$lib/notify.svelte";
   import { act, app, openVault, startSync, stopEnv } from "$lib/stores/app.svelte";
@@ -220,7 +221,7 @@
   });
 
   $effect(() => {
-    document.title = app.overview?.instance ?? "luoto";
+    document.title = app.overview?.instance ?? NAME;
   });
 
   $effect(() => {
@@ -303,7 +304,7 @@
       title="commands ({PALETTE_KEY} or F1)"
       onclick={() => (palette.open = true)}><CommandIcon size={16} /></button
     >
-    <!-- With desktop notifications, luoto's watcher shows access requests already: no bell. -->
+    <!-- With desktop notifications, the watcher shows access requests already: no bell. -->
     {#if !app.overview?.desktop_notifications}
       <button
         class="icon"

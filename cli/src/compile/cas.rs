@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, anyhow, bail};
-use luoto_shared::creds::Injection;
+use shared::creds::Injection;
 
 use crate::config::EnvConfig;
 use crate::trust;
@@ -48,7 +48,7 @@ pub(super) fn compile_cas(
             let scope = trust::scope(h).map_err(|e| anyhow!("{what}: {e}"))?;
             if let Some(i) = injections
                 .iter()
-                .find(|i| luoto_shared::host::host_matches(&scope, &i.host))
+                .find(|i| shared::host::host_matches(&scope, &i.host))
             {
                 bail!(
                     "{what}: `{scope}` covers {}, where the gate adds a credential; a CA there \

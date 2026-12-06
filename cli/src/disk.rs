@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use shared::identity::{DEV_INSTANCE, NAME};
 
 use crate::env::{self, Ctx};
 use crate::notify::Note;
@@ -23,13 +24,13 @@ use crate::runtime::{Flavor, Runtime, exec};
 use crate::{config, machine, names, text};
 
 /// Under this much free space `doctor`, `up` and the UI warn. An upgrade pulls a whole new set
-/// of luoto's images beside the old ones, and a toolchain install writes gigabytes into an
+/// of images beside the old ones, and a toolchain install writes gigabytes into an
 /// env's home; with less free, one of those can fill the disk, and a full disk stops every env.
 pub const LOW_FREE: u64 = 10_000_000_000;
 
-/// The label luoto's Containerfile puts on its build stages: their images are build cache,
+/// The label the Containerfile puts on its build stages: their images are build cache,
 /// which no name says is luoto's.
-const LABEL_BUILD: &str = "luoto.build";
+const LABEL_BUILD: &str = shared::label!("build");
 
 /// An env's volumes, and what each holds.
 const VOLUMES: [(&str, &str); 5] = [
@@ -342,7 +343,7 @@ const FREE_MARKS: [u64; 2] = [LOW_FREE, 3_000_000_000];
 /// How far above a mark free space climbs before falling under it notifies again.
 const REARM: u64 = 2_000_000_000;
 
-/// What luoto remembers of the disk between commands and the watcher (`<data>/disk.json`).
+/// What is remembered of the disk between commands and the watcher (`<data>/disk.json`).
 #[derive(Serialize, Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 struct Seen {
     /// Used bytes growth is measured from: those at the last hint, or fewer seen since.
@@ -746,7 +747,7 @@ pub struct Image {
     pub names: Vec<String>,
     /// The names it had (podman): an image whose tag a newer build or pull took has none left.
     pub history: Vec<String>,
-    /// Made by a build stage of luoto's Containerfile ([`LABEL_BUILD`]).
+    /// Made by a build stage of the Containerfile ([`LABEL_BUILD`]).
     pub build_cache: bool,
     /// Unix seconds; 0 where the runtime's listing doesn't say (docker).
     pub created: i64,
@@ -762,8 +763,8 @@ pub struct Plan {
     pub remove: Vec<Image>,
     /// This instance's images it keeps: what it runs, and what containers use.
     pub kept: usize,
-    /// Every other image: the other instance's, anything else in the VM, and unnamed ones no
-    /// luoto build labelled.
+    /// Every other image: the other instance's, anything else in the VM, and unnamed ones without
+    /// [`LABEL_BUILD`].
     pub others: usize,
 }
 
@@ -873,7 +874,7 @@ fn current_refs(ctx: &Ctx) -> BTreeSet<String> {
 /// config in another release's format still counts.
 fn local_tags() -> BTreeSet<String> {
     let mut tags = BTreeSet::new();
-    for inst in ["luoto", "luoto-dev"] {
+    for inst in [NAME, DEV_INSTANCE] {
         let tag = Paths::of(inst)
             .ok()
             .and_then(|p| std::fs::read_to_string(p.global_config()).ok())
@@ -881,7 +882,7 @@ fn local_tags() -> BTreeSet<String> {
             .and_then(|t| t.get("images")?.as_str().map(String::from));
         match (inst, tag) {
             (_, Some(t)) => tags.insert(t),
-            ("luoto-dev", None) => tags.insert("dev".into()),
+            (DEV_INSTANCE, None) => tags.insert("dev".into()),
             _ => false,
         };
     }

@@ -15,7 +15,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use ipnet::IpNet;
-use luoto_shared::host::leaves_host;
+use shared::host::leaves_host;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::Semaphore;
@@ -52,7 +52,7 @@ impl Dialers {
             rt: Some(
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
-                    .thread_name("luoto-hostdial")
+                    .thread_name(concat!(shared::product!(), "-hostdial"))
                     .enable_all()
                     .build()?,
             ),

@@ -9,7 +9,7 @@
   import type { CompiledRule } from "$lib/types";
 
   // Every rule the env's gate applies: the user's, editable and revocable, then those of its
-  // presets, agents and providers, which come from luoto's data and are listed as they are.
+  // presets, agents and providers, which come from built-in data and are listed as they are.
   // A row opens the rule in the subject panel.
   let filter = $state("");
 

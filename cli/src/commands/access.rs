@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use luoto_shared::api::{AccessRequest, Narrowing, RequestStatus};
+use shared::api::{AccessRequest, Narrowing, RequestStatus};
 
 use super::states;
 use crate::config::{self};
@@ -71,8 +71,8 @@ pub fn revoke(name: &str, rule: &str) -> Result<ExitCode> {
 /// What the sandbox asked for and why, escaped: the sandbox wrote all of it.
 fn fmt_request(r: &AccessRequest) -> String {
     let what = match &r.install {
-        Some(i @ luoto_shared::api::Install::Preset { name }) => {
-            // The hosts are luoto's own data; the name is the sandbox's.
+        Some(i @ shared::api::Install::Preset { name }) => {
+            // The hosts are built-in data; the name is the sandbox's.
             let opens = match crate::rules::preset_hosts(name) {
                 Some(hosts) => hosts
                     .iter()
@@ -85,11 +85,11 @@ fn fmt_request(r: &AccessRequest) -> String {
                 crate::text::display(&i.describe())
             )
         }
-        Some(i @ luoto_shared::api::Install::Var { .. }) => format!(
+        Some(i @ shared::api::Install::Var { .. }) => format!(
             "{}, a plain value from you, readable by any code in the env",
             crate::text::display(&i.describe())
         ),
-        Some(i @ luoto_shared::api::Install::Push { .. }) => crate::text::display(&i.describe()),
+        Some(i @ shared::api::Install::Push { .. }) => crate::text::display(&i.describe()),
         Some(i) => format!(
             "install {}, kept in the env's config",
             crate::text::display(&i.describe())
@@ -105,7 +105,7 @@ fn fmt_request(r: &AccessRequest) -> String {
                 format!(
                     "{} {}{}{}",
                     crate::text::display(&at),
-                    luoto_shared::policy::Access::Level(r.access).describe(),
+                    shared::policy::Access::Level(r.access).describe(),
                     if r.paths.is_empty() {
                         String::new()
                     } else {
@@ -299,7 +299,7 @@ pub fn approve(
     if req
         .install
         .as_ref()
-        .and_then(luoto_shared::api::Install::variable)
+        .and_then(shared::api::Install::variable)
         .is_some()
     {
         if !narrow.is_empty() || ttl.is_some() {
@@ -313,7 +313,7 @@ pub fn approve(
     if req
         .install
         .as_ref()
-        .is_some_and(luoto_shared::api::Install::is_push)
+        .is_some_and(shared::api::Install::is_push)
     {
         if !narrow.is_empty() || ttl.is_some() || how.private || !install_hosts.is_empty() {
             bail!(
@@ -430,7 +430,7 @@ fn install_denied_text(name: &str, id: u64, failed: &str, hosts: &[String]) -> S
 fn approve_push(
     ctx: &Ctx,
     name: &str,
-    req: &luoto_shared::api::AccessRequest,
+    req: &shared::api::AccessRequest,
     yes: bool,
 ) -> Result<ExitCode> {
     let r = crate::push::prepare(ctx, name, req)?;
@@ -480,7 +480,7 @@ mod tests {
     use super::*;
 
     use anyhow::Result;
-    use luoto_shared::api::{AccessRequest, RequestStatus};
+    use shared::api::{AccessRequest, RequestStatus};
 
     #[test]
     fn an_install_left_pending_names_the_approve_that_allows_its_hosts() {
@@ -635,7 +635,7 @@ mod tests {
             host: String::new(),
             port: None,
             mode: None,
-            access: luoto_shared::policy::AccessLevel::Read,
+            access: shared::policy::AccessLevel::Read,
             paths: vec![],
             private: false,
             ws: false,
@@ -644,7 +644,7 @@ mod tests {
             created: chrono::Utc::now(),
             resolved: None,
             note: None,
-            install: Some(luoto_shared::api::Install::Preset { name: name.into() }),
+            install: Some(shared::api::Install::Preset { name: name.into() }),
         };
         let text = fmt_request(&req("npm"));
         assert!(
@@ -662,7 +662,7 @@ mod tests {
         assert!(fmt_request(&req("nope")).contains("nothing: luoto has no such preset"));
 
         let push = AccessRequest {
-            install: Some(luoto_shared::api::Install::Push {
+            install: Some(shared::api::Install::Push {
                 dir: "/workspace".into(),
                 branch: "ci".into(),
                 commit: "a".repeat(40),

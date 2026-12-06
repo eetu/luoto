@@ -1,5 +1,5 @@
 //! Shares (`[shares.<name>]`, `luoto share`): a folder kept live in an env at `/shares/<name>`,
-//! from another env's `/workspace` (or a folder under it) or a folder of this machine. luoto's
+//! from another env's `/workspace` (or a folder under it) or a folder of this machine. The
 //! background watcher relays each change as it settles (`liverelay.rs`), so the receiving env's
 //! file watchers fire. It lands in a volume of the receiving env's own, mounted only while it
 //! has a share; nothing it writes there goes back, and what it changes is written over at the
@@ -213,7 +213,7 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
 }
 
 /// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
-/// and luoto's own folders.
+/// and the CLI's own folders.
 fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
     let inside = |root: &Path| real.starts_with(root) && real != root;
     let under_home = home.is_some_and(inside);
@@ -595,14 +595,14 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
     out
 }
 
-/// Env `env`'s [`luoto_shared::live::View`], as JSON for `/run/luoto/live.json`.
+/// Env `env`'s [`shared::live::View`], as JSON for `/run/luoto/live.json`.
 pub fn view_json(paths: &Paths, env: &str) -> String {
     let receives = EnvFile::load(paths, env)
         .map(|f| {
             f.cfg
                 .shares
                 .iter()
-                .map(|(name, s)| luoto_shared::live::Received {
+                .map(|(name, s)| shared::live::Received {
                     name: name.clone(),
                     from: s
                         .source()
@@ -618,12 +618,12 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
         .filter_map(|(to, name)| {
             let f = EnvFile::load(paths, &to).ok()?;
             match f.cfg.shares.get(&name)?.source().ok()? {
-                Source::Env { path, .. } => Some(luoto_shared::live::Sent { to, folder: path }),
+                Source::Env { path, .. } => Some(shared::live::Sent { to, folder: path }),
                 Source::Folder(_) => None,
             }
         })
         .collect();
-    let view = luoto_shared::live::View { receives, sends };
+    let view = shared::live::View { receives, sends };
     serde_json::to_string(&view).unwrap_or_default()
 }
 
@@ -639,7 +639,7 @@ pub fn write_views(ctx: &Ctx, envs: &[&str]) {
             crate::runtime::exec(&dev).stdin().user("0").argv([
                 "sh",
                 "-c",
-                "umask 022; cat > /run/luoto/live.json",
+                concat!("umask 022; cat > ", shared::dir!(run, "live.json")),
             ]),
             json.as_bytes(),
         );
@@ -806,7 +806,7 @@ mod tests {
                 "{to:?}"
             );
         }
-        // Neither a folder holding luoto's own files nor one inside them.
+        // Neither a folder holding the CLI's own files nor one inside them.
         let config = ok.path().join("luoto-config");
         std::fs::create_dir_all(&config).unwrap();
         let config_shown = config.to_string_lossy().into_owned();
@@ -918,14 +918,14 @@ mod tests {
     fn an_envs_view_names_what_it_receives_and_which_of_its_folders_go_where() {
         let dir = tempfile::tempdir().unwrap();
         let paths = two_envs(dir.path());
-        let view = |env: &str| -> luoto_shared::live::View {
+        let view = |env: &str| -> shared::live::View {
             serde_json::from_str(&view_json(&paths, env)).unwrap()
         };
         let (api, web) = (view("api"), view("web"));
         assert!(api.receives.is_empty());
         assert_eq!(
             api.sends,
-            [luoto_shared::live::Sent {
+            [shared::live::Sent {
                 to: "web".into(),
                 folder: "/workspace".into()
             }]

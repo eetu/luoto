@@ -1,6 +1,6 @@
-//! How luoto's own text looks on a terminal: what a line is about in bold, keys and column
+//! How the CLI's own text looks on a terminal: what a line is about in bold, keys and column
 //! headings dim, the commands it names (in backticks) bold, markers in the UI's accent (the
-//! only color of luoto's own), the `luoto:` of an error in the terminal's red and `warning:`
+//! only color not the terminal's), the `luoto:` of an error in the terminal's red and `warning:`
 //! in its yellow, which follow the user's theme. Text is formatted plain, then styled as it
 //! is printed: every style is a zero-width escape, so widths and wrapping hold. A stream
 //! that is no terminal, and any with `NO_COLOR` set, gets the text as it is.
@@ -9,6 +9,9 @@ use std::io::IsTerminal;
 use std::sync::OnceLock;
 
 use crate::progress::Accent;
+
+/// What starts the line of an error that ends a command.
+pub const ERROR_LABEL: &str = concat!(shared::product!(), ": ");
 
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
@@ -62,7 +65,7 @@ macro_rules! err {
     };
 }
 
-/// `println!` of text luoto composed before the print (a hint a function returns, wrapped
+/// `println!` of text composed before the print (a hint a function returns, wrapped
 /// prose), the commands it names in bold ([`Style::commands`]).
 macro_rules! out_text {
     ($($arg:tt)*) => {
@@ -183,7 +186,7 @@ impl Style {
     }
 
     /// What `args` formats, with bold between the backticks of `format`, their format string:
-    /// those written in luoto's source. What an argument writes is passed on as it is, so a
+    /// those written in the source. What an argument writes is passed on as it is, so a
     /// backtick in it neither starts nor ends the bold. The format string's pieces are told
     /// from its arguments by the writes they arrive in; where an argument writes just what a
     /// piece says, so that more than one reading fits, nothing is styled.
@@ -390,7 +393,7 @@ impl Style {
         };
         let (key, value) = rest.split_at(end);
         let shown = value.trim_start();
-        let value = if shown.starts_with("luoto ") && !shown.contains('`') {
+        let value = if shown.starts_with(concat!(shared::product!(), " ")) && !shown.contains('`') {
             format!(
                 "{}{}",
                 &value[..value.len() - shown.len()],

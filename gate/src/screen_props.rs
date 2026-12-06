@@ -5,7 +5,7 @@
 //! The cases come from a seeded generator, so every run tries the same ones.
 
 use http::Request;
-use luoto_shared::creds::{Injection, Placement};
+use shared::creds::{Injection, Placement};
 
 use super::*;
 

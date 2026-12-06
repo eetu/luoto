@@ -14,7 +14,7 @@ In the env's own config (`luoto edit`), so each env names what it reaches. Neith
 
 ### With your own `az` login
 
-The default: luoto asks the Azure CLI on your machine for tokens, as you.
+The default: tokens come from the Azure CLI on your machine, as you.
 
 ```toml
 [credentials.azure]
@@ -64,7 +64,7 @@ storage_accounts = ["webdevstate"]    # its blob, queue, table, file and dfs hos
 graph = true                          # graph.microsoft.com, read-only
 ```
 
-Names, not URLs: luoto checks them against Azure's naming rules, so no other host can be
+Names, not URLs: each is checked against Azure's naming rules, so no other host can be
 smuggled in.
 
 ## Read and write
@@ -168,8 +168,8 @@ What it reads does reach the sandbox: Key Vault secret values, blobs, and with w
   wasn't running (`luoto logs watcher`). It is read again within a minute; `luoto vault
   reload` does it at once.
 - **403 with `AuthorizationFailed`** in the body (JSON from Azure): Azure's RBAC refused the
-  identity, not luoto. Give it a role on that scope, or use an identity that has one. A 403
-  from luoto has the header `x-proxy-error: blocked-by-luoto` and says why in plain text.
+  identity, not the gate. Give it a role on that scope, or use an identity that has one. A 403
+  from the gate has the header `x-proxy-error: blocked-by-luoto` and says why in plain text.
 - **A denied host such as `kv-other.vault.azure.net`**: add the vault to `key_vaults` (or the
   account to `storage_accounts`). `luoto allow` alone opens the host without a token.
 - **`has no Azure credential for resource …`** from IMDS: the tool asked for an audience the

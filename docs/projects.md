@@ -112,8 +112,8 @@ one.
 ## Several repositories
 
 An env can hold related repositories beside its folder, each at `/workspace/<name>`, so an
-agent sees them together: a folder of yours, copied in and pulled back to it (luoto commands
-run in that folder act on this env), or a remote cloned in the env. `luoto init --repo`,
+agent sees them together: a folder of yours, copied in and pulled back to it (commands run
+in that folder act on this env), or a remote cloned in the env. `luoto init --repo`,
 `luoto repo add|rm|list` or a launchpad's `luoto.toml` (`[repos.<name>]`, remotes only) sets
 them up, and `luoto repo auth` what the env may do with each.
 [Several repositories](guides/multi-repo.md) has the three ways, their credentials and a

@@ -4,7 +4,7 @@
   import { app, diskSize, plural, refreshVmDisk } from "$lib/stores/app.svelte";
 
   // The disk every env lives on: a full one stops them all, so a low one is flagged here,
-  // with the command that frees luoto's superseded images.
+  // with the command that frees superseded images.
   const v = $derived(app.vmDisk);
   let busy = $state(false);
 

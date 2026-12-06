@@ -3,18 +3,18 @@
 use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
-use luoto_shared::creds::{
+use shared::creds::{
     BindingSpec, FORBIDDEN_GITHUB_PERMISSIONS, Injection, Placement, default_github_api,
 };
-use luoto_shared::policy::{Access, DenyRule, GithubGuard, READ_METHODS, Rule};
-use luoto_shared::{forges, presets};
+use shared::policy::{Access, DenyRule, GithubGuard, READ_METHODS, Rule};
+use shared::{forges, presets};
 
 use super::feeds::compile_github_feeds;
 use super::{Builder, Origin, methods};
 use crate::config::{GithubCred, extend_unique};
 use crate::packages;
 
-const GH_PLACEHOLDER: &str = "ghs_luotoPlaceholder0000000000000000000";
+const GH_PLACEHOLDER: &str = concat!("ghs_", shared::product!(), "Placeholder0000000000000000000");
 
 fn split_repo(full: &str) -> Result<(String, String)> {
     let full = full
@@ -454,7 +454,7 @@ mod tests {
     use super::*;
     use crate::compile::compile;
     use crate::compile::tests::{GATE, cfg, decide};
-    use luoto_shared::policy::{Decision, DenyReason};
+    use shared::policy::{Decision, DenyReason};
 
     #[test]
     fn github_app_scopes_writes_to_granted_repos() {

@@ -1,6 +1,6 @@
 //! A push the env can't make itself: commits that change a workflow, which its GitHub
 //! credential may not write (`FORBIDDEN_GITHUB_PERMISSIONS`). The env asks (`sandbox request
-//! --push`, an `Install::Push`); luoto brings the commits to this machine as a bundle, fetches
+//! --push`, an `Install::Push`); the CLI brings the commits to this machine as a bundle, fetches
 //! what they build on from the remote, shows what they change (what is under `.github/` in
 //! full) and pushes exactly the commit asked for, with the user's own git. Everything shown is
 //! computed here, from the objects that are pushed: git in the env could say anything. The push
@@ -14,10 +14,11 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::api::{AccessRequest, Install};
-use luoto_shared::ctl::GateCtl;
-use luoto_shared::policy::GithubGuard;
 use serde::Serialize;
+use shared::api::{AccessRequest, Install};
+use shared::ctl::GateCtl;
+use shared::identity::PUSH_REF;
+use shared::policy::GithubGuard;
 
 use crate::config::EnvConfig;
 use crate::env::{Ctx, UID};
@@ -42,7 +43,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub struct Review {
     /// `owner/repo` on GitHub.
     pub repo: String,
-    /// The remote luoto pushes to.
+    /// The remote the push goes to.
     pub remote: String,
     pub branch: String,
     pub commit: String,
@@ -166,7 +167,7 @@ fn run(mut cmd: Command) -> Result<String> {
 
 /// Why a push of `branch` isn't made from here, if it isn't: the gate's push guard.
 pub fn refused(branch: &str, protected: &[String], default: Option<&str>) -> Option<String> {
-    if !luoto_shared::api::branch_ok(branch) {
+    if !shared::api::branch_ok(branch) {
         return Some(format!("`{}` is not a branch name", display(branch)));
     }
     if protected.iter().any(|p| p.eq_ignore_ascii_case(branch)) {
@@ -315,7 +316,7 @@ fn assemble(
     }
     if let Some(b) = bundle {
         let mut fetch = git(repo);
-        // git reads a bundle over its `file` transport; this one is luoto's own file.
+        // git reads a bundle over its `file` transport; this one is a file the CLI wrote itself.
         fetch
             .env("GIT_ALLOW_PROTOCOL", "file")
             .args([
@@ -326,21 +327,22 @@ fn assemble(
                 "--no-tags",
             ])
             .arg(b)
-            .arg(format!("refs/heads/{branch}:refs/luoto/push"));
+            .arg(format!("refs/heads/{branch}:{PUSH_REF}"));
         run(fetch).context("read the env's commits")?;
     } else {
         let mut keep = git(repo);
-        keep.args(["update-ref", "refs/luoto/push", commit]);
+        keep.args(["update-ref", PUSH_REF, commit]);
         run(keep)?;
     }
     let mut at = git(repo);
-    at.args(["rev-parse", "--verify", "refs/luoto/push^{commit}"]);
+    let fetched = format!("{PUSH_REF}^{{commit}}");
+    at.args(["rev-parse", "--verify", fetched.as_str()]);
     if run(at)?.trim() != commit {
         bail!("the env's commits aren't the commit asked for");
     }
     let mut refs = git(repo);
     refs.args(["for-each-ref", "--format=%(refname)"]);
-    if run(refs)?.lines().ne(["refs/luoto/push"]) {
+    if run(refs)?.lines().ne([PUSH_REF]) {
         return Err(Stale::Extra.into());
     }
     Ok(())
@@ -529,7 +531,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
     };
     let ready = {
         let mut at = git(&repo);
-        at.args(["rev-parse", "--verify", "-q", "refs/luoto/push"]);
+        at.args(["rev-parse", "--verify", "-q", PUSH_REF]);
         run(at).is_ok_and(|s| s.trim() == commit)
     };
     if !ready {

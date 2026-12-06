@@ -62,7 +62,7 @@
   let ttl = $state(60);
   let tunnel = $state(false);
   let allowPrivate = $state(false);
-  /** The user set the private switch: luoto no longer sets it from the host's addresses. */
+  /** The user set the private switch: it is no longer set from the host's addresses. */
   let privatePicked = $state(false);
   /** What the host resolves to on this machine, once asked. */
   let resolved = $state<Resolved | null>(null);

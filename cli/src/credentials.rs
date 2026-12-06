@@ -1,13 +1,13 @@
 //! An env's credentials as people see them: each vault binding with what it is for, where its
-//! secret is kept (the ref as `luoto` shows refs, never the value), the hosts the gate adds it
+//! secret is kept (the ref as the CLI shows refs, never the value), the hosts the gate adds it
 //! on, whether the vault holds it, and the command that changes it. The UI's vault view and an
 //! env's credentials section read these rows; `ui/api.rs` only passes them on.
 
 use std::collections::BTreeSet;
 
-use luoto_shared::creds::SSH_BINDING;
-use luoto_shared::ctl::VaultStatus;
 use serde::Serialize;
+use shared::creds::SSH_BINDING;
+use shared::ctl::VaultStatus;
 
 use crate::compile::{Compiled, Origin};
 use crate::config::EnvConfig;
@@ -18,7 +18,7 @@ pub struct Credential {
     pub binding: String,
     /// What it is for, for people: `GitHub token for acme/api`, `anthropic oauth_token, for claude`.
     pub what: String,
-    /// Where its secret is kept, as `luoto` shows refs.
+    /// Where its secret is kept, as the CLI shows refs.
     pub kept: String,
     /// Where the gate adds it; an SSH key's, the hosts it logs in to.
     pub hosts: Vec<String>,
@@ -105,7 +105,7 @@ pub fn of(
         .collect()
 }
 
-/// The refs the vault holds that none of `credentials` uses, as `luoto` shows refs: left from
+/// The refs the vault holds that none of `credentials` uses, as the CLI shows refs: left from
 /// a credential since removed or changed.
 pub fn unused(vault: &VaultStatus, credentials: &[Credential]) -> Vec<String> {
     let used: BTreeSet<&str> = credentials.iter().map(|c| c.secret_ref.as_str()).collect();
@@ -194,7 +194,7 @@ fn describe(
         Origin::Provider { provider, kind } => {
             // An agent's provider: `luoto agent auth` asks again.
             let agent = cfg.agents.names().find(|a| {
-                luoto_shared::profiles::agent(a)
+                shared::profiles::agent(a)
                     .is_some_and(|p| p.providers.iter().any(|x| x == provider))
             });
             match agent {
@@ -233,7 +233,7 @@ fn list(items: &[&String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::ctl::VaultEnvSummary;
+    use shared::ctl::VaultEnvSummary;
 
     #[test]
     fn each_credential_says_what_it_is_for_where_it_goes_and_how_to_change_it() {

@@ -16,16 +16,16 @@ use std::sync::OnceLock;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 
-use luoto_shared::apis::Api;
-use luoto_shared::creds::Placement;
-use luoto_shared::glob;
-use luoto_shared::policy::{AccessLevel, Decision, Policy, READ_METHODS, RequestInfo};
-use luoto_shared::profiles::{self, Provider};
+use shared::apis::Api;
+use shared::creds::Placement;
+use shared::glob;
+use shared::policy::{AccessLevel, Decision, Policy, READ_METHODS, RequestInfo};
+use shared::profiles::{self, Provider};
 
 use super::{Compiled, compile};
 use crate::config::{EnvConfig, EnvFile, Server};
 
-const HERE: &str = luoto_shared::THIS_MACHINE;
+const HERE: &str = shared::THIS_MACHINE;
 
 /// A fixed seed, so every run tries the same cases (and a failure is found again by rerunning);
 /// `PROPTEST_RNG_SEED` explores others. A failure found becomes a named test in compile/.
@@ -40,7 +40,7 @@ fn config(cases: u32) -> Config {
 
 fn api(name: &str) -> &'static Api {
     static APIS: OnceLock<Vec<Api>> = OnceLock::new();
-    APIS.get_or_init(|| luoto_shared::apis::all().collect())
+    APIS.get_or_init(|| shared::apis::all().collect())
         .iter()
         .find(|a| a.name == name)
         .expect("a known API")
@@ -133,7 +133,7 @@ impl Host {
         }
     }
 
-    /// Ways a person writes it in a server's `url`, the first as luoto writes it.
+    /// Ways a person writes it in a server's `url`, the first as the CLI writes it.
     fn spellings(self) -> &'static [&'static str] {
         match self {
             Host::Local => &[
@@ -278,7 +278,7 @@ fn list(items: &[&str]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
-/// The env's file as a person writes it: each server's host as they spelled it, or as luoto
+/// The env's file as a person writes it: each server's host as they spelled it, or as the CLI
 /// writes it.
 fn render(e: &Env, spelled: bool) -> String {
     let mut t = String::new();
@@ -961,7 +961,7 @@ fn a_known_api_opens_nothing_it_keeps_closed() {
         }
         assert_eq!(a.methods, ["GET", "POST"], "{}", a.name);
     }
-    let known: Vec<&str> = luoto_shared::apis::names().collect();
+    let known: Vec<&str> = shared::apis::names().collect();
     assert_eq!(
         known, APIS,
         "a new API joins APIS here, with what it keeps closed"

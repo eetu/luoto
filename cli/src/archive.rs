@@ -23,9 +23,10 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use shared::identity::PROJECT_FILE;
 use tar::{EntryType, Header};
 
-/// The archive format this luoto writes and reads.
+/// The archive format this version writes and reads.
 pub const FORMAT: u32 = 1;
 const KIND: &str = "luoto-env";
 const MANIFEST: &str = "manifest.json";
@@ -73,7 +74,7 @@ impl Part {
     pub fn label(self) -> &'static str {
         match self {
             Part::Config => "config",
-            Part::Project => "luoto.toml",
+            Part::Project => PROJECT_FILE,
             Part::State => "state",
             Part::Work => "workspace",
             Part::Home => "home",
@@ -86,7 +87,7 @@ pub struct Manifest {
     /// Always [`KIND`].
     pub kind: String,
     pub format: u32,
-    /// The luoto version that wrote it.
+    /// The version of the CLI that wrote it.
     pub luoto: String,
     /// The instance it came from (`names::instance`).
     pub instance: String,
@@ -102,7 +103,7 @@ impl Manifest {
         Manifest {
             kind: KIND.into(),
             format: FORMAT,
-            luoto: luoto_shared::VERSION.into(),
+            luoto: shared::VERSION.into(),
             instance: crate::names::instance().into(),
             env: env.into(),
             created: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -111,7 +112,7 @@ impl Manifest {
     }
 
     /// The manifest in `json`: the kind and format are looked at before anything else, so an
-    /// archive from a newer luoto says so rather than failing to parse.
+    /// archive from a newer version says so rather than failing to parse.
     fn parse(json: &[u8]) -> Result<Self> {
         let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| not_ours())?;
         if v["kind"].as_str() != Some(KIND) {
@@ -186,14 +187,14 @@ impl Moved {
         if let Some(sha) = &self.declined_project
             && !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            bail!("its state's declined luoto.toml is not a sha256");
+            bail!("its state's declined {PROJECT_FILE} is not a sha256");
         }
         Ok(())
     }
 }
 
 /// The dev user's home as a mount target: an absolute path of plain names, with nothing the
-/// runtime's `-v` reads as a separator, and none of luoto's own folders.
+/// runtime's `-v` reads as a separator, and none of the container's reserved folders.
 fn check_home(h: &str) -> Result<()> {
     let plain = h.len() <= 255
         && h.starts_with('/')
@@ -202,9 +203,16 @@ fn check_home(h: &str) -> Result<()> {
         && h[1..]
             .split('/')
             .all(|c| !c.is_empty() && c != "." && c != "..");
-    let reserved = ["/workspace", "/opt/luoto", "/run", "/proc", "/sys", "/dev"]
-        .iter()
-        .any(|r| h == *r || h.starts_with(&format!("{r}/")));
+    let reserved = [
+        "/workspace",
+        shared::identity::OPT_DIR,
+        "/run",
+        "/proc",
+        "/sys",
+        "/dev",
+    ]
+    .iter()
+    .any(|r| h == *r || h.starts_with(&format!("{r}/")));
     if !plain || reserved {
         bail!(
             "its state's home `{}` is not a home folder",
@@ -561,7 +569,7 @@ fn put<W: Write, R: Read>(
     Ok(size)
 }
 
-/// A small file of luoto's own.
+/// A small file of the archive's own.
 fn put_file<W: Write>(out: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Result<()> {
     let mut h = Header::new_gnu();
     h.set_entry_type(EntryType::Regular);
@@ -576,7 +584,7 @@ fn put_file<W: Write>(out: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Res
     Ok(())
 }
 
-/// The data of a small file of luoto's own named `name`, which `item` must be.
+/// The data of a small file of the archive's own named `name`, which `item` must be.
 fn read_file<R: Read>(item: Option<Item<'_, R>>, name: &str) -> Result<Vec<u8>> {
     let mut item = item.with_context(|| format!("the archive ends before {name}"))?;
     if item.name != name.as_bytes() || item.kind != Kind::File {
@@ -668,7 +676,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-/// A symlink of a volume and its owner: tar in luoto's tools image doesn't give a symlink
+/// A symlink of a volume and its owner: tar in the tools image doesn't give a symlink
 /// its owner when it unpacks one, so the sink sets them afterwards.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkOwner {
@@ -969,7 +977,7 @@ mod tests {
             (KIND, FORMAT, "web")
         );
         assert_eq!(m.instance, crate::names::instance());
-        assert_eq!(m.luoto, luoto_shared::VERSION);
+        assert_eq!(m.luoto, shared::VERSION);
         assert_eq!(head.config, "presets = [\"npm\"]\n");
         assert_eq!(head.project.as_deref(), Some("ports = [5173]\n"));
         assert_eq!(head.state, state());

@@ -8,10 +8,10 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use luoto_shared::api::{API_PREFIX, AgentMessage, MAX_AGENT_MESSAGE, SSH_AGENT_PATH};
+use shared::api::{API_PREFIX, AgentMessage, MAX_AGENT_MESSAGE, SSH_AGENT_PATH};
 
 /// Where init.sh starts the agent, and ssh's `IdentityAgent` points.
-pub const SOCKET: &str = "/run/luoto/ssh/agent.sock";
+pub const SOCKET: &str = shared::dir!(run, "ssh/agent.sock");
 
 const FAILURE: u8 = 5;
 const REQUEST_IDENTITIES: u8 = 11;

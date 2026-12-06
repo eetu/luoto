@@ -55,7 +55,7 @@ FLOWS = [
             ),
             (
                 "Its tests.",
-                [("Bash", {"command": "cargo test -p luoto splash", "description": "Run the tests"})],
+                [("Bash", {"command": "cargo test -p cli splash", "description": "Run the tests"})],
             ),
             (
                 "`luoto setup` now opens with the island, drawn once while it looks at the "

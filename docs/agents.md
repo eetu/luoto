@@ -1,6 +1,6 @@
 # Agents and model providers
 
-What luoto knows about each coding agent it sets up: how it installs, which credential it
+For each coding agent an env sets up: how it installs, which credential it
 takes and where to get one, which hosts it reaches, what it is denied on purpose, and what is
 still unverified. The profiles themselves are TOML files in
 [`shared/agents`](../shared/agents) and [`shared/providers`](../shared/providers), which also
@@ -20,7 +20,7 @@ how it authenticates, as `agent add` does, and writes the answer into the env's 
 install gets its download hosts only for that run, as expiring rules; `luoto egress` shows
 them. Then luoto:
 
-- links its user-level instructions to the luoto briefing (`/opt/luoto/AGENTS.md`), which
+- links its user-level instructions to the briefing (`/opt/luoto/AGENTS.md`), which
   tells it that egress is filtered and how to ask you for access;
 - registers the sandbox MCP server (`sandbox mcp`), so it can read the policy and file access
   requests;
@@ -37,11 +37,11 @@ Model and effort, credentials without the prompt and your own settings in every 
 [guides/agent-settings.md](guides/agent-settings.md).
 
 `--yolo` maps to the agent's own flag for skipping permission prompts, where it has one. The
-sandbox is the boundary, so the prompts guard nothing luoto doesn't.
+sandbox is the boundary, so the prompts guard nothing it doesn't.
 
 ## Credentials
 
-A provider credential lives outside the sandbox. luoto reads it on your machine, the vault
+A provider credential lives outside the sandbox. It is read on your machine, the vault
 keeps it in memory, and the gate adds it to the agent's requests to that provider. The agent
 sees a placeholder of the right format. Without one, the env's first `up` (also after `init`),
 `agent add` and `agent run` ask how the agent signs in, the provider's usual kind first and
@@ -69,7 +69,7 @@ replaces only the provider's kind or `login_inside`: its `server_tools` and `wri
 
 `login_inside = true` is the exception: the agent signs in itself and keeps the session in
 the env's home, where any code in the sandbox can read it. Providers that allow it open their
-sign-in hosts for it; luoto warns about it at `up`. On a terminal it is set only when you pick
+sign-in hosts for it; `up` warns about it. On a terminal it is set only when you pick
 it. Without one (`init --yes`, `agent add` in a script, a new env from the UI) it is what an
 agent with no credential gets, so an agent you add can work at once; `luoto agent auth`
 replaces it with a credential kind, which moves the credential outside.
@@ -77,7 +77,7 @@ replaces it with a credential kind, which moves the credential outside.
 Server tools have the provider reach the network for a request: fetch a URL, call an MCP
 server. Code in the sandbox could use them to send data anywhere, so the gate reads requests
 to the endpoints that take them and refuses one that asks for them, along with the
-provider's WebSocket API, whose messages it can't read. The agents luoto sets up fetch and run
+provider's WebSocket API, whose messages it can't read. The agents fetch and run
 MCP servers on their own side, through the gate. `server_tools = true` under
 `[credentials.<provider>]` allows them.
 
@@ -119,7 +119,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   keeps a refresh token in the env.
 - The briefing goes in as managed instructions (`/etc/claude-code/CLAUDE.md`).
 - Its first start skips onboarding (text style, security notes), the auto mode notice and the
-  question whether to trust `/workspace` and the folders in it: luoto answers them in
+  question whether to trust `/workspace` and the folders in it: they are answered in
   `~/.claude.json`, as the sandbox is the boundary. For the same reason `--yolo` starts
   without its bypass mode notice (`skipDangerousModePermissionPrompt` in
   `~/.claude/settings.json`). Commits and pull requests without its AI
@@ -162,7 +162,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   (`antigravity-cli-auto-updater-974169037036.us-central1.run.app`) for the manifest, and
   `storage.googleapis.com` for the binary, which it checks against the manifest's SHA-512.
   The installer appends a `PATH` line to `.bashrc`, `.zshrc`, `.profile` and fish's
-  `config.fish` (luoto already has `~/.local/bin` on `PATH`), and logs
+  `config.fish` (the env already has `~/.local/bin` on `PATH`), and logs
   `ERROR: logging before google.Init` lines that are only its own logging.
 - Signs in with your Google account inside the env (`[credentials.antigravity] login_inside
   = true`, which you pick when `agent add` asks, and which it sets without a terminal): run
@@ -182,7 +182,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   | `play.googleapis.com` | usage statistics | telemetry |
   | `lh3.googleusercontent.com` | your profile picture | it also serves files people upload to Google Photos, Blogger and Sites: a download route for anything |
   | `www.gstatic.com` | static images and fonts | nothing a terminal needs |
-  | the updater manifest | an update check it makes even with auto-update off | the binary stays the version luoto installed |
+  | the updater manifest | an update check it makes even with auto-update off | the binary stays the version installed in the env |
 
 ## Model servers
 
@@ -206,7 +206,7 @@ How each agent uses a `[servers]` entry with a model API
 - **Gemini CLI.** Its Google sign-in finds no Code Assist project for a personal Google AI
   Pro account and falls back to asking for an API key; Antigravity CLI signs in with the same
   account. A Gemini API key works through OpenCode.
-- **Antigravity (the desktop IDE)** runs on your machine and is not an agent luoto installs.
+- **Antigravity (the desktop IDE)** runs on your machine and is not installed in an env.
 
 ## Adding an agent
 

@@ -17,7 +17,7 @@ env `my-app` from ~/dev/my-app
 Create it? [Y/n/c = customize]
 ```
 
-luoto read the folder before creating anything: node 24 from `.nvmrc`, the npm registry
+`init` read the folder before creating anything: node 24 from `.nvmrc`, the npm registry
 because of `package.json`. `Y` copies the folder, git history included, into the env and
 starts it; your folder stays as it was. `c` goes through the settings one at a time.
 
@@ -44,7 +44,7 @@ token = "op://Private/github-my-app/token"
 repos = ["you/my-app"]
 ```
 
-luoto reads the secret on your machine and hands it to the vault, which lives outside the
+The secret is read on your machine and handed to the vault, which lives outside the
 sandbox. Inside, `GH_TOKEN` is a placeholder; the gate puts the real token on requests to
 GitHub, for `you/my-app` only, and refuses pushes to `main` and `master`
 (`protected_branches`). Claude Code's token goes the same way: `luoto agent add claude` (next
@@ -127,7 +127,7 @@ toolchain the env should keep (`sandbox request --package postgresql-client`,
 value to confirm (`sandbox request --var RUST_LOG=debug`); a secret you add yourself
 (`luoto var set`, [environment variables](guides/env-vars.md)).
 
-Trying luoto on a project whose needs you don't know yet: `luoto init --open` (or `luoto
+For a project whose needs you don't know yet: `luoto init --open` (or `luoto
 egress open` later) lets the env reach any HTTP(S) host for an hour (`--open-for 2h`, `--for 2h`
 for longer), every request still logged. `luoto egress keep` then offers presets that cover
 what it reached, else a rule per host, and when the hour ends the env is default-deny again.
@@ -139,6 +139,6 @@ Hosts that get your credentials keep to their rules throughout, and muted hosts 
 hooks and other files your own tools would run, and keeps yours where you changed a file
 too. `luoto down` stops the env, and it stops by
 itself after 30 minutes with nothing running in it (`idle_stop`). With podman on macOS and
-Windows, luoto's VM stops too once no env has run for as long; on Apple's `container` each
+Windows, the VM stops too once no env has run for as long; on Apple's `container` each
 container is a VM of its own, which stops with its env. `luoto up` brings it back in about
 10 s and unlocks the vault anew.

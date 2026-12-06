@@ -9,7 +9,7 @@
 //! the vault holds before they expire; every 5 minutes it looks at the disk; every minute it
 //! stops envs that have been idle for `idle_stop` (see `idle`), and luoto's VM once no env has
 //! run for that long. It exits when nothing is left to watch, once what the gates logged as
-//! they stopped is stored. A new luoto (its binary rebuilt, or a command run from another, as
+//! they stopped is stored. A new binary (rebuilt, or a command run from another, as
 //! after a Homebrew upgrade) takes over: this one closes what runs through it and starts that
 //! one's watcher.
 
@@ -49,7 +49,7 @@ const AZCLI_FAILED_AGAIN: Duration = Duration::from_secs(300);
 /// How long `stop` waits: past a tick and the slowest round of work in it.
 const STOP_WAIT: Duration = Duration::from_secs(20);
 /// How long an idle env's stop may take, its files pulled first where its file says so,
-/// before the luoto doing it is ended.
+/// before the process doing it is ended.
 const STOP_LIMIT: Duration = Duration::from_secs(1800);
 /// How often at least the watcher looks for a stopped env with a pull owed.
 const RECOVER_EVERY: Duration = Duration::from_secs(30);
@@ -64,7 +64,7 @@ fn gave_up<T>(since: &mut Option<Instant>, links: &HashMap<String, T>) -> bool {
     links.is_empty() && since.elapsed() >= LOOK_FAILS
 }
 
-/// Run this luoto with `args` as a child whose output is the watcher's log.
+/// Run this binary with `args` as a child whose output is the watcher's log.
 fn luoto(args: &[&str]) -> std::io::Result<std::process::Child> {
     Command::new(std::env::current_exe()?)
         .args(args)
@@ -72,7 +72,7 @@ fn luoto(args: &[&str]) -> std::io::Result<std::process::Child> {
         .spawn()
 }
 
-/// An idle env being stopped by a luoto of its own, which asks its repos what they hold and
+/// An idle env being stopped by a process of its own, which asks its repos what they hold and
 /// pulls its files where its file says so: neither then holds up what the watcher carries.
 struct Stopping {
     child: std::process::Child,
@@ -123,7 +123,7 @@ fn settle_stops(paths: &Paths, stopping: &mut HashMap<String, Stopping>, notifyi
 }
 
 /// Start the watcher in the background; a second one exits at once (it holds a lock). The
-/// running one is told which luoto this is, and gives way to it if it isn't that one.
+/// running one is told which binary this is, and gives way to it if it isn't that one.
 pub fn spawn(ctx: &Ctx) {
     spawn_in(&ctx.paths);
 }
@@ -138,7 +138,7 @@ pub fn spawn_in(paths: &Paths) {
     start(paths, &exe);
 }
 
-/// Start the luoto that should watch unless a watcher runs, leaving which one that is as the
+/// Start the binary that should watch unless a watcher runs, leaving which one that is as the
 /// latest command named it; whether one ran.
 pub fn keep_running(paths: &Paths) -> bool {
     if running(paths) {
@@ -162,12 +162,12 @@ pub fn needed(paths: &Paths, states: &crate::runtime::States) -> bool {
     config::list_envs(paths).is_ok_and(|envs| !running_envs(envs, states).is_empty())
 }
 
-/// Where `spawn` names the luoto the latest command ran from.
+/// Where `spawn` names the binary the latest command ran from.
 fn exe_file(paths: &Paths) -> PathBuf {
     paths.data.join("watch.exe")
 }
 
-/// What `start` runs: an older luoto's watcher may start a newer one with them.
+/// What `start` runs: an older binary's watcher may start a newer one with them.
 pub const ARGS: [&str; 1] = ["watch"];
 
 /// Start `exe watch` in the background, its output to the watcher's log.
@@ -254,7 +254,7 @@ pub fn stop(paths: &Paths) -> Result<bool> {
     )
 }
 
-/// The luoto that should watch, and when it was built: the one the latest command ran from
+/// The binary that should watch, and when it was built: the one the latest command ran from
 /// (so a Homebrew upgrade's new, differently named binary counts), else this one.
 fn wanted(paths: &Paths) -> Option<(PathBuf, SystemTime)> {
     let exe = std::fs::read_to_string(exe_file(paths))
@@ -266,7 +266,7 @@ fn wanted(paths: &Paths) -> Option<(PathBuf, SystemTime)> {
     Some((exe, built))
 }
 
-/// Whether `exe` is a luoto that starts.
+/// Whether `exe` starts (its `--version` succeeds).
 fn runs(exe: &Path) -> bool {
     Command::new(exe)
         .arg("--version")
@@ -361,7 +361,7 @@ struct Watcher {
     dial_gates: Option<(Vec<String>, Instant)>,
     /// When this binary was built, as it started: a rebuild in place is newer.
     built: Option<SystemTime>,
-    /// The luoto that should watch, as the last tick found it.
+    /// The binary that should watch, as the last tick found it.
     seen: Option<(PathBuf, SystemTime)>,
     /// Apple restarts nothing on its own: a gate seen stopped under a running dev container
     /// (since when, and when it was last started here).
@@ -386,7 +386,7 @@ struct Watcher {
     closed: HashMap<String, DateTime<Utc>>,
     stopping: HashMap<String, Stopping>,
     /// A pull owed to an env that stopped unseen (a crash, a restart of this machine) is
-    /// finished by a luoto of its own, so this loop never waits for one.
+    /// finished by a process of its own, so this loop never waits for one.
     recovering: Option<std::process::Child>,
     recover_checked: Option<Instant>,
     ran: Vec<String>,
@@ -435,7 +435,7 @@ impl Watcher {
         }
     }
 
-    /// The newer luoto to hand over to (an older one run in between changes nothing), once its
+    /// The newer binary to hand over to (an older one run in between changes nothing), once its
     /// file stayed the same for a tick (a build may still be writing it) and it starts.
     fn newer(&mut self, paths: &Paths) -> Option<PathBuf> {
         let now = wanted(paths);
@@ -508,8 +508,8 @@ impl Watcher {
         None
     }
 
-    /// Start a luoto that finishes the pulls owed to stopped envs, when an env stopped and now
-    /// and then: its stop may have been luoto's own.
+    /// Start a process that finishes the pulls owed to stopped envs, when an env stopped and now
+    /// and then: its stop may have been the CLI's own.
     fn recover(&mut self, paths: &Paths, running: &[String]) {
         if self
             .recovering
@@ -741,7 +741,7 @@ impl Watcher {
         self.azcli.renew(t.ctx, t.running, t.cfgs);
     }
 
-    /// Every [`IDLE_EVERY`], stop each env idle for its `idle_stop`, by a luoto of its own.
+    /// Every [`IDLE_EVERY`], stop each env idle for its `idle_stop`, by a process of its own.
     fn stop_idle(&mut self, t: &Tick) {
         if self.idle_checked.elapsed() < IDLE_EVERY {
             return;
@@ -799,7 +799,7 @@ impl Watcher {
     }
 }
 
-/// Running envs whose helper answered as one older than this luoto, each by the tools it was
+/// Running envs whose helper answered as one older than this CLI, each by the tools it was
 /// found with ([`EnvState::tools`]): their ports and idle look, which need the new helper, wait
 /// until `up` refills the tools volume.
 #[derive(Default)]
@@ -836,7 +836,7 @@ impl Older {
     }
 }
 
-/// What a notification says of an env whose helper is older than this luoto.
+/// What a notification says of an env whose helper is older than this CLI.
 fn older_note(older: &OlderHelper) -> notify::Note {
     notify::Note {
         title: format!(

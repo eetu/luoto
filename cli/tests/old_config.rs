@@ -21,7 +21,7 @@ fn luoto_in(home: Option<&Path>, args: &[&str]) -> Output {
     let mut c = Command::new(LUOTO);
     c.args(args).stdin(Stdio::null());
     if let Some(h) = home {
-        c.env("LUOTO_HOME", h);
+        c.env(shared::env_var!("HOME"), h);
     }
     c.output().unwrap()
 }
@@ -38,7 +38,7 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// stdout and stderr of a luoto that must have exited with `code`.
+/// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
     let out = luoto(args);
     assert_eq!(

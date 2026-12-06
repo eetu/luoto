@@ -85,7 +85,11 @@ impl PullPlan {
 
 /// A name for a file being written, beside the one it becomes: random, so it is nobody's file.
 pub(crate) fn temp_name() -> String {
-    format!(".luoto-{}.tmp", hex::encode(rand::random::<[u8; 8]>()))
+    format!(
+        "{}{}.tmp",
+        shared::identity::TEMP_PREFIX,
+        hex::encode(rand::random::<[u8; 8]>())
+    )
 }
 
 /// The permission bits of a pulled file: those of the file it replaces, executable as the

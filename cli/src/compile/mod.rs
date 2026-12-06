@@ -16,13 +16,14 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
-use luoto_shared::creds::{BindingSpec, Injection};
-use luoto_shared::host::normalize_pattern;
-use luoto_shared::policy::{
+use shared::creds::{BindingSpec, Injection};
+use shared::host::normalize_pattern;
+use shared::identity::PROJECT_FILE;
+use shared::policy::{
     BodyDeny, CompiledRule, DenyRule, InternalName, Mode, Open, Policy, Redirect, Rule, RuleOrigin,
     rule_error,
 };
-use luoto_shared::{forges, presets, profiles};
+use shared::{forges, presets, profiles};
 
 use crate::azure;
 use crate::azure_identity::AZCLI;
@@ -114,7 +115,7 @@ impl Compiled {
 }
 
 /// Where the env's netrc is (`Compiled::netrc`).
-pub const NETRC_PATH: &str = "/run/luoto/netrc";
+pub const NETRC_PATH: &str = shared::dir!(run, "netrc");
 
 #[derive(Default)]
 struct Builder {
@@ -291,9 +292,9 @@ pub fn compile(
             let host = crate::text::display(&r.host);
             match r.id.as_deref() {
                 // Nothing of the developer's removes it: its review said so, and `status` does.
-                Some(id) if id.starts_with("project-") => b
-                    .warnings
-                    .push(format!("luoto.toml's rule for `{host}` is left out: {why}")),
+                Some(id) if id.starts_with("project-") => b.warnings.push(format!(
+                    "{PROJECT_FILE}'s rule for `{host}` is left out: {why}"
+                )),
                 named => left_out.push(format!(
                     "rule for `{host}` is left out: {why}; `luoto revoke -e {env} {}` removes it",
                     crate::text::sh_quote(named.unwrap_or(&host))
@@ -392,7 +393,7 @@ pub fn compile(
         git,
         internal_names: gate_ip
             .map(|ip| InternalName {
-                name: luoto_shared::GATE_HOST.into(),
+                name: shared::GATE_HOST.into(),
                 ip,
             })
             .into_iter()
@@ -504,7 +505,7 @@ fn methods(ms: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
+    use shared::policy::{Decision, DenyReason, RequestInfo};
 
     pub(super) const GATE: Option<Ipv4Addr> = Some(Ipv4Addr::new(10, 0, 0, 2));
 
@@ -546,7 +547,7 @@ secret = "env:T"
 "#;
         let mut c = cfg(text);
         let mut global = crate::config::GlobalConfig::default();
-        global.mute.push(luoto_shared::policy::Mute {
+        global.mute.push(shared::policy::Mute {
             host: "stats.example".into(),
             ..Default::default()
         });

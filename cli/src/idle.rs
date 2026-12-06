@@ -19,19 +19,20 @@ const LINGERING: &[&str] = &[
     "dbus-daemon",
 ];
 
-/// What marks, in its environment, a process luoto itself keeps in the dev container (the
+/// What marks, in its environment, a process the CLI itself keeps in the dev container (the
 /// watcher's look at its listening ports): it is no one's work there. Read only of a process
-/// started from outside the container: one inside that sets or inherits it is not luoto's.
-pub const PROBE: &str = "LUOTO_PROBE=1";
+/// started from outside the container: one inside that sets or inherits it is not the CLI's.
+pub const PROBE: &str = concat!(shared::env_var!("PROBE"), "=1");
 
 /// Lists the dev container's processes besides init (PID 1), what init keeps running (its
-/// `sleep`, luoto's `sandbox` for the env's network link, ssh-agent and `luoto ui`'s terminal
-/// sessions, and each session's shell, whose jobs count but not it), and what luoto runs
+/// `sleep`, the `sandbox` helper for the env's network link, ssh-agent and `luoto ui`'s terminal
+/// sessions, and each session's shell, whose jobs count but not it), and what the CLI runs
 /// there itself: this check and its probes ([`PROBE`]), with what they started. A process is
-/// luoto's by the one it descends from that came from outside the container (an `exec`: its
+/// the CLI's by the one it descends from that came from outside the container (an `exec`: its
 /// parent is 0, which nothing inside can be given), never by its own environment, which code
 /// in the env sets as it likes.
-const PROCESSES: &str = r#"me=$$
+const PROCESSES: &str = concat!(
+    r#"me=$$
 all=
 for d in /proc/[0-9]*; do
   p=${d#/proc/}
@@ -63,13 +64,17 @@ for p in $all; do
     eval "m=\${probe_$r-}"
     if [ -z "$m" ]; then
       m=n
-      tr '\0' '\n' 2>/dev/null <"/proc/$r/environ" | grep -qxF LUOTO_PROBE=1 && m=y
+      tr '\0' '\n' 2>/dev/null <"/proc/$r/environ" | grep -qxF "#,
+    shared::env_var!("PROBE"),
+    "=1",
+    r#" && m=y
       eval "probe_$r=\$m"
     fi
     [ "$m" = y ] && continue
   fi
   echo "$c"
-done"#;
+done"#
+);
 
 /// How long `cfg`'s env may idle before it stops; None when idle stop is off.
 pub fn limit(global: &GlobalConfig, cfg: &EnvConfig) -> Option<Duration> {
@@ -202,7 +207,7 @@ mod tests {
     #[test]
     fn the_mark_is_no_name_an_env_may_set() {
         let name = PROBE.split('=').next().unwrap();
-        assert!(luoto_shared::variable_refused(name).is_some());
+        assert!(shared::variable_refused(name).is_some());
     }
 
     #[test]

@@ -91,7 +91,7 @@ mod tests {
         }
     }
 
-    /// The files luoto left in `dir` while writing.
+    /// The temporary files left in `dir` while writing.
     pub(super) fn temp_files(dir: &Path) -> Vec<String> {
         std::fs::read_dir(dir)
             .unwrap()

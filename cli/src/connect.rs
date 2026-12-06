@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::profiles::{self, Editor, EditorSetting};
+use shared::profiles::{self, Editor, EditorSetting};
 
 use crate::env::{Ctx, UID};
 use crate::runtime::exec;
@@ -22,7 +22,7 @@ pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
     if !ctx.rt.is_running(&names::dev(name)) {
         return Err(not_running(name));
     }
-    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    // Forwards and idle stop follow every session (a newer version replaces an older watcher).
     crate::watch::spawn(ctx);
     Ok(())
 }
@@ -39,7 +39,7 @@ pub fn started(ctx: &Ctx, name: &str) -> Result<String> {
     else {
         return Err(not_running(name));
     };
-    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    // Forwards and idle stop follow every session (a newer version replaces an older watcher).
     crate::watch::spawn(ctx);
     Ok(at)
 }
@@ -101,7 +101,7 @@ pub enum Terminal {
 }
 
 /// The `sandbox` helper in every env's tools volume.
-const HELPER: &str = luoto_shared::SANDBOX;
+const HELPER: &str = shared::SANDBOX;
 
 /// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
 /// `/workspace`.
@@ -146,7 +146,7 @@ pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String>
 
 /// `sandbox pty <args>` as the dev user in `name`, stdin attached: `attach`, `list`, `close`,
 /// or `check`, which prints the session protocol the env's helper speaks (an env started by
-/// an older luoto has another until its next `up`).
+/// an older version has another until its next `up`).
 pub fn pty_argv(name: &str, args: &[&str]) -> Vec<String> {
     exec(&names::dev(name))
         .stdin()
@@ -215,7 +215,7 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-use luoto_shared::profiles::Requirement;
+use shared::profiles::Requirement;
 
 /// What an env has that an editor may require ([`Requirement`]), read in the env.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,12 +238,12 @@ impl Facts {
     }
 
     /// The step that reads them as `user`.
-    pub fn step(user: &str) -> luoto_shared::provision::Step {
-        luoto_shared::provision::Step::user(user, luoto_shared::provision::sh(FACTS))
+    pub fn step(user: &str) -> shared::provision::Step {
+        shared::provision::Step::user(user, shared::provision::sh(FACTS))
     }
 
     /// What [`Facts::step`] read, where it answered.
-    pub fn from(o: luoto_shared::provision::Outcome) -> Option<Facts> {
+    pub fn from(o: shared::provision::Outcome) -> Option<Facts> {
         crate::provision::output(o)
             .ok()
             .map(|out| Facts::read(&out))
@@ -270,7 +270,7 @@ pub fn unmet(editor: &Editor, facts: Option<Facts>) -> Option<Requirement> {
     editor.requires.iter().copied().find(|r| !facts.meets(*r))
 }
 
-/// The editors an env with `facts` can open, in luoto's order: what `up` offers, what `open`
+/// The editors an env with `facts` can open, in the built-in order: what `up` offers, what `open`
 /// picks from, and the alternatives a refusal names.
 pub fn openable(facts: Option<Facts>) -> Vec<Editor> {
     profiles::editor_names()
@@ -385,7 +385,7 @@ fn ensure_tool(
     ctx: &Ctx,
     env: &str,
     user: &str,
-    tool: &luoto_shared::profiles::EditorTool,
+    tool: &shared::profiles::EditorTool,
 ) -> Result<()> {
     let dev = names::dev(env);
     let program = crate::text::sh_quote(&tool.program);
@@ -559,7 +559,7 @@ pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sft
 
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
 /// sandbox) is refused server-side; agent and X11 forwarding are off. sshd's own log is
-/// dropped; an env whose helper is older than this luoto is said on stderr, which ssh shows.
+/// dropped; an env whose helper is older than this CLI is said on stderr, which ssh shows.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let args = exec(&names::dev(name)).stdin().user("0").argv([

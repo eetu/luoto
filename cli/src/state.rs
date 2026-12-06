@@ -48,11 +48,11 @@ pub struct EnvState {
     /// Apple's runtime (`env::discard_volumes`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub discard: BTreeSet<String>,
-    /// What luoto has written of the model servers into each agent's config, by agent: what it
-    /// removes when a server goes (`agents::configure`).
+    /// What has been written of the model servers into each agent's config, by agent: what is
+    /// removed when a server goes (`agents::configure`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_servers: BTreeMap<String, crate::servers::Written>,
-    /// A digest of what luoto last wrote into each agent's config: a rule change rewrites
+    /// A digest of what was last written into each agent's config: a rule change rewrites
     /// only what changed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_sets: BTreeMap<String, String>,
@@ -266,8 +266,8 @@ mod tests {
         }
     }
 
-    /// What luoto keeps of env `web` as released versions wrote it
-    /// (`cli/tests/fixtures/upgrade/<version>/data/`, laid out as luoto's data folder).
+    /// What is kept of env `web` as released versions wrote it
+    /// (`cli/tests/fixtures/upgrade/<version>/data/`, laid out as the data folder).
     #[test]
     fn what_a_released_version_kept_of_an_env_still_loads() {
         use crate::base::{Base, Kind};

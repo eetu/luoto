@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 
 use crate::config::extend_unique;
 
-pub use luoto_shared::forges::{AZURE_DEVOPS as HOST, AZURE_DEVOPS_SSH as SSH_HOST};
+pub use shared::forges::{AZURE_DEVOPS as HOST, AZURE_DEVOPS_SSH as SSH_HOST};
 /// Its legacy SSH host, where the user name is the organization.
 const LEGACY_SSH_HOST: &str = "vs-ssh.visualstudio.com";
 
@@ -27,7 +27,7 @@ impl Repo {
     }
 
     /// Its REST API base on `dev.azure.com`, by name (the REST API also takes the repo's
-    /// ID, which luoto doesn't know).
+    /// ID, which isn't known here).
     pub fn api_base(&self) -> String {
         format!(
             "/{}/{}/_apis/git/repositories/{}",

@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use luoto_shared::ctl::{GateCtl, VaultCtl, VaultStatus};
-use luoto_shared::policy::Rule;
-use luoto_shared::provision::{Outcome, Step};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::ctl::{GateCtl, VaultCtl, VaultStatus};
+use shared::policy::Rule;
+use shared::provision::{Outcome, Step};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::azure_identity::{self, AZCLI};
@@ -434,7 +434,7 @@ fn rebind(ctx: &Ctx, envs: &[String]) -> Result<()> {
 }
 
 /// Run `f` with `rules` added to the env's policy as grants that expire after `ttl`. They
-/// are removed when `f` returns, and expire on their own if luoto dies first.
+/// are removed when `f` returns, and expire on their own if the process dies first.
 pub fn with_grants<T>(
     ctx: &Ctx,
     env: &str,
@@ -506,8 +506,8 @@ fn runtime_env(ctx: &Ctx, compiled: &Compiled) -> Result<BTreeMap<String, String
     Ok(env)
 }
 
-/// The dev container's tmpfs for what luoto writes at `up`.
-const RUN_DIR: &str = "/run/luoto";
+/// The dev container's tmpfs for what `up` writes.
+const RUN_DIR: &str = shared::identity::RUN_DIR;
 const ENV_SUM: &str = "env.sum";
 
 /// The sum of what [`bind_vault`] gives the vault: the env's token and bindings (refs, never
@@ -560,6 +560,10 @@ fn fish_quote(v: &str) -> String {
 /// names its last load exported that these don't. A file read half-written lacks the last
 /// line, so the shell loads it again at its next prompt.
 fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
+    let (n, s) = (
+        shared::identity::vars::ENV_NAMES,
+        shared::identity::vars::ENV_SUM,
+    );
     let mut script = String::from("# written by luoto (memory only)\n");
     let mut fish = script.clone();
     let mut names = Vec::new();
@@ -571,11 +575,11 @@ fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
         }
     }
     script.push_str(&format!(
-        "export LUOTO_ENV_NAMES='{}'\nexport LUOTO_ENV_SUM={sum}\n",
+        "export {n}='{}'\nexport {s}={sum}\n",
         names.join(" ")
     ));
     fish.push_str(&format!(
-        "set -gx LUOTO_ENV_NAMES {}\nset -gx LUOTO_ENV_SUM {sum}\n",
+        "set -gx {n} {}\nset -gx {s} {sum}\n",
         names.join(" ")
     ));
     (script, fish)
@@ -928,7 +932,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// `luoto lock` wipes whatever an env's record is doing: held by another luoto (an `up`
+    /// `luoto lock` wipes whatever an env's record is doing: held by another process (an `up`
     /// the sandbox keeps waiting), or not writable.
     #[cfg(unix)]
     #[test]

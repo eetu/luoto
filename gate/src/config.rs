@@ -1,10 +1,11 @@
-//! Gate configuration from the enironment luoto sets on the container.
+//! Gate configuration from the environment the CLI sets on the container.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use luoto_shared::{PROXY_PORT, TRANSPARENT_PORT};
+use shared::identity::{GATE_STATE_DIR, vars};
+use shared::{PROXY_PORT, TRANSPARENT_PORT};
 
 use crate::limits::Limits;
 
@@ -33,7 +34,7 @@ pub struct Config {
     /// instead of a shared network (an env whose dev has no network card; Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub tun_socket: Option<PathBuf>,
-    /// The env's socket to the vault ([`luoto_shared::VAULT_SOCKET`]).
+    /// The env's socket to the vault ([`shared::VAULT_SOCKET`]).
     pub vault_socket: PathBuf,
     /// Apple: serve `vault_socket` here, over connections the host opens to this socket and
     /// joins to the vault (`uplink.rs`).
@@ -41,7 +42,7 @@ pub struct Config {
     /// Apple: private addresses a rule allows are dialed by the host, over connections it opens
     /// to this socket (`hostdial.rs`).
     pub host_dial: Option<PathBuf>,
-    /// Where [`luoto_shared::THIS_MACHINE`] is, without asking DNS: `route` (the gate's default
+    /// Where [`shared::THIS_MACHINE`] is, without asking DNS: `route` (the gate's default
     /// gateway, which is this machine on Apple's VM network) or an address. None: resolved as
     /// any name, which podman's and Docker's hosts files answer.
     pub host_gateway: Option<String>,
@@ -67,21 +68,21 @@ fn flag(name: &str, default: bool) -> bool {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let env = var("LUOTO_ENV").unwrap_or_else(|| "default".into());
-        let gate_ip: IpAddr = var("LUOTO_GATE_IP")
+        let env = var(vars::ENV).unwrap_or_else(|| "default".into());
+        let gate_ip: IpAddr = var(vars::GATE_IP)
             .map(|v| v.parse())
             .transpose()
-            .context("LUOTO_GATE_IP")?
+            .context(vars::GATE_IP)?
             .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-        let proxy_addr = match var("LUOTO_PROXY_ADDR") {
-            Some(a) => a.parse().context("LUOTO_PROXY_ADDR")?,
+        let proxy_addr = match var(vars::PROXY_ADDR) {
+            Some(a) => a.parse().context(vars::PROXY_ADDR)?,
             None => SocketAddr::new(gate_ip, PROXY_PORT),
         };
-        let forwards = var("LUOTO_FORWARDS")
+        let forwards = var(vars::FORWARDS)
             .map(|v| {
                 v.split(',')
                     .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.trim().parse::<u16>().context("LUOTO_FORWARDS"))
+                    .map(|s| s.trim().parse::<u16>().context(vars::FORWARDS))
                     .collect::<Result<Vec<_>>>()
             })
             .transpose()?
@@ -90,41 +91,41 @@ impl Config {
             env,
             gate_ip,
             proxy_addr,
-            internal_subnet: var("LUOTO_INTERNAL_SUBNET"),
-            state_dir: var("LUOTO_STATE_DIR")
+            internal_subnet: var(vars::INTERNAL_SUBNET),
+            state_dir: var(vars::STATE_DIR)
                 .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("/var/lib/luoto-gate")),
+                .unwrap_or_else(|| PathBuf::from(GATE_STATE_DIR)),
             forwards,
-            dev_ip: var("LUOTO_DEV_IP")
+            dev_ip: var(vars::DEV_IP)
                 .map(|v| v.parse())
                 .transpose()
-                .context("LUOTO_DEV_IP")?,
-            transparent: flag("LUOTO_TRANSPARENT", false),
-            dns: flag("LUOTO_DNS", false),
-            upstream_ca: var("LUOTO_UPSTREAM_CA").map(PathBuf::from),
-            run_as: var("LUOTO_RUN_AS")
+                .context(vars::DEV_IP)?,
+            transparent: flag(vars::TRANSPARENT, false),
+            dns: flag(vars::DNS, false),
+            upstream_ca: var(vars::UPSTREAM_CA).map(PathBuf::from),
+            run_as: var(vars::RUN_AS)
                 .map(|v| v.parse())
                 .transpose()
-                .context("LUOTO_RUN_AS")?,
-            tun_socket: var("LUOTO_TUN_SOCKET").map(PathBuf::from),
+                .context(vars::RUN_AS)?,
+            tun_socket: var(vars::TUN_SOCKET).map(PathBuf::from),
             vault_socket: PathBuf::from(
-                var("LUOTO_VAULT_SOCKET").unwrap_or_else(|| luoto_shared::VAULT_SOCKET.into()),
+                var(vars::VAULT_SOCKET).unwrap_or_else(|| shared::VAULT_SOCKET.into()),
             ),
-            vault_uplink: var("LUOTO_VAULT_UPLINK").map(PathBuf::from),
-            host_dial: var("LUOTO_HOST_DIAL").map(PathBuf::from),
-            host_gateway: var("LUOTO_HOST_GATEWAY"),
-            events_file: var("LUOTO_EVENTS_FILE").map(PathBuf::from),
-            events_mb: var("LUOTO_EVENTS_MB")
+            vault_uplink: var(vars::VAULT_UPLINK).map(PathBuf::from),
+            host_dial: var(vars::HOST_DIAL).map(PathBuf::from),
+            host_gateway: var(vars::HOST_GATEWAY),
+            events_file: var(vars::EVENTS_FILE).map(PathBuf::from),
+            events_mb: var(vars::EVENTS_MB)
                 .map(|v| v.parse())
                 .transpose()
-                .context("LUOTO_EVENTS_MB")?
+                .context(vars::EVENTS_MB)?
                 .unwrap_or(50),
             #[cfg(not(feature = "test-hooks"))]
             limits: Limits::default(),
             #[cfg(feature = "test-hooks")]
-            limits: var("LUOTO_TEST_LIMITS").map_or_else(Limits::default, |v| Limits::parse(&v)),
+            limits: var(vars::TEST_LIMITS).map_or_else(Limits::default, |v| Limits::parse(&v)),
             #[cfg(feature = "test-hooks")]
-            test_resolve: var("LUOTO_TEST_RESOLVE")
+            test_resolve: var(vars::TEST_RESOLVE)
                 .map(|v| {
                     v.split(',')
                         .filter_map(|pair| {
@@ -135,7 +136,7 @@ impl Config {
                 })
                 .unwrap_or_default(),
             #[cfg(feature = "test-hooks")]
-            test_transparent: var("LUOTO_TEST_TRANSPARENT").and_then(|v| {
+            test_transparent: var(vars::TEST_TRANSPARENT).and_then(|v| {
                 let (listen, dst) = v.split_once('=')?;
                 Some((listen.parse().ok()?, dst.parse().ok()?))
             }),

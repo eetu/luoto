@@ -14,8 +14,8 @@ use serde_json::Value;
 
 use crate::runtime::Runtime;
 
-/// The machine (and podman connection) luoto creates and uses.
-pub const NAME: &str = "luoto";
+/// The machine (and podman connection) the CLI creates and uses.
+pub const NAME: &str = shared::identity::NAME;
 
 /// gVisor release installed into the machine; bump deliberately (it is in the trusted base).
 pub const GVISOR_RELEASE: &str = "20261019.0";
@@ -26,7 +26,7 @@ pub const GVISOR_DIR: &str = "/usr/local/lib/gvisor";
 pub const ID_RANGE: u32 = 65_536;
 const ID_RANGES: u32 = 512;
 
-/// podman machine is how luoto gets a VM; Linux hosts run containers without one.
+/// podman machine is how the CLI gets a VM; Linux hosts run containers without one.
 pub fn supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
 }
@@ -58,11 +58,11 @@ pub fn gone(rt: &Runtime) -> bool {
         && machines(&rt.bin).is_some_and(|all| !all.iter().any(|(n, _)| n == NAME))
 }
 
-/// The oldest Apple `container` luoto runs on.
+/// The oldest Apple `container` supported.
 pub const APPLE_MIN: (u32, u32, u32) = (1, 7, 1);
 
 /// Whether Apple's `container` can run here: macOS 26 or later on Apple silicon (also for an
-/// Intel build of luoto under Rosetta).
+/// Intel build of the CLI under Rosetta).
 pub fn apple_host() -> bool {
     let read = |cmd: &str, args: &[&str]| {
         Command::new(cmd)
@@ -286,7 +286,7 @@ fn apple_service_running(status: &str) -> bool {
 }
 
 /// `container build`'s flags sizing its builder VM, which starts with 2 CPUs and 2 GB: too
-/// small for luoto's Rust workspace. `just images` computes the same.
+/// small for this Rust workspace. `just images` computes the same.
 pub fn apple_builder() -> [String; 4] {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
     let gib = host_memory_mib().map_or(8, |m| (m / 1024 / 2).clamp(4, 16));
@@ -307,11 +307,11 @@ pub fn api_socket() -> Option<std::path::PathBuf> {
     })
 }
 
-/// What dev containers run on: `runsc` with the flags luoto needs (see [`RUNSC_FLAGS`]).
+/// What dev containers run on: `runsc` with the flags they need (see [`RUNSC_FLAGS`]).
 /// Podman keeps a container's runtime path but not its flags, so a wrapper carries them to
 /// every later call (start, exec, kill, delete).
 pub fn runsc_path() -> String {
-    format!("{GVISOR_DIR}/luoto-runsc")
+    format!("{GVISOR_DIR}/{}", shared::identity::RUNSC_WRAPPER)
 }
 
 /// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; and
@@ -354,7 +354,7 @@ fn parse_machines(json: &[u8]) -> Option<Vec<(String, bool)>> {
     Some(machines)
 }
 
-/// The host's RAM, to size the VM (macOS and Windows; elsewhere luoto creates no VM).
+/// The host's RAM, to size the VM (macOS and Windows; elsewhere no VM is created).
 pub fn host_memory_mib() -> Option<u64> {
     let out = if cfg!(target_os = "macos") {
         Command::new("sysctl")

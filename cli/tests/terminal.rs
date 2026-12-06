@@ -28,7 +28,7 @@ fn luoto(args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// stdout and stderr of a luoto that must have exited with `code`.
+/// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
     let out = luoto(args);
     let text = format!(

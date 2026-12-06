@@ -12,10 +12,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64URL;
 use chrono::{DateTime, Utc};
-use luoto_shared::azure_identity::{
-    Audience, is_guid, key_vault_name_ok, storage_account_ok, tenant_ok,
-};
 use serde::Deserialize;
+use shared::azure_identity::{Audience, is_guid, key_vault_name_ok, storage_account_ok, tenant_ok};
 
 use crate::config::AzureCred;
 use crate::env::{Ctx, UID};
@@ -386,7 +384,7 @@ mod tests {
     #[test]
     fn a_credential_names_ids_and_azure_names_only() {
         let c = cred();
-        assert_eq!(c.access, luoto_shared::policy::AccessLevel::Read);
+        assert_eq!(c.access, shared::policy::AccessLevel::Read);
         check(&c).unwrap();
         let refused = |c: AzureCred, why: &str| {
             let e = check(&c).unwrap_err().to_string();

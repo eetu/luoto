@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
-use luoto_shared::events::{Event, SELFTEST_DOMAIN};
 use rusqlite::{Connection, params};
 use serde::Serialize;
+use shared::events::{Event, SELFTEST_DOMAIN};
 
 use crate::events::{self, Mutes};
 use crate::names;
@@ -465,7 +465,7 @@ impl Followers {
 
 #[cfg(test)]
 mod tests {
-    use luoto_shared::events::Verdict;
+    use shared::events::Verdict;
 
     use super::*;
 
@@ -527,12 +527,12 @@ mod tests {
     }
 
     /// The first follow of a gate reads back to the store's last event of it when that is
-    /// older than a day (days no watcher kept it, as under a luoto whose UI alone wrote the
+    /// older than a day (days no watcher kept it, as under a version whose UI alone wrote the
     /// store), and stores what it read.
     #[cfg(unix)]
     #[test]
     fn a_first_follow_fills_the_store_back_to_its_last_event_of_the_gate() {
-        use luoto_shared::events::Source;
+        use shared::events::Source;
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         let paths = Paths {
@@ -649,7 +649,7 @@ mod tests {
         let none = Mutes::default();
         assert_eq!(store.denied_since("e", since, &none), 4);
         assert_eq!(store.denied_since("other", since, &none), 0);
-        let mutes = Mutes::new(&[luoto_shared::policy::Mute {
+        let mutes = Mutes::new(&[shared::policy::Mute {
             host: "telemetry.example".into(),
             ..Default::default()
         }]);
@@ -666,8 +666,8 @@ mod tests {
             run: run.into(),
             env: "e".into(),
             ts: Some(now - TimeDelta::minutes(minutes_ago)),
-            source: Some(luoto_shared::events::Source::Gate),
-            kind: Some(luoto_shared::events::EventKind::Agent),
+            source: Some(shared::events::Source::Gate),
+            kind: Some(shared::events::EventKind::Agent),
             agent: agent.map(str::to_string),
             reason: Some(state.into()),
             ..Default::default()
@@ -699,7 +699,7 @@ mod tests {
 
         // The env started again: its gate's new run ends what was reported before.
         let started = Event {
-            kind: Some(luoto_shared::events::EventKind::Lifecycle),
+            kind: Some(shared::events::EventKind::Lifecycle),
             reason: None,
             agent: None,
             ..ev("r2", 1, None, "", 0)

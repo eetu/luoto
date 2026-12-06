@@ -1,10 +1,11 @@
 // The page's regions as dragged (`Splitter`) and folded: a preference of this browser's, as
 // halo-interaction keeps layout, not the document's. A size of `null` is the region's own.
 
+import { storageKey } from "$lib/identity";
 import { MAC } from "$lib/platform";
 
-const KEY = "luoto:layout";
-const FOLDED_KEY = "luoto:folded";
+const KEY = storageKey("layout");
+const FOLDED_KEY = storageKey("folded");
 
 type Sizes = {
   /** The env list's width, px. */

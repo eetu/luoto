@@ -1,4 +1,4 @@
-//! luoto — supply-chain-safe dev sandboxes. Every dev tool runs in a container whose only
+//! Supply-chain-safe dev sandboxes. Every dev tool runs in a container whose only
 //! way out is a policy gate you control; secrets stay in a vault outside the sandbox.
 
 // First: its `out!` and `err!` are in scope for the modules after it.
@@ -115,9 +115,9 @@ fn main() -> ExitCode {
         Err(e) => {
             let msg = text::lines(&format!("{e:#}"));
             let style = style::err();
-            let shown = style.commands(&text::hang("luoto: ", &msg, text::columns()));
-            let shown = shown.strip_prefix("luoto: ").unwrap_or(&shown);
-            eprintln!("{}{shown}", style.error("luoto: "));
+            let shown = style.commands(&text::hang(style::ERROR_LABEL, &msg, text::columns()));
+            let shown = shown.strip_prefix(style::ERROR_LABEL).unwrap_or(&shown);
+            eprintln!("{}{shown}", style.error(style::ERROR_LABEL));
             ExitCode::FAILURE
         }
     }
@@ -320,7 +320,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             force,
             install_hosts,
         } => {
-            let narrow = luoto_shared::api::Narrowing {
+            let narrow = shared::api::Narrowing {
                 read,
                 methods,
                 paths,

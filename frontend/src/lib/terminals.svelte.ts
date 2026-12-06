@@ -10,6 +10,7 @@ import { untrack } from "svelte";
 
 import { api, terminalSocket } from "$lib/api";
 import { isPaletteKey } from "$lib/commands.svelte";
+import { storageKey } from "$lib/identity";
 import { regionKey } from "$lib/layout.svelte";
 import { MAC } from "$lib/platform";
 import { app, errorText, say } from "$lib/stores/app.svelte";
@@ -20,7 +21,7 @@ export { MAC };
 export type Session = {
   key: string;
   env: string;
-  /** luoto's id for it, once opened. */
+  /** The backend's id for it, once opened. */
   id: string | null;
   /** Its number among the env's shells, for its tab: `shell`, `shell 2`. */
   n: number;
@@ -28,7 +29,7 @@ export type Session = {
   group: string;
   /** `reconnecting`: the socket dropped, the shell runs on; `elsewhere`: another tab shows it. */
   state: "opening" | "open" | "reconnecting" | "elsewhere" | "ended";
-  /** How it ended: `exited 0`, or luoto's reason. */
+  /** How it ended: `exited 0`, or the backend's reason. */
   end: string | null;
 };
 
@@ -50,8 +51,8 @@ const isSplitKey = (e: KeyboardEvent): boolean =>
     ? e.metaKey && !e.ctrlKey && (e.code === "Backslash" || e.key === "\\")
     : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === "Digit5");
 
-const OPEN_KEY = "luoto:dock-open";
-const VIEW_KEY = "luoto:dock-view";
+const OPEN_KEY = storageKey("dock-open");
+const VIEW_KEY = storageKey("dock-view");
 
 export type View = "terminal" | "output";
 
@@ -111,7 +112,7 @@ const FAILURES = 3;
  * The shells this browser tab showed, kept for its next load: a reload takes them back
  * though the env still counts the page before it as their viewer.
  */
-const SHOWN_KEY = "luoto:shown-terminals";
+const SHOWN_KEY = storageKey("shown-terminals");
 
 const shownHere = (): Set<string> => {
   try {
@@ -245,7 +246,7 @@ export function evenWidths(key: string): void {
  * Which shells this browser tab showed side by side, by id, with their widths, kept for its
  * next load so a reload keeps the splits.
  */
-const GROUPS_KEY = "luoto:terminal-groups";
+const GROUPS_KEY = storageKey("terminal-groups");
 
 type Kept = { id: string; w: number }[];
 
@@ -349,7 +350,7 @@ export async function requestClose(key: string): Promise<void> {
       return;
     }
   } catch {
-    /* no word from luoto ui: close as asked */
+    /* no word from the backend: close as asked */
   }
   closeSession(key);
 }
@@ -453,7 +454,7 @@ const send = (socket: WebSocket | null, data: string | Uint8Array<ArrayBuffer>):
   if (socket?.readyState === WebSocket.OPEN) socket.send(data);
 };
 
-/** The largest input message: luoto ends a socket that sends more than 1 MiB at once. */
+/** The largest input message: the backend ends a socket that sends more than 1 MiB at once. */
 const INPUT_CHUNK = 64 * 1024;
 
 /** Input as messages of at most [`INPUT_CHUNK`] each (a paste can be any size). */
@@ -554,7 +555,7 @@ function connect(key: string): void {
     try {
       msg = JSON.parse(m.data);
     } catch {
-      return; // luoto sends JSON; anything else is ignored
+      return; // the backend sends JSON; anything else is ignored
     }
     // The screen as the env holds it follows, drawn after what this socket brought before.
     if (msg.reset) term.write("", () => term.reset());
@@ -572,8 +573,8 @@ function connect(key: string): void {
       setState(key, "ended", "the shell is gone");
     }
   };
-  // Lost on the way (a dropped connection, luoto ui restarted): the shell runs on in the env.
-  // Attempts that never open (the shell gone, luoto ui gone) ask after a few whether to go on.
+  // Lost on the way (a dropped connection, the backend restarted): the shell runs on in the env.
+  // Attempts that never open (the shell gone, the backend gone) ask after a few whether to go on.
   let opened = false;
   socket.addEventListener("open", () => (opened = true));
   socket.onclose = () => {

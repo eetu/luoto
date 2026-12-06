@@ -3,12 +3,12 @@
 
 use anyhow::{Context, Result, bail};
 use chrono::{TimeDelta, Utc};
-use luoto_shared::api::{AccessRequest, Install, Narrowing, RequestStatus};
-use luoto_shared::ctl::GateCtl;
-use luoto_shared::policy::{
+use serde::Serialize;
+use shared::api::{AccessRequest, Install, Narrowing, RequestStatus};
+use shared::ctl::GateCtl;
+use shared::policy::{
     Access, AccessLevel, Mode, Policy, Rule, RuleOrigin, Severity, validate_rule,
 };
-use serde::Serialize;
 use std::time::Duration;
 
 use crate::baseline::{Baseline, Refusal};
@@ -84,7 +84,7 @@ pub struct AllowOpts {
 pub fn build_rule(o: &AllowOpts) -> Result<Rule> {
     let (host, port) = rule_target(&o.host, o.port)?;
     if let Some(idle) = &o.idle {
-        luoto_shared::policy::parse_idle(idle).map_err(anyhow::Error::msg)?;
+        shared::policy::parse_idle(idle).map_err(anyhow::Error::msg)?;
     }
     let access = if !o.methods.is_empty() {
         Access::Methods(o.methods.iter().map(|m| m.to_ascii_uppercase()).collect())
@@ -135,7 +135,7 @@ pub fn build_rule(o: &AllowOpts) -> Result<Rule> {
 /// `*.example.com`, an address range, a name or address, each maybe with `:port`, or a URL)
 /// and the port given apart, if any.
 pub fn rule_target(typed: &str, port: Option<u16>) -> Result<(String, Option<u16>)> {
-    use luoto_shared::host;
+    use shared::host;
     let t = typed.trim();
     let (pattern, named) = match t.split_once('/') {
         // An address range, maybe with a port after its prefix length.
@@ -186,7 +186,7 @@ pub fn named_by(r: &Rule, typed: &str) -> bool {
         return true;
     }
     rule_target(typed, None).is_ok_and(|(host, port)| {
-        luoto_shared::host::normalize_pattern(&r.host).is_some_and(|h| h == host)
+        shared::host::normalize_pattern(&r.host).is_some_and(|h| h == host)
             && port.is_none_or(|p| r.port == Some(p))
     })
 }
@@ -298,7 +298,7 @@ fn add_checked(e: &mut Env, mut rule: Rule, force: bool, asked: Asked) -> Result
 }
 
 /// [`sync::reapply_with`] after a change to the env's rules alone. The policy reaches the gate
-/// before anything runs in the dev container, so a helper older than this luoto (an env left
+/// before anything runs in the dev container, so a helper older than this CLI (an env left
 /// running across an upgrade) leaves the change applied: what it can't take, the env's
 /// variables and agents, a rule doesn't change.
 fn reapply_rules(e: &mut Env) -> Result<()> {
@@ -326,7 +326,7 @@ const RESOLVE_WAIT: Duration = Duration::from_secs(2);
 /// [`Resolved`] for `host`: nothing for a wildcard, a name that doesn't resolve in time or one
 /// that isn't a host.
 pub fn resolve(host: &str) -> Resolved {
-    let Ok(host) = luoto_shared::host::normalize_host(host) else {
+    let Ok(host) = shared::host::normalize_host(host) else {
         return Resolved::default();
     };
     let addrs: Vec<std::net::IpAddr> = if let Ok(ip) = host.parse() {
@@ -346,7 +346,7 @@ pub fn resolve(host: &str) -> Resolved {
 }
 
 fn classify(addrs: &[std::net::IpAddr]) -> Resolved {
-    use luoto_shared::host::{is_never_dialed, is_private};
+    use shared::host::{is_never_dialed, is_private};
     let mut private: Vec<String> = addrs
         .iter()
         .filter(|ip| is_private(**ip) && !is_never_dialed(**ip))
@@ -434,8 +434,8 @@ pub fn remove(e: &mut Env, id_or_host: &str) -> Result<usize> {
 /// What preset `name` opens, a line per rule (`registry.npmjs.org read-only`), for whoever
 /// approves a request for it; `None` for a name that is no preset.
 pub fn preset_hosts(name: &str) -> Option<Vec<String>> {
-    use luoto_shared::policy::{Access, AccessLevel, Mode};
-    let preset = luoto_shared::presets::get(name)?;
+    use shared::policy::{Access, AccessLevel, Mode};
+    let preset = shared::presets::get(name)?;
     Some(
         preset
             .rules
@@ -549,7 +549,7 @@ pub enum Approved {
     /// again with them allowed for installs, or ended without them.
     Denied {
         install_denied: Vec<String>,
-        /// Why the install failed, as luoto said it.
+        /// Why the install failed, as the CLI said it.
         failed: String,
     },
 }
@@ -1047,7 +1047,7 @@ mod tests {
         use crate::sync::tests::{asked, running_env_with};
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
-        let s = luoto_shared::SANDBOX;
+        let s = shared::SANDBOX;
         let json = serde_json::to_string(&read_request("docs.rs")).unwrap();
         let ctx = running_env_with(
             d,
@@ -1185,12 +1185,9 @@ mod tests {
             npm.contains(&"registry.npmjs.org read-only".to_string()),
             "{npm:?}"
         );
-        assert_eq!(
-            npm.len(),
-            luoto_shared::presets::get("npm").unwrap().rules.len()
-        );
+        assert_eq!(npm.len(), shared::presets::get("npm").unwrap().rules.len());
         // Every preset's every line names a host and what it may do there.
-        for name in luoto_shared::presets::names() {
+        for name in shared::presets::names() {
             for line in preset_hosts(name).unwrap() {
                 assert!(
                     line.split_once(' ')
@@ -1390,7 +1387,7 @@ mod tests {
     #[test]
     fn a_request_a_deny_takes_whole_is_refused_naming_it() {
         let mut policy = Policy::default();
-        policy.denies.push(luoto_shared::policy::DenyRule {
+        policy.denies.push(shared::policy::DenyRule {
             host: "paste.example".into(),
             paths: vec![],
             methods: vec![],

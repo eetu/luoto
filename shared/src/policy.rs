@@ -1925,7 +1925,14 @@ mod tests {
             Some(OPEN_RULE.into())
         );
         assert_eq!(
-            p.decide(&req("x1.selftest.luoto.invalid", "GET", "/"), now),
+            p.decide(
+                &req(
+                    &format!("x1.{}", crate::events::SELFTEST_DOMAIN),
+                    "GET",
+                    "/"
+                ),
+                now
+            ),
             Decision::Deny(DenyReason::NoRule)
         );
     }

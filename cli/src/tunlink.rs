@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use luoto_shared::frame;
+use shared::frame;
 
 /// How often a blocked read or write looks at the stop flag.
 const POLL: Duration = Duration::from_millis(200);
@@ -567,8 +567,12 @@ mod tests {
     #[ignore = "needs two live sockets"]
     fn join_from_env() {
         let path = |v| PathBuf::from(std::env::var(v).unwrap());
-        let link = Link::start(path("LUOTO_TUNLINK_A"), path("LUOTO_TUNLINK_B"));
-        let secs = std::env::var("LUOTO_TUNLINK_SECS").map_or(3600, |s| s.parse().unwrap());
+        let link = Link::start(
+            path(shared::env_var!("TUNLINK_A")),
+            path(shared::env_var!("TUNLINK_B")),
+        );
+        let secs =
+            std::env::var(shared::env_var!("TUNLINK_SECS")).map_or(3600, |s| s.parse().unwrap());
         std::thread::sleep(Duration::from_secs(secs));
         drop(link);
     }

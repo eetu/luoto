@@ -17,11 +17,11 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use luoto_shared::api::{AgentMessage, MAX_AGENT_MESSAGE};
-use luoto_shared::creds::{
+use shared::api::{AgentMessage, MAX_AGENT_MESSAGE};
+use shared::creds::{
     AgentRequest, CredentialError, CredentialRequest, VAULT_AGENT_PATH, VAULT_CREDENTIAL_PATH,
 };
-use luoto_shared::events::{Event, EventKind, Verdict};
+use shared::events::{Event, EventKind, Verdict};
 use tokio::io::AsyncReadExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::AbortHandle;
@@ -34,11 +34,11 @@ pub enum Channels {
     /// A socket per bound env, `<dir>/<env>/vault.sock`: each gate mounts only its env's folder.
     PerEnv(EnvSockets),
     /// One socket (Apple's, published to the host), on which each connection names its env in
-    /// its first line: luoto's watcher writes it, joining the env's gate to the vault.
+    /// its first line: the watcher writes it, joining the env's gate to the vault.
     Shared,
 }
 
-/// An env name as luoto gives them, and so a safe path segment.
+/// An env name as the CLI gives them, and so a safe path segment.
 pub fn valid_env(env: &str) -> bool {
     (1..=64).contains(&env.len())
         && env
@@ -225,7 +225,7 @@ async fn credential(vault: &Vault, env: &str, body: &[u8]) -> Response<Full<Byte
                 None => "issued".into(),
             });
             // hyper's copy can't be wiped; moving the exactly sized buffer in leaves no other.
-            let mut payload = luoto_shared::ctl::to_json(&v).unwrap_or_default();
+            let mut payload = shared::ctl::to_json(&v).unwrap_or_default();
             reply(StatusCode::OK, Bytes::from(std::mem::take(&mut *payload)))
         }
         Err(e) => refuse(&mut ev, e, "mint_failed"),

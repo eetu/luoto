@@ -1,5 +1,5 @@
 //! Container runtime driver: shells out to a Docker-compatible CLI (podman or docker) and
-//! keeps the per-runtime differences in one place. Everything luoto needs is expressed as a
+//! keeps the per-runtime differences in one place. Everything the CLI needs is expressed as a
 //! [`RunSpec`] or a network/volume call; nothing else talks to the runtime.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use luoto_shared::provision::{As, Outcome, Step};
+use shared::provision::{As, Outcome, Step};
 
 use crate::config::GlobalConfig;
 use crate::names;
@@ -66,7 +66,7 @@ pub struct RunSpec {
     /// memory limit; Apple's VMs have no swap device).
     pub no_swap: bool,
     pub cpus: Option<f64>,
-    /// OCI runtime binary (e.g. luoto's runsc wrapper).
+    /// OCI runtime binary (e.g. the runsc wrapper).
     pub oci_runtime: Option<String>,
     /// Podman: map container IDs 0..65536 to this intermediate ID onward, so the container's
     /// root is neither the user that owns podman nor shared with other containers.
@@ -207,7 +207,7 @@ fn stream_watched_command(
 
 fn traced<T>(args: &[std::ffi::OsString], f: impl FnOnce() -> T) -> T {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if std::env::var_os("LUOTO_TRACE").is_none() {
+    if std::env::var_os(shared::env_var!("TRACE")).is_none() {
         return f();
     }
     let start = *START.get_or_init(std::time::Instant::now);
@@ -245,7 +245,7 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
-/// An exec that a dev container's helper refused as one older than this luoto: it lacks the
+/// An exec that a dev container's helper refused as one older than this CLI: it lacks the
 /// subcommand, as an env left running across an upgrade does until `up` refills its tools.
 #[derive(Debug)]
 pub struct OlderHelper {
@@ -275,7 +275,7 @@ impl OlderHelper {
     }
 }
 
-/// Why `env` can't run what this luoto runs in it before its helper is new, and the `up` that
+/// Why `env` can't run what this CLI runs in it before its helper is new, and the `up` that
 /// brings it.
 pub fn older_helper(env: &str, flavor: Flavor) -> String {
     OlderHelper {
@@ -301,7 +301,7 @@ fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)
             c => break c,
         }
     };
-    if rest.next()?? != luoto_shared::SANDBOX {
+    if rest.next()?? != shared::SANDBOX {
         return None;
     }
     let sub = rest.next()??;
@@ -834,7 +834,7 @@ impl Runtime {
     /// spinner's line shows the runtime's latest.
     pub fn pull(&self, image: &str) -> Result<()> {
         // Apple's CLI pulls only through `image pull`, and unpacks every platform of an index
-        // unless told which: luoto's images run on arm64 there.
+        // unless told which: containers run on arm64 there.
         let args: &[&str] = match self.flavor {
             Flavor::Apple => &[
                 "image",
@@ -1157,7 +1157,7 @@ impl Runtime {
         )
     }
 
-    /// On Apple, luoto's `subnet`: the Mac takes its first address.
+    /// On Apple, the chosen `subnet`: the Mac takes its first address.
     fn bridge_network_args(
         &self,
         name: &str,
@@ -1342,7 +1342,7 @@ impl Runtime {
     }
 
     /// Podman picks the OCI runtime with a global flag, which its remote client (macOS,
-    /// Windows) lacks; there the container is created by podman inside luoto's machine. Later
+    /// Windows) lacks; there the container is created by podman inside the machine. Later
     /// calls (exec, logs, stop, rm) go through the connection as usual: the container keeps
     /// its runtime.
     fn run_on_runtime(&self, spec: &RunSpec) -> Result<()> {
@@ -1466,7 +1466,7 @@ impl Exec {
         if e.root { e.cwd("/") } else { e }
     }
 
-    /// As root, in root's environment. What luoto runs as root in a dev container says so
+    /// As root, in root's environment. What the CLI runs as root in a dev container says so
     /// here: a bare `exec` runs as the container's user (root) in the image's.
     pub fn root(self) -> Self {
         self.user("0")
@@ -1495,8 +1495,7 @@ impl Exec {
     pub fn argv<S: AsRef<str>>(mut self, argv: impl IntoIterator<Item = S>) -> Vec<String> {
         if self.root {
             self.args.push(self.container);
-            self.args
-                .extend([luoto_shared::SANDBOX.into(), "root".into()]);
+            self.args.extend([shared::SANDBOX.into(), "root".into()]);
             self.args.append(&mut self.env);
             self.args.push("--".into());
         } else {
@@ -1512,7 +1511,7 @@ impl Exec {
 
     /// `script` in `sh -c`.
     pub fn sh(self, script: &str) -> Vec<String> {
-        self.argv(luoto_shared::provision::sh(script))
+        self.argv(shared::provision::sh(script))
     }
 
     /// `script` in `sh -c`, `args` its `$1`, `$2`, … (`$0` is `sh`): values never pasted into
@@ -1522,12 +1521,12 @@ impl Exec {
         script: &str,
         args: impl IntoIterator<Item = S>,
     ) -> Vec<String> {
-        self.argv(luoto_shared::provision::sh_with(script, args))
+        self.argv(shared::provision::sh_with(script, args))
     }
 
     /// `script` in a login `sh` (`sh -lc`: the login PATH, with mise shims and ~/.local/bin).
     pub fn login_sh(self, script: &str) -> Vec<String> {
-        self.argv(luoto_shared::provision::login_sh(script))
+        self.argv(shared::provision::login_sh(script))
     }
 }
 
@@ -1560,7 +1559,7 @@ pub fn provision_args(container: &str) -> Vec<String> {
         "-u",
         "0",
         container,
-        luoto_shared::SANDBOX,
+        shared::SANDBOX,
         "provision",
     ]
     .map(str::to_string)
@@ -2013,7 +2012,7 @@ mod tests {
     #[test]
     fn an_older_helpers_answer_names_the_up_that_updates_it() {
         let dir = tempfile::tempdir().unwrap();
-        let s = luoto_shared::SANDBOX;
+        let s = shared::SANDBOX;
         let rt = scripted(
             dir.path(),
             &format!(
@@ -2063,7 +2062,7 @@ mod tests {
             let at = a.iter().position(|x| x == "c").unwrap();
             assert_eq!(
                 a[at..],
-                ["c", luoto_shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
+                ["c", shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
                 "{a:?}"
             );
             assert!(a[..at].windows(2).any(|w| w == ["-w", "/"]), "{a:?}");

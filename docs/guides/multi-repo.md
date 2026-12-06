@@ -146,9 +146,9 @@ repos, which also lets `gh pr create` reach every one of them.
 
 A public GitHub repo needs none to be cloned. SSH remotes to GitHub, Azure DevOps or a
 `[[credentials.git]]` host are rewritten to HTTPS in the env and use these; with
-`[credentials.ssh]` naming their host they stay on SSH, with a key luoto can't limit to repos.
-GraphQL (`gh pr create`) goes with the first GitHub credential that may write; the others open
-pull requests over REST (`gh api repos/<owner>/<repo>/pulls`).
+`[credentials.ssh]` naming their host they stay on SSH, with a key that can't be limited to
+repos. GraphQL (`gh pr create`) goes with the first GitHub credential that may write; the
+others open pull requests over REST (`gh api repos/<owner>/<repo>/pulls`).
 
 ## Moving files
 

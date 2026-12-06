@@ -90,7 +90,7 @@ export type Credential = {
   binding: string;
   /** What it is for, for people: `GitHub token for acme/api`, `anthropic oauth_token, for claude`. */
   what: string;
-  /** Where its secret is kept, as `luoto` shows refs. */
+  /** Where its secret is kept, as the CLI shows refs. */
   kept: string;
   /** Where the gate adds it; an SSH key's, the hosts it logs in to. */
   hosts: string[];
@@ -155,7 +155,7 @@ export type Downed = {
 /** How a part's last install ended. */
 export type Ended = {
   at: string;
-  /** Why it failed, as luoto said it; none when it worked. */
+  /** Why it failed, as the CLI said it; none when it worked. */
   failed: string | null;
   /** Hosts the gate denied it that installs may not reach. */
   denied: string[];
@@ -175,7 +175,7 @@ export type EnvDetail = {
   /** The env's own variables (`[env]`, `[sandbox_secrets]`). */
   variables: EnvVar[];
   /**
-   * What luoto sets in the env's shells besides them (credentials' placeholders, agents'
+   * What the CLI sets in the env's shells besides them (credentials' placeholders, agents'
    * settings), by name.
    */
   luoto_variables: string[];
@@ -319,7 +319,7 @@ export type GateStatus = {
 export type Have =
   | "installed"
   | "missing"
-  /** Not read: the env isn't running, or has no package manager luoto knows. */
+  /** Not read: the env isn't running, or has no known package manager. */
   | "unknown";
 
 export type HostSummary = {
@@ -363,7 +363,7 @@ export type How =
  * `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
  * never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
  * chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
- * credential may not push (a workflow change), which the user reviews and luoto pushes from
+ * credential may not push (a workflow change), which the user reviews and the CLI pushes from
  * the host.
  */
 export type Install =
@@ -371,13 +371,13 @@ export type Install =
   | { kind: "package"; name: string }
   /** A toolchain mise installs: `node` and `24`, `cargo:ripgrep` and `latest`. */
   | { kind: "tool"; name: string; version: string }
-  /** One of luoto's presets (`npm`, `pypi`, …): the hosts a registry or service needs. */
+  /** One of the built-in presets (`npm`, `pypi`, …): the hosts a registry or service needs. */
   | { kind: "preset"; name: string }
   /** An environment variable with a plain value (`[env]`), which the user gives or accepts. */
   | { kind: "var"; name: string; value?: string }
   /**
    * Commits of a repository in the env, for the host to push to its remote: the user
-   * reviews them there, and luoto pushes exactly `commit` to `branch` with the user's git.
+   * reviews them there, and the CLI pushes exactly `commit` to `branch` with the user's git.
    */
   | { kind: "push"; dir: string; branch: string; commit: string };
 
@@ -385,7 +385,7 @@ export type Install =
 export type Installs = {
   /**
    * What the env holds was read: it runs. Otherwise every `have` is unknown, and the
-   * toolchains are only those luoto asks for (the project's pins are read in the env).
+   * toolchains are only those the config asks for (the project's pins are read in the env).
    */
   read: boolean;
   tools: Tool[];
@@ -665,7 +665,7 @@ export type Pulled = {
 export type PushReview = {
   /** `owner/repo` on GitHub. */
   repo: string;
-  /** The remote luoto pushes to. */
+  /** The remote the push goes to. */
   remote: string;
   branch: string;
   commit: string;
@@ -782,7 +782,7 @@ export type RuntimeInfo = {
 };
 
 /**
- * A runtime luoto runs on, as this machine has it: a row of setup's listing, of its menu
+ * A supported runtime, as this machine has it: a row of setup's listing, of its menu
  * where it is ready, and of the UI's choice.
  */
 export type RuntimeOption = {
@@ -790,11 +790,11 @@ export type RuntimeOption = {
   label: string;
   /** How it isolates an env. */
   description: string;
-  /** The oldest version luoto runs on. */
+  /** The oldest version supported. */
   min: string;
   /** Its own install page. */
   url: string;
-  /** What was found of it: its version, and what keeps luoto from using it. */
+  /** What was found of it: its version, and what keeps it from being used. */
   status: string;
   /** Setup can use it: installed, new enough, and running unless setup starts it. */
   ready: boolean;
@@ -819,7 +819,7 @@ export type SelftestReport = {
 
 export type SetupInfo = {
   detection: Detection;
-  /** The runtimes luoto runs on here, as found, in the order setup prefers them. */
+  /** The runtimes supported here, as found, in the order setup prefers them. */
   runtimes: RuntimeOption[];
   /** The gate, vault and tools images are there. */
   images_ok: boolean;

@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use luoto_shared::frame::{Decoder, MAX_FRAME};
-use luoto_shared::live::source::{Caps, Filter, Source as Watched};
-use luoto_shared::live::{self, Entry, Frame, Msg, check_entry, check_path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::frame::{Decoder, MAX_FRAME};
+use shared::live::source::{Caps, Filter, Source as Watched};
+use shared::live::{self, Entry, Frame, Msg, check_entry, check_path};
 
 use crate::env::{Ctx, UID};
 use crate::paths::Paths;
@@ -556,7 +556,7 @@ fn from_source(
                     Frame::Msg(Msg::Abort) => dropped(&mut d),
                     _ => {}
                 }
-                let _ = luoto_shared::frame::encode(&body, &mut out);
+                let _ = shared::frame::encode(&body, &mut out);
             }
             Verdict::Abort => {
                 dropped(&mut d);
@@ -1282,16 +1282,16 @@ fn prune_script(keep: &[&str]) -> String {
 /// The step that removes the folders in an env's `/shares` its config `cfg` doesn't name (shares
 /// removed while it was stopped, or while no watcher ran), as the env's user. `up` runs it
 /// best effort.
-pub fn prune_step(cfg: &crate::config::EnvConfig) -> luoto_shared::provision::Step {
+pub fn prune_step(cfg: &crate::config::EnvConfig) -> shared::provision::Step {
     let keep: Vec<&str> = cfg
         .shares
         .keys()
         .map(String::as_str)
         .filter(|n| crate::shares::valid_name(n))
         .collect();
-    luoto_shared::provision::Step::user(
+    shared::provision::Step::user(
         UID,
-        luoto_shared::provision::sh_with(&prune_script(&keep), [crate::shares::IN_ENV]),
+        shared::provision::sh_with(&prune_script(&keep), [crate::shares::IN_ENV]),
     )
 }
 
@@ -1352,7 +1352,7 @@ mod sim;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::live::Kind;
+    use shared::live::Kind;
 
     fn file(body: &[u8]) -> Entry {
         Entry {

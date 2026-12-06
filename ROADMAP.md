@@ -2,6 +2,36 @@
 
 Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHANGELOG.md).
 
+## The name: umpio
+
+luoto becomes umpio (Finnish: a sealed vessel) in the release with the configuration change
+below; a Finnish company named Luoto works in the same field.
+
+- **0.8.6 is the bridge:** its `luoto upgrade` and install.sh look in `umpio/umpio` first, take
+  the product from the archive SHA256SUMS lists, check provenance against the repository that
+  product is built in, and leave `luoto` a link to `umpio`. umpio's releases keep to that:
+  `umpio-<version>-<target>.tar.gz` holding `umpio-<version>-<target>/umpio`, built in
+  `umpio/umpio`. An older luoto's `luoto upgrade` finds no `luoto-*` archive there, so umpio's
+  install line must also link a `luoto` it finds. For one release the binary also answers to
+  `luoto`, and says the new name once.
+- **Every channel forwards:** the repo moves to `umpio/umpio` once 0.8.6 is out (GitHub
+  redirects the old URLs), the tap to `umpio/homebrew-tap` with the formula renamed
+  (`formula_renames.json`), the bucket to `umpio/scoop-umpio` with `umpio.json` and a last
+  `luoto.json` saying how to move, and images publish to `ghcr.io/umpio/*` while the old ones
+  stay for older binaries. The release workflow's `IMAGE_OWNER`, `TAP_REPO`, `BUCKET_REPO`
+  and `TAP_TOKEN` follow; no repo is ever made again at an old name, which would end its
+  redirect.
+- **What a machine holds keeps working:** config and data folders move once (`doctor --fix`);
+  an env keeps its `luoto-` containers, volumes and networks (a volume can't be renamed)
+  while new ones are `umpio-`; keychain entries are read under `luoto` and moved on the next
+  write; `LUOTO_*` variables are still read.
+- **A team's `luoto.toml`** is read while its repo has no `umpio.toml`, for as long as teams
+  need.
+- **umpio.dev** for the docs, and a new logo: a sealed jar with the orange dot inside
+  (`docs/logo/`'s Inter subset needs the new letters). `luoto setup`'s splash becomes a
+  firefly in that jar: faint, it wanders and flashes, each flash lighting the glass, then
+  lands where the dot sits and stays lit, over "what happens in umpio stays in umpio."
+
 ## Security
 
 - **GitHub: App only, pushes to a fork.** A pushed branch runs the repo's workflows with its

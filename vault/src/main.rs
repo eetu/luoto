@@ -16,8 +16,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::ctl::CTL_SOCKET;
-use luoto_shared::events::{Event, EventKind};
+use shared::ctl::CTL_SOCKET;
+use shared::events::{Event, EventKind};
+use shared::identity::{VAULT_BIN, vars};
 use tokio::net::UnixListener;
 
 use crate::http::Channels;
@@ -31,12 +32,16 @@ async fn serve() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     // Gates reach the vault on a socket per env, made in this folder for each bound env, or
     // (Apple) on one socket whose every connection names its env first.
-    let (channels, shared) = match (var("LUOTO_VAULT_SOCKETS"), var("LUOTO_VAULT_SOCKET")) {
+    let (channels, shared) = match (var(vars::VAULT_SOCKETS), var(vars::VAULT_SOCKET)) {
         (Some(dir), None) => (Channels::PerEnv(http::EnvSockets::new(dir.into())), None),
         (None, Some(path)) => (Channels::Shared, Some(http::bind(Path::new(&path))?)),
-        _ => bail!("set one of LUOTO_VAULT_SOCKETS (a folder) and LUOTO_VAULT_SOCKET"),
+        _ => bail!(
+            "set one of {} (a folder) and {}",
+            vars::VAULT_SOCKETS,
+            vars::VAULT_SOCKET
+        ),
     };
-    let ctl_path = std::env::var("LUOTO_CTL_SOCKET").unwrap_or_else(|_| CTL_SOCKET.into());
+    let ctl_path = std::env::var(vars::CTL_SOCKET).unwrap_or_else(|_| CTL_SOCKET.into());
     if let Some(parent) = std::path::Path::new(&ctl_path).parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -50,7 +55,7 @@ async fn serve() -> Result<()> {
     let vault = Arc::new(Vault::new(client_tls()));
     vault.emit(Event {
         kind: Some(EventKind::Lifecycle),
-        message: Some(format!("vault {} started (locked)", luoto_shared::VERSION)),
+        message: Some(format!("vault {} started (locked)", shared::VERSION)),
         ..Default::default()
     });
     if let Some(listener) = shared {
@@ -91,7 +96,7 @@ fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ctl") => ctl::client(),
         Some("version" | "--version") => {
-            println!("luoto-vault {}", luoto_shared::VERSION);
+            println!("{VAULT_BIN} {}", shared::VERSION);
             ExitCode::SUCCESS
         }
         None | Some("run") => {
@@ -101,20 +106,20 @@ fn main() -> ExitCode {
             {
                 Ok(rt) => rt,
                 Err(e) => {
-                    eprintln!("luoto-vault: {e}");
+                    eprintln!("{VAULT_BIN}: {e}");
                     return ExitCode::FAILURE;
                 }
             };
             match rt.block_on(serve()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => {
-                    eprintln!("luoto-vault: {e:#}");
+                    eprintln!("{VAULT_BIN}: {e:#}");
                     ExitCode::FAILURE
                 }
             }
         }
         Some(other) => {
-            eprintln!("usage: luoto-vault [run|ctl|version] (got `{other}`)");
+            eprintln!("usage: {VAULT_BIN} [run|ctl|version] (got `{other}`)");
             ExitCode::from(2)
         }
     }

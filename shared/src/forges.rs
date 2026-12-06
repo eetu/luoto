@@ -1,4 +1,4 @@
-//! SSH host keys of the forges luoto knows, pinned: GitHub's from its meta API
+//! SSH host keys of the known forges, pinned: GitHub's from its meta API
 //! (`api.github.com/meta`, `ssh_keys`), Azure DevOps' as its documentation gives the
 //! fingerprint (`SHA256:ohD8VZEXGWo6Ez8GSEJQ9WpafgLFsOfLOtGGQCQo6Og`). The vault signs an SSH
 //! login only for a session one of these keys (or one from `[credentials.ssh] host_keys`)

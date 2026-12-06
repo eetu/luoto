@@ -5,10 +5,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use anyhow::{Context, Result};
-use luoto_shared::host::host_matches;
-use luoto_shared::policy::Policy;
 use rustls::ClientConfig;
 use serde::{Deserialize, Serialize};
+use shared::host::host_matches;
+use shared::policy::Policy;
 
 use crate::ca::Ca;
 use crate::config::Config;
@@ -123,8 +123,8 @@ impl State {
     /// gate numbers on from it.
     pub fn file_request(
         &self,
-        new: luoto_shared::api::NewAccessRequest,
-    ) -> Result<luoto_shared::api::AccessRequest, String> {
+        new: shared::api::NewAccessRequest,
+    ) -> Result<shared::api::AccessRequest, String> {
         let mut requests = self.requests();
         let created = requests.create(new)?;
         let last = requests.last_id().to_string();
@@ -184,7 +184,7 @@ impl State {
     }
 
     pub fn is_self(&self, host: &str) -> bool {
-        host == luoto_shared::GATE_HOST || host == self.cfg.gate_ip.to_string()
+        host == shared::GATE_HOST || host == self.cfg.gate_ip.to_string()
     }
 }
 

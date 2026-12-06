@@ -1,5 +1,5 @@
 [package]
-name = "luoto-gate"
+name = "gate"
 description = "Per-env egress gate: policy-enforcing, TLS-intercepting proxy, DNS and transparent catch-all"
 edition.workspace = true
 version.workspace = true
@@ -15,7 +15,7 @@ path = "src/main.rs"
 test-hooks = []
 
 [dependencies]
-luoto-shared = { workspace = true, features = ["tun", "ctl-server"] }
+shared = { workspace = true, features = ["tun", "ctl-server"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

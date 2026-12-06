@@ -1,11 +1,12 @@
 //! `luoto config show`: an env's config as `up` applies it, one row per setting and list item,
 //! each with the layer it came from (`--origin`): the env's own file, its accepted luoto.toml,
-//! config.toml, a `[library]` it uses, or luoto's default. What the env's file drops (`-name`)
+//! config.toml, a `[library]` it uses, or the built-in default. What the env's file drops (`-name`)
 //! shows as dropped where a layer under it gives it; what the organization baseline refuses
 //! (`Baseline::refuses`), and a rule past its `expires`, as left out.
 
 use anyhow::Result;
 use serde::Serialize;
+use shared::identity::PROJECT_FILE;
 
 use crate::baseline::Baseline;
 use crate::config::{Credentials, EnvConfig, GlobalConfig};
@@ -27,7 +28,7 @@ pub enum From {
     Library(String),
     /// The organization baseline, over every layer.
     Baseline,
-    /// None of them: luoto's default.
+    /// None of them: the built-in default.
     Default,
 }
 
@@ -35,7 +36,7 @@ impl std::fmt::Display for From {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             From::Env => f.write_str("env file"),
-            From::Project => f.write_str("luoto.toml"),
+            From::Project => f.write_str(PROJECT_FILE),
             From::Global => f.write_str("config.toml"),
             From::Library(n) => write!(f, "library {}", display(n)),
             From::Baseline => f.write_str("organization baseline"),
@@ -278,7 +279,7 @@ fn rows(
         let note = d.note.as_deref().unwrap_or_default();
         let from = if note.starts_with("config.toml") {
             From::Global
-        } else if note.starts_with("luoto.toml") {
+        } else if note.starts_with(PROJECT_FILE) {
             From::Project
         } else {
             From::Env

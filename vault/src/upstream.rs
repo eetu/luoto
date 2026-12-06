@@ -60,7 +60,7 @@ async fn send(
     let tcp = TcpStream::connect((host, port)).await?;
     let mut req = http::Request::post(uri.path())
         .header(http::header::HOST, host)
-        .header(http::header::USER_AGENT, "luoto-vault")
+        .header(http::header::USER_AGENT, shared::identity::VAULT_BIN)
         .header(http::header::CONTENT_TYPE, content_type);
     for (name, value) in headers {
         req = req.header(*name, *value);

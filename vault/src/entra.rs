@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
-use luoto_shared::azure_identity::{LOGIN_HOST, tenant_ok};
 use serde::Deserialize;
+use shared::azure_identity::{LOGIN_HOST, tenant_ok};
 use zeroize::Zeroizing;
 
 use crate::upstream;
@@ -30,7 +30,7 @@ struct ErrorResponse {
 /// Where tokens are minted: Entra ID, or the integration tests' server.
 fn login_base() -> String {
     #[cfg(feature = "test-hooks")]
-    if let Ok(base) = std::env::var("LUOTO_TEST_AZURE_LOGIN") {
+    if let Ok(base) = std::env::var(shared::identity::vars::TEST_AZURE_LOGIN) {
         return base;
     }
     format!("https://{LOGIN_HOST}")

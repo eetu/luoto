@@ -1,4 +1,4 @@
-//! luoto's command line as a person uses it, without a container runtime: each test runs the
+//! The command line as a person uses it, without a container runtime: each test runs the
 //! built binary in a home of its own (`HOME`, `LUOTO_HOME`) against a stub runtime that has no
 //! containers, so it runs on every CI machine. What it holds for every command it runs:
 //! output fits 80 columns, an error names the command that fixes it, and what a command
@@ -15,7 +15,7 @@ use std::time::Duration;
 
 const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
 
-/// A runtime with no containers, images or volumes: what luoto asks of it answers "none".
+/// A runtime with no containers, images or volumes: what the CLI asks of it answers "none".
 const STUB: &str = r#"#!/bin/sh
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
@@ -44,7 +44,7 @@ fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A home of its own with luoto's config naming the stub runtime.
+/// A home of its own with a config naming the stub runtime.
 struct Home {
     dir: tempfile::TempDir,
 }
@@ -92,9 +92,9 @@ impl Home {
         c.args(args)
             .current_dir(self.home())
             .env("HOME", self.home())
-            .env("LUOTO_HOME", self.dir.path().join("luoto"))
+            .env(shared::env_var!("HOME"), self.dir.path().join("luoto"))
             .env("NO_COLOR", "1")
-            .env_remove("LUOTO_RUNTIME")
+            .env_remove(shared::env_var!("RUNTIME"))
             .stdin(Stdio::null());
         c
     }
@@ -1448,7 +1448,7 @@ fn the_ui_shows_what_an_env_installs_and_its_install_output() {
 /// (an older one, without `pty check`, with a file `older` beside it): `list` prints the file
 /// `sessions` beside it, `close` writes its arguments to `close.args`, and `start` or `attach`
 /// writes its arguments to `exec.args`, then runs `exec.sh` beside it if there is one, else
-/// sends a reset and `ready` and keeps what luoto sends in `stdin`.
+/// sends a reset and `ready` and keeps what the CLI sends in `stdin`.
 const TERMINAL_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 case "$1" in
@@ -1678,7 +1678,7 @@ fn a_terminal_in_the_ui_starts_the_login_shell_under_sandbox_pty_then_attaches_t
         "{args:?}"
     );
 
-    // Another socket attaches to the same session; a session luoto didn't make has none.
+    // Another socket attaches to the same session; a session the CLI didn't make has none.
     drop(socket);
     let again = ui.attach("web", &id).unwrap();
     let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -1804,7 +1804,7 @@ fn the_ui_lets_its_terminals_go_on_ctrl_c_and_sigterm_and_the_next_lists_them() 
     for signal in ["-INT", "-TERM"] {
         let mut ui = h.ui();
         let (mut socket, id) = ui.terminal("web");
-        // Started in the env before luoto ui stops: one only made lingers a while.
+        // Started in the env before the UI stops: one only made lingers a while.
         let until = std::time::Instant::now() + Duration::from_secs(10);
         while !h.stub_args("exec.args").contains(&id) {
             assert!(std::time::Instant::now() < until);
@@ -1825,7 +1825,7 @@ fn the_ui_lets_its_terminals_go_on_ctrl_c_and_sigterm_and_the_next_lists_them() 
         }
     }
     assert!(h.stub_args("close.args").is_empty(), "no shell hung up");
-    // The env holds them: the next luoto ui lists those it has, and forgets the one it hasn't
+    // The env holds them: the next UI lists those it has, and forgets the one it hasn't
     // once that is no longer one just made (whose first attach may still be starting it).
     h.sessions(&[&kept[0]]);
     let record = h.dir.path().join("luoto/data/envs/web/terminals.json");

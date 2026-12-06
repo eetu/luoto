@@ -1,7 +1,8 @@
 //! A luoto.toml drafted from an env's own config, for the team.
 
 use anyhow::{Context, Result};
-use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
+use shared::identity::PROJECT_FILE;
+use shared::policy::{Rule, RuleOrigin, rule_error};
 
 use super::model::{ProjectConfig, ProjectRepo, parse};
 use crate::config::{EnvConfig, extend_unique};
@@ -18,7 +19,7 @@ pub struct Suggestion {
 }
 
 /// The settings `env` works with that a team can share: the accepted luoto.toml's, with the
-/// env's own file (`own`) on top. Rules luoto adds itself (a preset's, an agent's, a
+/// env's own file (`own`) on top. Rules the CLI adds itself (a preset's, an agent's, a
 /// credential's) compile from the config and aren't in it, so none is copied as a rule.
 /// Nothing personal or secret goes in, and the text passes `parse`.
 pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> Result<Suggestion> {
@@ -88,7 +89,7 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
     if !folders.is_empty() {
         left_out.push(format!(
-            "repo{} {}: your folder{} (a luoto.toml names remotes)",
+            "repo{} {}: your folder{} (a {PROJECT_FILE} names remotes)",
             plural(folders.len()),
             folders.join(", "),
             plural(folders.len())
@@ -165,9 +166,10 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     let text = format!(
         "# Suggested by `luoto project suggest` from env `{env}`: the settings it works with that a\n\
          # team can share. Review it before you commit it: everyone who accepts it allows this.\n\n{}",
-        toml::to_string(&p).context("write the suggested luoto.toml")?
+        toml::to_string(&p).with_context(|| format!("write the suggested {PROJECT_FILE}"))?
     );
-    parse(&text).context("the suggested luoto.toml doesn't pass luoto's checks")?;
+    parse(&text)
+        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass luoto's checks"))?;
     Ok(Suggestion {
         config: p,
         text,
@@ -180,7 +182,7 @@ mod tests {
     use super::*;
     use crate::project::*;
 
-    use luoto_shared::policy::Mode;
+    use shared::policy::Mode;
 
     use crate::config::EnvConfig;
 

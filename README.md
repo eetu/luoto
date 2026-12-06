@@ -52,7 +52,7 @@ after:
   <img alt="luoto ui: a shell in the env lacks toilet and asks for it with sandbox request; the request is approved in the UI, the install prints in the panel's output, and back in the terminal toilet prints luoto in large letters" src="docs/screenshots/install-request-light.gif">
 </picture>
 
-> luoto is a personal hobby project in beta, maintained on a best-effort basis.
+> This is a personal hobby project in beta, maintained on a best-effort basis.
 
 ## Install
 
@@ -72,7 +72,7 @@ luoto setup
 
 It looks for a container runtime you have installed (Apple's `container` on macOS 26 on
 Apple silicon, podman ≥ 5.2, Docker ≥ 28), asks which to use when there are several, creates
-luoto's own VM where podman needs one, and gets the images. Without one it lists them with
+its own VM where podman needs one, and gets the images. Without one it lists them with
 their install pages. Updates, tab completion and checking a download:
 [Install details](docs/install.md).
 
@@ -118,7 +118,7 @@ Reference:
   rules, toolchains, shells and editors.
 - [Projects and repositories](docs/projects.md): a team's `luoto.toml`, folders and remotes,
   several repositories in an env.
-- [Agents](docs/agents.md): what luoto knows of each agent (hosts, credentials, what is
+- [Agents](docs/agents.md): what is known of each agent (hosts, credentials, what is
   verified).
 - [How it works](docs/how-it-works.md): the gate, the vault, the sandbox, platforms.
 - [Install details](docs/install.md): updates, tab completion, checking a download.
@@ -157,18 +157,18 @@ An env cloned from a remote has no folder here, so it always takes `-e`.
 | image or config changes applied (volumes are kept)                                                   | `luoto up --recreate`                                                                                                              |
 | a fresh home: dotfiles, shell history, agents' logins and state, toolchains (the workspace stays)    | `luoto reset-home`                                                                                                                 |
 | to stop an env, or delete it with its volumes and config (your folder stays)                         | `luoto down` (`--all`: every env)<br>`luoto rm`                                                                                    |
-| an env in another luoto (a source build's in the release) or on another machine, in one file         | `luoto export` (`--no-home`)<br>`luoto import web.luoto.tar`                                                                       |
+| an env in another install (a source build's in the release) or on another machine, in one file       | `luoto export` (`--no-home`)<br>`luoto import web.luoto.tar`                                                                       |
 | the env back after a reboot or an idle stop (unlocks the vault if needed)                            | `luoto up` (`--all`: every env)<br>`luoto vault unlock`                                                                            |
 | a secret you rotated in your secret store, in use                                                    | `luoto vault reload` (`-e <env>` for one env's)                                                                                    |
 | the gate's log, the background watcher's, or what the env's installs printed                         | `luoto logs`<br>`luoto logs watcher`<br>`luoto logs installs -f`                                                                   |
 | what the env installs, whether it holds each, and why an install failed                              | `luoto installs`                                                                                                                   |
 | what installs and clones print as they come, instead of a spinner                                    | `o` while one runs<br>`-v` on any command (`luoto up -v`)                                                                          |
 | what each env takes on disk, and how full the disk that holds them is                                | `luoto status --size`<br>`luoto list --size`<br>`luoto doctor`                                                                     |
-| the space luoto's superseded images take, back on this machine (volumes stay)                        | `luoto prune`                                                                                                                      |
+| the space superseded images take, back on this machine (volumes stay)                                | `luoto prune`                                                                                                                      |
 | the stopped envs nobody has used for 30 days, removed (one holding work stays)                       | `luoto prune --envs` (`--older-than 7d`, `--match 'job-*'`)                                                                        |
 | to check isolation and DNS, or a bug report with secrets and what identifies you taken out           | `luoto doctor`<br>`luoto doctor --report`                                                                                          |
 | what a command shows, as JSON for a script (`--policy-json`: the policy the gate has)                | `luoto list --json`<br>`luoto status --json`<br>`luoto requests --json`<br>`luoto egress --json`                                   |
-| to remove luoto: envs, vault, images, keychain entries, config and data (the binary stays)           | `luoto uninstall`                                                                                                                  |
+| to uninstall: envs, vault, images, keychain entries, config and data (the binary stays)              | `luoto uninstall`                                                                                                                  |
 
 Inside the sandbox, `sandbox status` shows the policy and `sandbox request <host> --reason …`
 asks you for access (`--write` for more than reads; a URL on another port, inspected there;
@@ -189,7 +189,7 @@ bell in `luoto ui` gives browser notifications for requests.
 env's `agents` or its `luoto.toml`), applies the env's current config and starts the agent in
 `/workspace`; `--yolo` turns off its own permission prompts (OpenCode has no flag for it),
 since the sandbox is the boundary. When the session ends, as when a `luoto shell` does,
-luoto lists what the gate denied meanwhile. After that first run the command (`claude`, `codex`, …) also works in any env
+what the gate denied meanwhile is listed. After that first run the command (`claude`, `codex`, …) also works in any env
 terminal, including an editor's. Each agent needs a credential for one
 of its providers under `[credentials.<provider>]`, or a model server of yours; the gate adds it
 to every request and the sandbox sees only a placeholder. `luoto agent auth <agent>` changes
@@ -227,13 +227,13 @@ agent's answer, for a cron job or a CI step:
   a gRPC call gets the hour for both. A rule's `idle` (`luoto allow
 k8s.example.com --idle 2h`, at most 24h) gives its host that long instead, for long polls
   such as `kubectl logs -f`.
-- With podman on macOS and Windows, luoto's VM keeps its disk in a file on yours (up to
+- With podman on macOS and Windows, the VM keeps its disk in a file on yours (up to
   100 GB, podman's default) that grows as images, toolchains and workspaces fill it and doesn't
   shrink when they go. A full VM disk stops every env: `luoto doctor` shows how full it is and
   what the file takes here, `luoto up` and the UI warn under 10 GB free, and `luoto prune`
-  removes luoto's superseded images and trims the VM so the freed space returns to this
-  machine. Each time the VM's disk has grown 10 GB (or a tenth of it) since luoto last said
-  so, the background watcher notifies, and `up` and `down` say so with the env's biggest
+  removes superseded images and trims the VM so the freed space returns to this machine.
+  Each time the VM's disk has grown 10 GB (or a tenth of it) since the last such notice,
+  the background watcher notifies, and `up` and `down` say so with the env's biggest
   build folders (`target/`, `node_modules/`, …). On Apple's `container`, images and volumes
   are files on your Mac's disk, whose free space gets the same warnings; `luoto prune`
   removes the superseded images. Either way the background watcher notifies when free space

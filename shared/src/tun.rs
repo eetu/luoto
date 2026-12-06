@@ -20,7 +20,7 @@ pub const DEV_ADDR: Ipv4Addr = Ipv4Addr::new(169, 254, 1, 2);
 pub const NAME: &str = "tun0";
 pub const MTU: usize = 1400;
 /// Where the dev's end listens for the host (published to it).
-pub const DEV_SOCKET: &str = "/run/luoto-net/net.sock";
+pub const DEV_SOCKET: &str = crate::dir!(dev_net, "net.sock");
 
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
 const IFF_TUN: libc::c_short = 0x0001;

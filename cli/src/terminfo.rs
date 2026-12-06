@@ -1,4 +1,4 @@
-//! The terminal's name (`TERM`) in luoto's own terminal sessions: `luoto shell`, an agent's
+//! The terminal's name (`TERM`) in the CLI's own terminal sessions: `luoto shell`, an agent's
 //! run, a terminal workspace over SSH. A newer terminal names itself (`xterm-ghostty`,
 //! `xterm-kitty`, `wezterm`) and an image has no terminfo entry for that name, so programs
 //! there refuse the terminal. Where the env lacks the entry, this machine's is installed in
@@ -57,8 +57,8 @@ fn bare(entry: &str) -> String {
         .collect()
 }
 
-/// What `luoto open --with ssh` adds where `got`, the name a session of luoto's would get,
-/// isn't this terminal's (`here`): the user's own ssh sends its `TERM` whatever luoto does.
+/// What `luoto open --with ssh` adds where `got`, the name a session of the CLI's would get,
+/// isn't this terminal's (`here`): the user's own ssh sends its `TERM` whatever the CLI does.
 pub fn ssh_note(here: Option<&str>, got: &str) -> Option<String> {
     let here = here.filter(|t| *t != got)?;
     Some(format!(

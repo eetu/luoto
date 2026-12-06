@@ -1,5 +1,5 @@
 //! Resolving secret refs on the host. Values go straight to the vault over stdin and are
-//! never written to disk by luoto.
+//! never written to disk here.
 //!
 //! Ref schemes:
 //! - `op://vault/item/field` — 1Password CLI (desktop biometric unlock, or a service account);
@@ -7,7 +7,7 @@
 //!   parameter: 1Password's refs name no account)
 //! - `vault://mount/path#field` — OpenBao / HashiCorp Vault KV via the `bao` or `vault` CLI
 //! - `keyring:service/account` — macOS Keychain, Windows Credential Manager, Secret Service
-//! - `env:NAME` — an environment variable of the luoto process
+//! - `env:NAME` — an environment variable of this process
 //! - `file:/path` or `file:~/path` — a file readable by the user
 //! - `azcli:<resource>[?tenant=<tenant>]` — a token from the Azure CLI's login on this machine
 
@@ -131,7 +131,7 @@ pub fn check_ref(r: &str) -> Result<()> {
     Ok(())
 }
 
-/// An `op://` ref as `op` reads it, and the account it names (`?account=`), which luoto takes
+/// An `op://` ref as `op` reads it, and the account it names (`?account=`), which is taken
 /// out: the rest of the query (`?ssh-format=openssh`) stays.
 pub fn op_parts(r: &str) -> (String, Option<String>) {
     let Some((base, query)) = r.split_once('?') else {
@@ -279,7 +279,7 @@ pub fn unattended(global: &GlobalConfig, r: &str) -> bool {
 }
 
 /// A `file:` ref's path. Only absolute and `~/` paths: a relative one would resolve against
-/// whichever folder luoto happens to run in. Only this machine's (`workspace::network_path`).
+/// whichever folder the CLI happens to run in. Only this machine's (`workspace::network_path`).
 fn file_path(p: &str) -> Result<PathBuf> {
     if crate::workspace::network_path(p) {
         bail!("`file:{p}` is on another machine; keep the secret in a file on this one");
@@ -332,7 +332,7 @@ fn op(global: &GlobalConfig, args: &[&str], account: Option<&str>) -> Result<Com
 }
 
 /// Run `op`, feeding `input` (if any) on stdin, and return its stdout. On a terminal `op` may
-/// ask there (sign in, pick an account): its messages must show, or luoto just seems to hang.
+/// ask there (sign in, pick an account): its messages must show, or the command just seems to hang.
 /// Elsewhere they become the error.
 fn op_output(mut cmd: Command, what: &str, input: Option<&[u8]>) -> Result<Vec<u8>> {
     let interactive = std::io::stdin().is_terminal();
@@ -556,7 +556,7 @@ fn op_account_id(r: &str) -> Option<String> {
     op_parts(r).1.filter(|a| is_op_account_id(a))
 }
 
-/// `r` as luoto shows it, escaped: the account its `account=<ID>` names follows it as its
+/// `r` as the CLI shows it, escaped: the account its `account=<ID>` names follows it as its
 /// address and email, when `accounts` has it.
 fn describe_ref(r: &str, accounts: &[OpAccount]) -> String {
     let shown = display(r);

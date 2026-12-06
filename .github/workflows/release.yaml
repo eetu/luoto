@@ -93,7 +93,7 @@ jobs:
       - name: Build
         run: |
           LUOTO_IMAGES="$(cat images.json)" \
-            cargo build --release --locked -p luoto --target ${{ matrix.target }}
+            cargo build --release --locked -p cli --target ${{ matrix.target }}
       - name: Package
         env:
           VERSION: ${{ needs.ui.outputs.version }}

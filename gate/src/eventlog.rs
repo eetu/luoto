@@ -1,7 +1,7 @@
 //! The event file: where events go instead of stdout when `LUOTO_EVENTS_FILE` names one (a
 //! runtime that keeps no bounded log of its own, Apple's). At half its cap the file becomes
 //! `<file>.1`, replacing the older one, so the newest events are kept, up to the cap.
-//! `luoto-gate events` prints and follows the pair for luoto, through the runtime's exec.
+//! `luoto-gate events` prints and follows the pair for the CLI, through the runtime's exec.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-/// Where luoto points `LUOTO_EVENTS_FILE`: the state volume, so events outlive the gate.
-const DEFAULT: &str = "/var/lib/luoto-gate/events.jsonl";
+/// Where the CLI points `LUOTO_EVENTS_FILE`: the state volume, so events outlive the gate.
+const DEFAULT: &str = shared::dir!(gate_state, "events.jsonl");
 const POLL: Duration = Duration::from_millis(250);
 
 pub fn older(path: &Path) -> PathBuf {
@@ -269,11 +269,14 @@ pub fn command(args: &[String]) -> ExitCode {
             _ => None,
         };
         if parsed.is_none() {
-            eprintln!("usage: luoto-gate events [-f] [-n <lines>] [--since <RFC 3339 time>]");
+            eprintln!(
+                "usage: {} events [-f] [-n <lines>] [--since <RFC 3339 time>]",
+                shared::identity::GATE_BIN
+            );
             return ExitCode::from(2);
         }
     }
-    let path = std::env::var_os("LUOTO_EVENTS_FILE")
+    let path = std::env::var_os(shared::identity::vars::EVENTS_FILE)
         .filter(|p| !p.is_empty())
         .map_or_else(|| PathBuf::from(DEFAULT), PathBuf::from);
     let mut sink = Sink {
@@ -287,7 +290,7 @@ pub fn command(args: &[String]) -> ExitCode {
         // The reader went away.
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("luoto-gate events: {e}");
+            eprintln!("{} events: {e}", shared::identity::GATE_BIN);
             ExitCode::FAILURE
         }
     }
@@ -299,7 +302,11 @@ mod tests {
 
     /// A fresh path for an event file, in a folder of its own.
     fn scratch(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("luoto-gate-{}-{name}", std::process::id()));
+        let d = std::env::temp_dir().join(format!(
+            "{}-{}-{name}",
+            shared::identity::GATE_BIN,
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("events.jsonl")

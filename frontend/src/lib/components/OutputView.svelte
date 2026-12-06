@@ -4,9 +4,9 @@
   import { dock } from "$lib/terminals.svelte";
 
   // The panel's output: what the env's installs printed, as `luoto logs installs` shows it
-  // (luoto's own `==` lines among them). Read again while shown, every second while an install
+  // (the CLI's own `==` lines among them). Read again while shown, every second while an install
   // this page started runs; it stays when the install ends. Code in the sandbox wrote most of
-  // it, so it is plain text that luoto escaped.
+  // it, so it is plain text that the backend escaped.
 
   let { env, shown }: { env: string | null; shown: boolean } = $props();
 

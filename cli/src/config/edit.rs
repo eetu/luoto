@@ -1,7 +1,7 @@
 //! An env file changed in place, its comments and order kept.
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::policy::Rule;
+use shared::policy::Rule;
 
 use super::extend_unique;
 use super::load::EnvFile;
@@ -551,7 +551,7 @@ mod tests {
     use crate::config::*;
     use std::collections::BTreeMap;
 
-    use luoto_shared::policy::Rule;
+    use shared::policy::Rule;
 
     use crate::config::tests::SAMPLE;
 

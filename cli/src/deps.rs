@@ -17,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{TimeDelta, Utc};
-use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
-use luoto_shared::provision::{Outcome, Step, sh};
-use luoto_shared::{presets, profiles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use shared::policy::{Rule, RuleOrigin, rule_error};
+use shared::provision::{Outcome, Step, sh};
+use shared::{presets, profiles};
 
 use crate::config::{Deps, EnvConfig, EnvFile, extend_unique};
 use crate::connect::LOGIN;
@@ -35,8 +35,8 @@ use crate::runtime::{Exec, exec};
 use crate::workspace::{self, Oversize};
 use crate::{events, names, sync};
 
-const MARKER: &str = "/var/lib/luoto/deps";
-pub const MISE_CONF: &str = "/etc/mise/conf.d/luoto.toml";
+const MARKER: &str = shared::dir!(var, "deps");
+pub const MISE_CONF: &str = concat!("/etc/mise/conf.d/", shared::product!(), ".toml");
 /// Bump when the package/command steps change meaning, so every env reruns them.
 const VERSION: u32 = 2;
 
@@ -109,7 +109,7 @@ pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
         if p.is_empty() || p.starts_with('-') || p.contains(char::is_whitespace) {
             bail!("[deps] system: `{p}` is not a package name");
         }
-        if origin == RuleOrigin::Sandbox && luoto_shared::api::package_file(p) {
+        if origin == RuleOrigin::Sandbox && shared::api::package_file(p) {
             bail!("[deps] system: `{p}` is a package file, not a package from the image's sources");
         }
     }
@@ -203,8 +203,8 @@ word "$(. /etc/os-release 2>/dev/null; echo "$ID")""#;
 
 /// What the env holds of what it installs, framed as [`PROBE`] frames: `mise ls --current` in
 /// each folder before `--` and `mise ls --installed` (empty where mise is missing), then the
-/// state of each package after `--`: `installed`, `missing`, or `unknown` without a package
-/// manager luoto knows. A package's `=version` is left off.
+/// state of each package after `--`: `installed`, `missing`, or `unknown` without a known package
+/// manager. A package's `=version` is left off.
 const HELD: &str = r#"word() { printf '%s\n' "$(printf %s "$1" | wc -c)"; printf %s "$1"; }
 while [ "$#" -gt 0 ]; do
   d=$1; shift
@@ -295,7 +295,7 @@ pub fn held(ctx: &Ctx, env: &str, home: &str, packages: &[String]) -> Result<Hel
 /// What the env holds of what `ensure` installs.
 struct Probe {
     mise: bool,
-    /// The mise config luoto wrote (`MISE_CONF`).
+    /// The mise config written for the env (`MISE_CONF`).
     conf: Option<String>,
     /// The digest of the `[deps]` last installed (`MARKER`).
     marker: Option<String>,
@@ -584,7 +584,7 @@ fn run_job(e: &Env, d: &Deps, job: &mut Job) -> Result<()> {
     Ok(())
 }
 
-/// The presets (luoto's own data) that serve `tools` and `have` lacks: installing those tools
+/// The presets (built-in data) that serve `tools` and `have` lacks: installing those tools
 /// opens them for as long as the install runs.
 pub fn install_presets<'a>(
     tools: impl IntoIterator<Item = &'a str>,
@@ -641,7 +641,7 @@ fn denied_since(
 
 /// The hosts `evs` denied that an install may offer to allow: neither a muted denial nor an
 /// explicit deny's, which no grant lifts, and only a host a project's `[deps] hosts` could name.
-fn candidates(mut evs: Vec<luoto_shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
+fn candidates(mut evs: Vec<shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
     mutes.hide(&mut evs);
     evs.retain(|e| e.reason.as_deref() != Some("explicit"));
     events::summarize(&evs, mutes)
@@ -720,7 +720,7 @@ pub enum Answer {
 #[derive(Debug)]
 pub struct Unanswered {
     pub hosts: Vec<String>,
-    /// Why it failed, as luoto said it.
+    /// Why it failed, as the CLI said it.
     pub error: String,
 }
 
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn an_install_offers_only_plain_denied_hosts() {
-        use luoto_shared::events::{Event, EventKind, Verdict};
+        use shared::events::{Event, EventKind, Verdict};
         let ev = |host: &str, verdict: Verdict, reason: &str| Event {
             kind: Some(EventKind::Http),
             verdict: Some(verdict),
@@ -1135,7 +1135,7 @@ mod tests {
             ev("pypi.org", Verdict::Allow, "rule"),
             ev("bad host", Verdict::Deny, "no_rule"),
         ];
-        let mutes = events::Mutes::new(&[luoto_shared::policy::Mute {
+        let mutes = events::Mutes::new(&[shared::policy::Mute {
             host: "noise.example".into(),
             ..Default::default()
         }]);
@@ -1182,11 +1182,11 @@ mod tests {
         assert_eq!(r.host, "dl.example");
         assert_eq!(
             r.access,
-            luoto_shared::policy::Access::Level(luoto_shared::policy::AccessLevel::Read)
+            shared::policy::Access::Level(shared::policy::AccessLevel::Read)
         );
         assert!(r.paths.is_empty() && r.port.is_none());
         assert!(!r.ws && !r.allow_private);
-        assert_eq!(r.mode, luoto_shared::policy::Mode::Inspect);
+        assert_eq!(r.mode, shared::policy::Mode::Inspect);
     }
 
     #[test]

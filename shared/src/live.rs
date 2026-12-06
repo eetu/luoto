@@ -32,13 +32,13 @@ pub const TARGET_MAX: usize = 4096;
 
 /// The prefix of the temporary file a write goes to before it is renamed into place; never
 /// sent, by either side.
-pub const TEMP_PREFIX: &str = ".luoto-live-";
+pub const TEMP_PREFIX: &str = crate::identity::LIVE_TEMP_PREFIX;
 
 const TAG_MSG: u8 = 0;
 const TAG_DATA: u8 = 1;
 
-/// Where luoto writes an env's [`View`] of its live shares.
-pub const VIEW_FILE: &str = "/run/luoto/live.json";
+/// Where the CLI writes an env's [`View`] of its live shares.
+pub const VIEW_FILE: &str = crate::dir!(run, "live.json");
 
 /// An env's live shares, as `sandbox status` tells the code in it: what it receives and where
 /// its own folders go.
@@ -299,6 +299,7 @@ mod tests {
         }
         let long_name = "n".repeat(NAME_MAX + 1);
         let long_path = "a/".repeat(PATH_MAX);
+        let (temp, nested_temp) = (format!("{TEMP_PREFIX}123"), format!("src/{TEMP_PREFIX}x"));
         for bad in [
             "",
             "/etc/passwd",
@@ -307,8 +308,8 @@ mod tests {
             "a//b",
             "a/",
             "a\0b",
-            ".luoto-live-123",
-            "src/.luoto-live-x",
+            &temp,
+            &nested_temp,
             &long_name,
             &long_path,
         ] {

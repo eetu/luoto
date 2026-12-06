@@ -13,7 +13,7 @@ update, the next `luoto up` pulls the release's images, showing progress, and mo
 gate and the vault onto them; `luoto up --recreate` moves its dev container too, keeping its volumes.
 Until that `up`, an env left running keeps the older release's helper in it: what needs the new
 one says so, naming that `up`.
-The images it replaced stay in luoto's VM until `luoto prune` removes them (`up` says how much
+The images it replaced stay in the VM until `luoto prune` removes them (`up` says how much
 they take).
 What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 
@@ -22,7 +22,7 @@ What each release changed is in [CHANGELOG.md](../CHANGELOG.md).
 | runtime                                                            | oldest | an env's boundary                                         |
 | ------------------------------------------------------------------ | ------ | --------------------------------------------------------- |
 | Apple's [`container`](https://github.com/apple/container/releases) | 1.7.1  | every container is a VM of its own                        |
-| [podman](https://podman.io/docs/installation)                      | 5.2    | luoto's own VM and gVisor (Linux: gVisor where installed) |
+| [podman](https://podman.io/docs/installation)                      | 5.2    | a dedicated VM and gVisor (Linux: gVisor where installed) |
 | [Docker](https://docs.docker.com/engine/install/)                  | 28     | Docker's VM, or on Linux this machine's kernel            |
 
 Apple's runs on macOS 26 or later on Apple silicon. With one of them installed, setup uses
@@ -37,7 +37,7 @@ with the network named; setup restarts it, after asking, since that stops its co
 What differs between them: [Platforms](how-it-works.md#platforms).
 
 `luoto uninstall` lists what it removes and asks once: every env's containers and volumes,
-the vault, luoto's images and keychain entries, its config and data folders, and luoto's VM
+the vault, the images, the keychain entries, the config and data folders, and the VM
 unless a source build uses it or anything else is in it. The binary stays:
 `brew uninstall luoto`, `scoop uninstall luoto`, or delete `~/.local/bin/luoto`.
 

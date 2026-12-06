@@ -1,10 +1,10 @@
-//! Steps in a running dev container (`luoto_shared::provision`). A [`Batch`] of them runs on one
-//! `sandbox provision` exec where each would take a round trip into luoto's VM of its own; a
+//! Steps in a running dev container (`shared::provision`). A [`Batch`] of them runs on one
+//! `sandbox provision` exec where each would take a round trip into the VM of its own; a
 //! step alone runs on its own exec ([`run`]), as the helper would run it, so a module builds its
 //! step once for both.
 
 use anyhow::{Result, bail};
-use luoto_shared::provision::{Outcome, Step};
+use shared::provision::{Outcome, Step};
 use zeroize::Zeroizing;
 
 use crate::env::Ctx;
@@ -44,13 +44,13 @@ impl Batch {
     }
 
     /// Run the steps in env `env`'s dev container on one exec. A step the helper said nothing
-    /// of (a helper older than this luoto, one cut short) runs on its own exec after it.
+    /// of (a helper older than this CLI, one cut short) runs on its own exec after it.
     pub fn run(self, ctx: &Ctx, env: &str) -> Ran {
         let n = self.steps.len();
         let mut got: Vec<Option<Outcome>> = vec![None; n];
         if n > 0 {
             let inputs: Vec<&[u8]> = self.inputs.iter().map(|i| i.as_slice()).collect();
-            if let Ok(wire) = luoto_shared::provision::encode(&self.steps, &inputs)
+            if let Ok(wire) = shared::provision::encode(&self.steps, &inputs)
                 && let Ok(ended) = ctx.rt.call(provision_args(&names::dev(env)), Some(&wire))
             {
                 for line in ended.stdout.lines() {
@@ -207,7 +207,7 @@ mod tests {
             Step::root(["tar", "-x"]).stdin(),
             Zeroizing::new(b"s3cr3t".to_vec()),
         );
-        let user = b.add(Step::root(["cat", "/run/luoto/user"]).after(env));
+        let user = b.add(Step::root(["cat", shared::dir!(run, "user")]).after(env));
         let mut ran = b.run(&ctx, "web");
 
         assert_eq!(output(ran.take(user)).unwrap(), "dev\n");
@@ -221,13 +221,13 @@ mod tests {
                 "-u",
                 "0",
                 &names::dev("web"),
-                luoto_shared::SANDBOX,
+                shared::SANDBOX,
                 "provision"
             ]
         );
         assert!(!argv.contains("s3cr3t"));
         let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
-        let (steps, inputs) = luoto_shared::provision::decode(stdin.as_slice()).unwrap();
+        let (steps, inputs) = shared::provision::decode(stdin.as_slice()).unwrap();
         assert_eq!(steps[0].input, Some(6));
         assert_eq!(steps[1].after, [0]);
         assert_eq!(inputs[0].as_slice(), b"s3cr3t");

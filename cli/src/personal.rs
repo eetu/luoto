@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::provision::{Outcome, Step, sh_with};
+use shared::provision::{Outcome, Step, sh_with};
 use zeroize::Zeroizing;
 
 use crate::config::EnvConfig;

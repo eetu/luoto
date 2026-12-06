@@ -7,7 +7,7 @@ use crate::{complete, init, logs, names, repos, rules, setup};
 
 #[derive(Parser)]
 #[command(
-    name = "luoto",
+    name = shared::identity::NAME,
     version,
     max_term_width = 80,
     about = "Supply-chain-safe dev sandboxes: egress only through your policy",
@@ -1260,7 +1260,7 @@ mod tests {
         walk(&Cli::command(), "");
     }
 
-    /// The command lines luoto runs of itself parse and reach their command with their env.
+    /// The command lines this binary runs of itself parse and reach their command with their env.
     #[test]
     fn what_luoto_runs_of_itself_parses() {
         // ssh_configs already written run exactly this.

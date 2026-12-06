@@ -106,8 +106,11 @@ fn generate(env: &str, now: OffsetDateTime) -> Result<EnvCa> {
         KeyUsagePurpose::DigitalSignature,
     ];
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, format!("luoto sandbox CA ({env})"));
-    dn.push(DnType::OrganizationName, "luoto");
+    dn.push(
+        DnType::CommonName,
+        format!("{} sandbox CA ({env})", shared::identity::NAME),
+    );
+    dn.push(DnType::OrganizationName, shared::identity::NAME);
     params.distinguished_name = dn;
     params.not_before = now - Duration::days(1);
     params.not_after = now + LIFETIME;

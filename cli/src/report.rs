@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 use anyhow::Result;
 use chrono::Utc;
-use luoto_shared::events::{Event, EventKind};
+use shared::events::{Event, EventKind};
 
 use crate::env::Ctx;
 use crate::paths::{self, Paths};
@@ -45,7 +45,7 @@ pub fn write(ctx: Option<&Ctx>, checks: &[String], file: Option<&str>) -> Result
         "luoto doctor report, {}\n",
         Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
     );
-    section(&mut out, "luoto", &about(ctx, &paths));
+    section(&mut out, shared::identity::NAME, &about(ctx, &paths));
     section(&mut out, "checks (luoto doctor)", &checks.join("\n"));
     section(
         &mut out,
@@ -85,7 +85,8 @@ pub fn write(ctx: Option<&Ctx>, checks: &[String], file: Option<&str>) -> Result
     let path = match file {
         Some(f) => crate::workspace::expand(f),
         None => PathBuf::from(format!(
-            "luoto-report-{}.txt",
+            "{}-report-{}.txt",
+            shared::identity::NAME,
             Utc::now().format("%Y%m%d-%H%M%S")
         )),
     };
@@ -141,7 +142,7 @@ fn tail(text: &str, n: usize) -> String {
 fn about(ctx: Option<&Ctx>, paths: &Paths) -> String {
     let mut out = format!(
         "luoto {} ({}, instance {})\nbinary: {}\nos: {}\nconfig: {}\ndata: {}\n",
-        luoto_shared::VERSION,
+        shared::VERSION,
         if crate::release::pinned() {
             "release"
         } else {
@@ -336,7 +337,7 @@ const GENERIC_USERS: [&str; 10] = [
     "runner",
     "vagrant",
     "guest",
-    "luoto",
+    shared::product!(),
 ];
 
 impl Redactor {
