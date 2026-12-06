@@ -1,6 +1,6 @@
 //! The docs as tests: every TOML block in README.md, SECURITY.md and docs/ loads as the file it
 //! shows (an env's file, a `luoto.toml`, `config.toml` or the organization baseline), and
-//! every `luoto …` command they show parses as luoto's command line, so a renamed key or flag
+//! every `luoto …` command they show parses as the CLI's command line, so a renamed key or flag
 //! can't outlive its docs.
 
 use std::path::{Path, PathBuf};
@@ -129,7 +129,7 @@ fn every_toml_block_in_the_docs_loads_as_the_file_it_shows() {
     );
 }
 
-/// A command as the docs write it, as luoto's argv: placeholders filled in (`<folder>`), optional
+/// A command as the docs write it, as the CLI's argv: placeholders filled in (`<folder>`), optional
 /// parts (`[--name <name>]`) and trailing comments dropped, quotes honoured. None for a span
 /// that is no whole command (an ellipsis).
 fn argv(cmd: &str) -> Option<Vec<String>> {

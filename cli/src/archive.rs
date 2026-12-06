@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use shared::identity::PROJECT_FILE;
 use tar::{EntryType, Header};
 
-/// The archive format this luoto writes and reads.
+/// The archive format this version writes and reads.
 pub const FORMAT: u32 = 1;
 const KIND: &str = "luoto-env";
 const MANIFEST: &str = "manifest.json";
@@ -87,7 +87,7 @@ pub struct Manifest {
     /// Always [`KIND`].
     pub kind: String,
     pub format: u32,
-    /// The luoto version that wrote it.
+    /// The version of the CLI that wrote it.
     pub luoto: String,
     /// The instance it came from (`names::instance`).
     pub instance: String,
@@ -112,7 +112,7 @@ impl Manifest {
     }
 
     /// The manifest in `json`: the kind and format are looked at before anything else, so an
-    /// archive from a newer luoto says so rather than failing to parse.
+    /// archive from a newer version says so rather than failing to parse.
     fn parse(json: &[u8]) -> Result<Self> {
         let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| not_ours())?;
         if v["kind"].as_str() != Some(KIND) {
@@ -194,7 +194,7 @@ impl Moved {
 }
 
 /// The dev user's home as a mount target: an absolute path of plain names, with nothing the
-/// runtime's `-v` reads as a separator, and none of luoto's own folders.
+/// runtime's `-v` reads as a separator, and none of the container's reserved folders.
 fn check_home(h: &str) -> Result<()> {
     let plain = h.len() <= 255
         && h.starts_with('/')
@@ -569,7 +569,7 @@ fn put<W: Write, R: Read>(
     Ok(size)
 }
 
-/// A small file of luoto's own.
+/// A small file of the archive's own.
 fn put_file<W: Write>(out: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Result<()> {
     let mut h = Header::new_gnu();
     h.set_entry_type(EntryType::Regular);
@@ -584,7 +584,7 @@ fn put_file<W: Write>(out: &mut tar::Builder<W>, name: &str, data: &[u8]) -> Res
     Ok(())
 }
 
-/// The data of a small file of luoto's own named `name`, which `item` must be.
+/// The data of a small file of the archive's own named `name`, which `item` must be.
 fn read_file<R: Read>(item: Option<Item<'_, R>>, name: &str) -> Result<Vec<u8>> {
     let mut item = item.with_context(|| format!("the archive ends before {name}"))?;
     if item.name != name.as_bytes() || item.kind != Kind::File {
@@ -676,7 +676,7 @@ impl<W: Write> Writer<W> {
     }
 }
 
-/// A symlink of a volume and its owner: tar in luoto's tools image doesn't give a symlink
+/// A symlink of a volume and its owner: tar in the tools image doesn't give a symlink
 /// its owner when it unpacks one, so the sink sets them afterwards.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinkOwner {

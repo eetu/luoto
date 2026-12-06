@@ -1,4 +1,4 @@
-//! SSH access for editors (Zed, JetBrains Gateway, Remote-SSH). luoto owns one generated
+//! SSH access for editors (Zed, JetBrains Gateway, Remote-SSH). The CLI owns one generated
 //! config file with a `Host luoto-<env>` entry per env; the user includes it from
 //! `~/.ssh/config` once. Connections run `sshd -i` through the runtime's exec — no port.
 
@@ -54,12 +54,12 @@ pub fn include_line(paths: &Paths) -> String {
     }
 }
 
-/// Does an ssh config include luoto's file (by `~/…` or absolute path)?
+/// Does an ssh config include the generated file (by `~/…` or absolute path)?
 pub fn includes(user_config: &str, generated: &Path) -> bool {
     include_at(user_config, generated).is_some()
 }
 
-/// The line of an ssh config that includes luoto's file.
+/// The line of an ssh config that includes the generated file.
 fn include_at(user_config: &str, generated: &Path) -> Option<usize> {
     let forms = [generated.display().to_string(), tilde(generated)];
     user_config.lines().position(|l| {
@@ -76,8 +76,8 @@ fn include_at(user_config: &str, generated: &Path) -> Option<usize> {
     })
 }
 
-/// Whether an ssh config includes luoto's file only after a `Host` or `Match` block: ssh takes
-/// the first value it reads, so such a block's settings (`ForwardAgent yes`) apply to envs.
+/// Whether an ssh config includes the generated file only after a `Host` or `Match` block: ssh
+/// takes the first value it reads, so such a block's settings (`ForwardAgent yes`) apply to envs.
 pub fn included_late(user_config: &str, generated: &Path) -> bool {
     let block = user_config.lines().position(|l| {
         let word = l.split_whitespace().next().unwrap_or_default();
@@ -131,7 +131,7 @@ const AUTHORIZE: &str = "[ -x /usr/sbin/sshd ] || { cat >/dev/null; exit 0; }; \
      mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys \
      && chmod 600 ~/.ssh/authorized_keys && cat /etc/ssh/ssh_host_ed25519_key.pub";
 
-/// Install luoto's public key for the env's user and pin the env's host key. No-op (false)
+/// Install the CLI's public key for the env's user and pin the env's host key. No-op (false)
 /// when the image has no sshd.
 pub fn authorize(ctx: &Ctx, env: &str) -> Result<bool> {
     let (step, pubkey) = authorize_step(ctx)?;
@@ -142,7 +142,7 @@ pub fn authorize(ctx: &Ctx, env: &str) -> Result<bool> {
     )
 }
 
-/// [`authorize`]'s step and its stdin, luoto's public key (made if missing).
+/// [`authorize`]'s step and its stdin, the CLI's public key (made if missing).
 pub fn authorize_step(ctx: &Ctx) -> Result<(Step, Zeroizing<Vec<u8>>)> {
     let key = ensure_key(ctx)?;
     let pubkey = std::fs::read(key.with_extension("pub"))?;
@@ -175,7 +175,7 @@ fn parse_host_key(text: &str) -> Option<String> {
     .then(|| format!("{kind} {key}"))
 }
 
-/// Pin the env's host key (`reported`, as the env printed it) in luoto's known_hosts,
+/// Pin the env's host key (`reported`, as the env printed it) in the CLI's known_hosts,
 /// replacing any earlier one. SSH reaches the env through `exec` into this very container, so
 /// the key read the same way is the right one; a recreated container (new keys) then connects
 /// without a "host key changed" refusal.
@@ -217,7 +217,7 @@ pub fn valid_user(s: &str) -> bool {
         && b.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 
-/// The arguments of the ProxyCommand. An ssh_config an older luoto wrote runs them with a newer
+/// The arguments of the ProxyCommand. An ssh_config an older version wrote runs them with a newer
 /// one until the next `up`, so their form stays.
 pub fn proxy_args(env: &str) -> [&str; 2] {
     ["ssh-proxy", env]

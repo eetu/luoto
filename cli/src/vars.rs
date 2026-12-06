@@ -63,7 +63,7 @@ pub fn check_name(name: &str) -> Result<()> {
     }
 }
 
-/// What luoto sets in the env's shells besides its own variables: credentials' placeholders
+/// What the CLI sets in the env's shells besides its own variables: credentials' placeholders
 /// and agents' settings. A value of the env's own in their place would replace a placeholder,
 /// and could put the real secret where the gate keeps it out.
 pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTreeSet<String> {
@@ -75,7 +75,7 @@ pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTre
         .collect()
 }
 
-/// [`check_name`], and that luoto sets no `name` of its own in `env`.
+/// [`check_name`], and that the CLI sets no `name` of its own in `env`.
 fn check_free(ctx: &Ctx, env: &str, name: &str) -> Result<()> {
     check_name(name)?;
     let p = crate::env::plan(ctx, env)?;

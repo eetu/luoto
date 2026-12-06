@@ -1,4 +1,4 @@
-//! Where luoto keeps things on the host. macOS and Linux use XDG-style dot directories
+//! Where the CLI keeps things on the host. macOS and Linux use XDG-style dot directories
 //! (`~/.config/luoto`, `~/.local/share/luoto`) so they are easy to find and edit;
 //! Windows uses the platform's roaming/local app data. A source build uses `luoto-dev` for
 //! `luoto` (`names::instance`). `LUOTO_HOME` overrides both (tests).
@@ -32,7 +32,7 @@ impl Paths {
     }
 
     /// Both folders readable by this user alone: they hold the env's egress history, its
-    /// configs and logs, which no other user of this machine reads (luoto's runtimes run as
+    /// configs and logs, which no other user of this machine reads (the runtimes run as
     /// this user, and what a VM mounts lives elsewhere).
     fn keep_private(&self) {
         #[cfg(unix)]

@@ -1,6 +1,6 @@
 //! `luoto config show`: an env's config as `up` applies it, one row per setting and list item,
 //! each with the layer it came from (`--origin`): the env's own file, its accepted luoto.toml,
-//! config.toml, a `[library]` it uses, or luoto's default. What the env's file drops (`-name`)
+//! config.toml, a `[library]` it uses, or the built-in default. What the env's file drops (`-name`)
 //! shows as dropped where a layer under it gives it; what the organization baseline refuses
 //! (`Baseline::refuses`), and a rule past its `expires`, as left out.
 
@@ -28,7 +28,7 @@ pub enum From {
     Library(String),
     /// The organization baseline, over every layer.
     Baseline,
-    /// None of them: luoto's default.
+    /// None of them: the built-in default.
     Default,
 }
 

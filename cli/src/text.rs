@@ -104,7 +104,7 @@ pub fn fit(s: &str, room: usize, unicode: bool) -> String {
     out + more
 }
 
-/// The columns luoto's own prose takes: 80, or fewer on a narrower terminal; one to spare,
+/// The columns the CLI's own prose takes: 80, or fewer on a narrower terminal; one to spare,
 /// so a line never wraps.
 pub fn columns() -> usize {
     crossterm::terminal::size()

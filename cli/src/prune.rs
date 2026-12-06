@@ -166,7 +166,7 @@ fn fate(
 }
 
 /// Why an unused env stays: a line for each thing it holds that is nowhere else, none when
-/// luoto sees none. `record` is what its repos held as it stopped; `files`, what its volume
+/// none is seen. `record` is what its repos held as it stopped; `files`, what its volume
 /// holds that its folders lack, or why that couldn't be read (asked only with a record).
 fn held(
     env: &str,
@@ -607,7 +607,7 @@ mod tests {
         // Never a running env, however old its record or short the limit.
         assert_eq!(f(true, at(400), month, None), Fate::Running);
         assert_eq!(f(true, at(400), TimeDelta::zero(), None), Fate::Running);
-        // Without a record its age counts from luoto's last write for it; with nothing to
+        // Without a record its age counts from the CLI's last write for it; with nothing to
         // count from, it isn't known to be old.
         let old = Used::Unrecorded(Some(now - TimeDelta::days(45)));
         let new = Used::Unrecorded(Some(now - TimeDelta::days(2)));

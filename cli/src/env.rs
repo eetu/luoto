@@ -90,8 +90,9 @@ struct ImageIds {
     pulled: bool,
 }
 
-/// luoto's images and the env's own `dev` image, each pulled (with progress) when missing, as
-/// after an upgrade. A local image (`localhost/…`, a source build's) can't be pulled.
+/// The gate, vault and tools images and the env's own `dev` image, each pulled (with
+/// progress) when missing, as after an upgrade. A local image (`localhost/…`, a source build's)
+/// can't be pulled.
 fn ensure_images(ctx: &Ctx, dev: &str) -> Result<ImageIds> {
     let all = [
         ctx.image("gate"),
@@ -928,7 +929,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
 }
 
 /// What `up` checks and asks before it takes the env's lock: the dev image and the IDs of
-/// luoto's images.
+/// the gate, vault and tools images.
 fn preflight(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<(String, ImageIds)> {
     crate::azure_identity::forget_login_needed();
     ensure_vm(ctx)?;
@@ -1013,7 +1014,7 @@ fn networks(ctx: &Ctx, env: &str, a: &names::Addrs, apple: bool) -> Result<()> {
     Ok(())
 }
 
-/// The env's volumes, made where missing, luoto's tools copied in, discarding set once:
+/// The env's volumes, made where missing, the sandbox tools copied in, discarding set once:
 /// whether the workspace volume was made now.
 fn ensure_volumes(
     ctx: &Ctx,
@@ -1878,7 +1879,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
 }
 
 /// What `sudo = false` adds to the dev container: no process in it gains privileges through
-/// setuid (sudo, su) or file capabilities, and init.sh writes no sudo rule. luoto's own root
+/// setuid (sudo, su) or file capabilities, and init.sh writes no sudo rule. The CLI's own root
 /// work runs as root from the start (`runtime::Exec::root`), so it needs neither.
 fn no_root(spec: &mut RunSpec) {
     spec.security_opts.push("no-new-privileges".into());
@@ -2103,7 +2104,7 @@ fn after_start(
         EnvState::update(&ctx.paths, env, |s| s.user = user)?;
     }
     personal.report(ctx, env, &mut ran, quiet);
-    // Home files may have replaced an agent's config, and with it luoto's entries there; an
+    // Home files may have replaced an agent's config, and with it the entries written there; an
     // agent with options gets them on every start.
     agents.report(ctx, env, &mut ran)?;
     if let Err(e) = ssh.and_then(|ix| ssh::authorized(ctx, env, ran.take(ix))) {

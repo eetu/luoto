@@ -298,7 +298,7 @@ fn add_checked(e: &mut Env, mut rule: Rule, force: bool, asked: Asked) -> Result
 }
 
 /// [`sync::reapply_with`] after a change to the env's rules alone. The policy reaches the gate
-/// before anything runs in the dev container, so a helper older than this luoto (an env left
+/// before anything runs in the dev container, so a helper older than this CLI (an env left
 /// running across an upgrade) leaves the change applied: what it can't take, the env's
 /// variables and agents, a rule doesn't change.
 fn reapply_rules(e: &mut Env) -> Result<()> {
@@ -549,7 +549,7 @@ pub enum Approved {
     /// again with them allowed for installs, or ended without them.
     Denied {
         install_denied: Vec<String>,
-        /// Why the install failed, as luoto said it.
+        /// Why the install failed, as the CLI said it.
         failed: String,
     },
 }

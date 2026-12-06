@@ -133,7 +133,7 @@ impl Host {
         }
     }
 
-    /// Ways a person writes it in a server's `url`, the first as luoto writes it.
+    /// Ways a person writes it in a server's `url`, the first as the CLI writes it.
     fn spellings(self) -> &'static [&'static str] {
         match self {
             Host::Local => &[
@@ -278,7 +278,7 @@ fn list(items: &[&str]) -> String {
     format!("[{}]", quoted.join(", "))
 }
 
-/// The env's file as a person writes it: each server's host as they spelled it, or as luoto
+/// The env's file as a person writes it: each server's host as they spelled it, or as the CLI
 /// writes it.
 fn render(e: &Env, spelled: bool) -> String {
     let mut t = String::new();

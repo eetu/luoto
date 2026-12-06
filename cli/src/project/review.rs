@@ -96,7 +96,7 @@ pub fn snapshot_path(ctx: &Ctx, env: &str) -> PathBuf {
     ctx.paths.env_state(env).join("project.toml")
 }
 
-/// The text luoto last copied from the folder into the env: with the first `up`, or taken in
+/// The text last copied from the folder into the env: with the first `up`, or taken in
 /// since. The env's copy being this text means the env didn't change it, accepted or not.
 pub fn taken_path(ctx: &Ctx, env: &str) -> PathBuf {
     ctx.paths.env_state(env).join("project.taken")
@@ -284,14 +284,14 @@ pub fn status_of(e: &Env, running: bool) -> Result<Status> {
     Ok(s)
 }
 
-/// The env's folder's luoto.toml against the env's copy, which is what luoto reads while the
+/// The env's folder's luoto.toml against the env's copy, which is what the CLI reads while the
 /// env runs: the folder is copied in only on the first `up`.
 #[derive(Debug, PartialEq)]
 pub enum FolderCopy {
     /// The same, or nothing to compare.
     Same,
     /// Changed in the folder since the env took its copy, which the env left as it was: the
-    /// accepted text, or the one luoto copied in.
+    /// accepted text, or the one copied in.
     Newer(String),
     /// Changed in the folder and in the env: both texts.
     Both { folder: String, env: String },
@@ -496,7 +496,7 @@ pub fn folder_copy(ctx: &Ctx, env: &str, running: impl FnOnce() -> bool) -> Resu
 }
 
 /// `host` (the folder's text) against the env's `copy`. The env changed its copy only when
-/// it is neither the `accepted` text nor the one luoto last copied in (`taken`): a copy luoto
+/// it is neither the `accepted` text nor the one last copied in (`taken`): a copy the CLI
 /// wrote itself, which was never accepted because it didn't parse, is not the env's edit.
 fn compare_copies(
     host: &str,
@@ -615,7 +615,7 @@ fn both_note(env: &str, asked: bool) -> String {
 }
 
 /// Where to fix a luoto.toml that doesn't parse: in the folder, when the env's copy is the
-/// text luoto took from there.
+/// text taken from there.
 fn invalid_hint(env: &str, text: Option<&str>, taken: Option<&str>) -> String {
     if text.is_some() && text == taken {
         format!("; fix it in your folder, and `luoto up -e {env}` offers to take it in")

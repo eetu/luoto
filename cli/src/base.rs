@@ -202,7 +202,7 @@ pub fn judge(env: &Print, base: Option<&Print>, host: &Host) -> Verdict {
     }
 }
 
-/// The rule for an env with no base at all (made before luoto kept one, or imported): what
+/// The rule for an env with no base at all (made by a version that kept none, or imported): what
 /// differs is offered, for a person to review; nothing says who changed it.
 pub fn judge_unbased(env: &Print, host: &Host) -> Verdict {
     if matches!(host, Host::Is(h) if h == env) {

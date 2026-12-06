@@ -2,7 +2,7 @@
 //! (or a `luoto run --dangerously-pull`) has its files written into its folder when it stops.
 //! `stop` is the one way an env stops: the CLI, the UI and the watcher call it.
 //!
-//! The pull reads the stopped env's `work` volume through a container of luoto's tools image
+//! The pull reads the stopped env's `work` volume through a container of the tools image
 //! (no network, read-only), never the running env: code there could stall the read or change
 //! files after they were judged. It reads twice: every file once, as it comes, for its
 //! fingerprint, and then the bytes of the files to write, checked against that fingerprint;
@@ -383,7 +383,7 @@ pub fn decide(plan: &PullPlan, facts: &Facts) -> Decided {
     d
 }
 
-/// Where luoto keeps an env's pulls: outside its state, which goes with the env.
+/// Where an env's pulls are kept: outside its state, which goes with the env.
 fn dir(paths: &Paths, env: &str) -> PathBuf {
     paths.data.join("pulls").join(env)
 }
@@ -1025,7 +1025,7 @@ fn root_of(target: &PullTarget) -> String {
     }
 }
 
-/// A name for a container that reads the env's volume, its own: one a luoto that was ended
+/// A name for a container that reads the env's volume, its own: one a process that was ended
 /// left reading is never in the next one's way.
 fn reader_name(env: &str, what: &str) -> String {
     let tag = hex::encode(rand::random::<[u8; 4]>());
@@ -1597,7 +1597,7 @@ fn unpulled_note(env: &str, removal: bool) -> String {
     )
 }
 
-/// Whether a stopped env has a pull to finish that no luoto is at: for the watcher, which
+/// Whether a stopped env has a pull to finish that no CLI process is at: for the watcher, which
 /// knows which envs run (`running`) and starts `luoto recover` for the rest.
 pub fn due(paths: &Paths, running: &dyn Fn(&str) -> bool) -> bool {
     owing(paths).iter().any(|env| {
@@ -1678,7 +1678,7 @@ pub fn attend(paths: &Paths) {
     }
 }
 
-/// `luoto recover`, which the watcher runs: finish what a crash or a stop luoto didn't see
+/// `luoto recover`, which the watcher runs: finish what a crash or a stop the CLI didn't see
 /// left undone, for every env. Clean up after a pull cut short, and pull an env that stopped
 /// with one owed, when its file still says to (else say so). On stderr, and as a
 /// notification when that is no terminal. A removal that was to follow is never done here.

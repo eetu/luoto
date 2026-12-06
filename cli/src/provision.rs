@@ -1,5 +1,5 @@
 //! Steps in a running dev container (`shared::provision`). A [`Batch`] of them runs on one
-//! `sandbox provision` exec where each would take a round trip into luoto's VM of its own; a
+//! `sandbox provision` exec where each would take a round trip into the VM of its own; a
 //! step alone runs on its own exec ([`run`]), as the helper would run it, so a module builds its
 //! step once for both.
 
@@ -44,7 +44,7 @@ impl Batch {
     }
 
     /// Run the steps in env `env`'s dev container on one exec. A step the helper said nothing
-    /// of (a helper older than this luoto, one cut short) runs on its own exec after it.
+    /// of (a helper older than this CLI, one cut short) runs on its own exec after it.
     pub fn run(self, ctx: &Ctx, env: &str) -> Ran {
         let n = self.steps.len();
         let mut got: Vec<Option<Outcome>> = vec![None; n];

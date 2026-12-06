@@ -40,7 +40,7 @@ pub fn started(paths: &Paths, env: &str) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Used {
     At(DateTime<Utc>),
-    /// No record (an env last used by a luoto that kept none, or never started): when luoto
+    /// No record (an env last used by a version that kept none, or never started): when the CLI
     /// last wrote a file of its own for it, which is no later than its last use.
     Unrecorded(Option<DateTime<Utc>>),
 }
@@ -151,8 +151,8 @@ pub fn work_stamp(paths: &Paths, env: &str) -> Option<(std::time::SystemTime, u6
     Some((m.modified().ok()?, m.len()))
 }
 
-/// What the stopped env held as it stopped; None when it stopped with no luoto there to ask
-/// (a crash, a restart of this machine, a luoto that kept no record).
+/// What the stopped env held as it stopped; None when it stopped with no CLI there to ask
+/// (a crash, a restart of this machine, a version that kept no record).
 pub fn work(paths: &Paths, env: &str) -> Option<Work> {
     serde_json::from_slice(&std::fs::read(work_file(paths, env)).ok()?).ok()
 }

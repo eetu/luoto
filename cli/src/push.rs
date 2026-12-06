@@ -1,6 +1,6 @@
 //! A push the env can't make itself: commits that change a workflow, which its GitHub
 //! credential may not write (`FORBIDDEN_GITHUB_PERMISSIONS`). The env asks (`sandbox request
-//! --push`, an `Install::Push`); luoto brings the commits to this machine as a bundle, fetches
+//! --push`, an `Install::Push`); the CLI brings the commits to this machine as a bundle, fetches
 //! what they build on from the remote, shows what they change (what is under `.github/` in
 //! full) and pushes exactly the commit asked for, with the user's own git. Everything shown is
 //! computed here, from the objects that are pushed: git in the env could say anything. The push
@@ -43,7 +43,7 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 pub struct Review {
     /// `owner/repo` on GitHub.
     pub repo: String,
-    /// The remote luoto pushes to.
+    /// The remote the push goes to.
     pub remote: String,
     pub branch: String,
     pub commit: String,
@@ -316,7 +316,7 @@ fn assemble(
     }
     if let Some(b) = bundle {
         let mut fetch = git(repo);
-        // git reads a bundle over its `file` transport; this one is luoto's own file.
+        // git reads a bundle over its `file` transport; this one is a file the CLI wrote itself.
         fetch
             .env("GIT_ALLOW_PROTOCOL", "file")
             .args([

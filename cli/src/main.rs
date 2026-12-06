@@ -1,4 +1,4 @@
-//! luoto — supply-chain-safe dev sandboxes. Every dev tool runs in a container whose only
+//! Supply-chain-safe dev sandboxes. Every dev tool runs in a container whose only
 //! way out is a policy gate you control; secrets stay in a vault outside the sandbox.
 
 // First: its `out!` and `err!` are in scope for the modules after it.

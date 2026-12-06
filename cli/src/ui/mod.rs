@@ -108,7 +108,7 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
     let terminals = ui.terminals.clone();
     tokio::select! {
         served = axum::serve(listener, app(ui)) => served?,
-        // Each terminal's attach ends in its env; the shells live on for the next luoto ui.
+        // Each terminal's attach ends in its env; the shells live on for the next UI.
         () = stopped() => terminals.detach_all(std::time::Duration::from_secs(2)).await,
     }
     Ok(())

@@ -72,7 +72,7 @@ pub fn revoke(name: &str, rule: &str) -> Result<ExitCode> {
 fn fmt_request(r: &AccessRequest) -> String {
     let what = match &r.install {
         Some(i @ shared::api::Install::Preset { name }) => {
-            // The hosts are luoto's own data; the name is the sandbox's.
+            // The hosts are built-in data; the name is the sandbox's.
             let opens = match crate::rules::preset_hosts(name) {
                 Some(hosts) => hosts
                     .iter()

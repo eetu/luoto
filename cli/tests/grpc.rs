@@ -2,7 +2,7 @@
 //! with its images built (`just images`): `just e2e`. It makes one env there, named
 //! `e2e-grpc-<pid>`, and removes it again.
 //!
-//! What only the whole stack shows: a gRPC client installed in luoto's base image (grpcio,
+//! What only the whole stack shows: a gRPC client installed in the base image (grpcio,
 //! which offers only HTTP/2 and trusts no CA but the ones it is pointed at) through the real
 //! gate image, inspected, to a server on this machine with a CA of its own, as an internal
 //! service or a workspace's endpoint is reached; messages of a stream as they are sent, and a
@@ -40,7 +40,7 @@ fn luoto(args: &[&str]) -> Output {
         .unwrap()
 }
 
-/// stdout and stderr of a luoto that must have exited with `code`.
+/// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
     let out = luoto(args);
     let text = format!(

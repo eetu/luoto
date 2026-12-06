@@ -434,7 +434,7 @@ fn rebind(ctx: &Ctx, envs: &[String]) -> Result<()> {
 }
 
 /// Run `f` with `rules` added to the env's policy as grants that expire after `ttl`. They
-/// are removed when `f` returns, and expire on their own if luoto dies first.
+/// are removed when `f` returns, and expire on their own if the process dies first.
 pub fn with_grants<T>(
     ctx: &Ctx,
     env: &str,
@@ -506,7 +506,7 @@ fn runtime_env(ctx: &Ctx, compiled: &Compiled) -> Result<BTreeMap<String, String
     Ok(env)
 }
 
-/// The dev container's tmpfs for what luoto writes at `up`.
+/// The dev container's tmpfs for what `up` writes.
 const RUN_DIR: &str = shared::identity::RUN_DIR;
 const ENV_SUM: &str = "env.sum";
 
@@ -932,7 +932,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// `luoto lock` wipes whatever an env's record is doing: held by another luoto (an `up`
+    /// `luoto lock` wipes whatever an env's record is doing: held by another process (an `up`
     /// the sandbox keeps waiting), or not writable.
     #[cfg(unix)]
     #[test]

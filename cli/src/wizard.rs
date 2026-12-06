@@ -833,7 +833,7 @@ pub enum Secret {
 pub struct SecretAsk<'a> {
     /// What it is, e.g. "GitHub token for acme".
     pub label: &'a str,
-    /// Its account under luoto's service in the OS keychain.
+    /// Its account under this instance's service in the OS keychain.
     pub acct: &'a str,
     /// The title of a new 1Password item for it.
     pub title: &'a str,

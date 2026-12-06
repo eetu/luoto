@@ -333,7 +333,7 @@ pub fn model_for<'a>(opts: &'a AgentOpts, name: &str, s: &'a Server) -> Option<&
     }
 }
 
-/// The servers luoto has written into an agent's config: each one's entries, and the one it
+/// The servers written into an agent's config: each one's entries, and the one it
 /// starts on.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Written {
@@ -349,9 +349,9 @@ impl Written {
     }
 }
 
-/// What luoto changes in an agent's config for the env's `servers` (`m`, the agent's way with
-/// them): the removals of what it wrote `before` for servers it no longer starts on or that
-/// are gone, and each server's entries with the default's. With what it has written then.
+/// What changes in an agent's config for the env's `servers` (`m`, the agent's way with
+/// them): the removals of what was written `before` for servers it no longer starts on or that
+/// are gone, and each server's entries with the default's. With what is written then.
 pub struct Sets {
     pub removes: Vec<JsonSet>,
     pub adds: Vec<JsonSet>,

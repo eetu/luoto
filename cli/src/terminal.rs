@@ -1,5 +1,5 @@
 //! Terminal sessions in an env for `luoto ui`: a login shell as the dev user that `sandbox pty`
-//! holds in the env past any one viewer (`shared::pty`). luoto records the sessions it
+//! holds in the env past any one viewer (`shared::pty`). The CLI records the sessions it
 //! started (`terminals.json` in the env's state) and attaches only to those, through an
 //! `exec … sandbox pty attach` per WebSocket, as often as the browser comes back. A reload, a
 //! dropped socket or a restart of `luoto ui` only detaches; closing the tab, the shell exiting,
@@ -79,7 +79,7 @@ const CLOSE_TRIES: usize = 6;
 const CLOSE_RETRY: Duration = Duration::from_millis(500);
 const ASK_CAP: usize = 64 * 1024;
 
-/// A session luoto made, in the env's `terminals.json`.
+/// A session the CLI made, in the env's `terminals.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Record {
     id: String,
@@ -205,7 +205,7 @@ impl Terminals {
         Ok(records)
     }
 
-    /// The sessions of `env` luoto made that live: those `sandbox pty list` reports, and one
+    /// The sessions of `env` the CLI made that live: those `sandbox pty list` reports, and one
     /// made a moment ago whose first attach may not have started it yet. The rest leave the
     /// record. No lock is held across the `exec`.
     pub fn list(&self, ctx: &Ctx, env: &str) -> Result<Vec<TerminalInfo>> {
@@ -280,7 +280,7 @@ impl Terminals {
     }
 
     /// The `exec` that attaches a WebSocket to session `id` of `env` at `size`, or none for a
-    /// session luoto didn't make: the first starts the login shell in the env, the rest attach.
+    /// session the CLI didn't make: the first starts the login shell in the env, the rest attach.
     fn attach_argv(&self, env: &str, id: &str, size: Size) -> Result<Option<Vec<String>>> {
         check_size(size.cols, size.rows)?;
         let path = record_path(&self.paths, env);
@@ -307,7 +307,7 @@ impl Terminals {
         Ok(Some(argv))
     }
 
-    /// Whether luoto made session `id` of `env`.
+    /// Whether the CLI made session `id` of `env`.
     pub fn known(&self, env: &str, id: &str) -> bool {
         let _held = self.records();
         load(&record_path(&self.paths, env))
@@ -315,7 +315,7 @@ impl Terminals {
             .any(|r| r.id == id)
     }
 
-    /// End session `id` of `env`: its shell is hung up in the env; whether luoto had made it.
+    /// End session `id` of `env`: its shell is hung up in the env; whether the CLI had made it.
     /// A session whose first attach is still starting it is waited for a moment, so it can't
     /// come up after its record is gone. No lock is held across the `exec`s.
     pub fn close(&self, ctx: &Ctx, env: &str, id: &str) -> Result<bool> {
@@ -381,7 +381,7 @@ impl Terminals {
         }
     }
 
-    /// Session `id` of `env` on `socket` at `size`, until either ends or luoto lets it go.
+    /// Session `id` of `env` on `socket` at `size`, until either ends or the CLI lets it go.
     pub async fn run(self, socket: WebSocket, env: String, id: String, size: Size) {
         let prepared = {
             let (t, env, id) = (self.clone(), env.clone(), id.clone());
@@ -636,7 +636,7 @@ async fn session(
     let mut ping = tokio::time::interval(PING_EVERY);
 
     // `Some(None)`: the attach ended without a word from the env; `None`: the browser left or
-    // luoto let it go.
+    // the CLI let it go.
     let ended: Option<Option<serde_json::Value>> = loop {
         tokio::select! {
             biased;

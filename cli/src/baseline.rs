@@ -109,7 +109,7 @@ fn read(path: &Path, text: &str) -> std::result::Result<Baseline, String> {
         None => e.message().to_string(),
     };
     toml::from_str::<toml::Table>(text).map_err(at)?;
-    // Refuses a newer format, whose keys this luoto would misread; none changed since.
+    // Refuses a newer format, whose keys this version would misread; none changed since.
     crate::format::upgrade(path, text).map_err(|e| e.to_string())?;
     let b: Baseline = toml::from_str(text).map_err(at)?;
     Ok(Baseline {
@@ -156,7 +156,7 @@ impl Baseline {
             .then_some("the organization baseline runs every env on gVisor")
     }
 
-    /// Why an env can't start on `flavor`, if it can't: gVisor is wanted, and luoto sets it up
+    /// Why an env can't start on `flavor`, if it can't: gVisor is wanted, and it is set up
     /// on podman only (`gvisor_set_up`).
     pub fn refuses_start(&self, flavor: Flavor, gvisor_set_up: bool) -> Option<String> {
         if !self.gvisor || gvisor_set_up {

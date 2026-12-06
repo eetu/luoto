@@ -89,7 +89,7 @@ fn azure_org_user(user: &str, host: &str, path: &str) -> bool {
             .is_some_and(|org| org.eq_ignore_ascii_case(user))
 }
 
-/// The host a remote names, if it is one luoto clones: GitHub's `owner/repo`, an `https://` or
+/// The host a remote names, if it is one that is cloned: GitHub's `owner/repo`, an `https://` or
 /// `ssh://` URL, or scp-like `user@host:path`. No local paths, `file://` or git's command
 /// transports (`ext::`), and no password in the URL ([`check_url`] also refuses an
 /// `https://` user name for what is typed or a `luoto.toml` names).

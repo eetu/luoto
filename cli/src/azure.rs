@@ -27,7 +27,7 @@ impl Repo {
     }
 
     /// Its REST API base on `dev.azure.com`, by name (the REST API also takes the repo's
-    /// ID, which luoto doesn't know).
+    /// ID, which isn't known here).
     pub fn api_base(&self) -> String {
         format!(
             "/{}/{}/_apis/git/repositories/{}",

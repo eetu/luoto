@@ -1,5 +1,5 @@
 //! Container runtime driver: shells out to a Docker-compatible CLI (podman or docker) and
-//! keeps the per-runtime differences in one place. Everything luoto needs is expressed as a
+//! keeps the per-runtime differences in one place. Everything the CLI needs is expressed as a
 //! [`RunSpec`] or a network/volume call; nothing else talks to the runtime.
 
 use std::collections::HashMap;
@@ -66,7 +66,7 @@ pub struct RunSpec {
     /// memory limit; Apple's VMs have no swap device).
     pub no_swap: bool,
     pub cpus: Option<f64>,
-    /// OCI runtime binary (e.g. luoto's runsc wrapper).
+    /// OCI runtime binary (e.g. the runsc wrapper).
     pub oci_runtime: Option<String>,
     /// Podman: map container IDs 0..65536 to this intermediate ID onward, so the container's
     /// root is neither the user that owns podman nor shared with other containers.
@@ -245,7 +245,7 @@ impl std::fmt::Display for NoAnswer {
 
 impl std::error::Error for NoAnswer {}
 
-/// An exec that a dev container's helper refused as one older than this luoto: it lacks the
+/// An exec that a dev container's helper refused as one older than this CLI: it lacks the
 /// subcommand, as an env left running across an upgrade does until `up` refills its tools.
 #[derive(Debug)]
 pub struct OlderHelper {
@@ -275,7 +275,7 @@ impl OlderHelper {
     }
 }
 
-/// Why `env` can't run what this luoto runs in it before its helper is new, and the `up` that
+/// Why `env` can't run what this CLI runs in it before its helper is new, and the `up` that
 /// brings it.
 pub fn older_helper(env: &str, flavor: Flavor) -> String {
     OlderHelper {
@@ -834,7 +834,7 @@ impl Runtime {
     /// spinner's line shows the runtime's latest.
     pub fn pull(&self, image: &str) -> Result<()> {
         // Apple's CLI pulls only through `image pull`, and unpacks every platform of an index
-        // unless told which: luoto's images run on arm64 there.
+        // unless told which: containers run on arm64 there.
         let args: &[&str] = match self.flavor {
             Flavor::Apple => &[
                 "image",
@@ -1157,7 +1157,7 @@ impl Runtime {
         )
     }
 
-    /// On Apple, luoto's `subnet`: the Mac takes its first address.
+    /// On Apple, the chosen `subnet`: the Mac takes its first address.
     fn bridge_network_args(
         &self,
         name: &str,
@@ -1342,7 +1342,7 @@ impl Runtime {
     }
 
     /// Podman picks the OCI runtime with a global flag, which its remote client (macOS,
-    /// Windows) lacks; there the container is created by podman inside luoto's machine. Later
+    /// Windows) lacks; there the container is created by podman inside the machine. Later
     /// calls (exec, logs, stop, rm) go through the connection as usual: the container keeps
     /// its runtime.
     fn run_on_runtime(&self, spec: &RunSpec) -> Result<()> {
@@ -1466,7 +1466,7 @@ impl Exec {
         if e.root { e.cwd("/") } else { e }
     }
 
-    /// As root, in root's environment. What luoto runs as root in a dev container says so
+    /// As root, in root's environment. What the CLI runs as root in a dev container says so
     /// here: a bare `exec` runs as the container's user (root) in the image's.
     pub fn root(self) -> Self {
         self.user("0")

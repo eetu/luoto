@@ -7,7 +7,7 @@
 //! The animation holds nothing up: what setup finds meanwhile is printed under the picture,
 //! which keeps redrawing its own rows, and any key ends it at its last frame. It hides no
 //! cursor, and every frame is one write that puts the cursor back and ends with all styles
-//! reset. Keys are read in raw mode, where Ctrl-C is a key: it ends luoto as it would.
+//! reset. Keys are read in raw mode, where Ctrl-C is a key: it ends the command as it would.
 
 use std::io::{IsTerminal, Write};
 use std::sync::{Mutex, PoisonError};
@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_millis(48);
 const INDENT: usize = 4;
 /// The widest line: a narrower terminal would wrap it.
 const WIDTH: usize = 40;
-/// What luoto's lines are written to fit. The animation needs as many columns: a line under
+/// What the CLI's lines are written to fit. The animation needs as many columns: a line under
 /// it that wrapped would be more rows than the redraw counts.
 const LINE: usize = 80;
 /// Lines the animation lets be printed under it.
@@ -497,7 +497,7 @@ impl Keys {
     }
 
     /// Waits `tick`; true when a key was pressed in it. Ctrl-C, a key in raw mode, ends
-    /// luoto as the signal would.
+    /// the command as the signal would.
     fn pressed(&self, tick: Duration) -> bool {
         use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, poll, read};
         if !self.0 {

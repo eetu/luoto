@@ -447,7 +447,7 @@ impl InstallLog {
         )
     }
 
-    /// A line of luoto's own, with the time: what installs, or how it ended.
+    /// A line of the CLI's own, with the time: what installs, or how it ended.
     pub fn note(&self, what: &str) {
         let ts = Utc::now().format("%Y-%m-%d %H:%M:%S UTC");
         self.append(format!("== {ts} {what}\n").as_bytes(), true);

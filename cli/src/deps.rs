@@ -203,8 +203,8 @@ word "$(. /etc/os-release 2>/dev/null; echo "$ID")""#;
 
 /// What the env holds of what it installs, framed as [`PROBE`] frames: `mise ls --current` in
 /// each folder before `--` and `mise ls --installed` (empty where mise is missing), then the
-/// state of each package after `--`: `installed`, `missing`, or `unknown` without a package
-/// manager luoto knows. A package's `=version` is left off.
+/// state of each package after `--`: `installed`, `missing`, or `unknown` without a known package
+/// manager. A package's `=version` is left off.
 const HELD: &str = r#"word() { printf '%s\n' "$(printf %s "$1" | wc -c)"; printf %s "$1"; }
 while [ "$#" -gt 0 ]; do
   d=$1; shift
@@ -295,7 +295,7 @@ pub fn held(ctx: &Ctx, env: &str, home: &str, packages: &[String]) -> Result<Hel
 /// What the env holds of what `ensure` installs.
 struct Probe {
     mise: bool,
-    /// The mise config luoto wrote (`MISE_CONF`).
+    /// The mise config written for the env (`MISE_CONF`).
     conf: Option<String>,
     /// The digest of the `[deps]` last installed (`MARKER`).
     marker: Option<String>,
@@ -584,7 +584,7 @@ fn run_job(e: &Env, d: &Deps, job: &mut Job) -> Result<()> {
     Ok(())
 }
 
-/// The presets (luoto's own data) that serve `tools` and `have` lacks: installing those tools
+/// The presets (built-in data) that serve `tools` and `have` lacks: installing those tools
 /// opens them for as long as the install runs.
 pub fn install_presets<'a>(
     tools: impl IntoIterator<Item = &'a str>,
@@ -720,7 +720,7 @@ pub enum Answer {
 #[derive(Debug)]
 pub struct Unanswered {
     pub hosts: Vec<String>,
-    /// Why it failed, as luoto said it.
+    /// Why it failed, as the CLI said it.
     pub error: String,
 }
 

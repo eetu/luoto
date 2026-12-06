@@ -842,7 +842,7 @@ pub struct AgentOpts {
     /// its provider. Each developer's own: a luoto.toml can't set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_server: Option<String>,
-    /// Arguments for every start through luoto (`agent run`, `luoto run`), after its own.
+    /// Arguments for every start through the CLI (`agent run`, `luoto run`), after its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     /// Arguments for `luoto run` only, after `args`.

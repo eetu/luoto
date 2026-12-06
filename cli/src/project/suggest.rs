@@ -19,7 +19,7 @@ pub struct Suggestion {
 }
 
 /// The settings `env` works with that a team can share: the accepted luoto.toml's, with the
-/// env's own file (`own`) on top. Rules luoto adds itself (a preset's, an agent's, a
+/// env's own file (`own`) on top. Rules the CLI adds itself (a preset's, an agent's, a
 /// credential's) compile from the config and aren't in it, so none is copied as a rule.
 /// Nothing personal or secret goes in, and the text passes `parse`.
 pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> Result<Suggestion> {

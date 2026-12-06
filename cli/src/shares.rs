@@ -1,5 +1,5 @@
 //! Shares (`[shares.<name>]`, `luoto share`): a folder kept live in an env at `/shares/<name>`,
-//! from another env's `/workspace` (or a folder under it) or a folder of this machine. luoto's
+//! from another env's `/workspace` (or a folder under it) or a folder of this machine. The
 //! background watcher relays each change as it settles (`liverelay.rs`), so the receiving env's
 //! file watchers fire. It lands in a volume of the receiving env's own, mounted only while it
 //! has a share; nothing it writes there goes back, and what it changes is written over at the
@@ -213,7 +213,7 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
 }
 
 /// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
-/// and luoto's own folders.
+/// and the CLI's own folders.
 fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
     let inside = |root: &Path| real.starts_with(root) && real != root;
     let under_home = home.is_some_and(inside);
@@ -806,7 +806,7 @@ mod tests {
                 "{to:?}"
             );
         }
-        // Neither a folder holding luoto's own files nor one inside them.
+        // Neither a folder holding the CLI's own files nor one inside them.
         let config = ok.path().join("luoto-config");
         std::fs::create_dir_all(&config).unwrap();
         let config_shown = config.to_string_lossy().into_owned();

@@ -3,7 +3,7 @@
 //! latest line its tool printed, until the step ends. `o` shows the tool's whole output from
 //! there on. Otherwise what tools print (installers, git) reaches the terminal only with
 //! `--verbose`, or its last lines when one fails. The sandbox wrote much of it, so it comes
-//! escaped ([`text::Relay`]). A line luoto prints during a step goes through [`say`], which
+//! escaped ([`text::Relay`]). A line the CLI prints during a step goes through [`say`], which
 //! clears the spinner's line first. A [`wait`] is a step without a line: the spinner names it
 //! only once it takes a while. A question or `op` runs in a [`pause`].
 
@@ -733,7 +733,7 @@ fn last_lines(out: &[u8], n: usize) -> Vec<String> {
 
 /// The terminal while a step spins. Its cursor is hidden, and keys are read one at a time and
 /// unechoed, so `o` acts at once; signals and line breaks work as ever, and what else is typed
-/// meanwhile is dropped. A signal that ends luoto meanwhile puts the terminal back first.
+/// meanwhile is dropped. A signal that ends the process meanwhile puts the terminal back first.
 #[cfg(unix)]
 mod term {
     use std::cell::UnsafeCell;
@@ -742,7 +742,7 @@ mod term {
 
     pub const HIDES_CURSOR: bool = true;
 
-    /// What ends luoto from the terminal or a supervisor.
+    /// What ends the process from the terminal or a supervisor.
     /// What stops it as well (Ctrl-Z): after `fg` the spinner goes on without reading keys.
     const SIGNALS: [libc::c_int; 5] = [
         libc::SIGINT,
@@ -773,7 +773,7 @@ mod term {
     pub struct Term(());
 
     impl Term {
-        /// Keys come from stdin when it is this terminal and luoto has it in the foreground
+        /// Keys come from stdin when it is this terminal and this process has it in the foreground
         /// (a background job that changed its settings would be stopped).
         pub fn take() -> Term {
             // SAFETY: libc calls on stdin; SAVED as above.
@@ -856,8 +856,8 @@ mod term {
     }
 
     /// A signal while a step spins: the terminal as it was, the cursor shown and the spinner's
-    /// line ended, then the signal as it would have acted (luoto ends, or `luoto run` counts a
-    /// Ctrl-C).
+    /// line ended, then the signal as it would have acted (the process ends, or `luoto run`
+    /// counts a Ctrl-C).
     extern "C" fn restore_and_raise(sig: libc::c_int) {
         const BACK: &[u8] = b"\x1b[?25h\n";
         // SAFETY: installed only by `take`, after SAVED was written; write and raise are

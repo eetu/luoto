@@ -38,7 +38,7 @@ fn text(out: &Output) -> String {
     )
 }
 
-/// stdout and stderr of a luoto that must have exited with `code`.
+/// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
     let out = luoto(args);
     assert_eq!(

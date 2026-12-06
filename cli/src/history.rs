@@ -527,7 +527,7 @@ mod tests {
     }
 
     /// The first follow of a gate reads back to the store's last event of it when that is
-    /// older than a day (days no watcher kept it, as under a luoto whose UI alone wrote the
+    /// older than a day (days no watcher kept it, as under a version whose UI alone wrote the
     /// store), and stores what it read.
     #[cfg(unix)]
     #[test]

@@ -298,7 +298,7 @@ async fn meta() -> Json<Meta> {
 #[derive(Serialize)]
 struct SetupInfo {
     detection: setup::Detection,
-    /// The runtimes luoto runs on here, as found, in the order setup prefers them.
+    /// The runtimes supported here, as found, in the order setup prefers them.
     runtimes: Vec<setup::RuntimeOption>,
     /// The gate, vault and tools images are there.
     images_ok: bool,
@@ -560,7 +560,7 @@ struct EnvDetail {
     credentials: Vec<crate::credentials::Credential>,
     /// The env's own variables (`[env]`, `[sandbox_secrets]`).
     variables: Vec<crate::vars::EnvVar>,
-    /// What luoto sets in the env's shells besides them (credentials' placeholders, agents'
+    /// What the CLI sets in the env's shells besides them (credentials' placeholders, agents'
     /// settings), by name.
     luoto_variables: Vec<String>,
     ports: ports::EnvPorts,

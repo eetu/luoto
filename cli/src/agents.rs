@@ -1,4 +1,4 @@
-//! Coding agents inside envs: install (through short-lived egress grants), link the luoto
+//! Coding agents inside envs: install (through short-lived egress grants), link the sandbox
 //! briefing into the agent's global instructions, register the sandbox MCP server, run.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +71,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto agent list --available`: every agent and model provider luoto knows.
+/// `luoto agent list --available`: every known agent and model provider.
 pub fn available() -> Result<ExitCode> {
     let width = crate::text::columns();
     // A name, then what it is, wrapped under itself.
@@ -681,7 +681,7 @@ fn ready(ctx: &Ctx, env_name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Link the luoto briefing into the agent's instructions and register the sandbox MCP server.
+/// Link the sandbox briefing into the agent's instructions and register the sandbox MCP server.
 /// A merge into the agent's own config files, so `up` repeats it after copying home files
 /// that may have replaced those files.
 /// Set agent `a` up in the env: its MCP server, briefing and first-run answers, and `sets`
@@ -714,9 +714,9 @@ fn register_step(a: &profiles::Agent, sets: &[profiles::JsonSet]) -> Step {
     Step::user(UID, argv)
 }
 
-/// What luoto writes in agent `a`'s config for the env `cfg`: the removals of what it wrote
+/// What to write in agent `a`'s config for the env `cfg`: the removals of what was written
 /// `before` for model servers it has no more, its options (`model`, `effort`), then its model
-/// servers' entries; with what it has written of those then.
+/// servers' entries; with what is written of those then.
 pub fn settings(
     a: &profiles::Agent,
     opts: &crate::config::AgentOpts,
@@ -1198,7 +1198,7 @@ fn parse_timeout(s: &str) -> Result<Duration> {
         .with_context(|| format!("--timeout {s}: give a duration above zero"))
 }
 
-/// How `headless` brings env `env` up, as a child luoto.
+/// The arguments with which `headless` runs this binary to bring env `env` up.
 pub fn up_args(env: &str) -> [&str; 4] {
     ["up", "-e", env, "--quiet"]
 }
@@ -1326,7 +1326,7 @@ pub fn headless(
     } else {
         Stdio::inherit()
     });
-    // Ctrl-C is for luoto, which stops the agent inside the env: the runtime's client would
+    // Ctrl-C is for this process, which stops the agent inside the env: the runtime's client would
     // only drop its end and leave the agent running.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
@@ -1525,7 +1525,7 @@ pub struct RunPull {
 /// What follows the agent.
 #[derive(Debug, PartialEq, Eq)]
 enum After {
-    /// luoto stopped the agent (Ctrl-C, `--timeout`, an answer that couldn't be written)
+    /// The agent was stopped (Ctrl-C, `--timeout`, an answer that couldn't be written)
     /// with a pull to come, then or at the env's stop: nothing is pulled and the env is
     /// kept. Why, for the note.
     Kept(&'static str),
@@ -2139,7 +2139,7 @@ mod tests {
 
     #[test]
     fn a_run_pulls_after_the_agent_unless_luoto_stopped_it() {
-        // (why luoto stopped the agent, --pull, an unattended pull then or at the env's stop)
+        // (why the agent was stopped, --pull, an unattended pull then or at the env's stop)
         let ended = |reviewed| After::Ended { reviewed };
         assert_eq!(after(None, false, false), ended(false));
         assert_eq!(after(None, true, false), ended(true));

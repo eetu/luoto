@@ -22,7 +22,7 @@ pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
     if !ctx.rt.is_running(&names::dev(name)) {
         return Err(not_running(name));
     }
-    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    // Forwards and idle stop follow every session (a newer version replaces an older watcher).
     crate::watch::spawn(ctx);
     Ok(())
 }
@@ -39,7 +39,7 @@ pub fn started(ctx: &Ctx, name: &str) -> Result<String> {
     else {
         return Err(not_running(name));
     };
-    // Forwards and idle stop follow every session (a newer luoto replaces an older watcher).
+    // Forwards and idle stop follow every session (a newer version replaces an older watcher).
     crate::watch::spawn(ctx);
     Ok(at)
 }
@@ -146,7 +146,7 @@ pub fn session_argv(name: &str, inner: &str, terminal: &Terminal) -> Vec<String>
 
 /// `sandbox pty <args>` as the dev user in `name`, stdin attached: `attach`, `list`, `close`,
 /// or `check`, which prints the session protocol the env's helper speaks (an env started by
-/// an older luoto has another until its next `up`).
+/// an older version has another until its next `up`).
 pub fn pty_argv(name: &str, args: &[&str]) -> Vec<String> {
     exec(&names::dev(name))
         .stdin()
@@ -270,7 +270,7 @@ pub fn unmet(editor: &Editor, facts: Option<Facts>) -> Option<Requirement> {
     editor.requires.iter().copied().find(|r| !facts.meets(*r))
 }
 
-/// The editors an env with `facts` can open, in luoto's order: what `up` offers, what `open`
+/// The editors an env with `facts` can open, in the built-in order: what `up` offers, what `open`
 /// picks from, and the alternatives a refusal names.
 pub fn openable(facts: Option<Facts>) -> Vec<Editor> {
     profiles::editor_names()
@@ -559,7 +559,7 @@ pub const SSH_SESSION: &str = "sh -c 'case $SSH_ORIGINAL_COMMAND in internal-sft
 
 /// SSH transport over `exec -i … sshd -i`. Remote-to-local forwarding (a path out of the
 /// sandbox) is refused server-side; agent and X11 forwarding are off. sshd's own log is
-/// dropped; an env whose helper is older than this luoto is said on stderr, which ssh shows.
+/// dropped; an env whose helper is older than this CLI is said on stderr, which ssh shows.
 pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let args = exec(&names::dev(name)).stdin().user("0").argv([

@@ -1,4 +1,4 @@
-//! `luoto export` and `luoto import`: an env moved to another luoto (a release and a source
+//! `luoto export` and `luoto import`: an env moved to another instance (a release and a source
 //! build are separate instances in one VM, `names::instance`) or another machine, as one file
 //! (`archive.rs`). Each volume streams through a container in the env's user namespace
 //! (`env::dev_id_map`; on Apple's `container`, a VM of its own), so the archive holds the
@@ -64,7 +64,7 @@ fn caps(write: bool) -> &'static [&'static str] {
     }
 }
 
-/// A container of luoto's tools image with the volume `vol` alone, in the env's user
+/// A container of the tools image with the volume `vol` alone, in the env's user
 /// namespace (`id_map`): no network, a read-only root and only [`caps`]. Each command runs
 /// in a container of its own, whose output isn't logged: it is the volume's contents.
 /// Apple's `container` logs a container's output to a file on this machine, but not an
@@ -205,7 +205,7 @@ fn keep_this_machines_own(cfg: &mut EnvFile) {
     cfg.cfg.workspace.dangerously_pull_on_stop = false;
 }
 
-/// Apple's helper for env's volume `what`: a `.` no env or container name of luoto's has
+/// Apple's helper for env's volume `what`: a `.` no env or container name of the CLI's has
 /// keeps it apart from them.
 fn helper_name(env: &str, what: &str) -> String {
     format!("{}.{what}.move", names::dev(env))
@@ -1506,7 +1506,7 @@ mod tests {
         assert!(write.contains(&format!("--uidmap 0:{start}:65536")));
         assert!(write.ends_with("-v luoto-web-home:/v img tar -x --numeric-owner -f - -C /v"));
 
-        // Docker's dev containers have no ID map of luoto's, nor do these.
+        // Docker's dev containers get no ID map, nor do these.
         let docker = tar_args(&rt(Flavor::Docker), "img", "v", Some(start), true).join(" ");
         assert!(!docker.contains("--uidmap"));
         // Each octet its own range, as the dev container's.
