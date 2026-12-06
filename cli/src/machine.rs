@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,8 +15,18 @@ use serde_json::Value;
 
 use crate::runtime::Runtime;
 
-/// The machine (and podman connection) the CLI creates and uses.
+/// The machine (and podman connection) the CLI creates.
 pub const NAME: &str = shared::identity::NAME;
+/// Set once this process made the machine, [`NAME`], whatever the config named before.
+static MADE: AtomicBool = AtomicBool::new(false);
+
+/// The machine the CLI uses: [`NAME`], or the one luoto made (`from_luoto::vm`).
+pub fn name() -> &'static str {
+    match crate::from_luoto::vm() {
+        Some(vm) if !MADE.load(Ordering::Relaxed) => vm,
+        _ => NAME,
+    }
+}
 
 /// gVisor release installed into the machine; bump deliberately (it is in the trusted base).
 pub const GVISOR_RELEASE: &str = "20261019.0";
@@ -42,7 +53,7 @@ pub fn kernel() -> &'static str {
 
 /// Whether `connection` is umpio's machine (configured by [`prepare`]).
 pub fn is_umpio(connection: Option<&str>) -> bool {
-    connection == Some(NAME)
+    connection == Some(name())
 }
 
 /// Whether the runtime is umpio's VM and the VM is stopped, so nothing in it can be asked
@@ -55,7 +66,7 @@ pub fn stopped(rt: &Runtime) -> bool {
 /// and volumes with it. A listing podman couldn't give is no proof: then it isn't gone.
 pub fn gone(rt: &Runtime) -> bool {
     is_umpio(rt.connection.as_deref())
-        && machines(&rt.bin).is_some_and(|all| !all.iter().any(|(n, _)| n == NAME))
+        && machines(&rt.bin).is_some_and(|all| !all.iter().any(|(n, _)| n == name()))
 }
 
 /// The oldest Apple `container` supported.
@@ -303,7 +314,7 @@ pub fn api_socket() -> Option<std::path::PathBuf> {
     cfg!(target_os = "macos").then(|| {
         std::env::temp_dir()
             .join("podman")
-            .join(format!("{NAME}-api.sock"))
+            .join(format!("{}-api.sock", name()))
     })
 }
 
@@ -378,11 +389,11 @@ pub fn host_memory_mib() -> Option<u64> {
 }
 
 pub fn exists(bin: &str) -> bool {
-    machines(bin).is_some_and(|all| all.iter().any(|(n, _)| n == NAME))
+    machines(bin).is_some_and(|all| all.iter().any(|(n, _)| n == name()))
 }
 
 pub fn running(bin: &str) -> bool {
-    machines(bin).is_some_and(|all| all.iter().any(|(n, r)| n == NAME && *r))
+    machines(bin).is_some_and(|all| all.iter().any(|(n, r)| n == name() && *r))
 }
 
 /// Run `c`, a `podman machine` command: what it prints stays off the terminal, but for its
@@ -406,7 +417,9 @@ pub fn create(bin: &str, cpus: u32, memory_mib: u64) -> Result<()> {
     crate::progress::step(
         &format!("creating umpio's VM `{NAME}` ({cpus} CPUs, {memory_mib} MiB, no host folders)"),
         || run(c, "podman machine init"),
-    )
+    )?;
+    MADE.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Start umpio's machine. Podman runs one machine at a time, so another running one is
@@ -415,18 +428,22 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
     let all = machines(bin);
     if all
         .as_ref()
-        .is_some_and(|all| !all.iter().any(|(n, _)| n == NAME))
+        .is_some_and(|all| !all.iter().any(|(n, _)| n == name()))
     {
-        bail!("umpio's VM `{NAME}` is gone: `umpio setup` creates it again");
+        bail!(
+            "umpio's VM `{}` is gone: `umpio setup` creates it again",
+            name()
+        );
     }
     let all = all.unwrap_or_default();
-    if all.iter().any(|(n, r)| n == NAME && *r) {
+    if all.iter().any(|(n, r)| n == name() && *r) {
         return Ok(());
     }
-    if let Some((other, _)) = all.into_iter().find(|(n, r)| *r && n != NAME) {
+    if let Some((other, _)) = all.into_iter().find(|(n, r)| *r && n != name()) {
         let ok = yes
             || crate::prompt::confirm(&format!(
-                "umpio's VM is stopped and podman runs one machine at a time. Stop `{other}` and start `{NAME}`?"
+                "umpio's VM is stopped and podman runs one machine at a time. Stop `{other}` and start `{}`?",
+                name()
             ));
         if !ok {
             bail!(
@@ -440,27 +457,27 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
         })?;
     }
     let mut c = Command::new(bin);
-    c.args(["machine", "start", NAME]);
+    c.args(["machine", "start", name()]);
     crate::progress::step("starting umpio's VM", || run(c, "podman machine start"))
 }
 
 pub fn stop(bin: &str) -> Result<()> {
     let mut c = Command::new(bin);
-    c.args(["machine", "stop", NAME]);
+    c.args(["machine", "stop", name()]);
     crate::progress::wait("stopping umpio's VM", || run(c, "podman machine stop"))
 }
 
 /// Delete the machine with everything in it, and its podman connections.
 pub fn remove(bin: &str) -> Result<()> {
     let mut c = Command::new(bin);
-    c.args(["machine", "rm", "-f", NAME]);
+    c.args(["machine", "rm", "-f", name()]);
     crate::progress::wait("removing umpio's VM", || run(c, "podman machine rm"))
 }
 
 /// The machine's state and size in a line, from `podman machine inspect`.
 pub fn info(bin: &str) -> Option<String> {
     let out = Command::new(bin)
-        .args(["machine", "inspect", NAME])
+        .args(["machine", "inspect", name()])
         .stdin(Stdio::null())
         .output()
         .ok()?;
@@ -491,13 +508,13 @@ fn describe(v: &Value) -> Option<String> {
 /// Hyper-V disks are no sparse files).
 pub fn disk_file(bin: &str) -> Option<(PathBuf, u64)> {
     let out = Command::new(bin)
-        .args(["machine", "inspect", NAME])
+        .args(["machine", "inspect", name()])
         .stdin(Stdio::null())
         .output()
         .ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     let dir = v.as_array()?.first()?["ConfigDir"]["Path"].as_str()?;
-    let config = std::fs::read(Path::new(dir).join(format!("{NAME}.json"))).ok()?;
+    let config = std::fs::read(Path::new(dir).join(format!("{}.json", name()))).ok()?;
     let path = PathBuf::from(image_path(&serde_json::from_slice(&config).ok()?)?);
     allocated(&path).map(|n| (path, n))
 }
@@ -529,7 +546,7 @@ pub fn trim(bin: &str) -> Result<()> {
 /// Run a shell command inside the machine as its user; returns stdout.
 pub fn ssh(bin: &str, script: &str) -> Result<String> {
     let out = Command::new(bin)
-        .args(["machine", "ssh", NAME, script])
+        .args(["machine", "ssh", name(), script])
         .stdin(Stdio::null())
         .output()
         .context("podman machine ssh")?;
@@ -630,13 +647,13 @@ pub const SHARES_IN_VM: &str = "/var/mnt/luoto-shares";
 /// The machine's config file, which podman reads at every start.
 fn config_file(bin: &str) -> Option<PathBuf> {
     let out = Command::new(bin)
-        .args(["machine", "inspect", NAME])
+        .args(["machine", "inspect", name()])
         .stdin(Stdio::null())
         .output()
         .ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
     let dir = PathBuf::from(v.as_array()?.first()?["ConfigDir"]["Path"].as_str()?);
-    let file = format!("{NAME}.json");
+    let file = format!("{}.json", name());
     std::iter::once(dir.join(&file))
         .chain(
             std::fs::read_dir(&dir)

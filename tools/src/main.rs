@@ -3,6 +3,7 @@
 //! ssh-agent socket (the key stays in the vault), and self-tests isolation.
 
 mod agent_setup;
+mod from_luoto;
 mod gate;
 mod live;
 mod mcp;

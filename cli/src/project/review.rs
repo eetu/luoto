@@ -23,7 +23,7 @@ const MAX_BYTES: usize = 64 * 1024;
 /// The project folder's file, read on the host: a regular file (never a link that could
 /// point at your own files), size-capped.
 pub fn read_host(dir: &Path) -> Result<Option<String>> {
-    let path = dir.join(FILE);
+    let path = crate::from_luoto::project_file(dir);
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return Ok(None);
     };
@@ -39,7 +39,7 @@ pub fn read_host(dir: &Path) -> Result<Option<String>> {
 /// Write `text` as the project folder's umpio.toml, replacing a regular file there: a new file
 /// renamed into place, so a failed write leaves the old one and no link is written through.
 pub fn write_host(dir: &Path, text: &str) -> Result<()> {
-    let path = dir.join(FILE);
+    let path = crate::from_luoto::project_file(dir);
     if let Ok(meta) = std::fs::symlink_metadata(&path)
         && !meta.is_file()
     {
@@ -68,11 +68,10 @@ pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
     let dev = names::dev(env);
     ctx.rt
         .run_stdin(
-            exec(&dev).stdin().user(crate::env::UID).sh(
-                &format!(
-                    r#"t=$(mktemp /workspace/.{FILE}.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" /workspace/{FILE} || {{ rm -f "$t"; exit 1; }}"#
-                ),
-            ),
+            exec(&dev).stdin().user(crate::env::UID).sh(&format!(
+                r#"{}t=$(mktemp /workspace/.{FILE}.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" "/workspace/$f" || {{ rm -f "$t"; exit 1; }}"#,
+                crate::from_luoto::PICK_IN_ENV
+            )),
             text.as_bytes(),
         )
         .with_context(|| format!("write /workspace/{FILE} in env `{env}`"))?;
@@ -82,8 +81,12 @@ pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
 /// The file as the env's workspace has it now (a `git pull` inside may have changed it):
 /// the whole text or an error, never a part of it.
 pub fn read_env(ctx: &Ctx, env: &str) -> Result<Option<String>> {
-    let rel = [FILE.to_string()];
-    match workspace::read_files(ctx, env, &rel, MAX_BYTES, Oversize::Refuse)?.remove(FILE) {
+    let rel = [FILE, crate::from_luoto::PROJECT_FILE].map(String::from);
+    let mut files = workspace::read_files(ctx, env, &rel, MAX_BYTES, Oversize::Refuse)?;
+    match files
+        .remove(FILE)
+        .or_else(|| files.remove(crate::from_luoto::PROJECT_FILE))
+    {
         Some(b) => Ok(Some(
             String::from_utf8(b).with_context(|| format!("{FILE} is not UTF-8"))?,
         )),

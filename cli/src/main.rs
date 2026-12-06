@@ -30,6 +30,7 @@ mod env;
 mod events;
 mod feeds;
 mod format;
+mod from_luoto;
 mod history;
 #[cfg(unix)]
 mod hostdial;
@@ -108,6 +109,7 @@ fn main() -> ExitCode {
         progress::set_verbose();
     }
     prompt::theme();
+    from_luoto::first(&cli.cmd);
     let ran = run(cli.cmd);
     format::say_pending();
     match ran {

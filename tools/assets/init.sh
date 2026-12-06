@@ -259,6 +259,8 @@ if have certutil && [ -f "$CA" ]; then
     (certutil -d sql:$HOME_DIR/.pki/nssdb -L >/dev/null 2>&1 || certutil -d sql:$HOME_DIR/.pki/nssdb -N --empty-password) &&
     for i in 1 2 3; do certutil -d sql:$HOME_DIR/.pki/nssdb -D -n umpio-env 2>/dev/null || break; done &&
     certutil -d sql:$HOME_DIR/.pki/nssdb -A -t C,, -n umpio-env -i $CA" >/dev/null 2>&1 || true
+  # luoto -> umpio: the CA as luoto named it.
+  su -s /bin/sh "$USER_NAME" -c "certutil -d sql:$HOME_DIR/.pki/nssdb -D -n luoto-env" >/dev/null 2>&1 || true
 fi
 
 # --- sshd host keys for SSH-capable editors (umpio ssh-proxy runs `sshd -i`) --------------

@@ -34,12 +34,14 @@ fn link_briefing(path: &Path) -> Result<()> {
             std::fs::remove_file(path)?;
         }
         Ok(_) => {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let read = std::fs::read_to_string(path).unwrap_or_default();
+            let mut text = crate::from_luoto::without_note(&read);
             if !text.contains(BRIEFING) {
-                let mut text = text;
                 text.push_str(&format!(
                     "\n\n<!-- umpio -->\nThis environment is a umpio sandbox: read {BRIEFING} before using the network.\n"
                 ));
+            }
+            if text != read {
                 std::fs::write(path, text)?;
             }
             return Ok(());
@@ -52,7 +54,7 @@ fn link_briefing(path: &Path) -> Result<()> {
 
 /// Set `value` at `keys` in the JSON file at `path`, keeping the rest; `null` removes the key,
 /// and a file or table without it stays as it is.
-fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
+pub(crate) fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(t) if !t.trim().is_empty() => {
             serde_json::from_str(&t).with_context(|| format!("{} is not JSON", path.display()))?
@@ -135,7 +137,7 @@ fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
         return Ok(());
     }
     if let Some(cmd) = state_command(&value).map(str::to_string) {
-        list.retain(|e| state_command(e) != Some(&cmd));
+        list.retain(|e| state_command(e) != Some(&cmd) && !crate::from_luoto::is_hook(e));
     }
     list.push(value);
     if let Some(parent) = path.parent() {
@@ -146,7 +148,7 @@ fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
 }
 
 /// [`merge_json`] for a TOML file (Codex's config), keeping its comments and layout.
-fn merge_toml(path: &Path, keys: &[&str], value: Value) -> Result<()> {
+pub(crate) fn merge_toml(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text
         .parse()
@@ -340,6 +342,9 @@ fn setup(
     briefing: &[String],
     set: &[String],
 ) -> Result<()> {
+    if let Some(h) = home {
+        crate::from_luoto::forget(h);
+    }
     for b in briefing {
         link_briefing(&expand(b, home)?)?;
     }

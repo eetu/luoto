@@ -628,14 +628,14 @@ fn podman_ready(
             bail!(
                 "umpio's VM mounts host folders ({}); remove it with `podman machine rm {}` and run `umpio setup` again",
                 mounts.join(", "),
-                machine::NAME
+                machine::name()
             );
         }
-        global.connection = Some(machine::NAME.into());
+        global.connection = Some(machine::name().into());
         global.gvisor = Some(machine::runsc_path());
         out!(
             "\numpio's VM `{}`: no host folders, an ID range per env, gVisor {}",
-            machine::NAME,
+            machine::name(),
             machine::GVISOR_RELEASE
         );
     } else if rt.flavor == Flavor::Podman {
@@ -876,7 +876,7 @@ fn network_line(flavor: Flavor, found: &Network) -> (bool, String) {
             "umpio's VM",
             format!(
                 "`podman machine stop {}`, then `umpio up` (stops every env)",
-                machine::NAME
+                machine::name()
             ),
         ),
     };
@@ -1065,7 +1065,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 out.say(format!(
                     "VM: MOUNTS HOST FOLDERS ({}): an escape reaches them; `podman machine rm {}`, then `umpio setup`",
                     m.join(", "),
-                    machine::NAME
+                    machine::name()
                 ));
             }
             Err(e) => {

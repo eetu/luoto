@@ -11,6 +11,11 @@ use shared::identity::NAME;
 /// Where a home of its own for config and data is (tests, experiments).
 pub const HOME_VAR: &str = shared::env_var!("HOME");
 
+/// The home of its own [`HOME_VAR`] names, if one does.
+pub fn home() -> Option<std::ffi::OsString> {
+    crate::from_luoto::var("HOME")
+}
+
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
@@ -18,7 +23,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn get() -> Result<Self> {
-        let paths = if let Ok(home) = std::env::var(HOME_VAR) {
+        let paths = if let Some(home) = home() {
             let base = PathBuf::from(home);
             Paths {
                 config: base.join("config"),
@@ -113,7 +118,7 @@ impl Paths {
 /// The organization baseline (`baseline.rs`): a file of the machine's, outside any user's
 /// folders, for whoever manages it to write; under `UMPIO_HOME`, there.
 pub fn baseline() -> PathBuf {
-    if let Some(home) = std::env::var_os(HOME_VAR) {
+    if let Some(home) = home() {
         return PathBuf::from(home).join("baseline.toml");
     }
     #[cfg(target_os = "macos")]

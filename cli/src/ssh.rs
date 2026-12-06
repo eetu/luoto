@@ -227,17 +227,23 @@ fn block(ctx: &Ctx, env: &str, user: &str) -> Result<String> {
     let exe = std::env::current_exe()?;
     let args = proxy_args(env).join(" ");
     // Editors started from the GUI don't inherit the shell's UMPIO_HOME; carry it explicitly.
-    let proxy = match std::env::var(HOME_VAR) {
-        Ok(h) if !cfg!(windows) => {
+    let proxy = match crate::paths::home() {
+        Some(h) if !cfg!(windows) => {
+            let h = h.to_string_lossy();
             format!("env {HOME_VAR}=\"{h}\" \"{}\" {args}", exe.display())
         }
         _ => format!("\"{}\" {args}", exe.display()),
     };
+    let host = names::dev(env);
+    // Whatever name it is reached by, the key pinned is the env's.
+    let alias = crate::from_luoto::ssh_alias(&ctx.paths, env)
+        .map(|a| format!(" {a}"))
+        .unwrap_or_default();
     Ok(format!(
-        "Host {}\n  User {user}\n  ProxyCommand {proxy}\n  IdentityFile \"{}\"\n  IdentitiesOnly yes\n  \
+        "Host {host}{alias}\n  HostKeyAlias {host}\n  User {user}\n  ProxyCommand {proxy}\n  \
+         IdentityFile \"{}\"\n  IdentitiesOnly yes\n  \
          StrictHostKeyChecking accept-new\n  UserKnownHostsFile \"{}\"\n  ForwardAgent no\n  ForwardX11 no\n  \
          PermitLocalCommand no\n  Tunnel no\n  GatewayPorts no\n",
-        names::dev(env),
         dir(ctx).join("id_ed25519").display(),
         dir(ctx).join("known_hosts").display()
     ))

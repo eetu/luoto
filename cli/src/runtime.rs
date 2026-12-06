@@ -207,7 +207,7 @@ fn stream_watched_command(
 
 fn traced<T>(args: &[std::ffi::OsString], f: impl FnOnce() -> T) -> T {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if std::env::var_os(shared::env_var!("TRACE")).is_none() {
+    if crate::from_luoto::var("TRACE").is_none() {
         return f();
     }
     let start = *START.get_or_init(std::time::Instant::now);

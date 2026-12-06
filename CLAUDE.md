@@ -280,6 +280,11 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   every 250 ms (`ui/live.rs`), and starts a watcher while an env runs. Its desktop
   notifications (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as
   arguments, never inside a script.
+- `from_luoto.rs` is all umpio does for a machine luoto used, so it goes in one piece at 0.10
+  (with `tools/src/from_luoto.rs` and the blocks marked `luoto -> umpio` in install.sh and
+  init.sh); nothing else names luoto. `main` calls its `first` before a command, never `run`
+  (tests call `run`). Its move stops luoto's containers by name, not through `autopull::stop`:
+  the work moves whole and pulls on its next stop.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
 - What umpio runs as root in a dev container goes through `Exec::root` (or `user("0")`), which

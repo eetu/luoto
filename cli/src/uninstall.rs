@@ -19,7 +19,7 @@ use crate::runtime::{Flavor, Runtime};
 use crate::{config, machine, names, release, ssh, watch};
 
 pub fn uninstall(yes: bool) -> Result<ExitCode> {
-    if std::env::var_os(crate::paths::HOME_VAR).is_some() {
+    if crate::paths::home().is_some() {
         bail!(
             "{} is set, and envs under it share this umpio's vault, images and VM: \
              `umpio rm` them and delete the folder instead",
@@ -178,9 +178,9 @@ impl Plan {
                 match &i.vm {
                     Vm::Remove => line(
                         "VM",
-                        format!("umpio's VM `{}`, with all in it", machine::NAME),
+                        format!("umpio's VM `{}`, with all in it", machine::name()),
                     ),
-                    Vm::Keep(why) => stays.push(format!("umpio's VM `{}`: {why}", machine::NAME)),
+                    Vm::Keep(why) => stays.push(format!("umpio's VM `{}`: {why}", machine::name())),
                     Vm::Absent if i.theirs > 0 => stays.push(format!(
                         "{}'s {} containers and volumes, and the images they use",
                         self.other, i.theirs
@@ -262,14 +262,7 @@ impl Plan {
                 ("volumes", &i.volumes, &|n| {
                     rt.run(["volume", "rm", n]).map(drop)
                 }),
-                ("images", &i.images, &|n| {
-                    let rm: &[&str] = if rt.flavor == Flavor::Apple {
-                        &["image", "rm"]
-                    } else {
-                        &["rmi"]
-                    };
-                    rt.run(rm.iter().copied().chain([n])).map(drop)
-                }),
+                ("images", &i.images, &|n| remove_image(rt, n)),
             ] {
                 if !list.is_empty() {
                     report(what, each(list, rm));
@@ -281,6 +274,9 @@ impl Plan {
         }
         if !self.keys.is_empty() {
             report("keychain", remove_keys(self.inst, &self.keys));
+        }
+        if !self.dirs.is_empty() {
+            crate::from_luoto::forget(paths);
         }
         for (dir, _) in &self.dirs {
             let what = if *dir == paths.config {
@@ -331,7 +327,7 @@ fn remove_vm(rt: &Runtime) -> Result<String> {
         bail!("kept: {left} container(s) or volume(s) are still in it");
     }
     machine::remove(&rt.bin)?;
-    Ok(format!("umpio's VM `{}` removed", machine::NAME))
+    Ok(format!("umpio's VM `{}` removed", machine::name()))
 }
 
 fn remove_keys(inst: &str, keys: &[Key]) -> Result<String> {
@@ -394,26 +390,14 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     }
     let expected: BTreeSet<String> = envs.iter().flat_map(|e| own_names(e)).collect();
     let sorted = |kind| {
-        objects(&rt, kind)
+        objects(&rt, kind, LABELS)
             .map(|objs| sort(&objs, names::instance(), names::other_instance(), &expected))
             .map_err(|e| format!("{e:#}"))
     };
     let containers = sorted(Kind::Container)?;
     let networks = sorted(Kind::Network)?;
     let volumes = sorted(Kind::Volume)?;
-    let listing = if rt.flavor == Flavor::Apple {
-        rt.run(["image", "list", "--format", "json"])
-            .map(|j| apple_image_listing(&j))
-    } else {
-        rt.run([
-            "images",
-            "--digests",
-            "--format",
-            "{{.Repository}}\t{{.Tag}}\t{{.Digest}}",
-        ])
-    }
-    .map_err(|e| format!("{e:#}"))?;
-    let images = image_refs(&listing, &repos());
+    let images = image_refs_in(&rt, &repos()).map_err(|e| format!("{e:#}"))?;
     let theirs = containers.theirs + volumes.theirs;
     let vm = if in_vm {
         vm_verdict(
@@ -477,8 +461,11 @@ fn own_names(env: &str) -> Vec<String> {
     v
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
+/// The labels umpio's containers, networks and volumes carry.
+const LABELS: [&str; 2] = [names::LABEL_ENV, names::LABEL_ROLE];
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Kind {
     Container,
     Network,
     Volume,
@@ -486,22 +473,24 @@ enum Kind {
 
 /// A container, network or volume with umpio's labels (empty when it has none).
 #[derive(Debug, Clone, PartialEq)]
-struct Obj {
-    name: String,
-    env: String,
-    role: String,
+pub(crate) struct Obj {
+    pub name: String,
+    pub env: String,
+    pub role: String,
 }
 
-fn objects(rt: &Runtime, kind: Kind) -> Result<Vec<Obj>> {
+/// Every container, network or volume, with the env and role `labels` give it.
+pub(crate) fn objects(rt: &Runtime, kind: Kind, labels: [&str; 2]) -> Result<Vec<Obj>> {
+    let [env_label, role_label] = labels;
     if rt.flavor == Flavor::Apple {
         let list: &[&str] = match kind {
             Kind::Container => &["ls", "-a", "--format", "json"],
             Kind::Network => &["network", "list", "--format", "json"],
             Kind::Volume => &["volume", "ls", "--format", "json"],
         };
-        return parse_apple_objects(&rt.run(list)?);
+        return parse_apple_objects(&rt.run(list)?, labels);
     }
-    let (list, inspect, labels): (&[&str], &[&str], &str) = match kind {
+    let (list, inspect, field): (&[&str], &[&str], &str) = match kind {
         Kind::Container => (
             &["ps", "-a", "--format", "{{.Names}}"],
             &["container", "inspect"],
@@ -529,9 +518,7 @@ fn objects(rt: &Runtime, kind: Kind) -> Result<Vec<Obj>> {
         return Ok(Vec::new());
     }
     let format = format!(
-        "{{{{.Name}}}}\t{{{{index {labels} \"{}\"}}}}\t{{{{index {labels} \"{}\"}}}}",
-        names::LABEL_ENV,
-        names::LABEL_ROLE
+        "{{{{.Name}}}}\t{{{{index {field} \"{env_label}\"}}}}\t{{{{index {field} \"{role_label}\"}}}}"
     );
     let mut args: Vec<String> = inspect.iter().map(|s| s.to_string()).collect();
     args.extend(["--format".into(), format]);
@@ -562,7 +549,7 @@ fn parse_objects(text: &str) -> Vec<Obj> {
 
 /// Apple's `ls --format json` of containers, networks or volumes: each has its `id` and its
 /// `configuration.labels`.
-fn parse_apple_objects(json: &str) -> Result<Vec<Obj>> {
+fn parse_apple_objects(json: &str, [env_label, role_label]: [&str; 2]) -> Result<Vec<Obj>> {
     let v: serde_json::Value = serde_json::from_str(json).context("listing JSON")?;
     let label = |o: &serde_json::Value, k: &str| {
         o["configuration"]["labels"][k]
@@ -577,8 +564,8 @@ fn parse_apple_objects(json: &str) -> Result<Vec<Obj>> {
             let name = o["id"].as_str().filter(|n| !n.is_empty())?;
             Some(Obj {
                 name: name.to_string(),
-                env: label(o, names::LABEL_ENV),
-                role: label(o, names::LABEL_ROLE),
+                env: label(o, env_label),
+                role: label(o, role_label),
             })
         })
         .collect())
@@ -649,6 +636,31 @@ fn image_family() -> String {
     format!("{}*", gate.trim_end_matches("gate"))
 }
 
+/// A reference to each image of `repos` the runtime holds ([`image_refs`]).
+pub(crate) fn image_refs_in(rt: &Runtime, repos: &[String]) -> Result<Vec<String>> {
+    let listing = if rt.flavor == Flavor::Apple {
+        rt.run(["image", "list", "--format", "json"])
+            .map(|j| apple_image_listing(&j))
+    } else {
+        rt.run([
+            "images",
+            "--digests",
+            "--format",
+            "{{.Repository}}\t{{.Tag}}\t{{.Digest}}",
+        ])
+    }?;
+    Ok(image_refs(&listing, repos))
+}
+
+pub(crate) fn remove_image(rt: &Runtime, image: &str) -> Result<()> {
+    let rm: &[&str] = if rt.flavor == Flavor::Apple {
+        &["image", "rm"]
+    } else {
+        &["rmi"]
+    };
+    rt.run(rm.iter().copied().chain([image])).map(drop)
+}
+
 /// From an `images` listing (repository, tag, digest), a reference to each image of `repos`:
 /// by tag, else by digest (a release's images are pulled by digest).
 fn image_refs(listing: &str, repos: &[String]) -> Vec<String> {
@@ -701,7 +713,7 @@ fn search(service: &str) -> Result<Vec<(String, keyring_core::Entry)>, String> {
 }
 
 /// config.toml and every file in envs/ (older formats kept beside an env's file included).
-fn config_texts(paths: &Paths) -> Vec<String> {
+pub(crate) fn config_texts(paths: &Paths) -> Vec<String> {
     let mut files = vec![paths.global_config()];
     if let Ok(rd) = std::fs::read_dir(paths.envs_dir()) {
         files.extend(rd.flatten().map(|e| e.path()));
@@ -752,6 +764,7 @@ mod tests {
         let objs = parse_apple_objects(
             r#"[{"configuration":{"labels":{"umpio.env":"ae","umpio.role":"work"},"name":"umpio-dev-ae-work"},"id":"umpio-dev-ae-work"},
                 {"configuration":{"labels":{"com.apple.container.resource.role":"builtin"}},"id":"default"}]"#,
+            LABELS,
         )
         .unwrap();
         assert_eq!(

@@ -77,7 +77,7 @@ pub fn off() {
 fn spins() -> bool {
     !OFF.load(Ordering::Relaxed)
         && !verbose()
-        && std::env::var_os(shared::env_var!("TRACE")).is_none()
+        && crate::from_luoto::var("TRACE").is_none()
         && std::env::var("TERM").map_or(true, |t| t != "dumb")
         && std::io::stderr().is_terminal()
 }

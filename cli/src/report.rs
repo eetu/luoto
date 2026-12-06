@@ -169,7 +169,7 @@ fn about(ctx: Option<&Ctx>, paths: &Paths) -> String {
         let _ = writeln!(
             out,
             "VM {}: {}",
-            machine::NAME,
+            machine::name(),
             machine::info(&ctx.rt.bin).unwrap_or_else(|| "not found".into())
         );
     }
