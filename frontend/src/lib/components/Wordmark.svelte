@@ -1,4 +1,4 @@
-<!-- The luoto wordmark: a lit islet above the waves. Full riff on wide screens, `luoto.` on
+<!-- The wordmark: a lit islet above the waves. Full riff on wide screens, `luoto.` on
      narrow. `name` is the instance: `luoto-dev` for a source build. -->
 <script lang="ts">
   import { NAME } from "$lib/identity";

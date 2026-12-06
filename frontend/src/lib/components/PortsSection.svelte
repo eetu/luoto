@@ -4,7 +4,7 @@
   import CopyCommand from "$lib/components/CopyCommand.svelte";
   import { app } from "$lib/stores/app.svelte";
 
-  // Where the env's servers answer here: the ports the gate publishes and those luoto's
+  // Where the env's servers answer here: the ports the gate publishes and those the
   // watcher forwards as the env starts listening on them.
   const d = $derived(app.detail);
   const open = $derived(

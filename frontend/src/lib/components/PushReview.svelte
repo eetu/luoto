@@ -6,8 +6,8 @@
   import { act, ago, app, errorText, say } from "$lib/stores/app.svelte";
   import type { AccessRequest, PushReview } from "$lib/types";
 
-  // A push request: commits the env's credential may not push (a workflow change), which luoto
-  // brings here, shows, and pushes with the user's git once they say so.
+  // A push request: commits the env's credential may not push (a workflow change), which the
+  // backend brings here, shows, and pushes with the user's git once they say so.
   let { req, ondone }: { req: AccessRequest; ondone: () => void } = $props();
 
   const push = $derived(req.install?.kind === "push" ? req.install : null);

@@ -4,7 +4,7 @@
   import { errorText, say } from "$lib/stores/app.svelte";
   import type { RuntimeChoice, SetupInfo } from "$lib/types";
 
-  // First run: what this machine has and the command that sets luoto up on the runtime
+  // First run: what this machine has and the setup command for the runtime
   // picked, as `luoto setup` asks it. Shown until there is an env. Installing a runtime is
   // the user's: one that isn't ready says what it lacks and links to its own install page.
   let { onNew }: { onNew: () => void } = $props();

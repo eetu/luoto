@@ -1,4 +1,4 @@
-// The one place that talks to the luoto backend. Every call carries the per-run token that
+// The one place that talks to the backend. Every call carries the per-run token that
 // `luoto ui` printed in the link's fragment (kept in sessionStorage, never in a URL).
 
 import { NAME, storageKey } from "./identity";

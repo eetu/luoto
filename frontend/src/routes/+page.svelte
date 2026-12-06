@@ -304,7 +304,7 @@
       title="commands ({PALETTE_KEY} or F1)"
       onclick={() => (palette.open = true)}><CommandIcon size={16} /></button
     >
-    <!-- With desktop notifications, luoto's watcher shows access requests already: no bell. -->
+    <!-- With desktop notifications, the watcher shows access requests already: no bell. -->
     {#if !app.overview?.desktop_notifications}
       <button
         class="icon"
