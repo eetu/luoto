@@ -77,7 +77,7 @@ cp "$here/splash-stub.rs" cli/src/splash.rs
 git -c user.name=cast -c user.email=cast@example.com commit -qam "no splash"
 # The UI's bundle is built, not committed, and the binary embeds its folder.
 mkdir -p frontend/dist
-CARGO_TARGET_DIR="${LUOTO_CAST_TARGET:?where the casts build}" cargo build --quiet -p luoto
+CARGO_TARGET_DIR="${LUOTO_CAST_TARGET:?where the casts build}" cargo build --quiet -p cli
 
 nohup python3 -I "$here/canned.py" 18000 >/dev/null 2>&1 &
 echo $! >"$CAST/.luoto-cast"
