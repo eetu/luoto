@@ -1,4 +1,4 @@
-# luoto runtime images, built from one Rust build stage:
+# Runtime images, built from one Rust build stage:
 #   luoto-gate   alpine + iptables (transparent redirects), static gate binary
 #   luoto-vault  scratch + static vault binary
 #   luoto-tools  alpine (to populate env tool volumes; tune2fs sets an Apple volume to
@@ -15,7 +15,7 @@ COPY tools/libghostty.sh /libghostty.sh
 RUN sh /libghostty.sh /vt "$(uname -m)-linux-musl"
 
 # cargo-chef: the dependencies compile in a layer of their own, keyed by the manifests and the
-# lockfile, so a change to luoto's own code recompiles only its crates. CI keeps that layer
+# lockfile, so a change to the workspace's own code recompiles only its crates. CI keeps that layer
 # in GitHub's cache (ci.yaml); locally the runtime's layer cache does the same.
 FROM docker.io/library/rust:1-alpine AS chef
 # On the build stages (planner and build inherit it): their images are build cache, which

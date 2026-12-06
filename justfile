@@ -1,4 +1,4 @@
-# luoto task runner. `just` with no args lists recipes.
+# Task runner. `just` with no args lists recipes.
 
 yarn := "node " + (justfile_directory() / "frontend" / `awk '/^yarnPath:/{print $2}' frontend/.yarnrc.yml`)
 # macOS and Windows: luoto's own VM (`luoto setup` creates it).
@@ -15,7 +15,7 @@ default:
 install:
     cd frontend && {{yarn}} install
 
-# Build the UI bundle (embedded into the luoto binary).
+# Build the UI bundle (embedded into the CLI binary).
 ui-build:
     cd frontend && {{yarn}} build
 
@@ -23,7 +23,7 @@ ui-build:
 build: ui-build
     cargo build --release --workspace
 
-# Install the luoto CLI from this checkout.
+# Install the CLI from this checkout.
 install-cli: ui-build
     cargo install --path cli --locked
 
@@ -35,7 +35,7 @@ link-dev:
     mkdir -p ~/.local/bin
     ln -sfn "{{target}}/debug/luoto" ~/.local/bin/luoto-dev
 
-# Build the gate, vault, tools and base images where luoto runs them.
+# Build the gate, vault, tools and base images where the CLI runs them.
 images:
     {{runtime}} build {{builder}} -f Containerfile --target gate -t localhost/luoto-gate:dev .
     {{runtime}} build {{builder}} -f Containerfile --target vault -t localhost/luoto-vault:dev .

@@ -207,7 +207,7 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo test -p cli -p shared
 
-  # GitHub's macOS runners are often not available at all ("job was not acquired"), and luoto
+  # GitHub's macOS runners are often not available at all ("job was not acquired"), and the project
   # is developed and tested on macOS, so this job reports without holding back E2E or failing
   # the gate.
   rust-macos:
@@ -354,7 +354,7 @@ jobs:
       # The UI's terminal in a real env: no shell outlives its socket or its `luoto ui`.
       - name: Terminal from the UI
         run: cargo test -p cli --test terminal -- --ignored --nocapture
-      # sudo = false: no-new-privileges on this runtime, and luoto's root work on root's PATH.
+      # sudo = false: no-new-privileges on this runtime, and the CLI's root work on root's PATH.
       - name: No root with sudo off
         run: cargo test -p cli --test sudo -- --ignored --nocapture
       - name: Remember the pass
