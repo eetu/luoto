@@ -21,11 +21,11 @@ how it is started (`headless` in `shared/agents/<agent>.toml`).
 ## Timeout, exit code and denials
 
 `--timeout 30m` (or `90s`, `2h`) counts from the agent's start, so bringing the env up and
-installing the agent don't use it. When it passes, luoto stops the agent and everything it
+installing the agent don't use it. When it passes, the run stops the agent and everything it
 started in the env, even processes in a group of their own: SIGTERM, then SIGKILL 10 seconds
 later. Ctrl-C stops it the same way (a second one doesn't wait), and so does an answer that
-can't be written. The env keeps running unless `--down` is given. A run luoto stopped pulls
-nothing ([below](#its-changes-in-your-folder)).
+can't be written. The env keeps running unless `--down` is given. A run stopped this way
+pulls nothing ([below](#its-changes-in-your-folder)).
 
 ## Its changes in your folder
 
@@ -56,7 +56,7 @@ changed here and in the env (yours kept):
 An unattended pull is narrower than a reviewed one, because nobody chooses when its files
 land:
 
-- **Only what the env changed.** luoto keeps a fingerprint of every file as it was copied
+- **Only what the env changed.** A fingerprint of every file is kept as it was copied
   in. A file is written when the env changed it and you didn't. One you changed too is a
   conflict: yours stays. One the env deleted stays. Nothing is ever deleted.
 - **Nothing that runs by itself.** Held back: everything `luoto pull` calls risky, executable
@@ -96,25 +96,25 @@ Anything watching your folder (a dev server, a test watcher, an editor's languag
 acts on a file the moment it lands, which is what `dangerously` says: the code in it is the
 sandbox's, and it then runs on your machine. Stop watchers you don't want fed, or use `--pull`.
 
-An env made before luoto kept fingerprints, or imported, has none: its stops pull nothing
+An env made before fingerprints were kept, or imported, has none: its stops pull nothing
 until a reviewed `luoto pull` has left the folder with every file the env has.
 
-A pull cut short (a crash, a power cut) is cleaned up by the next luoto command: it removes
+A pull cut short (a crash, a power cut) is cleaned up by the next command: it removes
 the half-written temporary files and says how many files had landed. An env set to pull when
-it stops that stopped without luoto seeing it (a crash, a restart of the machine) is pulled
+it stops that stopped unseen (a crash, a restart of the machine) is pulled
 from its volume in the background, by the watcher: no command waits for it, `luoto logs
-watcher` shows it and a notification says what it came to. Where that needs luoto's VM
-started, luoto says once that `luoto down -e web` pulls them. After a one-off
+watcher` shows it and a notification says what it came to. Where that needs the VM
+started, you're told once that `luoto down -e web` pulls them. After a one-off
 `--dangerously-pull` it says so and a reviewed pull takes the rest. An env a run was to
 remove (`--rm`) is never removed later.
-The last pull's report stays in luoto's data folder (`pulls/<env>/report.json`);
+The last pull's report stays in the data folder (`pulls/<env>/report.json`);
 `--pull-report FILE` writes a run's own, with every file name.
 
 ## A one-off env
 
 `--rm` removes the env when the run ends, as `luoto rm` does: containers, volumes and its
 config file, so a job that makes its env leaves nothing behind. Work no remote has would go
-with it, so luoto looks first, as `luoto rm` does (files changed, commits not pushed and
+with it, so the run looks first, as `luoto rm` does (files changed, commits not pushed and
 stashes, in `/workspace` and each of its repos). For an env with a folder on this machine it
 also compares the env's files with the folder's, as `luoto pull` does: files new or changed
 in the env, ones a pull refuses or couldn't read, and what no pull takes (`node_modules`,
@@ -184,22 +184,22 @@ $ luoto prune --envs --match 'job-*' --older-than 7d
   (`*`, `?`, `[a-z]`; case matters). A running env is never removed. `luoto list` shows each
   env's last use under USED.
 - **Work stays.** An env holding work that is nowhere else is listed with what it holds and
-  kept: what `luoto rm` names (files changed, commits not pushed, stashes), as luoto found it
+  kept: what `luoto rm` names (files changed, commits not pushed, stashes), as found
   when the env stopped, and for an env with a folder on this machine the files that folder
   lacks, read from the stopped env's volume (what its `.gitignore` ignores doesn't count). An
-  env luoto didn't see stop (a restart of the machine, or its last stop was an earlier
-  luoto's) counts as holding work until a `luoto up` and `luoto down` of it. `--with-work`
+  env whose stop went unseen (a restart of the machine, or its last stop was an earlier
+  release's) counts as holding work until a `luoto up` and `luoto down` of it. `--with-work`
   removes these too: `luoto prune --envs --match 'job-*' --with-work` clears a pile of them
   you know to hold nothing.
 - **As listed.** An env started, used or stopped since the list was made stays, as does one
-  another luoto is starting or pulling.
+  another command is starting or pulling.
 - **In a script.** `--yes` skips the question. Without a terminal and without `--yes` the
   envs are only listed, with the command that removes them, and the exit code is 1. An env
   that can't be removed leaves the rest to go, and the exit code is 1.
 - **Envs from before 0.7.0** have no record of their last use: they show `unknown`, and
-  their age counts from when luoto last wrote their config or state.
+  their age counts from when their config or state was last written.
 
-`luoto prune` without `--envs` removes luoto's superseded images and no env.
+`luoto prune` without `--envs` removes superseded images and no env.
 
 ## Before it runs unattended
 
@@ -308,6 +308,6 @@ GraphQL goes with the first that may write, so its list applies.
 Keep a required review in the branch protection: auto-merge then means "merged as soon as a
 person approves and CI is green". Without one, code the sandbox wrote reaches `main` with
 only CI checking it, and the code that wrote it could be a compromised dependency in the env,
-which is what luoto is there to stop. CI runs that code with the repository's secrets
+which is what the sandbox is there to stop. CI runs that code with the repository's secrets
 either way, as for any branch pushed from the env ([ROADMAP.md](../../ROADMAP.md): pushes to a
 fork).

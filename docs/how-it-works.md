@@ -45,20 +45,20 @@ flowchart TB
   CLI get a briefing and an MCP server: they can see the policy and ask you for access instead
   of guessing.
 
-[SECURITY.md](../SECURITY.md) has the threat model, including what luoto does not stop.
+[SECURITY.md](../SECURITY.md) has the threat model: what holds and what doesn't.
 
 ## Platforms
 
 | host                                  | runtimes                                           | boundary                                                                                                                                                                                      |
 | ------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS                                 | podman, Docker Desktop, OrbStack, Colima           | podman: luoto's own VM, with none of your folders mounted, and gVisor. Docker: its VM, which shares your folders, and plain containers                                                        |
+| macOS                                 | podman, Docker Desktop, OrbStack, Colima           | podman: a dedicated VM, with none of your folders mounted, and gVisor. Docker: its VM, which shares your folders, and plain containers                                                        |
 | macOS 26 (Apple silicon)              | Apple's `container` (`luoto setup` lists it first) | a VM per container, the dev one with no network card: its only link is to its gate (below)                                                                                                    |
 | Windows (not yet verified end to end) | podman (Hyper-V or WSL2), Docker Desktop           | as on macOS; a WSL2 VM can still see `C:\` (`luoto doctor` reports it), so prefer Hyper-V                                                                                                     |
 | Linux                                 | rootless podman, Docker                            | no VM. podman: gVisor when `runsc` is installed (`luoto setup` finds it). Docker: plain containers, or gVisor registered with Docker and `oci_runtime = "runsc"` under an env's `[resources]` |
 
 With podman, dev containers run on [gVisor](https://gvisor.dev), a user-space kernel (on Linux
 once `runsc` is installed). It costs time wherever a tool touches many files. A Rust + Vite
-monorepo in luoto's VM (6 CPUs):
+monorepo in the podman VM (6 CPUs):
 
 | step                                       | gVisor | container |
 | ------------------------------------------ | ------ | --------- |
@@ -73,7 +73,7 @@ builds; it shares the VM's kernel, so an exploit from inside reaches the VM
 ([SECURITY.md](../SECURITY.md#residual-risks)).
 
 Podman on macOS runs one VM at a time, so luoto's replaces your default podman machine while
-you use luoto: `luoto up` asks before switching.
+it runs: `luoto up` asks before switching.
 
 On Apple's `container` (`runtime = "container"`, [install.md](install.md)), every container
 is a lightweight VM of its own, so the dev container's boundary is its VM's kernel and

@@ -25,7 +25,7 @@ The value is in your shell history and the env's file; keep secrets out of it.
 luoto var set DATABASE_URL
 ```
 
-luoto asks where the secret is kept: pasted into the OS keychain or 1Password, or browsed in
+It asks where the secret is kept: pasted into the OS keychain or 1Password, or browsed in
 the keychain, 1Password or Vault.
 The env's file keeps only the ref. Without a terminal, give the ref:
 
@@ -34,7 +34,7 @@ luoto var set DATABASE_URL --ref op://Dev/local-db/url
 ```
 
 Refs are `op://`, `keyring:`, `vault://`, `env:` and `file:`
-([configuration](../configuration.md)). luoto reads the secret on your machine at `up` and
+([configuration](../configuration.md)). `up` reads the secret on your machine and
 writes it to a file in the env's memory that every shell loads, gone when the container stops.
 Any code in the env can read it, including whatever a dependency's install script runs, and
 send it anywhere the env's rules allow.
@@ -50,7 +50,7 @@ confirm, `luoto ui` shows it filled in to check or change, and `luoto var set NA
 answers it too. Read the name and the value, not the reason: the value is the sandbox's.
 
 A secret is never requested from inside: an agent that needs one names it, and you add it
-with `luoto var set`, choosing which of yours it gets. Names luoto sets in the env itself
+with `luoto var set`, choosing which of yours it gets. Names the env sets itself
 (a credential's placeholder such as `GH_TOKEN`, an agent's settings) and the shell's own
 (`UID`, `PATH`) can't be set, by a request or by you.
 
@@ -73,8 +73,8 @@ theirs ready: [cloud APIs](cloud-apis.md), [Azure](azure.md).
 ## Listing, removing, applying
 
 `luoto var` lists the env's variables, a secret by its ref, as does the env's panel in
-`luoto ui`, which also names what luoto sets itself (credentials' placeholders, agents'
-settings). `luoto var rm NAME` removes one. A
+`luoto ui`, which also names the variables the env sets itself (credentials' placeholders,
+agents' settings). `luoto var rm NAME` removes one. A
 name is in `[env]` or `[sandbox_secrets]`, never both: setting it moves it.
 
 A running env takes a change at once: new shells have it, and open bash, zsh and fish shells
@@ -82,6 +82,6 @@ reload it at their next prompt (saying so), unsetting a removed one. A program a
 keeps what it started with, and so may a command an agent runs without a prompt: `.
 /run/luoto/env.sh` loads the current ones. Otherwise it applies at the next `luoto up`.
 
-luoto refuses names it sets itself: the proxy variables, the CA bundle ones
+The names the env sets itself are refused: the proxy variables, the CA bundle ones
 (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, …), `LUOTO_*`, and in an env its credentials'
 placeholders and agents' settings; and the shell's own (`UID`, `PATH`, `HOME`, …).

@@ -16,7 +16,7 @@ share code
 
 `luoto share add` takes a folder of this machine (`~/Recordings`, `./data`), an env (its
 whole `/workspace`) or a folder under it (`pipeline:/workspace/jobs`). The share appears at
-`/shares/<name>` in the env named with `-e`. luoto's background watcher relays it while both
+`/shares/<name>` in the env named with `-e`. The background watcher relays it while both
 ends run; `luoto status` says how it is doing:
 
 ```console
@@ -85,10 +85,10 @@ placeholder_env = { DATABRICKS_TOKEN = "placeholder" }
 Open `prod` in your editor (`luoto open -e prod`) and keep the notebook in its own
 `/workspace`, never in `/shares/code`. With `%load_ext autoreload` and `%autoreload 2`, each
 cell runs what the agent last saved, in the same Spark session. Give the agent schemas or a
-made-up sample, never rows: an agent in a luoto env suggests this setup when you ask for a safe
+made-up sample, never rows: an agent in an env suggests this setup when you ask for a safe
 place to work with such data, and doesn't ask for the data in chat.
 
 What no setting fixes: the agent's code runs in `prod` with the data's credential, so it can do
 there what that credential allows, including write to the data service (Databricks' audit
-log records it); a cluster's own jobs and UDFs run outside luoto's gate; and what you paste
+log records it); a cluster's own jobs and UDFs run outside the gate; and what you paste
 from `prod` into the agent's chat reaches its model. Use a credential with the least it needs.

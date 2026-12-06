@@ -62,11 +62,11 @@ server not to echo it.
 
 ## Known APIs
 
-`api` names APIs luoto knows, each its whole inference interface: every endpoint that runs a
+`api` names known APIs, each its whole inference interface: every endpoint that runs a
 model on what it is sent, and nothing that stores data or acts on the account. Its endpoints
 take only the API's methods (`methods` narrows them, never widens them); `paths` beside it
 open too, with every method unless `methods` says. Any other API works with `paths` alone, so
-a server of a kind luoto doesn't know needs nothing new; one it knows is a file in
+an unknown kind of server needs nothing new; a known one is a file in
 `shared/apis/`.
 
 | `api`       | opens (GET and POST)                                                         | stays closed                                                              |
@@ -88,6 +88,6 @@ too: run it on this machine to use its GPU, which an env doesn't reach.
 
 ## What it costs
 
-A server on this machine runs with your privileges, outside luoto's VM: code in the env reaches
+A server on this machine runs with your privileges, outside the VM: code in the env reaches
 its API, and with it the server's request parsing. Sandboxing it and keeping it up to date is
 yours.

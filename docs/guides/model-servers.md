@@ -2,8 +2,8 @@
 
 An agent can use a model server of your own beside its cloud provider: one on this machine
 (Ollama, LM Studio, MTPLX, llama.cpp, vLLM, LiteLLM), on your network, or a hosted one on the
-internet. Anything that serves an OpenAI- or Anthropic-compatible API works; luoto doesn't need
-to know which program it is. Each agent needs one endpoint of it: Claude Code `/v1/messages`,
+internet. Anything that serves an OpenAI- or Anthropic-compatible API works,
+whichever program it is. Each agent needs one endpoint of it: Claude Code `/v1/messages`,
 Codex `/v1/responses` (the Responses API, its only one), OpenCode `/v1/chat/completions`; the
 questions check it.
 
@@ -71,7 +71,7 @@ waits up to 30 minutes on the server.
 an agent naming a server the env lacks, a server without the API the agent speaks, no model, a
 token over plain HTTP off this machine, a token where another credential goes (two entries
 for one host and port, or a provider's credential on its host). In the
-agents' own configs luoto's entries go under `luoto-<server>` (a Codex profile and provider,
+agents' own configs the env's entries go under `luoto-<server>` (a Codex profile and provider,
 an OpenCode provider), beside their built-in ones.
 
 ## Speed
@@ -85,7 +85,7 @@ the same run. OpenCode sends less than Claude Code and asks for no thinking; for
 
 ## What it costs
 
-A server on this machine runs with your privileges, outside luoto's VM: code in the env can
+A server on this machine runs with your privileges, outside the VM: code in the env can
 reach its model API, and with it the server's request parsing. Sandboxing it and keeping it up
 to date is yours. A server that forwards to a cloud service (Ollama's `:cloud` models) sends
-the prompts there, which luoto can't tell from the request.
+the prompts there, which the gate can't tell from the request.

@@ -4,7 +4,7 @@ How to set up the agents in your envs: their model and effort, the arguments the
 their credentials without the prompt, and commits without AI attribution. Your own settings
 (theme, status line, instructions): [Your settings in every env](your-settings.md). A model
 server of yours instead of the cloud: [Model servers](model-servers.md).
-What luoto knows about each agent (hosts, credentials, what is verified) is in
+What is known of each agent (hosts, credentials, what is verified) is in
 [agents.md](../agents.md).
 
 ## Model and effort
@@ -18,7 +18,7 @@ model = "opus"        # an alias or a model name
 effort = "medium"     # Claude: low, medium, high, xhigh; Codex adds minimal
 ```
 
-luoto writes them into the agent's own user settings on `up`, so they are the default and
+`up` writes them into the agent's own user settings, so they are the default and
 `/model` or `/effort` in a session still changes them until the next `up`. Claude Code and
 Codex take both, OpenCode takes `model`. `config.toml` gives options only: it adds no agent to
 an env.
@@ -62,7 +62,7 @@ does the same through the questions, opening on what the env has.
 `~/.config/luoto/home/` is copied into every env's home on `up`, an agent's own settings
 among your other files: `.claude/settings.json` with its `theme` and status line, `CLAUDE.md`,
 `rules/`, `skills/`. [Your settings in every env](your-settings.md) has what goes there for
-each agent and the keys luoto writes into the same files.
+each agent and the keys `up` writes into the same files.
 
 ## Commits without AI attribution
 

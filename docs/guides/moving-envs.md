@@ -1,13 +1,13 @@
 # Moving an env
 
 `luoto export` writes an env to one file: its config, its workspace and its home. `luoto
-import` makes an env from that file, in another luoto (a source build's env into the release)
+import` makes an env from that file, in another install (a source build's env into the release)
 or on another machine. Use it when the env holds more than its remote does: work not pushed,
 an agent's login and history, toolchains you don't want to install again.
 
 ## From a source build to the release
 
-A source build is its own luoto, `luoto-dev`, beside the release in the same VM (see
+A source build is an install of its own, `luoto-dev`, beside the release in the same VM (see
 [Install details](../install.md)). Its envs aren't the release's; export one and import it:
 
 ```console
@@ -88,7 +88,7 @@ What only the old machine has stays there:
 | the env's config file as you wrote it, refs as refs | secret values |
 | the accepted luoto.toml (the first `up` after import reviews it again), the repos in the workspace, the repos you called public, a luoto.toml you declined | the CA, its key and the vault token: import makes new ones |
 | the workspace, with owners, modes and links as they were | its subnet: import takes a free one |
-| the home, unless `--no-home` | luoto's tools and the gate's state, which `up` rebuilds, and the egress history |
+| the home, unless `--no-home` | the tools volume and the gate's state, which `up` rebuilds, and the egress history |
 
 The file is a tar archive: `manifest.json` first, then `env/`, then `volumes/work/` and
 `volumes/home/`, then `end.json`, which counts what came before, so a file cut short in a copy
@@ -98,7 +98,7 @@ so they come out right whichever subnet each env has.
 ## Keep the file as a secret
 
 It holds the env's whole workspace and home: work not pushed, files the sandbox wrote (an
-`.env`, a state file), shell history, and agents' logins, which work from the file. luoto
+`.env`, a state file), shell history, and agents' logins, which work from the file. `export`
 writes it readable only by you; delete it once the env is imported.
 
 An archive from someone else is their env: its config decides which of your secrets `up`

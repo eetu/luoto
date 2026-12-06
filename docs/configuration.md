@@ -5,8 +5,8 @@ The overview is the [README](../README.md); step by step, the [guides](guides/RE
 `~/.config/luoto/envs/<name>.toml` (on Windows, `~/.config/luoto` is `%APPDATA%\luoto\config`
 throughout). `luoto edit -e <name>` opens it in `$EDITOR` and applies it when you save; edited
 any other way, it applies at the next `luoto up`. The UI adds and removes rules. `version` in
-a config file is its format (1 when missing): luoto reads older formats and refuses a file
-from a newer luoto.
+a config file is its format (1 when missing): older formats are read, and a file from a newer
+release is refused.
 
 ```toml
 presets = ["debian", "github", "github-releases", "toolchains", "npm"]   # see ../shared/presets/
@@ -249,12 +249,12 @@ is inside your home folder, never home itself, a dot-folder or `~/Library`, or o
 (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder (`.ssh`, `.aws`, …) or one
 inside it. Only the env's own file names one; `luoto import` leaves an archive's out.
 
-A GitHub App for luoto needs only repository permissions such as Contents and Pull requests;
-luoto refuses Workflows, Actions, Secrets and Administration
+A GitHub App needs only repository permissions such as Contents and Pull requests;
+Workflows, Actions, Secrets and Administration are refused
 ([why](../SECURITY.md#what-holds-the-line)). A branch whose commits change a workflow reaches
 GitHub only through you: in the env `sandbox request --push <branch>` asks,
 `luoto approve <id>` (or the request in `luoto ui`) shows its commits and what they change
-under `.github/`, and luoto pushes exactly that commit with your own git. Of those permissions
+under `.github/`, and then pushes exactly that commit with your own git. Of those permissions
 only `actions = "read"` in `permissions` is taken, which lets the env read runs, their logs and
 artifacts (`gh run view --log`); a token reads them as it is. A token or App installation reaches one owner's
 repos; for another owner's, write `[[credentials.github]]` once per owner instead of
@@ -354,8 +354,8 @@ the baseline.
 
 ## Toolchains
 
-The project chooses its toolchains, as it would on your machine: luoto runs
-[mise](https://mise.jdx.dev) (asdf-compatible) in the env and has it read the project's
+The project chooses its toolchains, as it would on your machine:
+[mise](https://mise.jdx.dev) (asdf-compatible) runs in the env and reads the project's
 `mise.toml`, `.tool-versions`, `.node-version`/`.nvmrc`, `.python-version`, `.java-version`,
 `.ruby-version`, `go.mod`, `rust-toolchain.toml` and `package.json` (`packageManager`, for
 yarn and pnpm). Anything in mise's registry or an asdf/vfox plugin installs: node, python,
@@ -394,17 +394,17 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
   metadata and the vendors' download servers, read-only. Without it, `up` grants it only while
   installing. Files from GitHub releases (Python, Java, Bun, pnpm, aqua tools, npm packages'
   prebuilt binaries) come through the `github-releases` preset, also on by default; without
-  it, only while luoto installs: pin the version and run `up`, or `sandbox request --tool
+  it, only during installs: pin the version and run `up`, or `sandbox request --tool
   python@3.13` from the env.
 - The `go` preset opens the module proxy and checksum database, which fetch from whatever host
   a module path names, only for modules on code hosts and well-known module domains
   ([the list](../shared/presets/go.toml)). Another host's modules are denied by path; allowing
   one takes `luoto allow proxy.golang.org --path '/<host>/**'` and
   `luoto allow sum.golang.org --path '/lookup/<host>/**'`.
-- When an install is denied hosts the presets don't know, luoto names them and asks whether to
-  allow them for installs (saved to `[deps] hosts`), then installs again, as long as each retry
-  is denied new ones: `up` and `luoto approve` on a terminal, the request's panel in `luoto ui`
-  (the install's output shows in the
+- When an install is denied hosts the presets don't know, they are named with the question
+  whether to allow them for installs (saved to `[deps] hosts`), then the install runs again, as
+  long as each retry is denied new ones: `up` and `luoto approve` on a terminal, the request's
+  panel in `luoto ui` (the install's output shows in the
   panel under the env's egress). Without a terminal, `luoto approve` leaves the
   request pending and names `luoto approve <id> --install-host <host>`, which allows the host
   before installing. An approved package or tool installs only its own part, so a tool that
@@ -433,15 +433,15 @@ Your own config goes in `~/.config/luoto/home/`: `luoto up` copies it into every
 (symlinks followed, `.git` skipped), e.g. `.zshrc`, `.config/fish/`, `.config/starship.toml`,
 `.gitconfig`. Keep these files on the host: each `up` overwrites the copies in the env. It is
 a separate folder on purpose: rc files tend to export tokens, and everything there is readable by
-code in the sandbox. luoto also sets your git `user.name` and `user.email` in each env. Install
+code in the sandbox. Your git `user.name` and `user.email` are set in each env too. Install
 plugins and prompts inside the env (through the gate) rather than copying binaries in. Task by
-task, with what luoto writes into agents' settings itself:
+task, with what is written into agents' settings for you:
 [Your settings in every env](guides/your-settings.md).
 
 ## Editors
 
-Editors connect over SSH through the runtime (no network port). luoto keeps the host entries
-in its own file, `~/.config/luoto/ssh_config`, updated on `luoto up`/`rm`; add one line at the
+Editors connect over SSH through the runtime (no network port). The host entries are in a
+file of their own, `~/.config/luoto/ssh_config`, updated on `luoto up`/`rm`; add one line at the
 top of `~/.ssh/config` and every env is reachable as `luoto-<env>`:
 
 ```text
@@ -455,7 +455,7 @@ and `luoto open` warns.
 `cursor`; `--with zed` too), or
 `editor = "zed"` in `config.toml` (default: the first one installed). The editor's window runs
 on your machine; its language servers, extensions, tasks and terminals run in the sandbox.
-The first time, luoto prints a one-time editor setting so the editor installs its remote
+The first time, `open` prints a one-time editor setting so the editor installs its remote
 server from your machine instead of the sandbox downloading it (Zed's
 `upload_binary_over_ssh`, VS Code's and Cursor's `remote.SSH.localServerDownload`, with
 VS Code's `remote.SSH.useExecServer` off). On a terminal it waits for the setting before it
@@ -466,9 +466,9 @@ data: one TOML file each in `shared/editors/`, whose `requires` lists what it ne
 the env has that. Install extensions in the remote window, where
 they are sandboxed; keep host-side ones to themes and keymaps.
 
-luoto's own terminal sessions (`luoto shell`, `luoto agent run`, a terminal workspace) keep
-your terminal's `TERM`. Where the env has no terminfo entry for it (Ghostty, kitty, WezTerm),
-luoto installs your machine's in the env user's `~/.terminfo`, and where it can't, the session
+Terminal sessions (`luoto shell`, `luoto agent run`, a terminal workspace) keep your
+terminal's `TERM`. Where the env has no terminfo entry for it (Ghostty, kitty, WezTerm), your
+machine's is installed in the env user's `~/.terminfo`, and where it can't be, the session
 gets `xterm-256color`.
 
 A terminal workspace for agents runs in the env instead: `luoto open --with <name>` (`luoto
@@ -488,7 +488,7 @@ The background watcher shows a desktop notification for each new access request 
 denial at each host, when an agent in an env is done with its turn, waits on you or stops on an
 error (those whose hooks report it: [agents](agents.md)), at most every ten seconds an env,
 when the disk that holds envs runs low, and when an idle env's stop, or
-the stop of one luoto didn't see stop, pulled its files (`dangerously_pull_on_stop`: how
+an env's unseen stop, pulled its files (`dangerously_pull_on_stop`: how
 many, into which folder, how many were held back). macOS asks once to allow
 them; Linux needs `notify-send`. Where they are off (`notifications = false` in
 `config.toml`) or missing, the bell in `luoto ui` gives browser notifications for requests.

@@ -107,5 +107,5 @@ your own tools act on (`.envrc`, `.vscode`, build wrappers, hooks) are held back
 - `luoto rm -e web` first names each repo in the env with what no remote has: files not
   committed, commits not pushed, stashes.
 
-A large repository fills the disk your other envs share (luoto's VM with podman): that costs
+A large repository fills the disk your other envs share (with podman, the VM's): that costs
 space, not isolation.

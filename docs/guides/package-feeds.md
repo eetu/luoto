@@ -2,7 +2,7 @@
 
 A private feed installs in an env with your token, which the gate adds on the way out: code
 in the env never sees it. The project keeps its settings as they are, with the feed's URL and
-no credential in them. luoto knows Azure DevOps, GitHub Packages, and self-hosted Gitea,
+no credential in them. Known services: Azure DevOps, GitHub Packages, and self-hosted Gitea,
 Forgejo and GitLab.
 
 ## Add a feed
@@ -15,8 +15,8 @@ luoto feed add https://gitlab.acme.internal/api/v4/projects/12/packages/npm/
 ```
 
 The URL is the feed's as the project's settings have it (`pip.conf`, a uv index, `.npmrc`,
-`nuget.config`, a Maven or cargo registry), in any of its protocols; luoto tells the service
-from it. When the env has no token for that service yet, luoto asks where it is kept: pasted
+`nuget.config`, a Maven or cargo registry), in any of its protocols; the service is read
+from it. When the env has no token for that service yet, you're asked where it is kept: pasted
 into your keychain or 1Password, or a reference. Without a terminal, `--token <ref>` names it.
 A running env's gate takes the feed at once; the placeholders below reach shells started
 after it (a first feed, in a shell already open, waits for a new one). `luoto feed` lists the
@@ -54,7 +54,7 @@ as Code.
 - A feed with upstream sources (PyPI, npm, NuGet, Maven, crates.io) passes their packages
   through. The first install of one the feed hasn't stored yet saves it into the feed, which
   takes the **Feed and Upstream Reader (Collaborator)** role on the feed; with Reader it
-  fails with 401 or 403, outside luoto too.
+  fails with 401 or 403, outside an env too.
 
 ## GitHub Packages
 
@@ -116,7 +116,7 @@ A self-hosted instance often runs on a private network and with a certificate an
 signed:
 
 - A host that resolves only to private addresses here is reached there (`private = true`),
-  as luoto's VM or Apple's container would otherwise never dial it. `luoto feed add` sets it
+  as the VM or Apple's container would otherwise never dial it. `luoto feed add` sets it
   for such a host.
 - `ca` names the CA certificate (a PEM file on this machine) the gate checks the host's
   certificate against, for that host only; `luoto feed add --ca <file>` sets it, and a
@@ -137,11 +137,11 @@ sends nothing without a login of its own, the env gives it a placeholder, which 
 replaces with your token:
 
 - uv with `authenticate = "always"` on the index (and pip and poetry, which read it too)
-  finds a netrc login for the feeds' hosts: `NETRC` names luoto's, so a `~/.netrc` of your
+  finds a netrc login for the feeds' hosts: `NETRC` names the env's, so a `~/.netrc` of your
   own in the env isn't read. A keyring setup (`keyring-provider = "subprocess"`,
   `VssSessionToken@` in the URL) needs no keyring in the env.
 - cargo, for a registry that requires authentication, gets a token from a credential
-  provider luoto sets (`CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS`), after a real token in a
+  provider the env sets (`CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS`), after a real token in a
   `CARGO_REGISTRIES_<NAME>_TOKEN` variable or `credentials.toml`, which wins. A provider list
   in your own `.cargo/config.toml` is replaced by it.
 - npm needs nothing: an `.npmrc` that reads its token or password from a variable works with
