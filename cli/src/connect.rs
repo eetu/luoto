@@ -15,7 +15,7 @@ use crate::{names, ssh};
 
 /// What a command that needs env `name` running says when it isn't.
 pub fn not_running(name: &str) -> anyhow::Error {
-    anyhow::anyhow!("env `{name}` is not running: `luoto up -e {name}` starts it")
+    anyhow::anyhow!("env `{name}` is not running: `umpio up -e {name}` starts it")
 }
 
 pub fn ensure_running(ctx: &Ctx, name: &str) -> Result<()> {
@@ -45,7 +45,7 @@ pub fn started(ctx: &Ctx, name: &str) -> Result<String> {
 }
 
 /// `sh -c LOGIN <script>` runs the script in a bash (else sh) login shell, so
-/// /run/luoto/env.sh and profile.d are sourced.
+/// /run/umpio/env.sh and profile.d are sourced.
 pub const LOGIN: &str =
     r#"if command -v bash >/dev/null 2>&1; then exec bash -lc "$0"; else exec sh -lc "$0"; fi"#;
 
@@ -93,7 +93,7 @@ pub fn session(ctx: &Ctx, name: &str, inner: &str) -> Result<ExitCode> {
 }
 
 /// Where a session's terminal is: this one (`-t`, with its `TERM`), none (a pipe), or session
-/// `id` that `sandbox pty` holds in the env (`luoto ui`), started at `cols` by `rows`.
+/// `id` that `sandbox pty` holds in the env (`umpio ui`), started at `cols` by `rows`.
 pub enum Terminal {
     Here(String),
     None,
@@ -154,7 +154,7 @@ pub fn pty_argv(name: &str, args: &[&str]) -> Vec<String> {
         .argv([HELPER, "pty"].into_iter().chain(args.iter().copied()))
 }
 
-/// The dev user's own login shell (fish in luoto-base), as the `inner` of a session.
+/// The dev user's own login shell (fish in umpio-base), as the `inner` of a session.
 pub fn login_shell() -> String {
     format!(r#"s=$(awk -F: '$3=={UID}{{print $7}}' /etc/passwd); exec "${{s:-/bin/sh}}" -l"#)
 }
@@ -293,13 +293,13 @@ pub fn offers(env: &str, facts: Option<Facts>) -> Vec<(&'static str, String, Str
     if !in_env.is_empty() {
         out.push((
             "agents:",
-            format!("luoto open -e {env} --with {}", names(&in_env)),
+            format!("umpio open -e {env} --with {}", names(&in_env)),
             String::new(),
         ));
     }
     out.push((
         "editor:",
-        format!("luoto open -e {env}"),
+        format!("umpio open -e {env}"),
         format!("   (or --with {})", names(&editors)),
     ));
     out
@@ -336,7 +336,7 @@ pub fn refusal(
         format!("{name} needs {needs}; {has}")
     };
     if let Some((first, rest)) = others.split_first() {
-        text.push_str(&format!(": `luoto open -e {env} --with {first}`"));
+        text.push_str(&format!(": `umpio open -e {env} --with {first}`"));
         if !rest.is_empty() {
             text.push_str(&format!(" (or {})", rest.join(", ")));
         }
@@ -344,7 +344,7 @@ pub fn refusal(
     }
     if missing == Requirement::GitRepo && facts.repos > 0 {
         text.push_str(&format!(
-            ", or start {name} in one repo from `luoto shell -e {env}`"
+            ", or start {name} in one repo from `umpio shell -e {env}`"
         ));
     }
     text
@@ -408,7 +408,7 @@ fn ensure_tool(
     })??;
     if !status.success() {
         bail!(
-            "{} didn't install in `{env}`; `luoto egress -e {env}` shows what the gate refused",
+            "{} didn't install in `{env}`; `umpio egress -e {env}` shows what the gate refused",
             tool.program
         );
     }
@@ -428,13 +428,13 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
     let config = ssh::write_config(&ctx)?;
     if !ssh::include_present(&ctx.paths) {
         bail!(
-            "editors find envs through ~/.ssh/config, which doesn't include luoto's. {}",
+            "editors find envs through ~/.ssh/config, which doesn't include umpio's. {}",
             ssh::include_hint(&ctx)
         );
     }
     if ssh::include_late(&ctx.paths) {
         crate::progress::warn(&format!(
-            "~/.ssh/config includes luoto's after a `Host` or `Match` block, whose settings \
+            "~/.ssh/config includes umpio's after a `Host` or `Match` block, whose settings \
              (`ForwardAgent yes` would hand the env your SSH agent) then apply to envs: move \
              `{}` above the first block",
             ssh::include_line(&ctx.paths)
@@ -489,7 +489,7 @@ pub fn open(name: &str, with: Option<&str>) -> Result<ExitCode> {
                         )),
                         Some(false) => break,
                         None => bail!(
-                            "nothing opened: once the setting is in, `luoto open -e {name} --with {}` \
+                            "nothing opened: once the setting is in, `umpio open -e {name} --with {}` \
                              opens {shown}",
                             editor.name
                         ),
@@ -606,7 +606,7 @@ pub fn ssh_proxy(name: &str) -> Result<ExitCode> {
     })
 }
 
-/// Forward one port by hand, e.g. to another local port (`luoto forward 8080:5173`); the
+/// Forward one port by hand, e.g. to another local port (`umpio forward 8080:5173`); the
 /// watcher already forwards each port an env listens on to the same port here.
 pub fn forward(name: &str, spec: &str, open_browser: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -614,7 +614,7 @@ pub fn forward(name: &str, spec: &str, open_browser: bool) -> Result<ExitCode> {
     let (local, env_port) = crate::ports::parse_spec(spec)?;
     let _forward = crate::ports::Forward::start(&ctx.rt, &names::dev(name), local, env_port)
         .with_context(|| {
-            format!("pick another local port: `luoto forward -e {name} <local>:{env_port}`")
+            format!("pick another local port: `umpio forward -e {name} <local>:{env_port}`")
         })?;
     let url = format!("http://localhost:{local}");
     out!("{url} → port {env_port} in `{name}` (Ctrl-C stops)");
@@ -683,18 +683,18 @@ mod tests {
             [
                 (
                     "agents:",
-                    "luoto open -e web --with herdr|zellij|tmux|claude-squad".to_string(),
+                    "umpio open -e web --with herdr|zellij|tmux|claude-squad".to_string(),
                     String::new()
                 ),
                 (
                     "editor:",
-                    "luoto open -e web".to_string(),
+                    "umpio open -e web".to_string(),
                     "   (or --with zed|code|cursor|ssh)".to_string()
                 ),
             ]
         );
         let launchpad = offers("web", Some(LAUNCHPAD));
-        assert_eq!(launchpad[0].1, "luoto open -e web --with herdr|zellij|tmux");
+        assert_eq!(launchpad[0].1, "umpio open -e web --with herdr|zellij|tmux");
         assert_eq!(launchpad[1], offers("web", Some(REPO))[1]);
     }
 
@@ -714,8 +714,8 @@ mod tests {
         assert_eq!(
             refusal(&squad, Requirement::GitRepo, LAUNCHPAD, "web", false),
             "claude-squad needs /workspace to be one git repository; this env's holds 3 repos: \
-             `luoto open -e web --with herdr` (or zellij, tmux) opens without one, or start \
-             claude-squad in one repo from `luoto shell -e web`"
+             `umpio open -e web --with herdr` (or zellij, tmux) opens without one, or start \
+             claude-squad in one repo from `umpio shell -e web`"
         );
         // A folder that is no repository and holds none: nowhere to start it.
         let plain = Facts {
@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(
             refusal(&squad, Requirement::GitRepo, plain, "web", false),
             "claude-squad needs /workspace to be one git repository; this env's isn't one: \
-             `luoto open -e web --with herdr` (or zellij, tmux) opens without one"
+             `umpio open -e web --with herdr` (or zellij, tmux) opens without one"
         );
     }
 

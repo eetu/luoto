@@ -320,7 +320,7 @@ pub async fn read_request<R: tokio::io::AsyncRead + Unpin>(
     }
 }
 
-/// `luoto-vault ctl` / `luoto-gate ctl`: forward the request on stdin to the socket and print
+/// `umpio-vault ctl` / `umpio-gate ctl`: forward the request on stdin to the socket and print
 /// the response.
 #[cfg(unix)]
 pub fn client(bin: &str) -> std::process::ExitCode {

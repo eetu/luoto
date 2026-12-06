@@ -1,4 +1,4 @@
-//! What the UI's routes ask the runtime alike, asked once: every luoto container's state and
+//! What the UI's routes ask the runtime alike, asked once: every umpio container's state and
 //! the vault's status for a moment, each env's requests until its gate's events say they
 //! changed. Each read is a round trip into the VM.
 
@@ -37,7 +37,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Cache {
-    /// Every luoto container's state ([`crate::runtime::Runtime::states`]); callers at once
+    /// Every umpio container's state ([`crate::runtime::Runtime::states`]); callers at once
     /// wait on one read.
     pub fn states(&self, ctx: &Ctx) -> Result<States> {
         self.states_with(|| ctx.rt.states())

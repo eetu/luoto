@@ -87,7 +87,7 @@
     </div>
   {:else if rule}
     <p class="muted small section">
-      From {rule.origin}: luoto's own data, so it can't be edited or revoked on its own.
+      From {rule.origin}: umpio's own data, so it can't be edited or revoked on its own.
     </p>
   {/if}
 </div>

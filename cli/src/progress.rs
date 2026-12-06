@@ -67,12 +67,12 @@ pub fn verbose() -> bool {
     VERBOSE.load(Ordering::Relaxed)
 }
 
-/// No spinner in this process: `luoto ui` runs steps for its pages, not for a terminal.
+/// No spinner in this process: `umpio ui` runs steps for its pages, not for a terminal.
 pub fn off() {
     OFF.store(true, Ordering::Relaxed);
 }
 
-/// A spinner only where it is alone on the terminal: `--verbose` and `LUOTO_TRACE` print as
+/// A spinner only where it is alone on the terminal: `--verbose` and `UMPIO_TRACE` print as
 /// the step runs.
 fn spins() -> bool {
     !OFF.load(Ordering::Relaxed)
@@ -228,7 +228,7 @@ pub fn note(msg: &str) {
     labelled("note: ", msg);
 }
 
-/// `luoto: msg` on stderr, as an error that ends a command reads: for one failure among
+/// `umpio: msg` on stderr, as an error that ends a command reads: for one failure among
 /// several that leaves the rest to go on.
 pub fn error(msg: &str) {
     labelled(ERROR_LABEL, msg);
@@ -677,7 +677,7 @@ fn tool_with(
     let out = Arc::new(Mutex::new(Output::new(
         verbose() || SHOWN.load(Ordering::Relaxed),
     )));
-    // Only a spinning step reads it: `luoto ui` runs installs for several envs at once.
+    // Only a spinning step reads it: `umpio ui` runs installs for several envs at once.
     let watched = lock(&SPINNER).is_some();
     if watched {
         *lock(&TOOL) = Some(out.clone());
@@ -706,7 +706,7 @@ fn tool_with(
 }
 
 fn write(to_err: bool, text: &str) {
-    // The terminal may be gone (a closed `luoto ui`); the step goes on.
+    // The terminal may be gone (a closed `umpio ui`); the step goes on.
     let _ = if to_err {
         std::io::stderr().write_all(text.as_bytes())
     } else {
@@ -856,7 +856,7 @@ mod term {
     }
 
     /// A signal while a step spins: the terminal as it was, the cursor shown and the spinner's
-    /// line ended, then the signal as it would have acted (the process ends, or `luoto run`
+    /// line ended, then the signal as it would have acted (the process ends, or `umpio run`
     /// counts a Ctrl-C).
     extern "C" fn restore_and_raise(sig: libc::c_int) {
         const BACK: &[u8] = b"\x1b[?25h\n";
@@ -1002,13 +1002,13 @@ mod tests {
 
     #[test]
     fn a_failed_git_shows_its_errors_and_the_gates_reason() {
-        let out = b"Cloning into '/workspace/.api.luoto-clone'...\n\
-            remote: luoto: egress blocked by the sandbox policy of env \"web\"\n\
+        let out = b"Cloning into '/workspace/.api.umpio-clone'...\n\
+            remote: umpio: egress blocked by the sandbox policy of env \"web\"\n\
             remote: request: GET https://github.com/acme/api.git/info/refs\n\
             remote: reason:  no rule allows github.com\n\
             remote:\n\
             remote: To allow it, the user can run on the host:\n\
-            remote:   luoto allow -e web github.com\n\
+            remote:   umpio allow -e web github.com\n\
             fatal: unable to access 'https://github.com/acme/api.git/': The requested URL \
             returned error: 403\n";
         assert_eq!(

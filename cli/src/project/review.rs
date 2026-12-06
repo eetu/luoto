@@ -36,7 +36,7 @@ pub fn read_host(dir: &Path) -> Result<Option<String>> {
     Ok(Some(std::fs::read_to_string(&path)?))
 }
 
-/// Write `text` as the project folder's luoto.toml, replacing a regular file there: a new file
+/// Write `text` as the project folder's umpio.toml, replacing a regular file there: a new file
 /// renamed into place, so a failed write leaves the old one and no link is written through.
 pub fn write_host(dir: &Path, text: &str) -> Result<()> {
     let path = dir.join(FILE);
@@ -62,7 +62,7 @@ pub fn write_host(dir: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Write `text` as the running env's `/workspace/luoto.toml`, as the dev user: a new file
+/// Write `text` as the running env's `/workspace/umpio.toml`, as the dev user: a new file
 /// moved into place, replacing whatever is there.
 pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
     let dev = names::dev(env);
@@ -171,7 +171,7 @@ fn declined(ctx: &Ctx, env: &str, text: &str) -> bool {
     std::fs::read_to_string(declined_path(ctx, env)).is_ok_and(|h| h.trim() == sha(text))
 }
 
-/// Where the luoto.toml `text` (settings `new`) stands against the accepted one (`old`): a
+/// Where the umpio.toml `text` (settings `new`) stands against the accepted one (`old`): a
 /// text that sets what the accepted one did needs no fresh yes. `declined`: the user ignored
 /// this text.
 fn state_of(
@@ -284,7 +284,7 @@ pub fn status_of(e: &Env, running: bool) -> Result<Status> {
     Ok(s)
 }
 
-/// The env's folder's luoto.toml against the env's copy, which is what the CLI reads while the
+/// The env's folder's umpio.toml against the env's copy, which is what the CLI reads while the
 /// env runs: the folder is copied in only on the first `up`.
 #[derive(Debug, PartialEq)]
 pub enum FolderCopy {
@@ -310,9 +310,9 @@ pub enum CopyChoice {
 pub enum Take {
     /// `up`: asks before it takes anything.
     Asking,
-    /// `luoto project apply`: takes a folder copy the env left alone.
+    /// `umpio project apply`: takes a folder copy the env left alone.
     Newer,
-    /// `luoto project apply --from-folder`: takes the folder's over the env's too.
+    /// `umpio project apply --from-folder`: takes the folder's over the env's too.
     Folder,
 }
 
@@ -354,7 +354,7 @@ fn copy_step(take: Take, both: bool, kept: bool, interactive: bool) -> CopyStep 
 }
 
 /// The menu's rows for [`CopyChoice`]: the env's first, which may hold work not pulled yet.
-/// `committed`: whether the env's luoto.toml is committed in its repository, where known.
+/// `committed`: whether the env's umpio.toml is committed in its repository, where known.
 pub fn copy_rows(committed: Option<bool>, diff: bool) -> Vec<(CopyChoice, String, String)> {
     let env = match committed {
         Some(true) => "it may hold work not pulled yet; committed in the env",
@@ -432,7 +432,7 @@ pub fn copy_diff(env: &str, folder: &str) -> Vec<String> {
     out
 }
 
-/// Whether the env's luoto.toml is committed in the env's repository; `None` where
+/// Whether the env's umpio.toml is committed in the env's repository; `None` where
 /// /workspace is none, or the env doesn't say.
 fn committed_in_env(ctx: &Ctx, env: &str) -> Option<bool> {
     let out = ctx
@@ -470,7 +470,7 @@ fn read_committed(output: &str) -> Option<bool> {
     }
 }
 
-/// Where the env's folder's luoto.toml stands against the env's copy, which is read only while
+/// Where the env's folder's umpio.toml stands against the env's copy, which is read only while
 /// its dev container runs (`running`, asked only of an env with a folder).
 pub fn folder_copy(ctx: &Ctx, env: &str, running: impl FnOnce() -> bool) -> Result<FolderCopy> {
     let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
@@ -516,8 +516,8 @@ fn compare_copies(
     }
 }
 
-/// Take the folder's luoto.toml into the env when it changed there since the env took its copy:
-/// on `up` after a yes, with `luoto project apply` at once. Where the env's copy stands
+/// Take the folder's umpio.toml into the env when it changed there since the env took its copy:
+/// on `up` after a yes, with `umpio project apply` at once. Where the env's copy stands
 /// against it (the env changed it too, or the user kept it), a terminal is asked which to go
 /// on with and nothing is overwritten without one. The text taken, if any; either way the
 /// copy the env then has is reviewed as any other. `running`: whether its dev container runs.
@@ -551,7 +551,7 @@ pub fn take_from_folder(
         CopyStep::Confirm => {
             if crate::prompt::confirm(&format!(
                 "{FILE} in your folder changed since the env took its copy, which is \
-                     the one luoto reads. Take yours into the env?"
+                     the one umpio reads. Take yours into the env?"
             )) {
                 took(folder)
             } else {
@@ -561,7 +561,7 @@ pub fn take_from_folder(
         CopyStep::NoteNewer => {
             out!(
                 "note: {FILE} in your folder changed since the env took its copy: \
-                 `luoto project apply -e {env}` takes it in"
+                 `umpio project apply -e {env}` takes it in"
             );
             Ok(None)
         }
@@ -587,7 +587,7 @@ pub fn take_from_folder(
                 Some(CopyChoice::Folder) => took(folder),
                 Some(CopyChoice::Env) => {
                     write_private(&kept_path(ctx, env), sha(&folder).as_bytes())?;
-                    out!("kept the env's {FILE} (`luoto project apply -e {env}` asks again)");
+                    out!("kept the env's {FILE} (`umpio project apply -e {env}` asks again)");
                     Ok(None)
                 }
                 _ => {
@@ -605,20 +605,20 @@ fn both_note(env: &str, asked: bool) -> String {
     let what =
         format!("note: {FILE} changed in your folder and in the env; the env's copy is read");
     if asked {
-        format!("{what} (`luoto project apply -e {env}` asks again)")
+        format!("{what} (`umpio project apply -e {env}` asks again)")
     } else {
         format!(
-            "{what}\n  compare them:        `luoto pull -e {env}`\n  \
-             take your folder's:  `luoto project apply -e {env} --from-folder`"
+            "{what}\n  compare them:        `umpio pull -e {env}`\n  \
+             take your folder's:  `umpio project apply -e {env} --from-folder`"
         )
     }
 }
 
-/// Where to fix a luoto.toml that doesn't parse: in the folder, when the env's copy is the
+/// Where to fix a umpio.toml that doesn't parse: in the folder, when the env's copy is the
 /// text taken from there.
 fn invalid_hint(env: &str, text: Option<&str>, taken: Option<&str>) -> String {
     if text.is_some() && text == taken {
-        format!("; fix it in your folder, and `luoto up -e {env}` offers to take it in")
+        format!("; fix it in your folder, and `umpio up -e {env}` offers to take it in")
     } else {
         String::new()
     }
@@ -630,7 +630,7 @@ pub fn taken_intact(took: Option<&str>, read: Option<&str>) -> bool {
     took.is_none() || took == read
 }
 
-/// On `up`: let the user decide on a luoto.toml the workspace changed. Never applies anything
+/// On `up`: let the user decide on a umpio.toml the workspace changed. Never applies anything
 /// without a yes on a terminal. Whether the user applied a change.
 pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
     // `up` reviews once its dev container runs.
@@ -646,7 +646,7 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
         )),
         State::Removed => out!(
             "note: the project no longer has {FILE}; its accepted settings still apply \
-             (`luoto project ignore -e {env}` drops them)"
+             (`umpio project ignore -e {env}` drops them)"
         ),
         // Only formatting or comments changed, or the file sets nothing: nothing is granted.
         State::Accepted | State::New
@@ -666,9 +666,9 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
             }
             if crate::prompt::interactive() {
                 set_declined(ctx, env, Some(sha(text)))?;
-                out!("not applied (`luoto project apply -e {env}` applies it later)");
+                out!("not applied (`umpio project apply -e {env}` applies it later)");
             } else {
-                out!("not applied: run `luoto project apply -e {env}` to review and apply");
+                out!("not applied: run `umpio project apply -e {env}` to review and apply");
             }
         }
         State::Changed => {
@@ -687,10 +687,10 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
             if crate::prompt::interactive() {
                 set_declined(ctx, env, Some(sha(text)))?;
                 out!(
-                    "kept the previous settings (`luoto project apply -e {env}` applies it later)"
+                    "kept the previous settings (`umpio project apply -e {env}` applies it later)"
                 );
             } else {
-                out!("not applied: run `luoto project apply -e {env}` to review and apply");
+                out!("not applied: run `umpio project apply -e {env}` to review and apply");
             }
         }
         State::Accepted | State::None | State::Declined | State::Unread => {}
@@ -698,7 +698,7 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// Accept `reviewed`, the luoto.toml text the user reviewed, and apply it to the env if it
+/// Accept `reviewed`, the umpio.toml text the user reviewed, and apply it to the env if it
 /// runs. Whether it applied now; otherwise the next `up` applies it.
 pub fn apply(ctx: &Ctx, env: &str, reviewed: &str) -> Result<bool> {
     accept(ctx, env, reviewed)?;
@@ -716,7 +716,7 @@ pub fn apply(ctx: &Ctx, env: &str, reviewed: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Stop applying the project's luoto.toml; its current text isn't offered again.
+/// Stop applying the project's umpio.toml; its current text isn't offered again.
 pub fn ignore(ctx: &Ctx, env: &str) -> Result<()> {
     let st = status(ctx, env)?;
     forget(ctx, env, st.text.as_deref())?;
@@ -762,7 +762,7 @@ mod tests {
         // Kept over this folder text before: `up` doesn't ask again.
         assert_eq!(copy_step(Take::Asking, true, true, true), CopyStep::Quiet);
         assert_eq!(copy_step(Take::Asking, true, true, false), CopyStep::Quiet);
-        // `luoto project apply` asks whatever was kept, and takes nothing without a terminal.
+        // `umpio project apply` asks whatever was kept, and takes nothing without a terminal.
         assert_eq!(copy_step(Take::Newer, true, true, true), CopyStep::Ask);
         assert_eq!(copy_step(Take::Newer, true, false, false), CopyStep::Note);
 
@@ -792,11 +792,11 @@ mod tests {
     }
 
     #[test]
-    fn a_luoto_toml_that_doesnt_parse_is_fixed_where_it_came_from() {
+    fn a_umpio_toml_that_doesnt_parse_is_fixed_where_it_came_from() {
         let broken = "repose = []\n";
         assert_eq!(
             invalid_hint("web", Some(broken), Some(broken)),
-            "; fix it in your folder, and `luoto up -e web` offers to take it in"
+            "; fix it in your folder, and `umpio up -e web` offers to take it in"
         );
         // The env's own text (a `git pull` there, the sandbox), or nothing taken: no hint.
         assert_eq!(invalid_hint("web", Some(broken), Some("ports = [1]\n")), "");
@@ -823,7 +823,7 @@ mod tests {
     fn the_committed_check_runs_nothing_of_the_repositorys_and_reads_ignored_as_not() {
         for needs in [
             "core.fsmonitor=false",
-            "ls-files --error-unmatch -- luoto.toml",
+            "ls-files --error-unmatch -- umpio.toml",
             "--no-ext-diff",
             "--no-textconv",
         ] {
@@ -892,20 +892,20 @@ mod tests {
     fn without_a_terminal_each_choice_has_its_command() {
         assert_eq!(
             both_note("web", false),
-            "note: luoto.toml changed in your folder and in the env; the env's copy is read\n  \
-             compare them:        `luoto pull -e web`\n  \
-             take your folder's:  `luoto project apply -e web --from-folder`"
+            "note: umpio.toml changed in your folder and in the env; the env's copy is read\n  \
+             compare them:        `umpio pull -e web`\n  \
+             take your folder's:  `umpio project apply -e web --from-folder`"
         );
         assert!(
             both_note("web", false)
                 .lines()
                 .all(|l| l.chars().count() <= 80)
         );
-        assert!(both_note("web", true).ends_with("(`luoto project apply -e web` asks again)"));
+        assert!(both_note("web", true).ends_with("(`umpio project apply -e web` asks again)"));
     }
 
     #[test]
-    fn a_copy_luoto_took_from_the_folder_is_not_the_envs_change() {
+    fn a_copy_umpio_took_from_the_folder_is_not_the_envs_change() {
         let accepted = "presets = [\"npm\"]\n";
         // Taken in with a typo, so never accepted; then fixed in the folder.
         let broken = "presets = [\"npm\"]\nrepose = []\n";
@@ -976,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_luoto_toml_needs_a_fresh_yes_unless_it_sets_what_was_accepted() {
+    fn a_changed_umpio_toml_needs_a_fresh_yes_unless_it_sets_what_was_accepted() {
         let a = "presets = [\"npm\"]\n";
         let old = (a.to_string(), parse(a).unwrap());
         let state = |text: &str, declined: bool| {

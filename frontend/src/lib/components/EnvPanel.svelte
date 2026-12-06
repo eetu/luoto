@@ -38,7 +38,7 @@
             : ""}
         </p>
         {#if d.sudo_needs_recreate}
-          <CopyCommand cmd={`luoto up -e ${d.name} --recreate`} />
+          <CopyCommand cmd={`umpio up -e ${d.name} --recreate`} />
         {/if}
       {/if}
       <div class="actions">

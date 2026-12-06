@@ -1,4 +1,4 @@
-//! Shell completion candidates. The shell calls `COMPLETE=<shell> luoto …` while completing,
+//! Shell completion candidates. The shell calls `COMPLETE=<shell> umpio …` while completing,
 //! so env names and profiles come from the current config and data, not a generated script.
 
 use clap_complete::engine::CompletionCandidate;

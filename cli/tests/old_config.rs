@@ -1,12 +1,12 @@
 //! A config file in an older format end to end, against the container runtime this build's
-//! instance uses (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one
+//! instance uses (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes one
 //! env there, `e2e-old-<pid>`, and a folder in your home folder, and removes both again;
-//! `doctor --fix` runs on a config of its own (`LUOTO_HOME`), never the instance's.
+//! `doctor --fix` runs on a config of its own (`UMPIO_HOME`), never the instance's.
 //!
 //! What only a real env shows: a format 1 file (`[model_servers]`, a `[shares]` folder) loading
 //! with one line said once, an env started before its first share asking for a recreate, the
 //! folder of this machine then live in the env (a new file arrives, a delete crosses, a key
-//! folder stays out), the next save writing format 2 with the old file kept, `luoto rm` taking
+//! folder stays out), the next save writing format 2 with the old file kept, `umpio rm` taking
 //! that copy too, and `doctor` reporting and rewriting an old file.
 
 #![cfg(unix)]
@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn luoto_in(home: Option<&Path>, args: &[&str]) -> Output {
-    let mut c = Command::new(LUOTO);
+fn umpio_in(home: Option<&Path>, args: &[&str]) -> Output {
+    let mut c = Command::new(UMPIO);
     c.args(args).stdin(Stdio::null());
     if let Some(h) = home {
         c.env(shared::env_var!("HOME"), h);
@@ -26,8 +26,8 @@ fn luoto_in(home: Option<&Path>, args: &[&str]) -> Output {
     c.output().unwrap()
 }
 
-fn luoto(args: &[&str]) -> Output {
-    luoto_in(None, args)
+fn umpio(args: &[&str]) -> Output {
+    umpio_in(None, args)
 }
 
 fn text(out: &Output) -> String {
@@ -40,11 +40,11 @@ fn text(out: &Output) -> String {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     assert_eq!(
         out.status.code(),
         Some(code),
-        "luoto {args:?}:\n{}",
+        "umpio {args:?}:\n{}",
         text(&out)
     );
     text(&out)
@@ -52,7 +52,7 @@ fn said(args: &[&str], code: i32) -> String {
 
 /// What `script` prints in `env`, however it exits.
 fn peek(env: &str, script: &str) -> String {
-    let out = luoto(&["shell", "-e", env, "--", "sh", "-c", script]);
+    let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -78,19 +78,19 @@ struct Cleanup {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.env, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.env, "--yes"]);
         let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
 #[test]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
     let pid = std::process::id();
     let home = PathBuf::from(std::env::var("HOME").unwrap());
     let c = Cleanup {
         env: format!("e2e-old-{pid}"),
-        folder: home.join(format!("luoto-e2e-{pid}")),
+        folder: home.join(format!("umpio-e2e-{pid}")),
     };
     let e = c.env.as_str();
     std::fs::create_dir_all(c.folder.join(".ssh")).unwrap();
@@ -214,12 +214,12 @@ fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
         "[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n",
     )
     .unwrap();
-    let doctor = text(&luoto_in(Some(iso.path()), &["doctor"]));
+    let doctor = text(&umpio_in(Some(iso.path()), &["doctor"]));
     assert!(doctor.contains("is format 1"), "{doctor}");
-    let fixed = text(&luoto_in(Some(iso.path()), &["doctor", "--fix"]));
+    let fixed = text(&umpio_in(Some(iso.path()), &["doctor", "--fix"]));
     assert!(fixed.contains("rewritten in format 2"), "{fixed}");
     assert!(std::fs::read_to_string(&t).unwrap().contains("[servers.m]"));
     assert!(t.with_extension("toml.v1").exists());
-    let again = text(&luoto_in(Some(iso.path()), &["doctor"]));
+    let again = text(&umpio_in(Some(iso.path()), &["doctor"]));
     assert!(again.contains("config: format 2"), "{again}");
 }

@@ -48,17 +48,17 @@ const VERDICT = {
 const HARNESSES = `The test harnesses, and what each is for:
 - unit tests beside the code (cargo test --workspace), the frontend's (yarn test) and Playwright (just test-ui; just review-ui for layout corner cases)
 - property tests (proptest): the relay simulator (source, Check and receiver joined in memory, frames lost, reordered, cut) and the gate policy invariants (a denied request makes no upstream DNS or TCP, a credential reaches only its own host and port)
-- docs as tests (cli/src/doc_tests.rs): every TOML block in the docs loads as the file it shows, every luoto command in them parses
+- docs as tests (cli/src/doc_tests.rs): every TOML block in the docs loads as the file it shows, every umpio command in them parses
 - the CLI harness (cli/tests/cli.rs): the built binary against a stub runtime; 80 columns, errors naming their fix, text and --json alike, files that load again
 - upgrade fixtures (cli/tests/fixtures/upgrade/<version>/): env files each release wrote, loaded, upgraded twice the same way, saved
 - integration (just it): gate and vault spawned against wiremock
-- e2e (just e2e): real envs in the luoto-dev instance on a runtime`
+- e2e (just e2e): real envs in the umpio-dev instance on a runtime`
 
 const AREAS = [
   {
     key: 'boundary',
     paths: 'gate/ vault/ shared/src/ tools/src/ cli/src/{compile,secrets,servers,shares,liverelay,trust,credentials,sync,rules}.rs',
-    focus: `The security boundary (SECURITY.md is the threat model). Secrets never touch disk or argv and never reach the sandbox; a credential goes only to its own host, port, methods and paths; a denied request causes no upstream DNS, TCP or SNI; redirects pass only as Policy.redirects permits; nothing from the sandbox (requests, luoto.toml, relay frames, archive entries) widens access or writes outside where it may; the relay reads nothing through a link and the receiver writes nothing through one.`,
+    focus: `The security boundary (SECURITY.md is the threat model). Secrets never touch disk or argv and never reach the sandbox; a credential goes only to its own host, port, methods and paths; a denied request causes no upstream DNS, TCP or SNI; redirects pass only as Policy.redirects permits; nothing from the sandbox (requests, umpio.toml, relay frames, archive entries) widens access or writes outside where it may; the relay reads nothing through a link and the receiver writes nothing through one.`,
   },
   {
     key: 'lifecycle',
@@ -68,7 +68,7 @@ const AREAS = [
   {
     key: 'platforms',
     paths: 'cli/src/{runtime,machine,tunlink,hostdial,disk,names,ssh,notify}.rs tools/ image/ Containerfile',
-    focus: `Runtimes and platforms. Podman (luoto's VM on macOS and Windows), Docker and Apple's container each get what they need (runtime.rs is the only caller of a runtime binary); gVisor quirks; Windows paths (backslashes, \\\\?\\ prefixes, TOML basic strings); Linux-only code behind cfg; an exec's output read as it comes; nothing waits on a VM to read what another sent.`,
+    focus: `Runtimes and platforms. Podman (umpio's VM on macOS and Windows), Docker and Apple's container each get what they need (runtime.rs is the only caller of a runtime binary); gVisor quirks; Windows paths (backslashes, \\\\?\\ prefixes, TOML basic strings); Linux-only code behind cfg; an exec's output read as it comes; nothing waits on a VM to read what another sent.`,
   },
   {
     key: 'conventions',
@@ -87,7 +87,7 @@ if (!AREAS.length) {
 }
 
 function review(a) {
-  return `You review luoto's release branch (HEAD) against ${base}, in one area: ${a.key}.
+  return `You review umpio's release branch (HEAD) against ${base}, in one area: ${a.key}.
 
 ${a.focus}
 
@@ -97,7 +97,7 @@ ${a.key === 'coverage' ? '' : HARNESSES}`
 }
 
 function verify(f, a) {
-  return `A reviewer of luoto's release branch (HEAD, against ${base}) reports, in the ${a.key} area:
+  return `A reviewer of umpio's release branch (HEAD, against ${base}) reports, in the ${a.key} area:
 
 ${f.title}
 ${f.file}${f.line ? `:${f.line}` : ''} (${f.severity})

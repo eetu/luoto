@@ -1,4 +1,4 @@
-//! What `luoto ui` hears of new events. The watcher follows every running gate and the vault
+//! What `umpio ui` hears of new events. The watcher follows every running gate and the vault
 //! into the event store (`history`), and the UI follows none: every [`LOOK_EVERY`] it reads the
 //! rows stored since its last look, forgets what they say changed (`Cache::heard`) and tells
 //! connected browsers. A look is a read of a local file, never a call into the VM, and needs
@@ -130,7 +130,7 @@ impl Keeper {
                 self.said = true;
                 crate::progress::note(
                     "the background watcher isn't running, so new egress doesn't show here; \
-                     `luoto logs watcher` says why",
+                     `umpio logs watcher` says why",
                 );
             }
             Act::Runs => self.said = false,

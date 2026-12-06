@@ -109,7 +109,7 @@ impl Scope {
 }
 
 impl Feed {
-    /// The feed as `luoto feed list` shows it: its service's own short name.
+    /// The feed as `umpio feed list` shows it: its service's own short name.
     pub fn label(&self) -> String {
         match self {
             Feed::Azure(f) => f.entry(),
@@ -130,7 +130,7 @@ impl Feed {
 
 fn unknown(entry: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "`{}` is no feed luoto knows: give the URL your package manager's settings have, of \
+        "`{}` is no feed umpio knows: give the URL your package manager's settings have, of \
          Azure DevOps (`…/_packaging/<feed>/…`), GitHub Packages \
          (`https://npm.pkg.github.com/<owner>`, …), Gitea or Forgejo \
          (`…/api/packages/<owner>/…`) or GitLab (`…/api/v4/projects/<ID>/packages/…`)",
@@ -168,7 +168,7 @@ pub fn parse(entry: &str) -> Result<Feed> {
         if e.contains("://") {
             return Err(unknown(entry));
         }
-        // What `luoto feed list` shows: `github.com/<owner>`, `<host>/<feed path>`.
+        // What `umpio feed list` shows: `github.com/<owner>`, `<host>/<feed path>`.
         if let Some(owner) = e.strip_prefix("github.com/") {
             return Ok(Feed::Github {
                 owner: github_entry(owner.trim_end_matches('/'))?,
@@ -357,7 +357,7 @@ mod tests {
             );
         }
         assert!(parse("https://npm.pkg.github.com").is_err());
-        // What `luoto feed list` shows reads back as the same feed.
+        // What `umpio feed list` shows reads back as the same feed.
         for url in [
             "https://npm.pkg.github.com/acme",
             "https://git.acme.internal:3443/api/packages/acme/npm/",

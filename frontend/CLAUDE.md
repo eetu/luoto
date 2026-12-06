@@ -1,6 +1,6 @@
 # frontend
 
-SvelteKit (runes) SPA, adapter-static to `dist/`, embedded into `luoto` by rust-embed (the
+SvelteKit (runes) SPA, adapter-static to `dist/`, embedded into `umpio` by rust-embed (the
 `cli/build.rs` re-embeds on rebuild). halo-design tokens in `src/lib/styles/halo.css`
 (verbatim copy of the family file; `fonts.css` bundles its fonts, as the page fetches
 nothing off this machine); halo-interaction shell: env list and the vault
@@ -32,7 +32,7 @@ nothing off this machine); halo-interaction shell: env list and the vault
   takes every key, Escape included (only the panel's, the split's and the palette's keys get
   through); right-click on it opens the app's menu although xterm puts a textarea there; the
   list's items are buttons with `aria-current`, each holding a close button. Output is binary
-  frames acknowledged once drawn (`{"ack":n}`); text frames are luoto's own.
+  frames acknowledged once drawn (`{"ack":n}`); text frames are umpio's own.
 - Region sizes (env list, side panel, the panel, its list) are dragged on `Splitter`
   (arrows nudge, a double-click resets) and kept per browser by `layout.svelte.ts`.
 - The command palette (`CommandPalette.svelte` on the one Modal, `commands.svelte.ts`):

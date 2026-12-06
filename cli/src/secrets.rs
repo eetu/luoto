@@ -3,7 +3,7 @@
 //!
 //! Ref schemes:
 //! - `op://vault/item/field` — 1Password CLI (desktop biometric unlock, or a service account);
-//!   `?account=<account ID>` reads it from that account, when the app has several (luoto's own
+//!   `?account=<account ID>` reads it from that account, when the app has several (umpio's own
 //!   parameter: 1Password's refs name no account)
 //! - `vault://mount/path#field` — OpenBao / HashiCorp Vault KV via the `bao` or `vault` CLI
 //! - `keyring:service/account` — macOS Keychain, Windows Credential Manager, Secret Service
@@ -91,7 +91,7 @@ fn scheme_ok(r: &str) -> bool {
 pub fn check_ref(r: &str) -> Result<()> {
     if r.starts_with(AZCLI) {
         bail!(
-            "`{r}` is luoto's own ref for [credentials.azure], which reads your az login \
+            "`{r}` is umpio's own ref for [credentials.azure], which reads your az login \
              without one"
         );
     }
@@ -301,7 +301,7 @@ fn file_path(p: &str) -> Result<PathBuf> {
 static OP_SESSIONS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// What to do when `op` isn't signed in on this terminal.
-const OP_SIGN_IN: &str = "1Password isn't signed in: run `eval $(op signin)` before luoto, or \
+const OP_SIGN_IN: &str = "1Password isn't signed in: run `eval $(op signin)` before umpio, or \
                           turn on Settings > Developer > Integrate with 1Password CLI in the \
                           1Password app, which unlocks `op` with the app in every terminal";
 
@@ -1216,7 +1216,7 @@ mod tests {
             "op://v/i/f".to_string(),
             "op://v/i/f?account=acme.1password.com".to_string(),
             "op://v/i/f?account=AAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
-            format!("keyring:luoto/x?account={ACME}"),
+            format!("keyring:umpio/x?account={ACME}"),
         ] {
             assert_eq!(describe_ref(&plain, &accounts), plain);
             assert_eq!(op_account_id(&plain).is_some(), plain.contains("=AAAA"));
@@ -1433,7 +1433,7 @@ mod tests {
 
     #[test]
     fn an_unset_variable_is_named_by_the_caller_not_the_error() {
-        let name = "LUOTO_TEST_NEVER_SET_7Q2";
+        let name = "UMPIO_TEST_NEVER_SET_7Q2";
         let e = resolve(&GlobalConfig::default(), &format!("env:{name}")).unwrap_err();
         assert_eq!(e.to_string(), "environment variable not set");
     }
@@ -1459,7 +1459,7 @@ mod tests {
         for (r, unattended_by_default) in [
             ("op://v/i/f", false),
             ("env:X", false),
-            ("keyring:luoto/x", true),
+            ("keyring:umpio/x", true),
             ("file:/k", true),
             ("vault://secret/x#f", true),
             ("azcli:https://management.azure.com/", true),

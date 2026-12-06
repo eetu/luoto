@@ -1,6 +1,6 @@
-//! `luoto uninstall`: remove what this instance (`names::instance`) made, after one question
+//! `umpio uninstall`: remove what this instance (`names::instance`) made, after one question
 //! that lists it: its envs' containers, networks and volumes, the vault, its images, its
-//! keychain entries, its config and data folders, and luoto's VM. The other instance shares
+//! keychain entries, its config and data folders, and umpio's VM. The other instance shares
 //! the VM, so nothing it made is touched, and the VM goes only when nothing but this
 //! instance's objects is in it and the other instance isn't set up to use it. Each step
 //! reports its result and a failure leaves the rest to run; the binary stays, and the last
@@ -21,8 +21,8 @@ use crate::{config, machine, names, release, ssh, watch};
 pub fn uninstall(yes: bool) -> Result<ExitCode> {
     if std::env::var_os(crate::paths::HOME_VAR).is_some() {
         bail!(
-            "{} is set, and envs under it share this luoto's vault, images and VM: \
-             `luoto rm` them and delete the folder instead",
+            "{} is set, and envs under it share this umpio's vault, images and VM: \
+             `umpio rm` them and delete the folder instead",
             crate::paths::HOME_VAR
         );
     }
@@ -31,7 +31,7 @@ pub fn uninstall(yes: bool) -> Result<ExitCode> {
     let binary = std::env::current_exe()
         .and_then(|p| p.canonicalize())
         .map_or_else(
-            |_| "remove the luoto binary".into(),
+            |_| "remove the umpio binary".into(),
             |p| remove_binary_hint(&p),
         );
     if plan.is_empty() {
@@ -49,7 +49,7 @@ pub fn uninstall(yes: bool) -> Result<ExitCode> {
     }
     println!("{}", plan.describe(&paths, &binary));
     if !yes && !confirm("Remove all this?") {
-        return Err(crate::prompt::declined("removed", "luoto uninstall --yes"));
+        return Err(crate::prompt::declined("removed", "umpio uninstall --yes"));
     }
     let failed = plan.carry_out(&paths);
     if failed == 0 {
@@ -57,7 +57,7 @@ pub fn uninstall(yes: bool) -> Result<ExitCode> {
         Ok(ExitCode::SUCCESS)
     } else {
         out!(
-            "\n{failed} step(s) failed, listed above; `luoto uninstall` again tries what is \
+            "\n{failed} step(s) failed, listed above; `umpio uninstall` again tries what is \
              left. The binary stays: {binary}"
         );
         Ok(ExitCode::FAILURE)
@@ -89,7 +89,7 @@ struct Inventory {
 
 #[derive(Debug, PartialEq)]
 enum Vm {
-    /// Not luoto's VM that the runtime uses, or none.
+    /// Not umpio's VM that the runtime uses, or none.
     Absent,
     Remove,
     /// Why it stays.
@@ -115,7 +115,7 @@ impl Plan {
             ),
             (
                 paths.data.clone(),
-                "env state and CAs, luoto's SSH key, events and logs",
+                "env state and CAs, umpio's SSH key, events and logs",
             ),
             (
                 crate::shares::old_root()
@@ -178,9 +178,9 @@ impl Plan {
                 match &i.vm {
                     Vm::Remove => line(
                         "VM",
-                        format!("luoto's VM `{}`, with all in it", machine::NAME),
+                        format!("umpio's VM `{}`, with all in it", machine::NAME),
                     ),
-                    Vm::Keep(why) => stays.push(format!("luoto's VM `{}`: {why}", machine::NAME)),
+                    Vm::Keep(why) => stays.push(format!("umpio's VM `{}`: {why}", machine::NAME)),
                     Vm::Absent if i.theirs > 0 => stays.push(format!(
                         "{}'s {} containers and volumes, and the images they use",
                         self.other, i.theirs
@@ -189,7 +189,7 @@ impl Plan {
                 }
             }
             Err(why) => stays.push(format!(
-                "containers, volumes, images and luoto's VM, not looked at: {why}"
+                "containers, volumes, images and umpio's VM, not looked at: {why}"
             )),
         }
         if !self.keys.is_empty() {
@@ -219,7 +219,7 @@ impl Plan {
         );
         if ssh::include_present(paths) {
             stays.push(format!(
-                "`{}` in ~/.ssh/config (luoto never edits that file; remove the line)",
+                "`{}` in ~/.ssh/config (umpio never edits that file; remove the line)",
                 ssh::include_line(paths)
             ));
         }
@@ -315,7 +315,7 @@ fn each(list: &[String], rm: &dyn Fn(&str) -> Result<()>) -> Result<String> {
     }
 }
 
-/// Remove luoto's VM once nothing is left in it: what failed to go stays, and so does the VM.
+/// Remove umpio's VM once nothing is left in it: what failed to go stays, and so does the VM.
 fn remove_vm(rt: &Runtime) -> Result<String> {
     let left: usize = [
         &["ps", "-a", "--format", "{{.Names}}"][..],
@@ -331,7 +331,7 @@ fn remove_vm(rt: &Runtime) -> Result<String> {
         bail!("kept: {left} container(s) or volume(s) are still in it");
     }
     machine::remove(&rt.bin)?;
-    Ok(format!("luoto's VM `{}` removed", machine::NAME))
+    Ok(format!("umpio's VM `{}` removed", machine::NAME))
 }
 
 fn remove_keys(inst: &str, keys: &[Key]) -> Result<String> {
@@ -359,7 +359,7 @@ fn remove_keys(inst: &str, keys: &[Key]) -> Result<String> {
 }
 
 /// Remove `dir`, and its parent when that is the instance's own and left empty (Windows keeps
-/// config and data in `…\luoto\config` and `…\luoto\data`).
+/// config and data in `…\umpio\config` and `…\umpio\data`).
 fn remove_dir(dir: &Path, inst: &str) -> Result<()> {
     std::fs::remove_dir_all(dir)?;
     if let Some(parent) = dir.parent()
@@ -370,14 +370,14 @@ fn remove_dir(dir: &Path, inst: &str) -> Result<()> {
     Ok(())
 }
 
-/// What the runtime holds of this instance's, and whether luoto's VM can go.
+/// What the runtime holds of this instance's, and whether umpio's VM can go.
 fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     let global =
         config::load_global(paths).map_err(|e| format!("config.toml doesn't load ({e:#})"))?;
     let rt = Runtime::from_config(&global).map_err(|e| format!("{e:#}"))?;
     let in_vm = rt.flavor == Flavor::Podman
         && machine::supported()
-        && machine::is_luoto(rt.connection.as_deref());
+        && machine::is_umpio(rt.connection.as_deref());
     if in_vm && !machine::exists(&rt.bin) {
         return Ok(Inventory {
             rt,
@@ -390,7 +390,7 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
         });
     }
     if in_vm {
-        machine::start(&rt.bin, false).map_err(|e| format!("luoto's VM didn't start ({e:#})"))?;
+        machine::start(&rt.bin, false).map_err(|e| format!("umpio's VM didn't start ({e:#})"))?;
     }
     let expected: BTreeSet<String> = envs.iter().flat_map(|e| own_names(e)).collect();
     let sorted = |kind| {
@@ -436,13 +436,13 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     })
 }
 
-/// Whether the other instance's config.toml points at luoto's VM (or can't be read).
+/// Whether the other instance's config.toml points at umpio's VM (or can't be read).
 fn other_uses_vm() -> bool {
     let Ok(p) = Paths::of(names::other_instance()) else {
         return false;
     };
     match config::load_global(&p) {
-        Ok(g) => machine::is_luoto(g.connection.as_deref()),
+        Ok(g) => machine::is_umpio(g.connection.as_deref()),
         Err(_) => p.global_config().exists(),
     }
 }
@@ -454,7 +454,7 @@ fn vm_verdict(other: &str, theirs: usize, foreign: usize, other_uses: bool) -> V
         ))
     } else if foreign > 0 {
         Vm::Keep(format!(
-            "{foreign} container(s) or volume(s) luoto didn't make are in it"
+            "{foreign} container(s) or volume(s) umpio didn't make are in it"
         ))
     } else if other_uses {
         Vm::Keep(format!(
@@ -484,7 +484,7 @@ enum Kind {
     Volume,
 }
 
-/// A container, network or volume with luoto's labels (empty when it has none).
+/// A container, network or volume with umpio's labels (empty when it has none).
 #[derive(Debug, Clone, PartialEq)]
 struct Obj {
     name: String,
@@ -610,7 +610,7 @@ fn apple_image_listing(json: &str) -> String {
 
 #[derive(Debug, Default, PartialEq)]
 struct Sorted {
-    /// This instance's: named so with luoto's labels, or with an env's names from this config.
+    /// This instance's: named so with umpio's labels, or with an env's names from this config.
     mine: Vec<String>,
     /// The other instance's.
     theirs: usize,
@@ -731,11 +731,11 @@ fn remove_binary_hint(exe: &Path) -> String {
     let path = exe.display().to_string();
     let lower = path.to_lowercase();
     if lower.contains("/cellar/") || lower.contains("brew/") {
-        "`brew uninstall luoto` (then `brew untap eetu/tap`)".into()
+        "`brew uninstall umpio` (then `brew untap umpio/tap`)".into()
     } else if lower.contains("\\scoop\\") {
-        "`scoop uninstall luoto` (then `scoop bucket rm luoto`)".into()
+        "`scoop uninstall umpio` (then `scoop bucket rm umpio`)".into()
     } else if lower.contains("/.cargo/bin/") {
-        "`cargo uninstall luoto`".into()
+        "`cargo uninstall umpio`".into()
     } else if lower.contains("/target/") {
         format!("a build in your source checkout ({})", ssh::tilde(exe))
     } else {
@@ -750,24 +750,24 @@ mod tests {
     #[test]
     fn apple_listings_give_names_labels_and_image_refs() {
         let objs = parse_apple_objects(
-            r#"[{"configuration":{"labels":{"luoto.env":"ae","luoto.role":"work"},"name":"luoto-dev-ae-work"},"id":"luoto-dev-ae-work"},
+            r#"[{"configuration":{"labels":{"umpio.env":"ae","umpio.role":"work"},"name":"umpio-dev-ae-work"},"id":"umpio-dev-ae-work"},
                 {"configuration":{"labels":{"com.apple.container.resource.role":"builtin"}},"id":"default"}]"#,
         )
         .unwrap();
         assert_eq!(
             objs,
             vec![
-                obj("luoto-dev-ae-work", "ae", "work"),
+                obj("umpio-dev-ae-work", "ae", "work"),
                 obj("default", "", "")
             ]
         );
         let listing = apple_image_listing(
-            r#"[{"configuration":{"name":"localhost/luoto-gate:dev","descriptor":{"digest":"sha256:ab"}}},
-                {"configuration":{"name":"reg.example:5000/luoto-base","descriptor":{"digest":"sha256:cd"}}}]"#,
+            r#"[{"configuration":{"name":"localhost/umpio-gate:dev","descriptor":{"digest":"sha256:ab"}}},
+                {"configuration":{"name":"reg.example:5000/umpio-base","descriptor":{"digest":"sha256:cd"}}}]"#,
         );
         assert_eq!(
             listing,
-            "localhost/luoto-gate\tdev\tsha256:ab\nreg.example:5000/luoto-base\t\tsha256:cd"
+            "localhost/umpio-gate\tdev\tsha256:ab\nreg.example:5000/umpio-base\t\tsha256:cd"
         );
     }
 
@@ -782,45 +782,45 @@ mod tests {
     #[test]
     fn each_instance_keeps_to_its_own_objects() {
         let objs = [
-            obj("luoto-web", "web", "dev"),
-            obj("luoto-web-gate", "web", "gate"),
-            obj("luoto-vault", "", "vault"),
-            obj("luoto-dev-web", "web", "dev"),
-            obj("luoto-dev-web-gate", "web", "gate"),
-            obj("luoto-dev-vault", "", "vault"),
+            obj("umpio-web", "web", "dev"),
+            obj("umpio-web-gate", "web", "gate"),
+            obj("umpio-vault", "", "vault"),
+            obj("umpio-dev-web", "web", "dev"),
+            obj("umpio-dev-web-gate", "web", "gate"),
+            obj("umpio-dev-vault", "", "vault"),
             // Labelled, but under no name either instance gives.
-            obj("luoto-stray", "web", "dev"),
+            obj("umpio-stray", "web", "dev"),
             // Unlabelled: an env of this config by name, and the user's own.
-            obj("luoto-api-home", "", ""),
+            obj("umpio-api-home", "", ""),
             obj("postgres", "", ""),
         ];
-        let expected: BTreeSet<String> = ["luoto-api-home".to_string()].into();
-        let release = sort(&objs, "luoto", "luoto-dev", &expected);
+        let expected: BTreeSet<String> = ["umpio-api-home".to_string()].into();
+        let release = sort(&objs, "umpio", "umpio-dev", &expected);
         assert_eq!(
             release.mine,
             [
-                "luoto-web",
-                "luoto-web-gate",
-                "luoto-vault",
-                "luoto-api-home"
+                "umpio-web",
+                "umpio-web-gate",
+                "umpio-vault",
+                "umpio-api-home"
             ]
         );
         assert_eq!((release.theirs, release.foreign), (3, 2));
-        let dev = sort(&objs, "luoto-dev", "luoto", &BTreeSet::new());
+        let dev = sort(&objs, "umpio-dev", "umpio", &BTreeSet::new());
         assert_eq!(
             dev.mine,
-            ["luoto-dev-web", "luoto-dev-web-gate", "luoto-dev-vault"]
+            ["umpio-dev-web", "umpio-dev-web-gate", "umpio-dev-vault"]
         );
         assert_eq!((dev.theirs, dev.foreign), (3, 3));
     }
 
     #[test]
     fn a_name_of_this_config_never_takes_the_other_instances_object() {
-        // A source build's env `web` is `luoto-dev-web`; a release env named `dev-web`
+        // A source build's env `web` is `umpio-dev-web`; a release env named `dev-web`
         // (older than the rule against such names) would expect the same name.
-        let objs = [obj("luoto-dev-web", "web", "dev")];
-        let expected: BTreeSet<String> = ["luoto-dev-web".to_string()].into();
-        let s = sort(&objs, "luoto", "luoto-dev", &expected);
+        let objs = [obj("umpio-dev-web", "web", "dev")];
+        let expected: BTreeSet<String> = ["umpio-dev-web".to_string()].into();
+        let s = sort(&objs, "umpio", "umpio-dev", &expected);
         assert!(s.mine.is_empty());
         assert_eq!(s.theirs, 1);
     }
@@ -828,13 +828,13 @@ mod tests {
     #[test]
     fn inspect_output_parses_for_podman_and_docker() {
         let objs = parse_objects(
-            "luoto-web\tweb\tdev\n/luoto-vault\t\tvault\npostgres\t<no value>\t<no value>\n\n",
+            "umpio-web\tweb\tdev\n/umpio-vault\t\tvault\npostgres\t<no value>\t<no value>\n\n",
         );
         assert_eq!(
             objs,
             [
-                obj("luoto-web", "web", "dev"),
-                obj("luoto-vault", "", "vault"),
+                obj("umpio-web", "web", "dev"),
+                obj("umpio-vault", "", "vault"),
                 obj("postgres", "", ""),
             ]
         );
@@ -842,56 +842,56 @@ mod tests {
 
     #[test]
     fn the_vm_goes_only_when_nothing_else_needs_it() {
-        assert_eq!(vm_verdict("luoto-dev", 0, 0, false), Vm::Remove);
+        assert_eq!(vm_verdict("umpio-dev", 0, 0, false), Vm::Remove);
         assert!(
-            matches!(vm_verdict("luoto-dev", 2, 0, false), Vm::Keep(w) if w.contains("luoto-dev's envs"))
+            matches!(vm_verdict("umpio-dev", 2, 0, false), Vm::Keep(w) if w.contains("umpio-dev's envs"))
         );
         assert!(
-            matches!(vm_verdict("luoto-dev", 0, 1, false), Vm::Keep(w) if w.contains("didn't make"))
+            matches!(vm_verdict("umpio-dev", 0, 1, false), Vm::Keep(w) if w.contains("didn't make"))
         );
         assert!(
-            matches!(vm_verdict("luoto", 0, 0, true), Vm::Keep(w) if w.contains("`luoto uninstall`"))
+            matches!(vm_verdict("umpio", 0, 0, true), Vm::Keep(w) if w.contains("`umpio uninstall`"))
         );
     }
 
     #[test]
     fn images_of_this_instance_by_tag_or_digest() {
-        let listing = "ghcr.io/eetu/luoto-gate\t<none>\tsha256:aa\n\
-                       ghcr.io/eetu/luoto-gate\t<none>\tsha256:bb\n\
-                       localhost/luoto-gate\tdev\tsha256:cc\n\
-                       ghcr.io/eetu/luoto-base\t0.3.0\tsha256:dd\n\
+        let listing = "ghcr.io/umpio/umpio-gate\t<none>\tsha256:aa\n\
+                       ghcr.io/umpio/umpio-gate\t<none>\tsha256:bb\n\
+                       localhost/umpio-gate\tdev\tsha256:cc\n\
+                       ghcr.io/umpio/umpio-base\t0.3.0\tsha256:dd\n\
                        docker.io/library/postgres\t16\tsha256:ee\n\
                        <none>\t<none>\t<none>\n";
         let release = [
-            "ghcr.io/eetu/luoto-gate".into(),
-            "ghcr.io/eetu/luoto-base".into(),
+            "ghcr.io/umpio/umpio-gate".into(),
+            "ghcr.io/umpio/umpio-base".into(),
         ];
         assert_eq!(
             image_refs(listing, &release),
             [
-                "ghcr.io/eetu/luoto-base:0.3.0",
-                "ghcr.io/eetu/luoto-gate@sha256:aa",
-                "ghcr.io/eetu/luoto-gate@sha256:bb",
+                "ghcr.io/umpio/umpio-base:0.3.0",
+                "ghcr.io/umpio/umpio-gate@sha256:aa",
+                "ghcr.io/umpio/umpio-gate@sha256:bb",
             ]
         );
         assert_eq!(
-            image_refs(listing, &["localhost/luoto-gate".into()]),
-            ["localhost/luoto-gate:dev"]
+            image_refs(listing, &["localhost/umpio-gate".into()]),
+            ["localhost/umpio-gate:dev"]
         );
     }
 
     #[test]
     fn references_lose_tags_and_digests() {
         assert_eq!(
-            repo_of("ghcr.io/eetu/luoto-gate@sha256:aa"),
-            "ghcr.io/eetu/luoto-gate"
+            repo_of("ghcr.io/umpio/umpio-gate@sha256:aa"),
+            "ghcr.io/umpio/umpio-gate"
         );
-        assert_eq!(repo_of("localhost/luoto-gate:dev"), "localhost/luoto-gate");
+        assert_eq!(repo_of("localhost/umpio-gate:dev"), "localhost/umpio-gate");
         assert_eq!(
-            repo_of("localhost:5000/luoto-gate"),
-            "localhost:5000/luoto-gate"
+            repo_of("localhost:5000/umpio-gate"),
+            "localhost:5000/umpio-gate"
         );
-        assert!(image_family().ends_with("luoto-*"));
+        assert!(image_family().ends_with("umpio-*"));
         for r in repos() {
             assert_eq!(repo_of(&r), r);
         }
@@ -899,19 +899,19 @@ mod tests {
 
     #[test]
     fn keychain_accounts_come_from_this_instances_refs_only() {
-        let text = r#"oauth_token = "keyring:luoto/anthropic.oauth_token"
-token = "keyring:luoto/github.token-2"
-key = "keyring:luoto-dev/ssh.key"
+        let text = r#"oauth_token = "keyring:umpio/anthropic.oauth_token"
+token = "keyring:umpio/github.token-2"
+key = "keyring:umpio-dev/ssh.key"
 other = "keyring:corp/vpn"
-service_account_token = 'keyring:luoto/op-sa'"#;
+service_account_token = 'keyring:umpio/op-sa'"#;
         assert_eq!(
-            keyring_accounts(text, "luoto"),
+            keyring_accounts(text, "umpio"),
             ["anthropic.oauth_token", "github.token-2", "op-sa"]
                 .map(String::from)
                 .into()
         );
         assert_eq!(
-            keyring_accounts(text, "luoto-dev"),
+            keyring_accounts(text, "umpio-dev"),
             ["ssh.key".to_string()].into()
         );
     }
@@ -919,11 +919,11 @@ service_account_token = 'keyring:luoto/op-sa'"#;
     #[test]
     fn the_hint_names_how_to_remove_the_binary() {
         let h = |p: &str| remove_binary_hint(Path::new(p));
-        assert!(h("/opt/homebrew/Cellar/luoto/0.3.1/bin/luoto").contains("brew uninstall"));
-        assert!(h(r"C:\Users\x\scoop\apps\luoto\current\luoto.exe").contains("scoop uninstall"));
-        assert!(h("/home/x/.cargo/bin/luoto").contains("cargo uninstall"));
-        assert!(h("/home/x/src/luoto/target/debug/luoto").contains("source checkout"));
-        assert_eq!(h("/opt/bin/luoto"), "delete /opt/bin/luoto");
+        assert!(h("/opt/homebrew/Cellar/umpio/0.3.1/bin/umpio").contains("brew uninstall"));
+        assert!(h(r"C:\Users\x\scoop\apps\umpio\current\umpio.exe").contains("scoop uninstall"));
+        assert!(h("/home/x/.cargo/bin/umpio").contains("cargo uninstall"));
+        assert!(h("/home/x/src/umpio/target/debug/umpio").contains("source checkout"));
+        assert_eq!(h("/opt/bin/umpio"), "delete /opt/bin/umpio");
     }
 
     #[test]
@@ -953,22 +953,22 @@ service_account_token = 'keyring:luoto/op-sa'"#;
             api: None,
         };
         let plan = Plan {
-            inst: "luoto",
-            other: "luoto-dev",
+            inst: "umpio",
+            other: "umpio-dev",
             envs: vec!["web".into(), "api".into()],
             runtime: Ok(Inventory {
                 rt,
                 containers: vec![
-                    "luoto-web".into(),
-                    "luoto-web-gate".into(),
-                    "luoto-vault".into(),
+                    "umpio-web".into(),
+                    "umpio-web-gate".into(),
+                    "umpio-vault".into(),
                 ],
-                networks: vec!["luoto-web".into(), "luoto-web-out".into()],
-                volumes: vec!["luoto-web-work".into(), "luoto-web-home".into()],
-                images: vec!["ghcr.io/eetu/luoto-gate@sha256:aa".into()],
+                networks: vec!["umpio-web".into(), "umpio-web-out".into()],
+                volumes: vec!["umpio-web-work".into(), "umpio-web-home".into()],
+                images: vec!["ghcr.io/umpio/umpio-gate@sha256:aa".into()],
                 theirs: 4,
                 vm: Vm::Keep(
-                    "luoto-dev's envs or vault are in it (4 containers and volumes)".into(),
+                    "umpio-dev's envs or vault are in it (4 containers and volumes)".into(),
                 ),
             }),
             keys: vec![Key {
@@ -978,14 +978,14 @@ service_account_token = 'keyring:luoto/op-sa'"#;
             keys_note: None,
             dirs: vec![(paths.config.clone(), "env configs")],
         };
-        let text = plan.describe(&paths, "`brew uninstall luoto`");
+        let text = plan.describe(&paths, "`brew uninstall umpio`");
         for line in [
             "  envs        web, api, with their workspaces and homes",
-            "  containers  luoto-web, luoto-web-gate, luoto-vault",
+            "  containers  umpio-web, umpio-web-gate, umpio-vault",
             "  networks    2",
-            "  keychain    luoto/anthropic.oauth_token",
-            "It leaves:\n  luoto's VM `luoto`: luoto-dev's envs or vault are in it",
-            "  the binary: `brew uninstall luoto`",
+            "  keychain    umpio/anthropic.oauth_token",
+            "It leaves:\n  umpio's VM `umpio`: umpio-dev's envs or vault are in it",
+            "  the binary: `brew uninstall umpio`",
         ] {
             assert!(text.contains(line), "{line} not in\n{text}");
         }

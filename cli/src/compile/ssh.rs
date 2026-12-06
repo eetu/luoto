@@ -87,7 +87,7 @@ pub(super) fn compile_ssh(b: &mut Builder, c: Option<&SshCred>) -> Result<(Vec<S
         );
         if lines.len() == before {
             bail!(
-                "credentials.ssh: luoto pins no host key for `{host}`; add its known_hosts line to host_keys"
+                "credentials.ssh: umpio pins no host key for `{host}`; add its known_hosts line to host_keys"
             );
         }
         b.rule(
@@ -142,11 +142,11 @@ mod tests {
         };
         for want in [
             "[credentials.ssh] of config.toml's [library.work] is left out",
-            "it goes from [library.work], or `work` from the env's `uses` (`luoto edit -e t`)",
+            "it goes from [library.work], or `work` from the env's `uses` (`umpio edit -e t`)",
         ] {
             assert!(line.contains(want), "{want}: {line}");
         }
-        assert!(!line.contains("`luoto edit -e t` removes it"), "{line}");
+        assert!(!line.contains("`umpio edit -e t` removes it"), "{line}");
         assert!(!held.bindings.contains_key("ssh"));
     }
 

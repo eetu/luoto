@@ -260,7 +260,7 @@ jobs:
         runtime: [podman, docker]
     runs-on: ubuntu-latest
     env:
-      LUOTO_HOME: ${{ github.workspace }}/.luoto-ci
+      UMPIO_HOME: ${{ github.workspace }}/.umpio-ci
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -269,7 +269,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build -p cli
       # The images, built by buildx with their layers in GitHub's cache (cargo-chef's dependency
-      # layer among them), so `luoto setup` finds them instead of building from scratch. Only
+      # layer among them), so `umpio setup` finds them instead of building from scratch. Only
       # main writes the cache, from one leg; other refs read main's.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Image gate
@@ -279,7 +279,7 @@ jobs:
           file: Containerfile
           target: gate
           load: true
-          tags: localhost/luoto-gate:dev
+          tags: localhost/umpio-gate:dev
           cache-from: type=gha,scope=gate
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=gate' || '' }}
       - name: Image vault
@@ -289,7 +289,7 @@ jobs:
           file: Containerfile
           target: vault
           load: true
-          tags: localhost/luoto-vault:dev
+          tags: localhost/umpio-vault:dev
           cache-from: type=gha,scope=vault
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=vault' || '' }}
       - name: Image tools
@@ -299,7 +299,7 @@ jobs:
           file: Containerfile
           target: tools
           load: true
-          tags: localhost/luoto-tools:dev
+          tags: localhost/umpio-tools:dev
           cache-from: type=gha,scope=tools
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=tools' || '' }}
       - name: Image base
@@ -308,28 +308,28 @@ jobs:
           context: image
           file: image/Containerfile
           load: true
-          tags: localhost/luoto-base:dev
+          tags: localhost/umpio-base:dev
           cache-from: type=gha,scope=base
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=base' || '' }}
       - name: Images into podman
         if: matrix.runtime == 'podman'
         run: |
-          docker save localhost/luoto-gate:dev localhost/luoto-vault:dev \
-            localhost/luoto-tools:dev localhost/luoto-base:dev | podman load
+          docker save localhost/umpio-gate:dev localhost/umpio-vault:dev \
+            localhost/umpio-tools:dev localhost/umpio-base:dev | podman load
       - name: Configure runtime
         run: |
-          mkdir -p "$LUOTO_HOME/config"
+          mkdir -p "$UMPIO_HOME/config"
           printf 'runtime = "%s"\nimages = "dev"\n' "${{ matrix.runtime }}" \
-            > "$LUOTO_HOME/config/config.toml"
-      - run: ./target/debug/luoto setup
+            > "$UMPIO_HOME/config/config.toml"
+      - run: ./target/debug/umpio setup
       # A new, empty folder: init creates it, and with --yes starts the env.
       - run: >-
-          ./target/debug/luoto init "$RUNNER_TEMP/ci" --name ci
+          ./target/debug/umpio init "$RUNNER_TEMP/ci" --name ci
           --preset debian --preset npm --yes
-      - run: ./target/debug/luoto doctor
+      - run: ./target/debug/umpio doctor
       - name: Boundary checks from inside
         run: |
-          L=./target/debug/luoto
+          L=./target/debug/umpio
           fail=0
           check() { # expected status, curl arguments; prints what it got, and why
             want=$1; shift
@@ -351,7 +351,7 @@ jobs:
       # runner with a CA of its own.
       - name: gRPC from inside
         run: cargo test -p cli --test grpc -- --ignored --nocapture
-      # The UI's terminal in a real env: no shell outlives its socket or its `luoto ui`.
+      # The UI's terminal in a real env: no shell outlives its socket or its `umpio ui`.
       - name: Terminal from the UI
         run: cargo test -p cli --test terminal -- --ignored --nocapture
       # sudo = false: no-new-privileges on this runtime, and the CLI's root work on root's PATH.
@@ -369,8 +369,8 @@ jobs:
         if: failure()
         run: |
           rt=${{ matrix.runtime }}
-          $rt exec luoto-dev-ci-gate sh -c 'cat /etc/resolv.conf; ip addr; ip route; ip -6 route; nslookup registry.npmjs.org' || true
-          $rt network inspect luoto-dev-ci-out || true
+          $rt exec umpio-dev-ci-gate sh -c 'cat /etc/resolv.conf; ip addr; ip route; ip -6 route; nslookup registry.npmjs.org' || true
+          $rt network inspect umpio-dev-ci-out || true
           $rt info 2>/dev/null | grep -i -E 'networkbackend|pasta|slirp|rootless' || true
 
   # A branch named for a version is a release: what its tag's release reads agrees with it.

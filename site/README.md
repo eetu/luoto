@@ -1,6 +1,6 @@
 # site
 
-The landing page at <https://eetu.github.io/luoto/>, published by
+The landing page at <https://umpio.dev/>, published by
 `.github/workflows/pages.yaml`. No build step beyond `build.sh`, which copies the page and
 what it shows from the rest of the repo (the hello cast, the screenshots, the UI's favicon)
 into one folder.

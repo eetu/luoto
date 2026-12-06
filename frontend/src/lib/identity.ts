@@ -2,9 +2,9 @@
 // socket's subprotocol (`NAME` in `shared/src/identity.rs`). `src/app.html` can't import
 // this, so its theme key is written out there.
 
-export const NAME = "luoto";
+export const NAME = "umpio";
 
-/** The key of a value the UI keeps in localStorage or sessionStorage: `luoto:<name>`. */
+/** The key of a value the UI keeps in localStorage or sessionStorage: `umpio:<name>`. */
 export function storageKey(name: string): string {
   return `${NAME}:${name}`;
 }

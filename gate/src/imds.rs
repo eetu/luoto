@@ -130,7 +130,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
         return Answer::error(
             StatusCode::NOT_FOUND,
             "not_found",
-            format!("luoto answers only IMDS's managed identity tokens ({IMDS_TOKEN_PATH})"),
+            format!("umpio answers only IMDS's managed identity tokens ({IMDS_TOKEN_PATH})"),
         );
     }
     if req.method() != Method::GET {
@@ -175,7 +175,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
     };
     let Some(vault) = state.vault() else {
         return bad(&format!(
-            "{NAME}: the env has no vault yet; the user runs `luoto up -e {}` on the host",
+            "{NAME}: the env has no vault yet; the user runs `umpio up -e {}` on the host",
             state.cfg.env
         ))
         .refused("locked");
@@ -184,7 +184,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
         Ok(t) => t,
         Err(CredentialError::Locked) => {
             return bad(&format!(
-                "{NAME}: the vault is locked; the user must run `luoto vault unlock` on the host"
+                "{NAME}: the vault is locked; the user must run `umpio vault unlock` on the host"
             ))
             .refused("locked");
         }
@@ -192,7 +192,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
             let env = &state.cfg.env;
             return bad(&format!(
                 "{NAME}: credential `{binding}` is not registered with the vault; the user runs \
-                 `luoto up -e {env}` on the host"
+                 `umpio up -e {env}` on the host"
             ))
             .refused("not_bound");
         }

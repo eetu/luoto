@@ -9,7 +9,7 @@ What is known of each agent (hosts, credentials, what is verified) is in
 
 ## Model and effort
 
-Per env in its config, for a team in `luoto.toml`, or for every env that has the agent in
+Per env in its config, for a team in `umpio.toml`, or for every env that has the agent in
 `config.toml`; the closest setting wins:
 
 ```toml
@@ -29,16 +29,16 @@ Arguments for the agent's own command line, in the same places as `model`:
 
 ```toml
 [agents.claude]
-args = ["--tools", "Bash,Read,Edit"]   # every start through luoto: `agent run`, `luoto run`
-headless_args = ["--bare"]             # `luoto run` only, after `args`
+args = ["--tools", "Bash,Read,Edit"]   # every start through umpio: `agent run`, `umpio run`
+headless_args = ["--bare"]             # `umpio run` only, after `args`
 ```
 
-They follow the agent's command (for `luoto run`, where its command line takes options: after
-`run` for OpenCode, `exec` for Codex), and `luoto agent run claude -- …` or
-`luoto run … -- …` adds more for one start. `claude` typed in a shell starts without them.
+They follow the agent's command (for `umpio run`, where its command line takes options: after
+`run` for OpenCode, `exec` for Codex), and `umpio agent run claude -- …` or
+`umpio run … -- …` adds more for one start. `claude` typed in a shell starts without them.
 Claude Code's `--bare` reads no subscription token, so it needs an `api_key` or a model server.
 
-A team's `luoto.toml` may set them, shown in its review, but not the flags that turn off or
+A team's `umpio.toml` may set them, shown in its review, but not the flags that turn off or
 loosen the agent's own permission prompts (its `yolo` flags and the ones its file in
 `shared/agents` lists as `prompt_flags`, such as Claude Code's `--permission-mode` and
 `--settings`, or Codex's `--full-auto` and `--config`): only you set those.
@@ -48,18 +48,18 @@ loosen the agent's own permission prompts (its `yolo` flags and the ones its fil
 Scripts, and setups without a terminal, give the credential on the command line:
 
 ```console
-$ luoto agent add claude --credential oauth_token=op://Private/claude/token
-$ luoto init --agent claude --credential oauth_token=op://Private/claude/token
+$ umpio agent add claude --credential oauth_token=op://Private/claude/token
+$ umpio init --agent claude --credential oauth_token=op://Private/claude/token
 ```
 
 It takes `KIND=REF`, `PROVIDER.KIND=REF` where two agents' providers share a kind, or
 `login_inside`; the reference must resolve. It replaces the provider's kind or `login_inside`,
-and its other settings (`server_tools`, `write`) stay. On a terminal, `luoto agent auth claude`
+and its other settings (`server_tools`, `write`) stay. On a terminal, `umpio agent auth claude`
 does the same through the questions, opening on what the env has.
 
 ## Your settings in every env
 
-`~/.config/luoto/home/` is copied into every env's home on `up`, an agent's own settings
+`~/.config/umpio/home/` is copied into every env's home on `up`, an agent's own settings
 among your other files: `.claude/settings.json` with its `theme` and status line, `CLAUDE.md`,
 `rules/`, `skills/`. [Your settings in every env](your-settings.md) has what goes there for
 each agent and the keys `up` writes into the same files.
@@ -70,7 +70,7 @@ Claude Code adds a `Co-Authored-By` trailer to commits and a "Generated with Cla
 to pull requests. `attribution` in its settings turns both off, but only by changing what
 Claude is told; a model can still write them. A `PreToolUse` hook enforces it: it refuses
 such a commit or pull request and Claude writes it again. In
-`~/.config/luoto/home/.claude/`:
+`~/.config/umpio/home/.claude/`:
 
 ```json
 {

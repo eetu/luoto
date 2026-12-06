@@ -1,4 +1,4 @@
-/* halo-design's fonts, bundled into the UI and served by luoto ui itself: the page fetches
+/* halo-design's fonts, bundled into the UI and served by umpio ui itself: the page fetches
  * nothing off this machine. halo.css's tokens name them. */
 
 @import "@fontsource-variable/inter";

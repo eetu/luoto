@@ -34,7 +34,7 @@
       <p class="small muted">
         {plural(v.prunable, "superseded image")}, up to {diskSize(v.prunable_bytes)}:
       </p>
-      <CopyCommand cmd="luoto prune" />
+      <CopyCommand cmd="umpio prune" />
     {/if}
   </div>
 {/if}

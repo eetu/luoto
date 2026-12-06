@@ -38,7 +38,7 @@ const INCLUDES: [&str; 3] = ["a/b/**", "*.log", "b"];
 const KEY: &[u8] = b"SECRET-KEY-0c0ffee\n*\n";
 const MARK: &[u8] = b"SECRET-KEY-0c0ffee";
 
-/// `cases` from a fixed seed; `LUOTO_SIM_CASES` and `LUOTO_SIM_SEED` search further.
+/// `cases` from a fixed seed; `UMPIO_SIM_CASES` and `UMPIO_SIM_SEED` search further.
 fn config(cases: u32) -> Config {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok());
     Config {
@@ -695,7 +695,7 @@ enum Step {
     Deliver(usize),
     /// The event source loses track: the events not yet delivered are lost.
     Lose,
-    /// `luoto share sync`.
+    /// `umpio share sync`.
     Rescan,
     Pump,
     Read(usize),

@@ -12,9 +12,9 @@ permissions:
 
 env:
   # Lowercase; the workflow's GITHUB_TOKEN can only push packages owned by the repo owner.
-  IMAGE_OWNER: eetu
-  TAP_REPO: eetu/homebrew-tap
-  BUCKET_REPO: eetu/scoop-luoto
+  IMAGE_OWNER: umpio
+  TAP_REPO: umpio/homebrew-tap
+  BUCKET_REPO: umpio/scoop-umpio
 
 jobs:
   ui:
@@ -39,7 +39,7 @@ jobs:
             on && (/^## / || /^\[[^]]+\]: /) {exit} on' CHANGELOG.md)
           test -n "$notes" || { echo "CHANGELOG.md has no ## [$base] section"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          { echo "notes<<LUOTO_NOTES"; echo "$notes"; echo "LUOTO_NOTES"; } >> "$GITHUB_OUTPUT"
+          { echo "notes<<UMPIO_NOTES"; echo "$notes"; echo "UMPIO_NOTES"; } >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: frontend/.node-version
@@ -56,7 +56,7 @@ jobs:
           if-no-files-found: error
 
   # Binaries are built after the images: each one carries the digests of the images it runs
-  # (images.json via LUOTO_IMAGES), so `luoto setup` pulls exactly those.
+  # (images.json via UMPIO_IMAGES), so `umpio setup` pulls exactly those.
   binaries:
     name: Binary (${{ matrix.target }})
     needs: [ui, images-merge]
@@ -92,16 +92,16 @@ jobs:
           key: ${{ matrix.target }}
       - name: Build
         run: |
-          LUOTO_IMAGES="$(cat images.json)" \
+          UMPIO_IMAGES="$(cat images.json)" \
             cargo build --release --locked -p cli --target ${{ matrix.target }}
       - name: Package
         env:
           VERSION: ${{ needs.ui.outputs.version }}
           TARGET: ${{ matrix.target }}
         run: |
-          name="luoto-$VERSION-$TARGET"
+          name="umpio-$VERSION-$TARGET"
           mkdir -p "dist/$name"
-          bin=luoto; [ "$RUNNER_OS" = Windows ] && bin=luoto.exe
+          bin=umpio; [ "$RUNNER_OS" = Windows ] && bin=umpio.exe
           cp "target/$TARGET/release/$bin" README.md LICENSE "dist/$name/"
           cd dist
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$name.zip" "$name" >/dev/null
@@ -133,7 +133,7 @@ jobs:
           path: dist
       - name: Checksums
         working-directory: dist
-        run: sha256sum luoto-* > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum umpio-* > SHA256SUMS && cat SHA256SUMS
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
@@ -189,7 +189,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           sbom: false
-          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/luoto-gate,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/umpio-gate,push-by-digest=true,name-canonical=true,push=true
           cache-from: |
             type=gha,scope=${{ matrix.arch }}
             type=gha,scope=gate
@@ -203,7 +203,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           sbom: false
-          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/luoto-vault,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/umpio-vault,push-by-digest=true,name-canonical=true,push=true
           cache-from: |
             type=gha,scope=${{ matrix.arch }}
             type=gha,scope=vault
@@ -216,7 +216,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           sbom: false
-          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/luoto-tools,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/umpio-tools,push-by-digest=true,name-canonical=true,push=true
           cache-from: |
             type=gha,scope=${{ matrix.arch }}
             type=gha,scope=tools
@@ -228,7 +228,7 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           provenance: false
           sbom: false
-          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/luoto-base,push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/umpio-base,push-by-digest=true,name-canonical=true,push=true
           cache-from: |
             type=gha,scope=base-${{ matrix.arch }}
             type=gha,scope=base
@@ -273,7 +273,7 @@ jobs:
         run: |
           jq -n --arg v "$VERSION" '{version: $v, images: {}}' > images.json
           for c in gate vault tools base; do
-            repo="ghcr.io/$IMAGE_OWNER/luoto-$c"
+            repo="ghcr.io/$IMAGE_OWNER/umpio-$c"
             docker buildx imagetools create -t "$repo:$VERSION" \
               "$repo@$(cat "digests/$c-amd64")" "$repo@$(cat "digests/$c-arm64")"
             digest=$(docker buildx imagetools inspect "$repo:$VERSION" \
@@ -317,9 +317,9 @@ jobs:
             cp "$2" "repo-$$/$3"
             git -C "repo-$$" add -A
             git -C "repo-$$" -c user.name=github-actions -c user.email=actions@github.com \
-              commit -m "luoto $VERSION" || { rm -rf "repo-$$"; return 0; }
+              commit -m "umpio $VERSION" || { rm -rf "repo-$$"; return 0; }
             git -C "repo-$$" push
             rm -rf "repo-$$"
           }
-          push "$TAP_REPO" out/luoto.rb Formula/luoto.rb
-          push "$BUCKET_REPO" out/luoto.json bucket/luoto.json
+          push "$TAP_REPO" out/umpio.rb Formula/umpio.rb
+          push "$BUCKET_REPO" out/umpio.json bucket/umpio.json

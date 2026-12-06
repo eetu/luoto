@@ -1,17 +1,17 @@
 # Packaging (maintainers)
 
 Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `render.sh` turns
-`homebrew/luoto.rb.tmpl` and `scoop/luoto.json.tmpl` into the formula and manifest.
+`homebrew/umpio.rb.tmpl` and `scoop/umpio.json.tmpl` into the formula and manifest.
 
 ## One-time setup
 
-1. Create public repos `eetu/homebrew-tap` and `eetu/scoop-luoto`, each with a `main` branch
-   (an initial commit with a README is enough). The workflow writes `Formula/luoto.rb` and
-   `bucket/luoto.json`.
+1. Create public repos `umpio/homebrew-tap` and `umpio/scoop-umpio`, each with a `main` branch
+   (an initial commit with a README is enough). The workflow writes `Formula/umpio.rb` and
+   `bucket/umpio.json`.
 2. Create a fine-grained personal access token limited to those two repos with
    **Contents: read and write** (nothing else). Store it in this repo as secret `TAP_TOKEN`.
 3. To enable the publish job, set this repo's variable `PUBLISH_PACKAGES` to `true`.
-4. Images publish to `ghcr.io/eetu/luoto-*`. After the first push, set each package's
+4. Images publish to `ghcr.io/umpio/umpio-*`. After the first push, set each package's
    visibility to public (GitHub: Packages > package settings) so users can pull anonymously.
 
 ## Cutting a release
@@ -20,12 +20,12 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
    pull request is squash-merged: main has one commit per release. Before the bump, run the
    release review (the `release-review` workflow in `.claude/workflows/`) and add what this
    version writes under `cli/tests/fixtures/upgrade/X.Y.Z/`: env files (the reference example
-   of `docs/configuration.md`, one `luoto init` makes, one per config area that changed),
-   `global/config.toml` as `luoto setup` writes it, an export's `archive/` head, and `data/`
+   of `docs/configuration.md`, one `umpio init` makes, one per config area that changed),
+   `global/config.toml` as `umpio setup` writes it, an export's `archive/` head, and `data/`
    (an env's state, base and pending pull) when their shape changed; every later version must
    load them. On that branch, bump `version` in the root
    `Cargo.toml`, and in `CHANGELOG.md` rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD`,
-   add `[X.Y.Z]: https://github.com/eetu/luoto/compare/vPREV...vX.Y.Z` to the links at the end
+   add `[X.Y.Z]: https://github.com/umpio/umpio/compare/vPREV...vX.Y.Z` to the links at the end
    and move `[Unreleased]`'s base to `vX.Y.Z`. Once the pull request is ready for review (a
    draft is neither checked nor shipped), CI's Release check holds the branch name,
    `Cargo.toml` and `CHANGELOG.md` to one version not yet tagged, and once CI passes, its Ship
@@ -37,10 +37,10 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
    and creates the release with archives, `SHA256SUMS` and `images.json`.
 3. Check:
    - release has five archives, `SHA256SUMS`, `images.json`;
-   - `images.json` lists four `ghcr.io/eetu/luoto-*@sha256:` refs;
-   - `gh attestation verify <archive> --repo eetu/luoto`;
+   - `images.json` lists four `ghcr.io/umpio/umpio-*@sha256:` refs;
+   - `gh attestation verify <archive> --repo umpio/umpio`;
    - `cosign verify --certificate-oidc-issuer https://token.actions.githubusercontent.com
-     --certificate-identity-regexp '^https://github.com/eetu/luoto/' <image@digest>`;
+     --certificate-identity-regexp '^https://github.com/umpio/umpio/' <image@digest>`;
    - tap and bucket got a commit (when publishing is enabled).
 
 ## First manual release (no publish job)
@@ -48,12 +48,12 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
 Leave `PUBLISH_PACKAGES` unset and tag. Then, from a checkout:
 
 ```sh
-gh release download vX.Y.Z -R eetu/luoto --pattern SHA256SUMS
-packaging/render.sh X.Y.Z SHA256SUMS out eetu/luoto
+gh release download vX.Y.Z -R umpio/umpio --pattern SHA256SUMS
+packaging/render.sh X.Y.Z SHA256SUMS out umpio/umpio
 ```
 
-Inspect `out/luoto.rb` and `out/luoto.json`, copy them to `Formula/luoto.rb` in the tap and
-`bucket/luoto.json` in the bucket, and push. Try `brew install --formula ./out/luoto.rb`
+Inspect `out/umpio.rb` and `out/umpio.json`, copy them to `Formula/umpio.rb` in the tap and
+`bucket/umpio.json` in the bucket, and push. Try `brew install --formula ./out/umpio.rb`
 before pushing.
 
 ## Installing

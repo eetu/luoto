@@ -2230,7 +2230,7 @@ fn certificate_error(e: &std::io::Error) -> Option<&rustls::CertificateError> {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn intercepted_tls_shows_a_leaf_for_the_destination_signed_by_the_env_ca() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let forge_ca = TestCa::new("forge CA");
     let forge = Https::start(&forge_ca, "forge.test");
     let env = Env::start(&[("forge.test", forge.addr)])
@@ -2268,9 +2268,9 @@ async fn intercepted_tls_shows_a_leaf_for_the_destination_signed_by_the_env_ca()
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn a_renewed_env_ca_signs_every_leaf_from_its_install_on() {
-    // A renewal keeps the CA's name and changes its key, as `luoto up` does.
-    let old = TestCa::new("luoto sandbox CA (it)");
-    let new = TestCa::new("luoto sandbox CA (it)");
+    // A renewal keeps the CA's name and changes its key, as `umpio up` does.
+    let old = TestCa::new("umpio sandbox CA (it)");
+    let new = TestCa::new("umpio sandbox CA (it)");
     let forge_ca = TestCa::new("forge CA");
     let forge = Https::start(&forge_ca, "forge.test");
     let env = Env::start(&[("forge.test", forge.addr)])
@@ -2303,7 +2303,7 @@ async fn a_renewed_env_ca_signs_every_leaf_from_its_install_on() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn sni_and_host_must_name_the_connect_destination() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let api_ca = TestCa::new("api CA");
     let api = Https::start(&api_ca, "api.test");
     let env = Env::start(&[("api.test", api.addr), ("other.test", api.addr)])
@@ -2330,7 +2330,7 @@ async fn sni_and_host_must_name_the_connect_destination() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn a_hosts_own_ca_is_trusted_once_a_policy_names_it() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let internal_ca = TestCa::new("internal CA");
     let api = Https::start(&internal_ca, "api.test");
     let env = Env::start(&[("api.test", api.addr)]);
@@ -2354,7 +2354,7 @@ async fn a_hosts_own_ca_is_trusted_once_a_policy_names_it() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn credentials_go_only_over_tls_in_place_of_the_clients_own() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let api_ca = TestCa::new("api CA");
     let api = Https::start(&api_ca, "api.test");
     let env =
@@ -2407,7 +2407,7 @@ async fn credentials_go_only_over_tls_in_place_of_the_clients_own() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn upstream_certificates_verify_only_for_the_host_their_ca_is_trusted_for() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let forge_ca = TestCa::new("forge CA");
     let forge = Https::start(&forge_ca, "forge.test");
     // The forge's CA, signing for a host it isn't trusted for.
@@ -2476,7 +2476,7 @@ async fn a_private_rule_reaches_this_machine_only_by_its_own_name() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "spawns binaries; run with `just it`"]
 async fn a_ca_under_a_wildcard_or_every_host_verifies_what_it_covers() {
-    let env_ca = TestCa::new("luoto sandbox CA (it)");
+    let env_ca = TestCa::new("umpio sandbox CA (it)");
     let corp_ca = TestCa::new("corp CA");
     let company_ca = TestCa::new("company root");
     let forge_ca = TestCa::new("forge CA");
@@ -2805,7 +2805,7 @@ fn assert_placeholder(placeholder: &str, real: &str) {
     assert_ne!(p[2], r[2]);
     assert_eq!(
         b64.decode(&p[2]).unwrap(),
-        b"luoto: the gate adds the real token"
+        b"umpio: the gate adds the real token"
     );
 }
 
@@ -2896,7 +2896,7 @@ async fn imds_answers_with_a_placeholder_through_both_intakes() {
     env.gate(&GateCtl::FlushCredentials);
     let r = env.imds(encoded);
     assert_eq!(r.status, 400);
-    assert!(r.body.contains("luoto vault unlock"), "{}", r.body);
+    assert!(r.body.contains("umpio vault unlock"), "{}", r.body);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3610,7 +3610,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn grpc_over_http2_is_inspected_streams_and_keeps_its_trailers() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = grpc_env(&server, &server_ca, &env_ca);
@@ -3692,7 +3692,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_grpc_call_the_policy_refuses_is_a_grpc_error_beside_a_live_stream() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = grpc_env(&server, &server_ca, &env_ca);
@@ -3719,7 +3719,7 @@ mod http2_and_grpc {
         .await;
         assert_eq!((r.status, r.grpc_status()), (200, Some("7")), "{r:?}");
         let msg = r.grpc_message();
-        assert!(msg.contains("luoto allow -e it grpc.test --path"), "{msg}");
+        assert!(msg.contains("umpio allow -e it grpc.test --path"), "{msg}");
         assert!(msg.contains("--write"), "{msg}");
 
         tx.send(data("ping 2")).unwrap();
@@ -3739,13 +3739,13 @@ mod http2_and_grpc {
         .await;
         assert_eq!(r.grpc_status(), Some("7"), "{r:?}");
         let msg = r.grpc_message();
-        assert!(msg.contains("luoto allow -e it grpc.test --write"), "{msg}");
+        assert!(msg.contains("umpio allow -e it grpc.test --write"), "{msg}");
     }
 
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn http2_streams_share_one_upstream_and_reach_a_server_of_http1_only() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let old = Https::start(&server_ca, "old.test");
@@ -3823,7 +3823,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_client_offering_only_protocols_the_gate_does_not_speak_is_told_the_tunnel() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = grpc_env(&server, &server_ca, &env_ca);
@@ -3837,7 +3837,7 @@ mod http2_and_grpc {
         let msg = d["message"].as_str().unwrap();
         assert!(msg.contains("spdy/3.1"), "{msg}");
         assert!(
-            msg.contains("luoto allow -e it grpc.test --port 443 --tunnel"),
+            msg.contains("umpio allow -e it grpc.test --port 443 --tunnel"),
             "{msg}"
         );
         assert_eq!(server.conns.load(Ordering::SeqCst), 0);
@@ -3846,7 +3846,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_client_that_makes_no_room_for_a_response_loses_its_connection() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = Env::start_limited(&[("grpc.test", server.addr)], "idle_ms=300")
@@ -3888,7 +3888,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_quiet_http2_stream_ends_alone_and_grpc_waits_longer() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = Env::start_limited(
@@ -3937,7 +3937,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn an_http2_stream_the_gate_refuses_opens_no_connection_upstream() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = grpc_env(&server, &server_ca, &env_ca);
@@ -3972,7 +3972,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_redirect_permit_carries_no_streamed_request_body() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let feed = MockServer::start().await;
@@ -4013,7 +4013,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn request_trailers_lose_the_credentials_own_header_in_any_spelling() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server_ca = TestCa::new("grpc CA");
         let server = H2Server::start(&server_ca, "grpc.test").await;
         let env = grpc_env(&server, &server_ca, &env_ca);
@@ -4111,7 +4111,7 @@ mod http2_and_grpc {
         let r = send(&mut client, grpc_plain(at, "/other.Svc/Get", full(""))).await;
         assert_eq!((r.status, r.grpc_status()), (200, Some("7")), "{r:?}");
         let msg = r.grpc_message();
-        assert!(msg.contains("luoto allow -e it grpc.test"), "{msg}");
+        assert!(msg.contains("umpio allow -e it grpc.test"), "{msg}");
         let d = denial(&env, "path_not_allowed");
         assert_eq!(d["intake"], "transparent", "{d}");
         assert_eq!(
@@ -4183,7 +4183,7 @@ mod http2_and_grpc {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn h2c_in_a_connect_is_served_and_other_plaintext_is_told_the_tunnel() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let server = H2Server::plain().await;
         let env = Env::start(&[("grpc.test", server.addr)]);
         env_ca.install(&env);
@@ -4232,7 +4232,7 @@ mod http2_and_grpc {
         let d = denial(&env, "not_http");
         let msg = d["message"].as_str().unwrap();
         assert!(
-            msg.contains("luoto allow -e it grpc.test --port 50051 --tunnel"),
+            msg.contains("umpio allow -e it grpc.test --port 50051 --tunnel"),
             "{msg}"
         );
         assert_eq!(d["intake"], "proxy");
@@ -4529,7 +4529,7 @@ mod pipeline {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_refused_https_request_opens_no_connection_upstream() {
-        let env_ca = TestCa::new("luoto sandbox CA (it)");
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
         let upstream = Raw::start(ok);
         let env = Env::start(&[("denied.test", upstream.addr), ("ro.test", upstream.addr)]);
         env_ca.install(&env);

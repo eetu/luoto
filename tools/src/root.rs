@@ -3,7 +3,7 @@
 //! the image's, which may point HOME, a loader, an interpreter or apt's config at folders the
 //! env's user writes. This binary is static, so no loader variable reaches it, and it replaces
 //! itself with `argv` in root's own environment: [`path`], `HOME=/root`, `/` as its folder, and
-//! the variables the host sets on the container (`shared::luoto_sets`).
+//! the variables the host sets on the container (`shared::umpio_sets`).
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -55,7 +55,7 @@ fn environment(
     let root_path = path(image, sudo_off, writable);
     let mut env: Vec<(OsString, OsString)> = from
         .iter()
-        .filter(|(n, _)| n.to_str().is_some_and(shared::luoto_sets))
+        .filter(|(n, _)| n.to_str().is_some_and(shared::umpio_sets))
         .cloned()
         .collect();
     env.push(("PATH".into(), root_path.into()));
@@ -202,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn roots_environment_keeps_only_what_luoto_set_on_the_container() {
+    fn roots_environment_keeps_only_what_umpio_set_on_the_container() {
         let image = [
             ("HOME", "/home/jovyan"),
             ("LD_PRELOAD", "/home/dev/x.so"),
@@ -210,7 +210,7 @@ mod tests {
             ("PYTHONPATH", "/home/dev/py"),
             ("PATH", "/home/dev/.local/bin:/usr/bin"),
             ("HTTPS_PROXY", "http://gate:3128"),
-            ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
+            ("SSL_CERT_FILE", "/etc/umpio/ca-bundle.pem"),
             (vars::SUDO, "off"),
         ]
         .map(|(n, v)| (OsString::from(n), OsString::from(v)));
@@ -228,7 +228,7 @@ mod tests {
             got,
             [
                 ("HTTPS_PROXY", "http://gate:3128"),
-                ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
+                ("SSL_CERT_FILE", "/etc/umpio/ca-bundle.pem"),
                 (vars::SUDO, "off"),
                 ("PATH", shared::ROOT_PATH),
                 ("HOME", "/root"),

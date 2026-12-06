@@ -27,7 +27,7 @@
 
   const req = $derived(app.requests.find((r) => r.id === id) ?? null);
   let ttl = $state(60);
-  // What approving as chosen asks to confirm, or why the backend refuses it: the check `luoto
+  // What approving as chosen asks to confirm, or why the backend refuses it: the check `umpio
   // approve` makes, run again as the choice changes; the last answer stays until the next.
   let risks = $state<string[]>([]);
   let refused = $state<string | null>(null);
@@ -132,11 +132,11 @@
     /^[\w@%+=:,./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
   const forArg = (m: number): string =>
     m % 1440 === 0 ? `${m / 1440}d` : m % 60 === 0 ? `${m / 60}h` : `${m}m`;
-  /** The choice made here as `luoto approve` makes it, for a terminal or a script. */
+  /** The choice made here as `umpio approve` makes it, for a terminal or a script. */
   const command = $derived.by(() => {
     if (!req || !app.env) return "";
     const n = narrowing();
-    const args = ["luoto approve -e", word(app.env), String(req.id)];
+    const args = ["umpio approve -e", word(app.env), String(req.id)];
     if (n?.inspect) args.push("--inspect");
     if (n?.host) args.push("--host", word(n.host));
     if (n?.read) args.push("--read");
@@ -146,10 +146,10 @@
     return args.join(" ");
   });
 
-  /** Allowing the hosts the gate denied the install, as `luoto approve` does it. */
+  /** Allowing the hosts the gate denied the install, as `umpio approve` does it. */
   const retryCommand = $derived.by(() => {
     if (!req || !app.env || !denied) return "";
-    const args = ["luoto approve -e", word(app.env), String(req.id)];
+    const args = ["umpio approve -e", word(app.env), String(req.id)];
     for (const h of denied.hosts) args.push("--install-host", word(h));
     return args.join(" ");
   });
@@ -307,7 +307,7 @@
           : ""}Written into the env's file as it is, and any code in the env can read it. A secret
         you add yourself, on a terminal:
       </p>
-      <CopyCommand cmd={`luoto var set -e ${app.env} ${variable.name}`} />
+      <CopyCommand cmd={`umpio var set -e ${app.env} ${variable.name}`} />
       {@render noteField()}
       <div class="actions">
         <button class="btn primary" onclick={() => void approveVar()} disabled={!!app.busy}
@@ -335,7 +335,7 @@
           {#each presetHosts(req.install.name) as h (h)}
             <span class="opens mono">{h}</span>
           {:else}
-            nothing: luoto has no such preset
+            nothing: umpio has no such preset
           {/each}
         </dd>
       {/if}

@@ -76,7 +76,7 @@ pub async fn serve<IO>(
             "protocol_not_spoken",
             format!(
                 "the client offered only {} over TLS to {host}, which the gate doesn't inspect. \
-                 If you trust it, allow it as a tunnel: luoto allow -e {} {host} --port {port} \
+                 If you trust it, allow it as a tunnel: umpio allow -e {} {host} --port {port} \
                  --tunnel",
                 names.join(", "),
                 state.cfg.env
@@ -103,9 +103,9 @@ pub async fn serve<IO>(
                     port,
                     "tls_reject",
                     format!(
-                        "the client rejected the luoto certificate for {host}: it may pin certificates \
+                        "the client rejected the umpio certificate for {host}: it may pin certificates \
                          or ignore the CA bundle. If you trust it, allow it as a tunnel: \
-                         luoto allow -e {} {host} --tunnel",
+                         umpio allow -e {} {host} --tunnel",
                         state.cfg.env
                     ),
                 );

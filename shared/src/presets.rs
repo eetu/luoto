@@ -10,7 +10,7 @@ pub struct Preset {
     #[serde(skip)]
     pub name: String,
     pub description: String,
-    /// Files whose presence in a project folder suggests this preset at `luoto init`.
+    /// Files whose presence in a project folder suggests this preset at `umpio init`.
     #[serde(default)]
     pub detect: Vec<String>,
     /// mise tools whose installs need these hosts: a tool name (`node`), a backend

@@ -172,14 +172,14 @@ pub struct Agent {
     pub description: String,
     pub command: String,
     /// Flags that turn off or loosen the agent's own permission prompts besides `yolo`'s: a
-    /// repository's luoto.toml can't pass these (as a flag or in its `flag=value` form).
+    /// repository's umpio.toml can't pass these (as a flag or in its `flag=value` form).
     #[serde(default)]
     pub prompt_flags: Vec<String>,
     /// Arguments that turn off the agent's own permission prompts (the sandbox is the
     /// boundary instead).
     #[serde(default)]
     pub yolo: Vec<String>,
-    /// Its command line for one prompt without a terminal (`luoto run`), `{prompt}` where the
+    /// Its command line for one prompt without a terminal (`umpio run`), `{prompt}` where the
     /// prompt goes and `{args}` where the env's `args` and `headless_args` go (where its CLI
     /// takes options); it answers on stdout and asks for no permission.
     #[serde(default)]
@@ -295,7 +295,7 @@ pub enum Requirement {
     GitRepo,
 }
 
-/// An editor `luoto open` connects to an env. Every editor reaches the env over SSH through
+/// An editor `umpio open` connects to an env. Every editor reaches the env over SSH through
 /// the CLI's `ProxyCommand`, so all of them get the same server-side restrictions.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -304,7 +304,7 @@ pub struct Editor {
     pub name: String,
     pub description: String,
     /// Program and arguments; `{host}` (the SSH host alias), `{user}` and `{path}` are filled
-    /// in. Empty: `luoto open` prints how to connect instead.
+    /// in. Empty: `umpio open` prints how to connect instead.
     #[serde(default)]
     pub launch: Vec<String>,
     /// The program's name on Windows when it differs (`code.cmd`).
@@ -365,7 +365,7 @@ static PARSED_PROVIDERS: Builtin<Provider> =
 static PARSED_AGENTS: Builtin<Agent> = Builtin::new(AGENTS, |a: &mut Agent| &mut a.name);
 static PARSED_EDITORS: Builtin<Editor> = Builtin::new(EDITORS, |e: &mut Editor| &mut e.name);
 
-/// Editors in the order `luoto open` tries them when none is configured.
+/// Editors in the order `umpio open` tries them when none is configured.
 pub fn editor_names() -> impl Iterator<Item = &'static str> {
     EDITORS.iter().map(|(n, _)| *n)
 }
@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn an_editor_names_what_it_requires_and_only_what_luoto_knows() {
+    fn an_editor_names_what_it_requires_and_only_what_umpio_knows() {
         assert_eq!(
             editor("claude-squad").unwrap().requires,
             [Requirement::GitRepo]

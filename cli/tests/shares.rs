@@ -1,12 +1,12 @@
 //! Shares end to end, against the container runtime this build's instance uses
-//! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes two envs there,
+//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes two envs there,
 //! `e2e-share-src-<pid>` and `e2e-share-dst-<pid>`, and removes them again.
 //!
 //! What only real envs show: the watcher relaying `sandbox live-watch` in one env to
 //! `sandbox live-apply` in the other, a change arriving as written inside the receiver (so a
 //! watcher there sees it), what `.gitignore` keeps out, a link carried as a link, nothing
 //! written through a link the receiver made (under gVisor), a delete, a local edit written
-//! over, `luoto status` on both ends, a side that ends started again, waiting while the
+//! over, `umpio status` on both ends, a side that ends started again, waiting while the
 //! source stops, and the helpers ending with their share.
 
 #![cfg(unix)]
@@ -14,10 +14,10 @@
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -26,13 +26,13 @@ fn luoto(args: &[&str]) -> Output {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
     text
 }
 
@@ -42,7 +42,7 @@ fn sh(env: &str, script: &str) -> String {
 
 /// What `script` prints in `env`, however it exits (a poll for what isn't there yet).
 fn peek(env: &str, script: &str) -> String {
-    let out = luoto(&["shell", "-e", env, "--", "sh", "-c", script]);
+    let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -65,12 +65,12 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
 #[test]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn another_envs_folder_stays_live_and_nothing_comes_back() {
     let pid = std::process::id();
     let src = Env(format!("e2e-share-src-{pid}"));

@@ -34,11 +34,11 @@ pub struct Credential {
 pub enum CredState {
     /// The vault holds its secret.
     Loaded,
-    /// The vault runs unlocked but lacks it: `luoto vault unlock` reads it.
+    /// The vault runs unlocked but lacks it: `umpio vault unlock` reads it.
     Missing,
-    /// The vault is locked (after a restart): `luoto vault unlock`.
+    /// The vault is locked (after a restart): `umpio vault unlock`.
     Locked,
-    /// The env isn't registered with the vault yet: `luoto up`.
+    /// The env isn't registered with the vault yet: `umpio up`.
     NotUp,
 }
 
@@ -125,7 +125,7 @@ fn describe(
     origin: &Origin,
 ) -> (String, Option<String>) {
     let repo_auth = |repo: Option<&String>| {
-        repo.map(|r| format!("luoto repo auth -e {env} {}", crate::text::display(r)))
+        repo.map(|r| format!("umpio repo auth -e {env} {}", crate::text::display(r)))
     };
     let creds = &cfg.credentials;
     let unknown = || (binding.to_string(), None);
@@ -144,7 +144,7 @@ fn describe(
             };
             let change = match repos.first() {
                 Some(r) => repo_auth(Some(r)),
-                None => Some(format!("luoto feed -e {env}")),
+                None => Some(format!("umpio feed -e {env}")),
             };
             (format!("GitHub {kind} for {what}"), change)
         }
@@ -161,7 +161,7 @@ fn describe(
             };
             let change = match repos.first() {
                 Some(r) => repo_auth(Some(r)),
-                None => Some(format!("luoto feed -e {env}")),
+                None => Some(format!("umpio feed -e {env}")),
             };
             (format!("git token for {} ({what})", g.host), change)
         }
@@ -178,7 +178,7 @@ fn describe(
             };
             let change = match repos.first() {
                 Some(r) => repo_auth(Some(r)),
-                None => Some(format!("luoto feed -e {env}")),
+                None => Some(format!("umpio feed -e {env}")),
             };
             (format!("Azure DevOps token for {what}"), change)
         }
@@ -192,7 +192,7 @@ fn describe(
                 .map(|s| crate::servers::add_command(env, name, s, "<REF>")),
         ),
         Origin::Provider { provider, kind } => {
-            // An agent's provider: `luoto agent auth` asks again.
+            // An agent's provider: `umpio agent auth` asks again.
             let agent = cfg.agents.names().find(|a| {
                 shared::profiles::agent(a)
                     .is_some_and(|p| p.providers.iter().any(|x| x == provider))
@@ -200,7 +200,7 @@ fn describe(
             match agent {
                 Some(a) => (
                     format!("{provider} {kind}, for {a}"),
-                    Some(format!("luoto agent auth -e {env} {a}")),
+                    Some(format!("umpio agent auth -e {env} {a}")),
                 ),
                 None => (format!("{provider} {kind}"), None),
             }
@@ -243,10 +243,10 @@ agents = ["claude"]
 [credentials.anthropic]
 oauth_token = "op://p/claude/token"
 [[credentials.github]]
-token = "keyring:luoto/gh"
+token = "keyring:umpio/gh"
 repos = ["acme/api"]
 [[credentials.github]]
-token = "keyring:luoto/gh2"
+token = "keyring:umpio/gh2"
 read_repos = ["other/docs"]
 [credentials.custom.billing]
 host = "api.example.com"
@@ -267,7 +267,7 @@ secret = "op://Dev/billing/key"
             envs: vec![VaultEnvSummary {
                 env: "web".into(),
                 bindings: vec![],
-                missing: vec!["keyring:luoto/gh".into()],
+                missing: vec!["keyring:umpio/gh".into()],
             }],
             swap_kib: 0,
             swap_max: None,
@@ -279,7 +279,7 @@ secret = "op://Dev/billing/key"
         assert_eq!(claude.what, "anthropic oauth_token, for claude");
         assert_eq!(
             claude.change.as_deref(),
-            Some("luoto agent auth -e web claude")
+            Some("umpio agent auth -e web claude")
         );
         assert_eq!(claude.state, CredState::Loaded);
         assert!(claude.hosts.contains(&"api.anthropic.com".to_string()));
@@ -288,7 +288,7 @@ secret = "op://Dev/billing/key"
         assert_eq!(gh.what, "GitHub token for acme/api");
         assert_eq!(
             gh.change.as_deref(),
-            Some("luoto repo auth -e web acme/api")
+            Some("umpio repo auth -e web acme/api")
         );
         assert_eq!(gh.state, CredState::Missing);
         assert_eq!(row("github-2").what, "GitHub token for other/docs");

@@ -1,4 +1,4 @@
-# luoto defaults for interactive bash (appended to /etc/bash.bashrc; ~/.bashrc runs after).
+# umpio defaults for interactive bash (appended to /etc/bash.bashrc; ~/.bashrc runs after).
 case $- in *i*) ;; *) return ;; esac
 
 HISTSIZE=100000

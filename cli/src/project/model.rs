@@ -1,4 +1,4 @@
-//! What a luoto.toml holds: parsed, validated, and layered under the env's own config.
+//! What a umpio.toml holds: parsed, validated, and layered under the env's own config.
 
 use std::collections::BTreeMap;
 
@@ -51,7 +51,7 @@ pub struct ProjectRepo {
 }
 
 pub fn parse(text: &str) -> Result<ProjectConfig> {
-    // No step so far changes what a luoto.toml may hold, so it is upgraded without a word; one
+    // No step so far changes what a umpio.toml may hold, so it is upgraded without a word; one
     // that does shows the team the diff to commit (CLAUDE.md).
     let up = crate::format::quietly(text)
         .with_context(|| format!("{PROJECT_FILE} is not valid TOML"))?;
@@ -71,7 +71,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     if table.contains_key("shares") {
         bail!(
             "{PROJECT_FILE} can't hold `shares`: which folders of a machine an env reads is each \
-             developer's own (`luoto share add`)"
+             developer's own (`umpio share add`)"
         );
     }
     if table.contains_key("mute") {
@@ -83,14 +83,14 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     if table.contains_key("egress") {
         bail!(
             "{PROJECT_FILE} can't hold `egress`: only you open an env's egress, for a while \
-             (`luoto egress open`)"
+             (`umpio egress open`)"
         );
     }
     if table.contains_key("workspace") || table.contains_key("dangerously_pull_on_stop") {
         bail!(
             "{PROJECT_FILE} can't hold `workspace` or `dangerously_pull_on_stop`: whether an env's \
              files land in a folder of yours with nobody reviewing them is only yours to say \
-             (`luoto pull --on-stop on`)"
+             (`umpio pull --on-stop on`)"
         );
     }
     if let Some(repos) = table.get("repos").and_then(|r| r.as_table())
@@ -101,7 +101,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     {
         bail!(
             "{PROJECT_FILE}: repos.{}: a repository can't name your folders; give its `url`, or \
-             add your own copy with `luoto repo add <folder>`",
+             add your own copy with `umpio repo add <folder>`",
             display(name)
         );
     }
@@ -157,7 +157,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
         {
             bail!(
                 "{PROJECT_FILE}: agents.{}: `{}` turns off or loosens the agent's own prompts, \
-                 which only you do (`luoto agent run --yolo`, your env's own `args`)",
+                 which only you do (`umpio agent run --yolo`, your env's own `args`)",
                 display(name),
                 display(y)
             );
@@ -202,7 +202,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
     Ok(())
 }
 
-/// Hex sha256 of a luoto.toml text: what the UI shows and later sends back to accept it.
+/// Hex sha256 of a umpio.toml text: what the UI shows and later sends back to accept it.
 pub fn sha(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
@@ -287,7 +287,7 @@ mod tests {
         assert!(parse("[[allow]]\nhost = \"10.0.0.0/8\"").is_err());
         assert!(parse("[[allow]]\nhost = \"db.internal\"\nallow_private = true").is_err());
         assert!(parse("presets = [\"nope\"]").is_err());
-        // Nothing lies under a luoto.toml to drop.
+        // Nothing lies under a umpio.toml to drop.
         for drop in [
             "presets = [\"-npm\"]",
             "agents = [\"-codex\"]",
@@ -394,7 +394,7 @@ mod tests {
         };
         layer(&mut cfg, &p);
         assert_eq!(cfg.deny.len(), 2);
-        assert_eq!(cfg.deny[0].note.as_deref(), Some("luoto.toml: no audits"));
+        assert_eq!(cfg.deny[0].note.as_deref(), Some("umpio.toml: no audits"));
         assert_eq!(cfg.deny[1].host, "mine.example");
         assert_eq!(
             diff(&ProjectConfig::default(), &p),
@@ -450,7 +450,7 @@ credentials = ["anthropic"]
         ] {
             let e = parse(text).unwrap_err();
             assert!(
-                format!("{e:#}").contains("luoto pull --on-stop on"),
+                format!("{e:#}").contains("umpio pull --on-stop on"),
                 "{text}: {e:#}"
             );
         }
@@ -488,7 +488,7 @@ credentials = ["anthropic"]
 
     #[test]
     fn the_launchpad_example_parses() {
-        let p = parse(include_str!("../../../docs/examples/launchpad/luoto.toml")).unwrap();
+        let p = parse(include_str!("../../../docs/examples/launchpad/umpio.toml")).unwrap();
         assert_eq!(p.repos.len(), 4);
     }
 }

@@ -8,11 +8,11 @@ import type {
   EnvDisk,
   EnvRow,
   HostSummary,
-  LuotoEvent,
   Overview,
   ProjectStatus,
   Proposal,
   SetupInfo,
+  UmpioEvent,
   VaultStatus,
   VaultView,
   VmDisk,
@@ -67,7 +67,7 @@ const request = (o: Partial<AccessRequest>): AccessRequest => ({
   created: at(-3),
   ...o,
 });
-const event = (o: Partial<LuotoEvent>): LuotoEvent => ({
+const event = (o: Partial<UmpioEvent>): UmpioEvent => ({
   seq: 1,
   run: "a",
   ts: at(-5),
@@ -127,7 +127,7 @@ type EnvData = {
   egress: HostSummary[];
   requests: AccessRequest[];
   project: ProjectStatus;
-  events: LuotoEvent[];
+  events: UmpioEvent[];
 };
 
 /** Every env's own routes: the fixtures' answers under its name, with what `of` replaces. */
@@ -358,15 +358,15 @@ const crowdEgress = list(500, (i): HostSummary => {
 });
 
 const crowdCredentials = crowdNames.flatMap((env, i): Credential[] => [
-  credential({ env, change: `luoto agent auth -e ${env} claude` }),
+  credential({ env, change: `umpio agent auth -e ${env} claude` }),
   credential({
     env,
     binding: "github",
     what: `GitHub token for acme/${env}`,
-    kept: "keyring:luoto/github-pat",
+    kept: "keyring:umpio/github-pat",
     hosts: ["api.github.com", "github.com"],
     state: i % 4 === 0 ? "missing" : "loaded",
-    change: `luoto repo auth -e ${env} acme/${env}`,
+    change: `umpio repo auth -e ${env} acme/${env}`,
   }),
   credential({
     env,
@@ -422,7 +422,7 @@ const crowded: Scenario = {
             ? { kind: "plain", name: `SETTING_${i}`, value: `value-${i}` }
             : { kind: "secret", name: `SECRET_${i}`, kept: `op://Dev/secret-${i}/value` },
         ),
-        luoto_variables: list(12, (i) => `LUOTO_SETS_${i}`),
+        umpio_variables: list(12, (i) => `UMPIO_SETS_${i}`),
         shares: list(8, (i) => `share-${i} from pipeline: live, ${i * 3} written, last just now`),
         shares_to: list(3, (i) => `docs-${i} to env-${i}`),
         ports: {
@@ -610,7 +610,7 @@ const hostile: Scenario = {
     requestPanel(),
     rules,
     vaultView("unlocked since"),
-    newEnv("luoto.toml, written in the repository"),
+    newEnv("umpio.toml, written in the repository"),
     terminals,
     output,
   ],
@@ -642,11 +642,11 @@ const states: Scenario = {
         gate_status: null,
         denies: 14,
         shares: [
-          "code from pipeline: waiting for pipeline (`luoto up -e pipeline`)",
-          "notes from ~/notes: needs `luoto up -e gate-down --recreate` for /shares",
+          "code from pipeline: waiting for pipeline (`umpio up -e pipeline`)",
+          "notes from ~/notes: needs `umpio up -e gate-down --recreate` for /shares",
         ],
         warnings: [
-          "the gate is not running: nothing leaves the env until `luoto up -e gate-down`",
+          "the gate is not running: nothing leaves the env until `umpio up -e gate-down`",
           "rule u-expired expired 30 minutes ago",
         ],
         rules: [
@@ -852,7 +852,7 @@ const firstRun: Scenario = {
 
 const noRuntime: Scenario = {
   name: "no-runtime",
-  about: "first run on a machine with no runtime luoto can use",
+  about: "first run on a machine with no runtime umpio can use",
   routes: [
     overview({ envs: [], vault: null, runtime: "" }),
     setup({
@@ -879,7 +879,7 @@ const empty: Scenario = {
         rules: [],
         credentials: [],
         variables: [],
-        luoto_variables: [],
+        umpio_variables: [],
         ports: { published: [], forwarded: [], temporary: [], taken: [] },
         gate_status: { ...fixture("env").gate_status, rules: 0 },
       }),
@@ -899,7 +899,7 @@ const empty: Scenario = {
 // Failures
 
 const ERROR =
-  "runtime: podman --connection luoto inspect luoto-dev-web: exit status 125: Error: " +
+  "runtime: podman --connection umpio inspect umpio-dev-web: exit status 125: Error: " +
   "unable to connect to Podman socket: failed to connect: dial tcp 127.0.0.1:53418: connection refused";
 
 const errors: Scenario = {

@@ -69,29 +69,29 @@ sockets, then drops to uid 65534 (`system.rs`).
   raises at start, and idle-based timeouts carried by each connection's `Activity` (response
   head, idle response, tunnel and websocket idle), which the allowing rule's `idle` replaces.
   `events.rs` queues at most 4096 lines for stdout and reports what it drops; `ca.rs` mints a
-  cached leaf again after a day. With `LUOTO_EVENTS_FILE` (Apple, whose container logs nothing
+  cached leaf again after a day. With `UMPIO_EVENTS_FILE` (Apple, whose container logs nothing
   caps) events go to that file instead, turned over to `<file>.1` at half of
-  `LUOTO_EVENTS_MB` (`eventlog.rs`; `luoto-gate events` prints and follows the pair), and
+  `UMPIO_EVENTS_MB` (`eventlog.rs`; `umpio-gate events` prints and follows the pair), and
   stderr stops after 1 MiB a start.
-- With `LUOTO_TUN_SOCKET` (a dev without a network card), `system::tun_link` creates tun0
+- With `UMPIO_TUN_SOCKET` (a dev without a network card), `system::tun_link` creates tun0
   (169.254.1.1, peer 169.254.1.2) and binds that socket as root before any listener; after the
   drop a thread runs `shared::tun::serve`, and the redirects apply to tun0 unchanged.
   Only IPv4 from 169.254.1.2 reaches tun0 (the pump checks, an INPUT rule backs it), and the
   gate refuses to start with forwarding on.
-- `creds.rs` asks the vault over HTTP on the env's unix socket (`LUOTO_VAULT_SOCKET`, by
+- `creds.rs` asks the vault over HTTP on the env's unix socket (`UMPIO_VAULT_SOCKET`, by
   default `shared::VAULT_SOCKET`) with the env's token; a missing or refusing socket is
   an unbound env. One fetch per binding at a time (requests that miss meanwhile wait on it),
-  over at most `KEPT` connections kept between calls. With `LUOTO_VAULT_UPLINK` (Apple) `uplink.rs` serves that socket itself,
+  over at most `KEPT` connections kept between calls. With `UMPIO_VAULT_UPLINK` (Apple) `uplink.rs` serves that socket itself,
   pairing each connection with an idle link the host opened to the uplink socket (both bound
-  as root before the drop); with none within 8 s the call fails closed. With `LUOTO_HOST_DIAL`
+  as root before the drop); with none within 8 s the call fails closed. With `UMPIO_HOST_DIAL`
   (Apple) `hostdial.rs` dials an address an `allow_private` rule allows, private or
   public, since the Mac may route either over a VPN (`host::leaves_host`; not `private_only`) over a link the host opened to that socket: one
   line `dial <addr>`, one answer (`ok`, `refused` → dial it here, `failed`); no link in 8 s
   names the watcher.
 - `ctl.rs` unix socket; `state.rs` persists policy/CA/vault settings in the state volume so a
   restarted gate serves at once; secrets are never persisted.
-- `test-hooks` feature (integration tests only): `LUOTO_TEST_RESOLVE` maps names to local
+- `test-hooks` feature (integration tests only): `UMPIO_TEST_RESOLVE` maps names to local
   test servers, bypasses the private-address check for those names and lets them get
-  credentials over plain HTTP; `LUOTO_TEST_LIMITS` shrinks the limits;
-  `LUOTO_TEST_TRANSPARENT=<listen>=<destination>` serves the transparent intake on a listener
+  credentials over plain HTTP; `UMPIO_TEST_LIMITS` shrinks the limits;
+  `UMPIO_TEST_TRANSPARENT=<listen>=<destination>` serves the transparent intake on a listener
   whose connections count as redirected from that destination (no iptables, also on macOS).

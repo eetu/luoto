@@ -30,7 +30,7 @@ pub(super) fn check_server_tokens(injections: &[Injection]) -> Result<()> {
             let name = &s.binding[SERVER_BINDING.len()..];
             bail!(
                 "servers.{name}: its token and credential `{}` would both go to {}:{port}; keep \
-                 one: the server without its token (`luoto server add` without `--token`), or \
+                 one: the server without its token (`umpio server add` without `--token`), or \
                  the other credential",
                 o.binding,
                 s.host
@@ -108,7 +108,7 @@ pub(super) fn compile_servers(b: &mut Builder, cfg: &EnvConfig) -> Result<()> {
             if s.ws {
                 bail!(
                     "servers.{name}: websockets to {host} would pass its server tools unread; \
-                     leave out `ws` (`luoto server add -e <env> {} --name {name}` without \
+                     leave out `ws` (`umpio server add -e <env> {} --name {name}` without \
                      `--ws`), or use [credentials.{}] with `server_tools = true`",
                     s.url,
                     p.name

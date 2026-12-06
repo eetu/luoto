@@ -11,12 +11,12 @@ import type {
   EventKind,
   HostSummary,
   Install,
-  LuotoEvent,
   Meta,
   OpenEgress,
   Overview,
   ProjectStatus,
   Rule,
+  UmpioEvent,
   VaultView,
   VmDisk,
 } from "$lib/types";
@@ -380,7 +380,7 @@ const TOUCHES: Record<EventKind, Part[]> = {
 const ROW_KINDS: EventKind[] = ["request", "resolve", "lifecycle", "agent"];
 
 /** What an event changes; a kind this page doesn't know may change anything. */
-const touched = (e: LuotoEvent): Part[] => {
+const touched = (e: UmpioEvent): Part[] => {
   if (e.source === "vault") return e.kind === "creds" ? [] : ["detail", "overview", "vault"];
   const parts: Part[] = e.env !== app.env ? [] : e.kind ? [...TOUCHES[e.kind]] : [...ENV_PARTS];
   // The row counts recent denials too.
@@ -448,7 +448,7 @@ export function startSync({ whileHidden = () => false }: SyncOptions = {}): () =
     }
   };
 
-  const onEvent = (e: LuotoEvent) => mark(touched(e), SETTLE);
+  const onEvent = (e: UmpioEvent) => mark(touched(e), SETTLE);
   const onVisible = () => schedule(0);
   const onFocus = () => mark(["project"]);
   document.addEventListener("visibilitychange", onVisible);

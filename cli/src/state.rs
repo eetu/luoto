@@ -23,7 +23,7 @@ pub struct EnvState {
     /// The folder has been copied into the workspace volume.
     #[serde(default)]
     pub seeded: bool,
-    /// Made by `luoto import`, whose archive named its folders: should its workspace volume be
+    /// Made by `umpio import`, whose archive named its folders: should its workspace volume be
     /// gone, they are copied in from this machine only after the user's yes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub imported: bool,
@@ -124,7 +124,7 @@ pub fn reserve(ctx: &Ctx, env: &str, make: impl FnOnce(u8) -> EnvState) -> Resul
         free_octet(names::env_octets(), &taken(&ctx.paths)?, &used, nat).with_context(|| {
             let r = names::env_octets();
             format!(
-                "no free subnet left in 10.213.{}-{}.0/24, this luoto's range: `{} rm` an env \
+                "no free subnet left in 10.213.{}-{}.0/24, this umpio's range: `{} rm` an env \
                  to free one",
                 r.start(),
                 r.end(),
@@ -325,7 +325,7 @@ mod tests {
                 assert!(last.get(Part::Commands).is_none(), "{at}");
             }
 
-            // The shells `luoto ui` made (0.8.4 on): one started in the env, one not yet.
+            // The shells `umpio ui` made (0.8.4 on): one started in the env, one not yet.
             if paths.env_state("web").join("terminals.json").exists() {
                 let shells = crate::terminal::recorded(&paths, "web");
                 assert_eq!(shells.len(), 2, "{at}");

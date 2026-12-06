@@ -1,7 +1,7 @@
 //! Runtime object names and addresses. One place, so every command agrees.
 //!
-//! A release binary is the `luoto` instance. A source build (no release image pins) is
-//! `luoto-dev`: its own config dirs, vault, container names, keychain entries, ssh hosts and UI
+//! A release binary is the `umpio` instance. A source build (no release image pins) is
+//! `umpio-dev`: its own config dirs, vault, container names, keychain entries, ssh hosts and UI
 //! port, in the same VM (podman on macOS runs one machine at a time), so a checkout runs beside
 //! an installed release without touching its envs.
 
@@ -26,7 +26,7 @@ pub fn other_instance() -> &'static str {
     }
 }
 
-/// The `luoto ui` port, one envs never forward ([`ui_ports`]).
+/// The `umpio ui` port, one envs never forward ([`ui_ports`]).
 pub fn ui_port() -> u16 {
     if crate::release::pinned() {
         47878
@@ -166,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn nat_subnets_stay_in_luotos_own_range() {
+    fn nat_subnets_stay_in_umpios_own_range() {
         let vaults = [vault_out_subnet_of(true), vault_out_subnet_of(false)];
         assert_eq!(vaults, ["10.212.0.0/24", "10.212.255.0/24"]);
         for octet in octets_of(true).chain(octets_of(false)) {

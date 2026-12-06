@@ -1,2 +1,2 @@
-# Files a released luoto wrote, compared byte for byte: LF on every checkout, as luoto writes.
+# Files a released umpio wrote, compared byte for byte: LF on every checkout, as umpio writes.
 cli/tests/fixtures/** text eol=lf

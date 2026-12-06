@@ -1,4 +1,4 @@
-//! A luoto.toml drafted from an env's own config, for the team.
+//! A umpio.toml drafted from an env's own config, for the team.
 
 use anyhow::{Context, Result};
 use shared::identity::PROJECT_FILE;
@@ -8,7 +8,7 @@ use super::model::{ProjectConfig, ProjectRepo, parse};
 use crate::config::{EnvConfig, extend_unique};
 use crate::text::display;
 
-/// A luoto.toml for the team from what an env has: `luoto project suggest`.
+/// A umpio.toml for the team from what an env has: `umpio project suggest`.
 #[derive(Debug)]
 pub struct Suggestion {
     pub config: ProjectConfig,
@@ -18,7 +18,7 @@ pub struct Suggestion {
     pub left_out: Vec<String>,
 }
 
-/// The settings `env` works with that a team can share: the accepted luoto.toml's, with the
+/// The settings `env` works with that a team can share: the accepted umpio.toml's, with the
 /// env's own file (`own`) on top. Rules the CLI adds itself (a preset's, an agent's, a
 /// credential's) compile from the config and aren't in it, so none is copied as a rule.
 /// Nothing personal or secret goes in, and the text passes `parse`.
@@ -157,12 +157,12 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
 
     let text = format!(
-        "# Suggested by `luoto project suggest` from env `{env}`: the settings it works with that a\n\
+        "# Suggested by `umpio project suggest` from env `{env}`: the settings it works with that a\n\
          # team can share. Review it before you commit it: everyone who accepts it allows this.\n\n{}",
         toml::to_string(&p).with_context(|| format!("write the suggested {PROJECT_FILE}"))?
     );
     parse(&text)
-        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass luoto's checks"))?;
+        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass umpio's checks"))?;
     Ok(Suggestion {
         config: p,
         text,
@@ -290,13 +290,13 @@ hosts = ["dl.k8s.io", "*"]
 "#;
 
     #[test]
-    fn a_suggestion_parses_as_a_luoto_toml_and_keeps_nothing_personal() {
+    fn a_suggestion_parses_as_a_umpio_toml_and_keeps_nothing_personal() {
         let own: EnvConfig = toml::from_str(FULL_ENV).unwrap();
         let s = suggest("web", &own, None).unwrap();
         assert_eq!(parse(&s.text).unwrap(), s.config);
         assert!(
             s.text
-                .starts_with("# Suggested by `luoto project suggest` from env `web`")
+                .starts_with("# Suggested by `umpio project suggest` from env `web`")
         );
         for secret in [
             "op://",
@@ -349,7 +349,7 @@ hosts = ["dl.k8s.io", "*"]
     }
 
     #[test]
-    fn a_suggestion_keeps_the_accepted_luoto_toml_under_the_envs_own() {
+    fn a_suggestion_keeps_the_accepted_umpio_toml_under_the_envs_own() {
         let accepted = parse(
             r#"presets = ["npm"]
 image = "ghcr.io/acme/dev:1"

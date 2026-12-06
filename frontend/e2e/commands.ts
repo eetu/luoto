@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-// The commands the UI shows that the specs expect, one a line: luoto's own tests parse each
+// The commands the UI shows that the specs expect, one a line: umpio's own tests parse each
 // with its command line (`cli/src/doc_tests.rs`), so one the CLI no longer takes fails there.
 const commands = new Set(
   readFileSync(new URL("fixtures/commands.txt", import.meta.url), "utf8")

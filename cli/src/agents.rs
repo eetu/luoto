@@ -26,14 +26,14 @@ use crate::wizard::{Answer, Mode};
 use crate::{autopull, events, names, secrets, servers, sync};
 use sha2::{Digest, Sha256};
 
-/// `luoto agent list`: the env's agents (its luoto.toml's included) and how each signs in.
+/// `umpio agent list`: the env's agents (its umpio.toml's included) and how each signs in.
 pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let cfg = env::layered(&ctx, env_name)?;
     if cfg.agents.is_empty() {
         let none = format!(
-            "env `{env_name}` has no agents (`luoto agent add -e {env_name} <agent>`; \
-             `luoto agent list --available` lists them)"
+            "env `{env_name}` has no agents (`umpio agent add -e {env_name} <agent>`; \
+             `umpio agent list --available` lists them)"
         );
         out_text!("{}", crate::text::wrap(&none, "", crate::text::columns()));
         return Ok(ExitCode::SUCCESS);
@@ -61,7 +61,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
                 format!("{label} = {}", secrets::shown_ref(&reference))
             }
             (Some(Auth::LoginInside { .. }), None) => "logs in inside the env".to_string(),
-            (None, None) => format!("no credential (`luoto agent auth -e {env_name} {name}`)"),
+            (None, None) => format!("no credential (`umpio agent auth -e {env_name} {name}`)"),
         };
         out_text!(
             "{}",
@@ -71,7 +71,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto agent list --available`: every known agent and model provider.
+/// `umpio agent list --available`: every known agent and model provider.
 pub fn available() -> Result<ExitCode> {
     let width = crate::text::columns();
     // A name, then what it is, wrapped under itself.
@@ -92,7 +92,7 @@ pub fn available() -> Result<ExitCode> {
             format!("{} (providers: {})", a.description, a.providers.join(", ")),
         );
     }
-    head!("\nproviders (an agent's credential: `luoto agent auth`):");
+    head!("\nproviders (an agent's credential: `umpio agent auth`):");
     let w = wide(&mut profiles::provider_names());
     for n in profiles::provider_names() {
         let p = profiles::provider(n).context("provider profile")?;
@@ -108,7 +108,7 @@ pub fn available() -> Result<ExitCode> {
 
 fn profile(agent: &str) -> Result<profiles::Agent> {
     profiles::agent(agent)
-        .with_context(|| format!("unknown agent `{agent}` (`luoto agent list --available`)"))
+        .with_context(|| format!("unknown agent `{agent}` (`umpio agent list --available`)"))
 }
 
 /// Whether the agent's command is on the dev user's login PATH.
@@ -350,7 +350,7 @@ fn summary(env_name: &str, name: &str, a: &profiles::Agent, cfg: &EnvConfig) -> 
             .unwrap_or_default();
         rows.push(("switch", switch.replace("{name}", other)));
     }
-    let change = format!("luoto agent auth -e {env_name} {name}");
+    let change = format!("umpio agent auth -e {env_name} {name}");
     if !login_only(a) {
         rows.push(("change it", change.clone()));
     }
@@ -360,7 +360,7 @@ fn summary(env_name: &str, name: &str, a: &profiles::Agent, cfg: &EnvConfig) -> 
     crate::prompt::summary(a.title(), &rows)
 }
 
-/// The agents `cfg` lists (the accepted luoto.toml's included) that have no credential and
+/// The agents `cfg` lists (the accepted umpio.toml's included) that have no credential and
 /// weren't left for later in this command.
 fn lacking(ctx: &Ctx, env_name: &str, cfg: &EnvConfig) -> Result<Vec<String>> {
     let own = env::own(ctx, env_name)?;
@@ -474,7 +474,7 @@ fn installed_line(cfg: &EnvConfig, env_name: &str, name: &str, a: &profiles::Age
             _ => "a model provider".into(),
         };
         return format!(
-            "{} installed. It can't reach {reach} until it has a credential:\n  `luoto agent \
+            "{} installed. It can't reach {reach} until it has a credential:\n  `umpio agent \
              auth -e {env_name} {name}`",
             a.title()
         );
@@ -486,7 +486,7 @@ fn installed_line(cfg: &EnvConfig, env_name: &str, name: &str, a: &profiles::Age
         _ => "",
     };
     format!(
-        "{} is ready: `luoto agent run -e {env_name} {name}`{first}",
+        "{} is ready: `umpio agent run -e {env_name} {name}`{first}",
         a.title()
     )
 }
@@ -619,14 +619,14 @@ fn scripted(a: &profiles::Agent) -> Vec<String> {
     out
 }
 
-/// `luoto agent add … --credential` with each of [`scripted`]'s values: the first in the
+/// `umpio agent add … --credential` with each of [`scripted`]'s values: the first in the
 /// command, the others after it.
 fn scripted_command(env_name: &str, name: &str, a: &profiles::Agent, sub: &str) -> String {
     let forms = scripted(a);
     let Some((first, rest)) = forms.split_first() else {
         return String::new();
     };
-    let mut out = format!("`luoto agent {sub} -e {env_name} {name} --credential {first}`");
+    let mut out = format!("`umpio agent {sub} -e {env_name} {name} --credential {first}`");
     if !rest.is_empty() {
         let rest: Vec<String> = rest.iter().map(|r| format!("`{r}`")).collect();
         out.push_str(&format!(" (or {})", rest.join(", ")));
@@ -638,7 +638,7 @@ fn scripted_command(env_name: &str, name: &str, a: &profiles::Agent, sub: &str) 
 /// terminal; without one, `agent add --credential`.
 fn credential_help(env_name: &str, name: &str, a: &profiles::Agent) -> String {
     let provider = a.providers.first().and_then(|p| profiles::provider(p));
-    let mut how = format!("`luoto agent auth -e {env_name} {name}` on a terminal");
+    let mut how = format!("`umpio agent auth -e {env_name} {name}` on a terminal");
     let scripted = scripted_command(env_name, name, a, "auth");
     if !scripted.is_empty() {
         how.push_str(&format!(", or {scripted}"));
@@ -765,7 +765,7 @@ pub fn configure(
     let mut done = Configured::of(state);
     done.configure(cfg, only, write, |a, sets| {
         register(ctx, env_name, a, sets).inspect_err(|e| {
-            crate::progress::warn(&format!("{} not set up for luoto ({e:#})", a.description));
+            crate::progress::warn(&format!("{} not set up for umpio ({e:#})", a.description));
         })
     });
     if done == Configured::of(state) {
@@ -915,7 +915,7 @@ impl Configuring {
             match provision::output(o) {
                 Ok(_) => self.done.record(w),
                 Err(e) => crate::progress::warn(&format!(
-                    "{} not set up for luoto ({e:#})",
+                    "{} not set up for umpio ({e:#})",
                     w.agent.description
                 )),
             }
@@ -957,7 +957,7 @@ pub fn usable_servers<'a>(cfg: &'a EnvConfig, a: &profiles::Agent) -> Vec<&'a st
         .collect()
 }
 
-/// List `agent` in the env's config, unless the config (or the accepted luoto.toml) does.
+/// List `agent` in the env's config, unless the config (or the accepted umpio.toml) does.
 fn list_agent(ctx: &Ctx, env_name: &str, agent: &str) -> Result<bool> {
     if env::layered(ctx, env_name)?.agents.contains(agent) {
         return Ok(false);
@@ -1047,7 +1047,7 @@ pub fn set_credentials(
     Ok(())
 }
 
-/// `luoto agent add`: list the agent in the env's config (and its `--credential`), ask how it
+/// `umpio agent add`: list the agent in the env's config (and its `--credential`), ask how it
 /// signs in when the env can't say, and bring the env up, which installs it. Only this agent
 /// is asked about: the env's others without a credential are named, and left to `up`.
 pub fn add(env_name: &str, agent: &str, credential: Option<&str>) -> Result<ExitCode> {
@@ -1070,7 +1070,7 @@ pub fn add(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exit
         )?;
     }
     for other in lacking.iter().filter(|n| *n != agent) {
-        out!("still without a credential: {other} (`luoto agent auth -e {env_name} {other}`)");
+        out!("still without a credential: {other} (`umpio agent auth -e {env_name} {other}`)");
         mark_settled(env_name, other);
     }
     // A running env stays as it was but for the agent: no closing block about the env.
@@ -1086,7 +1086,7 @@ pub fn add(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exit
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto agent auth`: the credential questions again for an agent the env has, each opening
+/// `umpio agent auth`: the credential questions again for an agent the env has, each opening
 /// on what its config says. The answer replaces only how the agent authenticates, and a
 /// running env takes it at once.
 pub fn auth(env_name: &str, agent: &str, credential: Option<&str>) -> Result<ExitCode> {
@@ -1094,7 +1094,7 @@ pub fn auth(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exi
     let a = profile(agent)?;
     if !env::layered(&ctx, env_name)?.agents.contains(agent) {
         bail!(
-            "env `{env_name}` has no agent `{agent}`; `luoto agent add -e {env_name} {agent}` \
+            "env `{env_name}` has no agent `{agent}`; `umpio agent add -e {env_name} {agent}` \
              adds it"
         );
     }
@@ -1119,7 +1119,7 @@ pub fn auth(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exi
     }
     if !crate::prompt::interactive() {
         bail!(
-            "`luoto agent auth` asks on a terminal; without one: {}",
+            "`umpio agent auth` asks on a terminal; without one: {}",
             scripted_command(env_name, agent, &a, "auth")
         );
     }
@@ -1129,13 +1129,13 @@ pub fn auth(env_name: &str, agent: &str, credential: Option<&str>) -> Result<Exi
     Ok(ExitCode::SUCCESS)
 }
 
-/// What `luoto run` exits with when the agent ran out of `--timeout`, as `timeout(1)` does.
+/// What `umpio run` exits with when the agent ran out of `--timeout`, as `timeout(1)` does.
 pub const TIMED_OUT: u8 = 124;
 
-/// What `luoto run` exits with after Ctrl-C, as a shell reports SIGINT.
+/// What `umpio run` exits with after Ctrl-C, as a shell reports SIGINT.
 const INTERRUPTED: u8 = 130;
 
-/// Why `luoto run` stopped the agent before it ended.
+/// Why `umpio run` stopped the agent before it ended.
 #[derive(Clone, Copy)]
 enum Stop {
     Timeout,
@@ -1144,7 +1144,7 @@ enum Stop {
     Output,
 }
 
-/// From now on Ctrl-C only counts, for `luoto run` to stop the agent in the env.
+/// From now on Ctrl-C only counts, for `umpio run` to stop the agent in the env.
 fn count_interrupts() -> Arc<AtomicUsize> {
     let count = Arc::new(AtomicUsize::new(0));
     let seen = count.clone();
@@ -1164,7 +1164,7 @@ fn count_interrupts() -> Arc<AtomicUsize> {
     count
 }
 
-/// The variable that marks the processes of one `luoto run` in the env, whatever group or
+/// The variable that marks the processes of one `umpio run` in the env, whatever group or
 /// session they moved to.
 const RUN_MARK: &str = shared::env_var!("RUN");
 
@@ -1217,7 +1217,7 @@ impl GateMark {
         GateMark { since, at }
     }
 
-    /// The gate's events after the mark, without the denials a `[[mute]]` hides (as in `luoto
+    /// The gate's events after the mark, without the denials a `[[mute]]` hides (as in `umpio
     /// egress`).
     pub fn since(self, ctx: &Ctx, env: &str) -> Result<Vec<shared::events::Event>> {
         let mut evs = self
@@ -1230,7 +1230,7 @@ impl GateMark {
     }
 }
 
-/// `luoto run`: one prompt, no terminal. Lists the agent if the env doesn't, brings the env up
+/// `umpio run`: one prompt, no terminal. Lists the agent if the env doesn't, brings the env up
 /// (as a child whose output goes to stderr, with nothing to answer on), then runs the agent's
 /// headless command line: its answer on stdout or in `output`, its exit code returned, or
 /// [`TIMED_OUT`] once it ran past `timeout` and was stopped. What the gate denied meanwhile
@@ -1249,7 +1249,7 @@ pub fn headless(
     let ctx = Ctx::load()?;
     let a = profile(agent)?;
     if a.headless.is_empty() {
-        bail!("{} has no headless mode in luoto", a.description);
+        bail!("{} has no headless mode in umpio", a.description);
     }
     let prompt = prompt.trim();
     if prompt.is_empty() || prompt.len() > 100_000 {
@@ -1278,7 +1278,7 @@ pub fn headless(
         if !unattended {
             bail!(
                 "`--report` is an unattended pull's: add `--dangerously-pull`, or `--down` or \
-                 `--rm` for an env set to pull when it stops (`luoto pull --on-stop on`)"
+                 `--rm` for an env set to pull when it stops (`umpio pull --on-stop on`)"
             );
         }
         std::fs::write(f, b"").with_context(|| format!("can't write {}", f.display()))?;
@@ -1291,7 +1291,7 @@ pub fn headless(
         .stdout(progress)
         .status()?;
     if !up.success() {
-        bail!("`luoto up -e {env_name}` failed");
+        bail!("`umpio up -e {env_name}` failed");
     }
     if !has_credential(&env::own(&ctx, env_name)?, &a) {
         bail!(
@@ -1505,13 +1505,13 @@ fn exit_code(agent: u8, pull_incomplete: bool) -> u8 {
     }
 }
 
-/// What `luoto run` does once the agent has ended.
+/// What `umpio run` does once the agent has ended.
 pub struct Finish {
     pub end: End,
     pub pull: RunPull,
 }
 
-/// The pulls `luoto run` was asked for after the agent.
+/// The pulls `umpio run` was asked for after the agent.
 #[derive(Clone, Debug, Default)]
 pub struct RunPull {
     /// `--pull`: the reviewed one, asked on a terminal.
@@ -1554,7 +1554,7 @@ fn after(stopped: Option<Stop>, reviewed: bool, pulls: bool) -> After {
 fn keep_cut(ctx: &Ctx, env: &str, end: End, why: &str) {
     if end == End::Leave {
         crate::progress::note(&format!(
-            "{why}: nothing pulled from `{env}`. `luoto pull -e {env}` reviews what the agent \
+            "{why}: nothing pulled from `{env}`. `umpio pull -e {env}` reviews what the agent \
              left"
         ));
         return;
@@ -1563,19 +1563,19 @@ fn keep_cut(ctx: &Ctx, env: &str, end: End, why: &str) {
         crate::progress::warn(&format!("env `{env}` not stopped ({e:#})"));
     }
     crate::progress::note(&format!(
-        "{why}: nothing pulled, and env `{env}` is kept, stopped. `luoto up -e {env}` and \
-         `luoto pull -e {env}` review what the agent left"
+        "{why}: nothing pulled, and env `{env}` is kept, stopped. `umpio up -e {env}` and \
+         `umpio pull -e {env}` review what the agent left"
     ));
 }
 
-/// `--pull`: `luoto pull` for the env as a child, its list and question on stderr (stdout is
+/// `--pull`: `umpio pull` for the env as a child, its list and question on stderr (stdout is
 /// the agent's answer). Without a terminal to ask on, nothing is written.
 fn reviewed_pull(env: &str) {
     use std::process::Stdio;
     if !crate::prompt::interactive() || !io::stderr().is_terminal() {
         crate::progress::note(&format!(
-            "`--pull` asks on a terminal: nothing written. `luoto pull -e {env}` reviews the \
-             env's files; `luoto run … --dangerously-pull` writes them unreviewed"
+            "`--pull` asks on a terminal: nothing written. `umpio pull -e {env}` reviews the \
+             env's files; `umpio run … --dangerously-pull` writes them unreviewed"
         ));
         return;
     }
@@ -1588,9 +1588,9 @@ fn reviewed_pull(env: &str) {
     match ran {
         Ok(s) if s.success() => {}
         Ok(_) => crate::progress::warn(&format!(
-            "not everything was pulled; `luoto pull -e {env}` again"
+            "not everything was pulled; `umpio pull -e {env}` again"
         )),
-        Err(e) => crate::progress::warn(&format!("`luoto pull -e {env}` didn't start ({e})")),
+        Err(e) => crate::progress::warn(&format!("`umpio pull -e {env}` didn't start ({e})")),
     }
 }
 
@@ -1644,14 +1644,14 @@ fn pull_and_end(ctx: &Ctx, env: &str, end: End) -> autopull::Report {
     report
 }
 
-/// What `luoto run` does with the env once the agent has ended.
+/// What `umpio run` does with the env once the agent has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     /// It keeps running.
     Leave,
     /// `--down`.
     Down,
-    /// `--rm`: removed as `luoto rm` removes it; `yes` also with work no remote has.
+    /// `--rm`: removed as `umpio rm` removes it; `yes` also with work no remote has.
     Remove { yes: bool },
 }
 
@@ -1696,16 +1696,16 @@ fn removal(only_here: bool, yes: bool, terminal: bool) -> Removal {
 /// `files` when its folder lacks some, with the command that brings them.
 fn kept_note(env: &str, asked: bool, files: bool) -> String {
     if asked {
-        return format!("env `{env}` kept, stopped (`luoto rm -e {env}` removes it)");
+        return format!("env `{env}` kept, stopped (`umpio rm -e {env}` removes it)");
     }
     let pull = if files {
-        format!(" `luoto up -e {env}` and `luoto pull -e {env}` bring its files to your folder;")
+        format!(" `umpio up -e {env}` and `umpio pull -e {env}` bring its files to your folder;")
     } else {
         String::new()
     };
     format!(
-        "env `{env}` kept, stopped: it holds work that is nowhere else.{pull} `luoto rm -e {env} \
-         --yes` removes it; `luoto run … --rm --yes` removes an env whatever its run leaves"
+        "env `{env}` kept, stopped: it holds work that is nowhere else.{pull} `umpio rm -e {env} \
+         --yes` removes it; `umpio run … --rm --yes` removes an env whatever its run leaves"
     )
 }
 
@@ -1826,7 +1826,7 @@ fn answer(
     }
 }
 
-/// The most of an agent's answer `luoto run` writes.
+/// The most of an agent's answer `umpio run` writes.
 const ANSWER_CAP: usize = 64 << 20;
 
 /// Copy what the sandbox prints to `to`, up to [`ANSWER_CAP`]: escaped (`text::lines`) for a
@@ -1872,7 +1872,7 @@ fn relay(
     }
 }
 
-/// `luoto agent rm`: drop the agent from the env's config (one the team's luoto.toml gives as
+/// `umpio agent rm`: drop the agent from the env's config (one the team's umpio.toml gives as
 /// `-<agent>` in it), and its hosts from the policy of a running env. Its install and sessions
 /// stay in the env's home.
 pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
@@ -1883,18 +1883,18 @@ pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
     if own {
         f.remove_agent(agent)?;
     }
-    // Its luoto.toml gives it too, or alone: the env's own file drops it.
+    // Its umpio.toml gives it too, or alone: the env's own file drops it.
     if env::layered(&ctx, env_name)?.agents.contains(agent) {
         f.add_agent(&format!("-{agent}"))?;
         sync::reapply(&ctx, env_name)?;
         let title = format!("env `{env_name}` drops `{agent}`, which its {PROJECT_FILE} gives");
-        let rows = [("add back", format!("luoto agent add {agent} -e {env_name}"))];
+        let rows = [("add back", format!("umpio agent add {agent} -e {env_name}"))];
         block!("{}", crate::prompt::summary(&title, &rows));
         return Ok(ExitCode::SUCCESS);
     }
     if !own {
         bail!(
-            "env `{env_name}` has no agent `{agent}` (`luoto agent list -e {env_name}` lists \
+            "env `{env_name}` has no agent `{agent}` (`umpio agent list -e {env_name}` lists \
              its agents)"
         );
     }
@@ -1907,7 +1907,7 @@ pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto agent run`: as `agent add` when the env doesn't have the agent ready, then run it.
+/// `umpio agent run`: as `agent add` when the env doesn't have the agent ready, then run it.
 /// What the gate denied meanwhile is listed on stderr when it ends.
 pub fn run(env_name: &str, agent: &str, yolo: bool, args: &[String]) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -1930,7 +1930,7 @@ pub fn run(env_name: &str, agent: &str, yolo: bool, args: &[String]) -> Result<E
     }
     // `up` asked, or without a terminal said how to set one.
     if !has_credential(&env::own(&ctx, env_name)?, &a) {
-        err!("Then run `luoto agent run -e {env_name} {agent}` again.");
+        err!("Then run `umpio agent run -e {env_name} {agent}` again.");
         return Ok(ExitCode::FAILURE);
     }
     let mut argv = vec![sh_quote(&a.command)];
@@ -1946,7 +1946,7 @@ pub fn run(env_name: &str, agent: &str, yolo: bool, args: &[String]) -> Result<E
     session(&ctx, env_name, &format!("exec {}", argv.join(" ")))
 }
 
-/// Agent `a`'s command line for one prompt (`luoto run`), quoted: its headless arguments, the
+/// Agent `a`'s command line for one prompt (`umpio run`), quoted: its headless arguments, the
 /// env's `args` and `headless_args` where `{args}` says.
 fn headless_argv(
     a: &profiles::Agent,
@@ -2124,21 +2124,21 @@ mod tests {
     fn an_env_rm_kept_names_the_commands_that_remove_it() {
         assert_eq!(
             kept_note("job", false, false),
-            "env `job` kept, stopped: it holds work that is nowhere else. `luoto rm -e job \
-             --yes` removes it; `luoto run … --rm --yes` removes an env whatever its run leaves"
+            "env `job` kept, stopped: it holds work that is nowhere else. `umpio rm -e job \
+             --yes` removes it; `umpio run … --rm --yes` removes an env whatever its run leaves"
         );
         assert!(
             kept_note("job", false, true)
-                .contains("`luoto up -e job` and `luoto pull -e job` bring its files")
+                .contains("`umpio up -e job` and `umpio pull -e job` bring its files")
         );
         assert_eq!(
             kept_note("job", true, true),
-            "env `job` kept, stopped (`luoto rm -e job` removes it)"
+            "env `job` kept, stopped (`umpio rm -e job` removes it)"
         );
     }
 
     #[test]
-    fn a_run_pulls_after_the_agent_unless_luoto_stopped_it() {
+    fn a_run_pulls_after_the_agent_unless_umpio_stopped_it() {
         // (why the agent was stopped, --pull, an unattended pull then or at the env's stop)
         let ended = |reviewed| After::Ended { reviewed };
         assert_eq!(after(None, false, false), ended(false));
@@ -2224,12 +2224,12 @@ mod tests {
     #[test]
     fn a_credential_step_ends_with_its_summary() {
         let claude = agent("claude");
-        let kind = "[credentials.anthropic]\noauth_token = \"keyring:luoto/anthropic.oauth_token\"";
+        let kind = "[credentials.anthropic]\noauth_token = \"keyring:umpio/anthropic.oauth_token\"";
         assert_eq!(
             summary("web", "claude", &claude, &cfg(kind)),
             "Claude Code\n  \
-             credential   Claude subscription token = keyring:luoto/anthropic.oauth_token\n  \
-             change it    luoto agent auth -e web claude"
+             credential   Claude subscription token = keyring:umpio/anthropic.oauth_token\n  \
+             change it    umpio agent auth -e web claude"
         );
         assert_eq!(
             summary(
@@ -2240,12 +2240,12 @@ mod tests {
             ),
             "Claude Code\n  \
              credential   log in inside the env (code in the env can read the session)\n  \
-             sign in      run `claude` in `luoto shell` and log in (the session has full scopes)\n  \
-             change it    luoto agent auth -e web claude"
+             sign in      run `claude` in `umpio shell` and log in (the session has full scopes)\n  \
+             change it    umpio agent auth -e web claude"
         );
         assert_eq!(
             summary("web", "claude", &claude, &cfg("")),
-            "Claude Code\n  credential   none yet\n  change it    luoto agent auth -e web claude"
+            "Claude Code\n  credential   none yet\n  change it    umpio agent auth -e web claude"
         );
         // Antigravity has no credential the gate could add: nothing to change it to.
         let agy = cfg("[credentials.antigravity]\nlogin_inside = true");
@@ -2256,8 +2256,8 @@ mod tests {
             summary("web", "opencode", &agent("opencode"), &key),
             "OpenCode\n  \
              credential    OpenAI API key = env:KEY\n  \
-             change it     luoto agent auth -e web opencode\n  \
-             add another   luoto agent auth -e web opencode"
+             change it     umpio agent auth -e web opencode\n  \
+             add another   umpio agent auth -e web opencode"
         );
         for (name, have) in [("claude", kind), ("agy", "")] {
             let s = summary("a-long-env-name", name, &agent(name), &cfg(have));
@@ -2317,7 +2317,7 @@ model = "qwen3"
         assert_eq!(row("credential"), "OpenAI API key = env:KEY");
         assert_eq!(
             row("switch"),
-            "`codex --profile luoto-mtplx` (the cloud: `--profile cloud`)"
+            "`codex --profile umpio-mtplx` (the cloud: `--profile cloud`)"
         );
         assert!(s.lines().all(|l| l.chars().count() < 80), "{s}");
         // Claude Code has one endpoint a session: a server it doesn't start on is no way in.
@@ -2341,29 +2341,29 @@ model_server = "box"
         assert_eq!(
             installed_line(&EnvConfig::default(), "web", "claude", &claude),
             "Claude Code installed. It can't reach Anthropic API until it has a credential:\n  \
-             `luoto agent auth -e web claude`"
+             `umpio agent auth -e web claude`"
         );
         assert_eq!(
             installed_line(&EnvConfig::default(), "web", "opencode", &agent("opencode")),
             "OpenCode installed. It can't reach a model provider until it has a credential:\n  \
-             `luoto agent auth -e web opencode`"
+             `umpio agent auth -e web opencode`"
         );
         let kind = cfg("[credentials.anthropic]\noauth_token = \"env:T\"\nserver_tools = true");
         assert_eq!(
             installed_line(&kind, "web", "claude", &claude),
-            "Claude Code is ready: `luoto agent run -e web claude`"
+            "Claude Code is ready: `umpio agent run -e web claude`"
         );
         let inside = cfg("[credentials.anthropic]\nlogin_inside = true");
         assert_eq!(
             installed_line(&inside, "unsaid", "claude", &claude),
-            "Claude Code is ready: `luoto agent run -e unsaid claude` (it asks you to sign in on \
+            "Claude Code is ready: `umpio agent run -e unsaid claude` (it asks you to sign in on \
              its first run)"
         );
         // Once its step's summary said how it signs in, the line doesn't again.
         mark_settled("said", "claude");
         assert_eq!(
             installed_line(&inside, "said", "claude", &claude),
-            "Claude Code is ready: `luoto agent run -e said claude`"
+            "Claude Code is ready: `umpio agent run -e said claude`"
         );
     }
 
@@ -2376,7 +2376,7 @@ model_server = "box"
         assert_eq!(scripted(&agent("agy")), ["login_inside"]);
         assert_eq!(
             scripted_command("web", "claude", &agent("claude"), "auth"),
-            "`luoto agent auth -e web claude --credential oauth_token=<ref>` (or `api_key=<ref>`, \
+            "`umpio agent auth -e web claude --credential oauth_token=<ref>` (or `api_key=<ref>`, \
              `login_inside`)"
         );
         let open = scripted(&agent("opencode"));

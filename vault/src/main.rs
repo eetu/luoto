@@ -1,6 +1,6 @@
-//! luoto-vault: one per runtime VM. Holds root secrets in memory only (pushed by `luoto
+//! umpio-vault: one per runtime VM. Holds root secrets in memory only (pushed by `umpio
 //! vault unlock`), knows which env may use which binding, and hands each gate only its own
-//! credentials: static values as-is, GitHub and Azure tokens minted per env. `luoto-vault ctl`
+//! credentials: static values as-is, GitHub and Azure tokens minted per env. `umpio-vault ctl`
 //! forwards one control request from stdin (host → vault via `exec -i`).
 
 mod agent;

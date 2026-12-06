@@ -23,15 +23,15 @@ pub fn validate_name(name: &str) -> Result<()> {
     if name == "vault" {
         bail!("`vault` is reserved");
     }
-    // A source build names env x's containers `luoto-dev-x` in the same VM (names.rs).
+    // A source build names env x's containers `umpio-dev-x` in the same VM (names.rs).
     if name == "dev" || name.starts_with("dev-") {
         bail!(
-            "env names can't be `dev` or start with `dev-` (luoto's dev build names its envs so)"
+            "env names can't be `dev` or start with `dev-` (umpio's dev build names its envs so)"
         );
     }
-    // `luoto-x-gate` is env x's gate and `luoto-x-out` its egress network (see names.rs).
+    // `umpio-x-gate` is env x's gate and `umpio-x-out` its egress network (see names.rs).
     if let Some(suffix) = ["-gate", "-out"].iter().find(|s| name.ends_with(*s)) {
-        bail!("env names can't end in `{suffix}` (luoto names another env's containers so)");
+        bail!("env names can't end in `{suffix}` (umpio names another env's containers so)");
     }
     Ok(())
 }
@@ -87,7 +87,7 @@ pub fn parse_global(text: &str) -> Result<GlobalConfig> {
     if let Some((name, _)) = cfg.agents.0.iter().find(|(_, o)| o.model_server.is_some()) {
         bail!(
             "agents.{name}.model_server: an agent's model server is set in each env's file \
-             (`luoto agent auth`), not config.toml"
+             (`umpio agent auth`), not config.toml"
         );
     }
     Ok(cfg)
@@ -146,7 +146,7 @@ pub struct EnvFile {
 
 /// The error for an env name that names none.
 pub fn no_env(name: &str) -> anyhow::Error {
-    anyhow::anyhow!("no env `{name}` (`luoto list` lists them)")
+    anyhow::anyhow!("no env `{name}` (`umpio list` lists them)")
 }
 
 impl EnvConfig {
@@ -215,7 +215,7 @@ impl EnvFile {
             bail!("env `{name}` already exists ({})", path.display());
         }
         let header = format!(
-            "# luoto env `{name}`. Edit freely; apply with `luoto up -e {name}`.\n\
+            "# umpio env `{name}`. Edit freely; apply with `umpio up -e {name}`.\n\
              # Reference: presets {:?}\n\n",
             shared::presets::names().collect::<Vec<_>>()
         );
@@ -280,7 +280,7 @@ mod tests {
         assert!(EnvFile::parse(f.path, &newer).is_err());
     }
 
-    /// config.toml as `luoto setup` wrote it in each release
+    /// config.toml as `umpio setup` wrote it in each release
     /// (`cli/tests/fixtures/upgrade/<version>/global/`).
     #[test]
     fn config_toml_released_versions_wrote_loads() {

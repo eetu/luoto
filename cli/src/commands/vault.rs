@@ -8,7 +8,7 @@ use crate::env::{self, Ctx};
 use crate::{ctl, sync, workspace};
 
 /// What `status` and `vault status` say of a locked vault.
-pub(super) const LOCKED: &str = "locked: `luoto vault unlock` (or `luoto up`) loads the secrets";
+pub(super) const LOCKED: &str = "locked: `umpio vault unlock` (or `umpio up`) loads the secrets";
 
 pub fn vault_status() -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -64,7 +64,7 @@ pub fn reload(env: Option<&str>) -> Result<ExitCode> {
         ),
     };
     if refs.is_empty() {
-        out!("the vault holds no secrets to read again (`luoto vault unlock` loads them)");
+        out!("the vault holds no secrets to read again (`umpio vault unlock` loads them)");
         return Ok(ExitCode::SUCCESS);
     }
     let r = crate::progress::step(
@@ -96,8 +96,8 @@ pub fn lock() -> Result<ExitCode> {
     }
     out!(
         "vault locked: credentials wiped from the vault and every gate; credentialed hosts \
-         return 403 until `luoto vault unlock` (sandbox secrets already in running envs stay until \
-         `luoto down`)"
+         return 403 until `umpio vault unlock` (sandbox secrets already in running envs stay until \
+         `umpio down`)"
     );
     Ok(ExitCode::SUCCESS)
 }

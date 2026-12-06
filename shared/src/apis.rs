@@ -21,10 +21,10 @@ pub struct Api {
     /// The methods its endpoints take.
     pub methods: Vec<String>,
     /// What of the API it keeps closed, in a few words (`model pulls, pushes, deletes`), for
-    /// `luoto server add` to say beside how to open everything.
+    /// `umpio server add` to say beside how to open everything.
     pub closed: String,
     /// An endpoint an empty POST to answers other than 404 where a server serves it, for
-    /// `luoto agent auth` to tell what a server on this machine is.
+    /// `umpio agent auth` to tell what a server on this machine is.
     #[serde(default)]
     pub probe: Option<String>,
     /// Agents can start on a server with it (`[model_server] api` in `shared/agents`).

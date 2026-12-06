@@ -1,7 +1,7 @@
 //! Open egress, for an env whose needs aren't known yet: what no rule allows goes out over
 //! HTTP(S) for a while anyway, as rule `open` (`Policy::open`), and what it reached can be
-//! kept as presets and rules afterwards. The core behind `luoto egress open|close|keep`,
-//! `luoto init --open` and the UI's.
+//! kept as presets and rules afterwards. The core behind `umpio egress open|close|keep`,
+//! `umpio init --open` and the UI's.
 
 use std::collections::BTreeSet;
 
@@ -39,7 +39,7 @@ pub fn until(window: TimeDelta) -> DateTime<Utc> {
 /// Whether it was running. Refused under an organization baseline that refuses it.
 pub fn open(ctx: &Ctx, name: &str, until: DateTime<Utc>) -> Result<bool> {
     if let Some(why) = crate::baseline::load()?.refuses_open() {
-        bail!("{why}: `luoto allow -e {name} <host>` allows a host it needs");
+        bail!("{why}: `umpio allow -e {name} <host>` allows a host it needs");
     }
     EnvFile::load(&ctx.paths, name)?.set_open(Some(until))?;
     Ok(sync::reapply(ctx, name)?.is_some())
@@ -96,12 +96,12 @@ where
 pub fn state_line(name: &str, until: Option<DateTime<Utc>>, width: usize) -> String {
     crate::prompt::with_command(
         &format!("open {} to any HTTP(S) host", until_text(until)),
-        &format!("`luoto egress close -e {name}`"),
+        &format!("`umpio egress close -e {name}`"),
         width,
     )
 }
 
-/// What `luoto egress keep` offers for the hosts open egress reached.
+/// What `umpio egress keep` offers for the hosts open egress reached.
 #[derive(Debug, Default, PartialEq)]
 pub struct Proposal {
     /// Presets the env lacks, each with the hosts it covers.
@@ -207,7 +207,7 @@ fn rules_for(o: &Opened) -> Vec<Rule> {
         .collect()
 }
 
-/// A rule `luoto egress keep` offers, as its menu and summary name it: `docs.example`,
+/// A rule `umpio egress keep` offers, as its menu and summary name it: `docs.example`,
 /// `db.example:8443`.
 pub fn rule_target(r: &Rule) -> String {
     let host = crate::text::display(&r.host);

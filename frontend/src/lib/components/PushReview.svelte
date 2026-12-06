@@ -129,7 +129,7 @@
     </div>
     <details class="as-command">
       <summary>as a command</summary>
-      <div class="cmd"><CopyCommand cmd={`luoto approve -e ${app.env} ${req.id}`} /></div>
+      <div class="cmd"><CopyCommand cmd={`umpio approve -e ${app.env} ${req.id}`} /></div>
     </details>
   {/if}
 {/if}

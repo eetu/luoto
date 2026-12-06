@@ -565,7 +565,7 @@ impl EnvFile {
         self.save()
     }
 
-    /// `sudo`: the env's own choice, or none (config.toml's and its luoto.toml's apply).
+    /// `sudo`: the env's own choice, or none (config.toml's and its umpio.toml's apply).
     pub fn set_sudo(&mut self, sudo: Option<bool>) -> Result<()> {
         match sudo {
             Some(on) => {
@@ -771,7 +771,7 @@ mod tests {
         assert!(EnvFile::parse(path, "[egress]\nopen_for = \"1h\"\n").is_err());
 
         let e = parse_global("[egress]\nopen = true\n").unwrap_err();
-        assert!(format!("{e:#}").contains("luoto egress open -e"), "{e:#}");
+        assert!(format!("{e:#}").contains("umpio egress open -e"), "{e:#}");
     }
 
     #[test]
@@ -799,7 +799,7 @@ mod tests {
 
         let e = parse_global("[workspace]\ndangerously_pull_on_stop = true\n").unwrap_err();
         assert!(
-            format!("{e:#}").contains("luoto pull --on-stop on -e"),
+            format!("{e:#}").contains("umpio pull --on-stop on -e"),
             "{e:#}"
         );
 

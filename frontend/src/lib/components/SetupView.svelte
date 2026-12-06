@@ -5,7 +5,7 @@
   import type { RuntimeChoice, SetupInfo } from "$lib/types";
 
   // First run: what this machine has and the setup command for the runtime
-  // picked, as `luoto setup` asks it. Shown until there is an env. Installing a runtime is
+  // picked, as `umpio setup` asks it. Shown until there is an env. Installing a runtime is
   // the user's: one that isn't ready says what it lacks and links to its own install page.
   let { onNew }: { onNew: () => void } = $props();
 
@@ -27,7 +27,7 @@
 </script>
 
 <section class="setup">
-  <h1>set up luoto</h1>
+  <h1>set up umpio</h1>
   {#if !info}
     <p class="muted">checking this machine…</p>
   {:else}
@@ -61,7 +61,7 @@
               <span class="muted small desc">{o.description}</span>
               {#if !o.ready}
                 <span class="small desc">
-                  luoto runs on {o.min} or later:
+                  umpio runs on {o.min} or later:
                   <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the runtime's own site -->
                   <a class="link" href={o.url} target="_blank" rel="noopener noreferrer">{o.url}</a>
                 </span>
@@ -73,7 +73,7 @@
 
       {#if !usable}
         <p class="small finish">install one, then, in a terminal:</p>
-        <CopyCommand cmd="luoto setup" />
+        <CopyCommand cmd="umpio setup" />
       {:else if option && (!ready || !option.current)}
         {#if option.runtime === "container"}
           <p class="note">setup starts its service, whose first start downloads its kernel</p>

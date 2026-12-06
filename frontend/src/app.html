@@ -6,11 +6,11 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.svg" type="image/svg+xml" />
     <meta name="theme-color" content="#f8f8f8" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
-    <title>luoto</title>
+    <title>umpio</title>
     <script>
       // The theme shown, before the first paint (theme.svelte.ts keeps it after).
       try {
-        const t = localStorage.getItem("luoto:theme");
+        const t = localStorage.getItem("umpio:theme");
         const dark =
           t === "dark" || (t !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Run, out of sight, at the start of a cast: ~/demo with three small repos and a clone of luoto, and the canned model
+# Run, out of sight, at the start of a cast: ~/demo with three small repos and a clone of umpio, and the canned model
 # server (canned.py). `just casts` stops the server and removes the env and the folder afterwards.
-# The folder holds a marker, .luoto-cast (the server's pid): one without it is never touched.
+# The folder holds a marker, .umpio-cast (the server's pid): one without it is never touched.
 set -eu
 
 CAST=$HOME/demo
 here=$(cd "$(dirname "$0")" && pwd)
-if [ -e "$CAST" ] && [ ! -e "$CAST/.luoto-cast" ]; then
+if [ -e "$CAST" ] && [ ! -e "$CAST/.umpio-cast" ]; then
   echo "$CAST exists; a cast makes its repos there, so move it first" >&2
   exit 1
 fi
 # The server of a cast before this one.
-kill "$(cat "$CAST/.luoto-cast" 2>/dev/null)" 2>/dev/null || true
-rm -rf "$CAST" && mkdir -p "$CAST" && touch "$CAST/.luoto-cast"
+kill "$(cat "$CAST/.umpio-cast" 2>/dev/null)" 2>/dev/null || true
+rm -rf "$CAST" && mkdir -p "$CAST" && touch "$CAST/.umpio-cast"
 
 commit() {
   git init -q -b main
@@ -62,14 +62,14 @@ mkdir -p "$CAST/tz" && cd "$CAST/tz"
 printf '# tz\n' >README.md
 commit
 
-# luoto itself without the change the hello cast makes: this checkout as committed, its splash
+# umpio itself without the change the hello cast makes: this checkout as committed, its splash
 # (cli/src/splash.rs) replaced by one that draws nothing (splash-stub.rs). The same version as
-# the checkout, so the `luoto setup` the cast runs from this clone leaves luoto-dev's vault as
+# the checkout, so the `umpio setup` the cast runs from this clone leaves umpio-dev's vault as
 # it is. Built here, into a target folder of the casts' own, so the cast's last build is only
 # what the change touched.
 repo=$(cd "$here/../.." && pwd)
-git clone -q "$repo" "$CAST/luoto"
-cd "$CAST/luoto"
+git clone -q "$repo" "$CAST/umpio"
+cd "$CAST/umpio"
 git remote remove origin
 # The env's prompt names the branch.
 git branch -qM main
@@ -77,7 +77,7 @@ cp "$here/splash-stub.rs" cli/src/splash.rs
 git -c user.name=cast -c user.email=cast@example.com commit -qam "no splash"
 # The UI's bundle is built, not committed, and the binary embeds its folder.
 mkdir -p frontend/dist
-CARGO_TARGET_DIR="${LUOTO_CAST_TARGET:?where the casts build}" cargo build --quiet -p cli
+CARGO_TARGET_DIR="${UMPIO_CAST_TARGET:?where the casts build}" cargo build --quiet -p cli
 
 nohup python3 -I "$here/canned.py" 18000 >/dev/null 2>&1 &
-echo $! >"$CAST/.luoto-cast"
+echo $! >"$CAST/.umpio-cast"

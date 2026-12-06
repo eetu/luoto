@@ -1,4 +1,4 @@
-//! `luoto doctor --report`: what a bug report needs in one file (versions, the runtime and VM,
+//! `umpio doctor --report`: what a bug report needs in one file (versions, the runtime and VM,
 //! doctor's checks, each env's config and state, the watcher's log, the gates' and the vault's
 //! lifecycle and error events), with what identifies you or grants access taken out by
 //! [`Redactor`]. The file is readable only by you; host, repository and env names stay, so the
@@ -42,11 +42,11 @@ pub fn write(ctx: Option<&Ctx>, checks: &[String], file: Option<&str>) -> Result
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "luoto doctor report, {}\n",
+        "umpio doctor report, {}\n",
         Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
     );
     section(&mut out, shared::identity::NAME, &about(ctx, &paths));
-    section(&mut out, "checks (luoto doctor)", &checks.join("\n"));
+    section(&mut out, "checks (umpio doctor)", &checks.join("\n"));
     section(
         &mut out,
         "config.toml",
@@ -92,7 +92,7 @@ pub fn write(ctx: Option<&Ctx>, checks: &[String], file: Option<&str>) -> Result
     };
     paths::write_private(&path, text.as_bytes())?;
     let mut holds = vec![
-        "luoto's version, the OS, the runtime, luoto's VM and the checks above".to_string(),
+        "umpio's version, the OS, the runtime, umpio's VM and the checks above".to_string(),
         match envs.len() {
             0 => "config.toml (no envs yet)".into(),
             n => format!(
@@ -138,10 +138,10 @@ fn tail(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
-/// Versions, the OS, the runtime and luoto's VM.
+/// Versions, the OS, the runtime and umpio's VM.
 fn about(ctx: Option<&Ctx>, paths: &Paths) -> String {
     let mut out = format!(
-        "luoto {} ({}, instance {})\nbinary: {}\nos: {}\nconfig: {}\ndata: {}\n",
+        "umpio {} ({}, instance {})\nbinary: {}\nos: {}\nconfig: {}\ndata: {}\n",
         shared::VERSION,
         if crate::release::pinned() {
             "release"
@@ -165,7 +165,7 @@ fn about(ctx: Option<&Ctx>, paths: &Paths) -> String {
         ctx.rt.version().unwrap_or_else(|e| format!("error: {e:#}")),
         ctx.rt.connection.as_deref().unwrap_or("(default)")
     );
-    if machine::is_luoto(ctx.rt.connection.as_deref()) {
+    if machine::is_umpio(ctx.rt.connection.as_deref()) {
         let _ = writeln!(
             out,
             "VM {}: {}",
@@ -326,7 +326,7 @@ pub struct Redactor {
     users: Vec<String>,
 }
 
-/// User names that name no one; replacing them would garble luoto's own words (`luoto-dev`).
+/// User names that name no one; replacing them would garble umpio's own words (`umpio-dev`).
 const GENERIC_USERS: [&str; 10] = [
     "root",
     "admin",
@@ -800,11 +800,11 @@ mod tests {
     fn secret_refs_lose_all_but_their_scheme() {
         let text = r#"oauth_token = "op://Private/claude-code/token"
 key = "op://Private/github ssh/private key?ssh-format=openssh"
-token = "vault://secret/luoto#gh"
-api_key = "keyring:luoto/anthropic.api_key"
+token = "vault://secret/umpio#gh"
+api_key = "keyring:umpio/anthropic.api_key"
 private_key = "file:~/keys/app.pem"
 DATABASE_URL = "env:DATABASE_URL"
-refused credential `gh` (op://Dev/gh/token), `luoto vault reload` reads it
+refused credential `gh` (op://Dev/gh/token), `umpio vault reload` reads it
 resolve secret file:/etc/x: no such file"#;
         let out = r().redact(text);
         for kept in [
@@ -823,7 +823,7 @@ resolve secret file:/etc/x: no such file"#;
             "Private",
             "claude-code",
             "openssh",
-            "secret/luoto",
+            "secret/umpio",
             "anthropic.api_key",
             "keys/app",
             "/etc/x",
@@ -856,11 +856,11 @@ resolve secret file:/etc/x: no such file"#;
     #[test]
     fn the_home_folder_becomes_a_tilde_in_every_spelling() {
         let out = r().redact(
-            "dir = \"/Users/alice/dev/web\"\nbinary: /Users/alice/.local/bin/luoto\n\
+            "dir = \"/Users/alice/dev/web\"\nbinary: /Users/alice/.local/bin/umpio\n\
              /Users/alice\n/Users/alicex/y",
         );
         assert!(out.contains("dir = \"~/dev/web\""), "{out}");
-        assert!(out.contains("binary: ~/.local/bin/luoto"), "{out}");
+        assert!(out.contains("binary: ~/.local/bin/umpio"), "{out}");
         assert!(out.contains("\n~\n"), "{out}");
         // Another user's folder that starts alike isn't the home.
         assert!(out.contains("/Users/alicex/y"), "{out}");
@@ -874,11 +874,11 @@ resolve secret file:/etc/x: no such file"#;
     #[test]
     fn user_and_git_names_go_but_generic_ones_stay() {
         let out = r().redact(
-            "repos = [\"alice/web\", \"ALICE/api\"]\nluoto-dev-web runs as dev\n\
+            "repos = [\"alice/web\", \"ALICE/api\"]\numpio-dev-web runs as dev\n\
              author Alice Example <alice@corp.example>\nmalice and alices stay",
         );
         assert!(out.contains("[\"<user>/web\", \"<user>/api\"]"), "{out}");
-        assert!(out.contains("luoto-dev-web runs as dev"), "{out}");
+        assert!(out.contains("umpio-dev-web runs as dev"), "{out}");
         assert!(out.contains("author <name> <<name>>"), "{out}");
         assert!(out.contains("malice and alices stay"), "{out}");
     }
@@ -887,12 +887,12 @@ resolve secret file:/etc/x: no such file"#;
     fn email_addresses_go_and_look_alikes_stay() {
         let out = r().redact(
             "from bob.smith+x@mail.example.org, git@github.com:acme/web.git\n\
-             ghcr.io/eetu/luoto-gate@sha256:0011 node@24 @scope/pkg@1.2.3 pkg@latest",
+             ghcr.io/umpio/umpio-gate@sha256:0011 node@24 @scope/pkg@1.2.3 pkg@latest",
         );
         assert!(out.contains("from <email>,"), "{out}");
         assert!(out.contains("git@github.com:acme/web.git"), "{out}");
         assert!(
-            out.contains("luoto-gate@sha256:0011 node@24 @scope/pkg@1.2.3 pkg@latest"),
+            out.contains("umpio-gate@sha256:0011 node@24 @scope/pkg@1.2.3 pkg@latest"),
             "{out}"
         );
     }
@@ -948,14 +948,14 @@ resolve secret file:/etc/x: no such file"#;
 
     #[test]
     fn ordinary_words_and_paths_stay() {
-        let text = "image ghcr.io/eetu/luoto-gate@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08: ok\n\
+        let text = "image ghcr.io/umpio/umpio-gate@sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08: ok\n\
                     env my-really-long-project-name-2: isolated (gVisor)\n\
                     env auth-service: isolated (gVisor)\n\
-                    == luoto-token-api-gate: lifecycle and errors\n\
+                    == umpio-token-api-gate: lifecycle and errors\n\
                     /workspace/frontend/src/lib/components/EnvPanel.svelte\n\
-                    NODE_EXTRA_CA_CERTS=/etc/luoto/ca-bundle.pem\n\
+                    NODE_EXTRA_CA_CERTS=/etc/umpio/ca-bundle.pem\n\
                     ~/.local/share/mise/installs/node/24.1.0/bin\n\
-                    luoto-dev-web-gate running, 2026-11-08T12:00:00Z\n\
+                    umpio-dev-web-gate running, 2026-11-08T12:00:00Z\n\
                     protected_branches = [\"main\"]\ninstallation_id = 7890123\n\
                     sk-short and the docs.rs/serde path";
         assert_eq!(r().redact(text), text);
@@ -1000,13 +1000,13 @@ dir = "/Users/alice/dev/web"
 
 [credentials.github]
 installation_id = 7890123
-private_key = "op://Dev/luoto-github-app/private key"
+private_key = "op://Dev/umpio-github-app/private key"
 repos = ["alice/web", "acme/api"]
 
 [credentials.custom.stripe]
 host = "api.stripe.com"
 secret = "op://Dev/stripe-test/key"
-placeholder_env = { STRIPE_API_KEY = "sk_test_luoto_placeholder" }
+placeholder_env = { STRIPE_API_KEY = "sk_test_umpio_placeholder" }
 header = "authorization"
 format = "Bearer {secret}"
 
@@ -1020,8 +1020,8 @@ run = ["git config --global user.email alice@corp.example"]
   "home": "/home/dev",
   "user": "alice"
 }
-10:01:00 `web`: an upstream refused credential `github` (keyring:luoto/github.token)
-binary: /Users/alice/.local/bin/luoto
+10:01:00 `web`: an upstream refused credential `github` (keyring:umpio/github.token)
+binary: /Users/alice/.local/bin/umpio
 "#;
         let expected = r#"[workspace]
 dir = "~/dev/web"
@@ -1049,7 +1049,7 @@ run = ["git config --global user.email <name>"]
   "user": "<user>"
 }
 10:01:00 `web`: an upstream refused credential `github` (keyring:<redacted>)
-binary: ~/.local/bin/luoto
+binary: ~/.local/bin/umpio
 "#;
         assert_eq!(r().redact(text), expected);
     }

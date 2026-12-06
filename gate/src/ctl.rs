@@ -1,4 +1,4 @@
-//! Control socket (host → gate, via `exec -i luoto-gate ctl`). One JSON line each way.
+//! Control socket (host → gate, via `exec -i umpio-gate ctl`). One JSON line each way.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -161,7 +161,7 @@ fn dispatch(state: &State, mut op: GateCtl) -> CtlResponse {
     }
 }
 
-/// `luoto-gate ctl`: forward one request from stdin to the socket, print the response.
+/// `umpio-gate ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
     shared::ctl::client(shared::identity::GATE_BIN)
 }

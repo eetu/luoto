@@ -7,7 +7,7 @@ export default {
     locked: false,
     loaded_refs: [
       "op://Dev/claude/token",
-      "keyring:luoto/github-pat",
+      "keyring:umpio/github-pat",
       "op://Old/retired/credential",
     ],
     envs: [
@@ -28,7 +28,7 @@ export default {
       kept: "op://Dev/claude/token",
       hosts: ["api.anthropic.com"],
       state: "loaded",
-      change: "luoto agent auth -e web claude",
+      change: "umpio agent auth -e web claude",
     },
     {
       env: "web",
@@ -43,10 +43,10 @@ export default {
       env: "web",
       binding: "github",
       what: "GitHub token for acme/web",
-      kept: "keyring:luoto/github-pat",
+      kept: "keyring:umpio/github-pat",
       hosts: ["api.github.com", "github.com"],
       state: "loaded",
-      change: "luoto repo auth -e web acme/web",
+      change: "umpio repo auth -e web acme/web",
     },
   ],
   unused: ["op://Old/retired/credential"],

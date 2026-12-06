@@ -57,7 +57,7 @@ pub const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 /// Refusals at the cap are reported at most this often, so a flood makes few events.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
-/// The limits in force; integration tests shrink them (`LUOTO_TEST_LIMITS`).
+/// The limits in force; integration tests shrink them (`UMPIO_TEST_LIMITS`).
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub conns: usize,

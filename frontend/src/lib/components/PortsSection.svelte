@@ -43,7 +43,7 @@
       </details>
     {/if}
     {#each d.ports.taken as port (port)}
-      {@const cmd = `luoto forward -e ${d.name} <port>:${port}`}
+      {@const cmd = `umpio forward -e ${d.name} <port>:${port}`}
       <p class="small muted taken">{port} is taken on this machine; forward it to another:</p>
       <CopyCommand {cmd} />
     {/each}

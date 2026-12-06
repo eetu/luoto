@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The gate's API: `LUOTO_GATE`, or the gate's name and proxy port.
+/// The gate's API: `UMPIO_GATE`, or the gate's name and proxy port.
 pub fn addr() -> String {
     std::env::var(shared::env_var!("GATE"))
         .unwrap_or_else(|_| format!("{}:{}", shared::GATE_HOST, shared::PROXY_PORT))
@@ -43,7 +43,7 @@ pub fn request_at(
 ) -> Result<Reply> {
     let sock = addr
         .to_socket_addrs()
-        .with_context(|| format!("resolve gate {addr} (are you inside a luoto sandbox?)"))?
+        .with_context(|| format!("resolve gate {addr} (are you inside a umpio sandbox?)"))?
         .next()
         .context("gate has no address")?;
     let mut stream = TcpStream::connect_timeout(&sock, connect)

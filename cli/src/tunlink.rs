@@ -561,8 +561,8 @@ mod tests {
         drop(links);
     }
 
-    /// For trying a real link by hand: joins `LUOTO_TUNLINK_A` to `LUOTO_TUNLINK_B` for an
-    /// hour, or `LUOTO_TUNLINK_SECS`.
+    /// For trying a real link by hand: joins `UMPIO_TUNLINK_A` to `UMPIO_TUNLINK_B` for an
+    /// hour, or `UMPIO_TUNLINK_SECS`.
     #[test]
     #[ignore = "needs two live sockets"]
     fn join_from_env() {

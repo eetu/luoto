@@ -1,4 +1,4 @@
-//! `sandbox provision`: the steps `luoto up` sends (`shared::provision`), run in order by
+//! `sandbox provision`: the steps `umpio up` sends (`shared::provision`), run in order by
 //! one exec as root. Root's steps run as `sandbox root` runs them ([`crate::root::command`]); a
 //! user's as `exec -u` would: the container's environment (this exec's, which the host starts
 //! without `sandbox root`) with the user's HOME, in the container's folder unless the step names
@@ -302,8 +302,8 @@ mod tests {
 
     #[test]
     fn root_runs_in_its_own_environment_and_slash_with_its_stdin() {
-        let step = Step::root(sh("pwd; echo \"$LUOTO_PROBE $HOME\"; cat"))
-            .env("LUOTO_PROBE=1")
+        let step = Step::root(sh("pwd; echo \"$UMPIO_PROBE $HOME\"; cat"))
+            .env("UMPIO_PROBE=1")
             .stdin();
         let o = spawn(&step, b"in", Path::new("/tmp"), &users());
         assert!(o.ok(), "{o:?}");

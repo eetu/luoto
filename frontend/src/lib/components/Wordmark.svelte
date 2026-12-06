@@ -1,12 +1,12 @@
-<!-- The wordmark: a lit islet above the waves. Full riff on wide screens, `luoto.` on
-     narrow. `name` is the instance: `luoto-dev` for a source build. -->
+<!-- The wordmark: a lit islet above the waves. Full riff on wide screens, `umpio.` on
+     narrow. `name` is the instance: `umpio-dev` for a source build. -->
 <script lang="ts">
   import { NAME } from "$lib/identity";
 
   let { name = NAME }: { name?: string } = $props();
 </script>
 
-<span class="halo-wordmark luoto-wordmark">
+<span class="halo-wordmark umpio-wordmark">
   <svg class="glyph" viewBox="0 0 64 64" fill="none" aria-hidden="true">
     <path
       d="M14 41c3-9 10-14 18-14s15 5 18 14"
@@ -28,7 +28,7 @@
 </span>
 
 <style>
-  .luoto-wordmark {
+  .umpio-wordmark {
     font-size: 15px;
     user-select: none;
   }

@@ -1,4 +1,4 @@
-//! The picture that starts `luoto setup`: the logo in half blocks (the island and
+//! The picture that starts `umpio setup`: the logo in half blocks (the island and
 //! the sun in the accent, the palm and the sea in the terminal's own foreground) over the
 //! tagline. On a terminal with colors it draws itself once: the palm grows, the sea spreads,
 //! the sun rises and its reflection sinks. Without colors it is the still picture, without a
@@ -97,7 +97,7 @@ const SUN_TOP: usize = 4;
 
 const TAGLINE: [(&str, Ink); 3] = [
     ("no tool is an island, except on ", Ink::Dim),
-    ("luoto", Ink::Bold),
+    ("umpio", Ink::Bold),
     (".", Ink::Accent),
 ];
 
@@ -562,7 +562,7 @@ mod tests {
         assert!(widest(&lines) <= WIDTH);
         assert_eq!(
             lines.last().unwrap(),
-            "  no tool is an island, except on luoto."
+            "  no tool is an island, except on umpio."
         );
         // No reflection: under the sun's columns the sea is the last thing drawn.
         assert!(lines[9].chars().count() <= INDENT + 26);
@@ -763,7 +763,7 @@ mod tests {
                 lines(&[
                     "host: macos aarch64",
                     "  container 1.7.1 Apple's container, service running",
-                    "  podman    6.2.0 podman (luoto runs envs in its own VM)",
+                    "  podman    6.2.0 podman (umpio runs envs in its own VM)",
                     "  docker    29.10.0 docker CLI installed but the engine is not running",
                 ])
             },

@@ -7,7 +7,7 @@ const config = {
     runes: ({ filename }) => (filename.split(/[/\\]/).includes("node_modules") ? undefined : true),
   },
   kit: {
-    // Pure SPA, embedded into the luoto binary (rust-embed of dist/) and served with
+    // Pure SPA, embedded into the umpio binary (rust-embed of dist/) and served with
     // index.html as the fallback for every unmatched path. See spa-frontend / rust-axum.
     adapter: adapter({
       pages: "dist",

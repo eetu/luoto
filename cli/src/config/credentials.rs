@@ -122,7 +122,7 @@ impl EnvFile {
                 list.get_mut(at).context("credentials.github")?
             }
             Some(_) => bail!(
-                "`credentials.github` in {} is an inline table, which luoto doesn't change",
+                "`credentials.github` in {} is an inline table, which umpio doesn't change",
                 self.path.display()
             ),
         };
@@ -209,7 +209,7 @@ impl EnvFile {
             .and_then(|i| i.as_table_mut())
             .with_context(|| {
                 format!(
-                    "`credentials.azure_devops` in {path} is an inline table, which luoto doesn't \
+                    "`credentials.azure_devops` in {path} is an inline table, which umpio doesn't \
                      change"
                 )
             })?;
@@ -233,7 +233,7 @@ impl EnvFile {
             .and_then(|i| i.as_table_mut())
             .with_context(|| {
                 format!(
-                    "`credentials.azure_devops` in {path} is an inline table, which luoto doesn't \
+                    "`credentials.azure_devops` in {path} is an inline table, which umpio doesn't \
                      change"
                 )
             })?;
@@ -321,7 +321,7 @@ impl EnvFile {
                 list.get_mut(at).context("credentials.github")?
             }
             Some(_) => bail!(
-                "`credentials.github` in {path} is an inline table, which luoto doesn't change"
+                "`credentials.github` in {path} is an inline table, which umpio doesn't change"
             ),
         };
         if let Some(token) = token {
@@ -499,7 +499,7 @@ impl EnvFile {
             toml_edit::Item::Table(t) => vec![t],
             toml_edit::Item::ArrayOfTables(list) => list.iter_mut().collect(),
             _ => bail!(
-                "`credentials.{key}` in {path} is an inline table, which luoto doesn't change"
+                "`credentials.{key}` in {path} is an inline table, which umpio doesn't change"
             ),
         };
         let mut found = false;
@@ -644,7 +644,7 @@ mod tests {
         let mut f = EnvFile::parse(path.clone(), text).unwrap();
         let entries = |f: &EnvFile| f.cfg.credentials.providers["anthropic"].clone();
 
-        let key = ProviderValue::Ref("keyring:luoto/anthropic.api_key".into());
+        let key = ProviderValue::Ref("keyring:umpio/anthropic.api_key".into());
         f.set_provider_kind("anthropic", "api_key", &key).unwrap();
         assert_eq!(
             entries(&f),

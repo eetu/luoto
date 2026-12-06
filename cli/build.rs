@@ -3,11 +3,11 @@ fn main() {
     println!("cargo:rerun-if-changed=../frontend/dist");
     // A release compiles its image pins in (release.rs); a value that doesn't pin every image
     // by digest fails the build rather than ship a binary that falls back to unpinned images.
-    println!("cargo:rerun-if-env-changed=LUOTO_IMAGES");
-    if let Ok(json) = std::env::var("LUOTO_IMAGES")
+    println!("cargo:rerun-if-env-changed=UMPIO_IMAGES");
+    if let Ok(json) = std::env::var("UMPIO_IMAGES")
         && let Err(e) = check(&json)
     {
-        panic!("LUOTO_IMAGES is not a valid images.json: {e}");
+        panic!("UMPIO_IMAGES is not a valid images.json: {e}");
     }
 }
 

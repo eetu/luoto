@@ -33,12 +33,12 @@ fn seeded_repos(ctx: &Ctx, name: &str) -> std::collections::BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Every luoto container's state, luoto's stopped VM reading as stopped; a runtime that doesn't
+/// Every umpio container's state, umpio's stopped VM reading as stopped; a runtime that doesn't
 /// answer is an error, never containers that aren't there.
 fn states(ctx: &Ctx) -> Result<crate::runtime::States> {
     ctx.rt
         .states()
-        .context("the runtime didn't list luoto's containers (`luoto doctor` checks it)")
+        .context("the runtime didn't list umpio's containers (`umpio doctor` checks it)")
 }
 
 #[cfg(test)]

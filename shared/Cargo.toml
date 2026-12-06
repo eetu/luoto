@@ -1,6 +1,6 @@
 [package]
 name = "shared"
-description = "Types and policy engine shared by the luoto CLI, gate, vault and sandbox helper"
+description = "Types and policy engine shared by the umpio CLI, gate, vault and sandbox helper"
 edition.workspace = true
 version.workspace = true
 license.workspace = true

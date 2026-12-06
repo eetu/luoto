@@ -1,8 +1,8 @@
-//! luoto's own podman machine on macOS and Windows (Linux runs containers natively): a VM with
+//! umpio's own podman machine on macOS and Windows (Linux runs containers natively): a VM with
 //! none of your folders mounted (one made by luoto 0.7 may keep its read-only shares folder), a
 //! subordinate ID range large enough to give every env's dev container its own, and gVisor for
 //! the dev containers. Podman runs one machine at a time, so
-//! starting luoto's stops whichever other machine is running, after asking.
+//! starting umpio's stops whichever other machine is running, after asking.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -40,21 +40,21 @@ pub fn kernel() -> &'static str {
     }
 }
 
-/// Whether `connection` is luoto's machine (configured by [`prepare`]).
-pub fn is_luoto(connection: Option<&str>) -> bool {
+/// Whether `connection` is umpio's machine (configured by [`prepare`]).
+pub fn is_umpio(connection: Option<&str>) -> bool {
     connection == Some(NAME)
 }
 
-/// Whether the runtime is luoto's VM and the VM is stopped, so nothing in it can be asked
+/// Whether the runtime is umpio's VM and the VM is stopped, so nothing in it can be asked
 /// about.
 pub fn stopped(rt: &Runtime) -> bool {
-    is_luoto(rt.connection.as_deref()) && !running(&rt.bin)
+    is_umpio(rt.connection.as_deref()) && !running(&rt.bin)
 }
 
-/// Whether the runtime is luoto's VM and the VM was deleted, taking every env's containers
+/// Whether the runtime is umpio's VM and the VM was deleted, taking every env's containers
 /// and volumes with it. A listing podman couldn't give is no proof: then it isn't gone.
 pub fn gone(rt: &Runtime) -> bool {
-    is_luoto(rt.connection.as_deref())
+    is_umpio(rt.connection.as_deref())
         && machines(&rt.bin).is_some_and(|all| !all.iter().any(|(n, _)| n == NAME))
 }
 
@@ -125,7 +125,7 @@ pub fn apple_service_quietly(rt: &Runtime) -> AppleService {
 /// Start the service; its first start downloads the kernel every container boots, which
 /// `container` would otherwise ask about. The service starts every network it has before it
 /// answers, and waits without end on one that doesn't start: one launchd shows failing on
-/// two looks in a row ends the start. In `luoto setup`, which restarts such a service, the error
+/// two looks in a row ends the start. In `umpio setup`, which restarts such a service, the error
 /// can't send the user to setup again.
 pub fn start_apple_service(rt: &Runtime, in_setup: bool) -> Result<()> {
     let seen = Mutex::new(Vec::<String>::new());
@@ -153,7 +153,7 @@ pub fn start_apple_service(rt: &Runtime, in_setup: bool) -> Result<()> {
         return Err(if in_setup {
             anyhow!(
                 "Apple's container service is stuck on network {}, which doesn't start when \
-                 the service does; `luoto doctor --report` writes a report for an issue",
+                 the service does; `umpio doctor --report` writes a report for an issue",
                 quoted(&stuck)
             )
         } else {
@@ -175,7 +175,7 @@ pub fn restart_apple_service(rt: &Runtime, yes: bool) -> Result<()> {
             "Apple's container service isn't answering. Restart it? The containers it runs stop",
         );
     if !ok {
-        return Err(crate::prompt::declined("restarted", "luoto setup --yes"));
+        return Err(crate::prompt::declined("restarted", "umpio setup --yes"));
     }
     crate::progress::step("stopping the container service", unload_apple_jobs)?;
     start_apple_service(rt, true)
@@ -185,11 +185,11 @@ pub fn restart_apple_service(rt: &Runtime, yes: bool) -> Result<()> {
 /// to restart it.
 pub fn apple_stuck(networks: &[String]) -> anyhow::Error {
     if networks.is_empty() {
-        return anyhow!("Apple's container service isn't answering; `luoto setup` restarts it");
+        return anyhow!("Apple's container service isn't answering; `umpio setup` restarts it");
     }
     anyhow!(
         "Apple's container service is stuck on network {}, which doesn't start; \
-         `luoto setup` restarts the service",
+         `umpio setup` restarts the service",
         quoted(networks)
     )
 }
@@ -404,12 +404,12 @@ pub fn create(bin: &str, cpus: u32, memory_mib: u64) -> Result<()> {
         &memory_mib.to_string(),
     ]);
     crate::progress::step(
-        &format!("creating luoto's VM `{NAME}` ({cpus} CPUs, {memory_mib} MiB, no host folders)"),
+        &format!("creating umpio's VM `{NAME}` ({cpus} CPUs, {memory_mib} MiB, no host folders)"),
         || run(c, "podman machine init"),
     )
 }
 
-/// Start luoto's machine. Podman runs one machine at a time, so another running one is
+/// Start umpio's machine. Podman runs one machine at a time, so another running one is
 /// stopped first: `yes`, or a yes on the terminal, allows that.
 pub fn start(bin: &str, yes: bool) -> Result<()> {
     let all = machines(bin);
@@ -417,7 +417,7 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
         .as_ref()
         .is_some_and(|all| !all.iter().any(|(n, _)| n == NAME))
     {
-        bail!("luoto's VM `{NAME}` is gone: `luoto setup` creates it again");
+        bail!("umpio's VM `{NAME}` is gone: `umpio setup` creates it again");
     }
     let all = all.unwrap_or_default();
     if all.iter().any(|(n, r)| n == NAME && *r) {
@@ -426,11 +426,11 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
     if let Some((other, _)) = all.into_iter().find(|(n, r)| *r && n != NAME) {
         let ok = yes
             || crate::prompt::confirm(&format!(
-                "luoto's VM is stopped and podman runs one machine at a time. Stop `{other}` and start `{NAME}`?"
+                "umpio's VM is stopped and podman runs one machine at a time. Stop `{other}` and start `{NAME}`?"
             ));
         if !ok {
             bail!(
-                "luoto's VM is stopped while `{other}` runs; `podman machine stop {other}`, then try again"
+                "umpio's VM is stopped while `{other}` runs; `podman machine stop {other}`, then try again"
             );
         }
         let mut c = Command::new(bin);
@@ -441,20 +441,20 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
     }
     let mut c = Command::new(bin);
     c.args(["machine", "start", NAME]);
-    crate::progress::step("starting luoto's VM", || run(c, "podman machine start"))
+    crate::progress::step("starting umpio's VM", || run(c, "podman machine start"))
 }
 
 pub fn stop(bin: &str) -> Result<()> {
     let mut c = Command::new(bin);
     c.args(["machine", "stop", NAME]);
-    crate::progress::wait("stopping luoto's VM", || run(c, "podman machine stop"))
+    crate::progress::wait("stopping umpio's VM", || run(c, "podman machine stop"))
 }
 
 /// Delete the machine with everything in it, and its podman connections.
 pub fn remove(bin: &str) -> Result<()> {
     let mut c = Command::new(bin);
     c.args(["machine", "rm", "-f", NAME]);
-    crate::progress::wait("removing luoto's VM", || run(c, "podman machine rm"))
+    crate::progress::wait("removing umpio's VM", || run(c, "podman machine rm"))
 }
 
 /// The machine's state and size in a line, from `podman machine inspect`.
@@ -523,7 +523,7 @@ fn allocated(_: &Path) -> Option<u64> {
 pub fn trim(bin: &str) -> Result<()> {
     ssh(bin, "sudo fstrim -a")
         .map(drop)
-        .context("trim luoto's VM disk")
+        .context("trim umpio's VM disk")
 }
 
 /// Run a shell command inside the machine as its user; returns stdout.
@@ -535,7 +535,7 @@ pub fn ssh(bin: &str, script: &str) -> Result<String> {
         .context("podman machine ssh")?;
     if !out.status.success() {
         bail!(
-            "in luoto's VM: {}",
+            "in umpio's VM: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
@@ -564,7 +564,7 @@ pub fn prepare(bin: &str) -> Result<()> {
         return write_wrapper(bin);
     }
     crate::progress::step(
-        &format!("installing gVisor {GVISOR_RELEASE} in luoto's VM"),
+        &format!("installing gVisor {GVISOR_RELEASE} in umpio's VM"),
         || {
             ssh(
                 bin,
@@ -681,14 +681,14 @@ mod tests {
         -\t0\tcom.apple.container.container-core-images\n\
         79134\t0\tcom.apple.container.apiserver\n\
         687\t0\tcom.apple.containermanagerd\n\
-        -\t1\tcom.apple.container.container-network-vmnet.luoto-dev-vault-out\n\
+        -\t1\tcom.apple.container.container-network-vmnet.umpio-dev-vault-out\n\
         -\t0\tcom.apple.ContainerMigrationService\n";
 
     #[test]
     fn a_network_launchd_shows_failing_is_the_one_the_service_waits_on() {
         assert_eq!(
             super::parse_failed_networks(STUCK_JOBS),
-            ["luoto-dev-vault-out"]
+            ["umpio-dev-vault-out"]
         );
         // Respawned, or exited cleanly: not failing.
         let running = STUCK_JOBS.replace("-\t1\t", "80510\t1\t");
@@ -699,7 +699,7 @@ mod tests {
         let killed = STUCK_JOBS.replace("-\t1\t", "-\t-9\t");
         assert_eq!(
             super::parse_failed_networks(&killed),
-            ["luoto-dev-vault-out"]
+            ["umpio-dev-vault-out"]
         );
         assert!(super::parse_failed_networks("").is_empty());
     }
@@ -712,17 +712,17 @@ mod tests {
                 "com.apple.container.container-network-vmnet.default",
                 "com.apple.container.container-core-images",
                 "com.apple.container.apiserver",
-                "com.apple.container.container-network-vmnet.luoto-dev-vault-out",
+                "com.apple.container.container-network-vmnet.umpio-dev-vault-out",
             ]
         );
     }
 
     #[test]
     fn a_listing_podman_could_not_give_names_no_machine_gone() {
-        let listed = br#"[{"Name": "luoto*", "Running": true}, {"Name": "other"}]"#;
+        let listed = br#"[{"Name": "umpio*", "Running": true}, {"Name": "other"}]"#;
         assert_eq!(
             super::parse_machines(listed).unwrap(),
-            [("luoto".to_string(), true), ("other".to_string(), false)]
+            [("umpio".to_string(), true), ("other".to_string(), false)]
         );
         assert_eq!(super::parse_machines(b"[]").unwrap(), []);
         assert!(super::parse_machines(b"").is_none());
@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn describes_the_machine_in_a_line_without_its_paths() {
         let v = serde_json::json!([{
-            "Name": "luoto", "State": "running", "Rootful": false,
+            "Name": "umpio", "State": "running", "Rootful": false,
             "Resources": {"CPUs": 6, "Memory": 8192, "DiskSize": 100},
             "ConfigDir": {"Path": "/Users/someone/.config/containers/podman/machine"}
         }]);
@@ -755,21 +755,21 @@ mod tests {
 
     #[test]
     fn the_disk_image_comes_from_podmans_machine_config() {
-        // `<config dir>/luoto.json` as podman 5 writes it (trimmed).
+        // `<config dir>/umpio.json` as podman 5 writes it (trimmed).
         let config = serde_json::json!({
-            "ConfigPath": {"Path": "/Users/someone/.config/containers/podman/machine/applehv/luoto.json"},
+            "ConfigPath": {"Path": "/Users/someone/.config/containers/podman/machine/applehv/umpio.json"},
             "Created": "2026-10-01T09:12:40.123456+03:00",
-            "ImagePath": {"Path": "/Users/someone/.local/share/containers/podman/machine/applehv/luoto-arm64.raw"},
-            "Name": "luoto",
+            "ImagePath": {"Path": "/Users/someone/.local/share/containers/podman/machine/applehv/umpio-arm64.raw"},
+            "Name": "umpio",
             "Resources": {"CPUs": 6, "DiskSize": 100, "Memory": 8192, "USBs": []},
             "AppleHypervisor": {"Vfkit": {"Endpoint": "http://localhost:51244"}}
         });
         assert_eq!(
             super::image_path(&config),
-            Some("/Users/someone/.local/share/containers/podman/machine/applehv/luoto-arm64.raw")
+            Some("/Users/someone/.local/share/containers/podman/machine/applehv/umpio-arm64.raw")
         );
         assert_eq!(
-            super::image_path(&serde_json::json!({"Name": "luoto"})),
+            super::image_path(&serde_json::json!({"Name": "umpio"})),
             None
         );
     }

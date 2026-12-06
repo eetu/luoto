@@ -1,7 +1,7 @@
-//! The event file: where events go instead of stdout when `LUOTO_EVENTS_FILE` names one (a
+//! The event file: where events go instead of stdout when `UMPIO_EVENTS_FILE` names one (a
 //! runtime that keeps no bounded log of its own, Apple's). At half its cap the file becomes
 //! `<file>.1`, replacing the older one, so the newest events are kept, up to the cap.
-//! `luoto-gate events` prints and follows the pair for the CLI, through the runtime's exec.
+//! `umpio-gate events` prints and follows the pair for the CLI, through the runtime's exec.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-/// Where the CLI points `LUOTO_EVENTS_FILE`: the state volume, so events outlive the gate.
+/// Where the CLI points `UMPIO_EVENTS_FILE`: the state volume, so events outlive the gate.
 const DEFAULT: &str = shared::dir!(gate_state, "events.jsonl");
 const POLL: Duration = Duration::from_millis(250);
 
@@ -246,7 +246,7 @@ fn print<W: Write>(path: &Path, sink: &mut Sink<W>, follow: bool) -> std::io::Re
     }
 }
 
-/// `luoto-gate events [-f] [-n <lines>] [--since <RFC 3339 time>]`.
+/// `umpio-gate events [-f] [-n <lines>] [--since <RFC 3339 time>]`.
 pub fn command(args: &[String]) -> ExitCode {
     let mut follow = false;
     let mut tail = None;

@@ -195,7 +195,7 @@ async fn conn(state: Arc<State>, stream: TcpStream, dst: SocketAddr, slot: Slot)
                 let (state, ctx) = (state.clone(), ctx.clone());
                 async move {
                     let Some(target) = target else {
-                        let missing = "luoto gate: request without a Host header\n";
+                        let missing = "umpio gate: request without a Host header\n";
                         return Ok(respond::plain(StatusCode::BAD_REQUEST, missing));
                     };
                     handle(state, ctx, req, target).await

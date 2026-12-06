@@ -280,7 +280,7 @@
   <main class="locked">
     <Wordmark />
     <p>
-      Open the link printed by <code>luoto ui</code> — it carries this session's access token.
+      Open the link printed by <code>umpio ui</code> — it carries this session's access token.
     </p>
   </main>
 {:else}
@@ -421,7 +421,7 @@
   </div>
 
   <footer class="status">
-    <span class="link" title={app.live ? "live events from luoto ui" : "reconnecting to luoto ui"}
+    <span class="link" title={app.live ? "live events from umpio ui" : "reconnecting to umpio ui"}
       ><span class="live" class:on={app.live}></span>{app.live ? "live" : "reconnecting…"}</span
     >
     <span class:error={app.status?.error} role="status">{app.status?.text ?? ""}</span>

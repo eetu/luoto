@@ -145,7 +145,7 @@ pub fn pull_targets(
     repo: Option<&str>,
     present: &BTreeSet<String>,
 ) -> Result<Vec<PullTarget>> {
-    // Every folder a pull writes: a config from elsewhere (`luoto import`) names them too.
+    // Every folder a pull writes: a config from elsewhere (`umpio import`) names them too.
     let checked = |d: PathBuf| -> Result<PathBuf> {
         check_pull_dest(&d)?;
         Ok(d)
@@ -153,13 +153,13 @@ pub fn pull_targets(
     let to = to.map(checked).transpose()?;
     let root = || -> Result<PathBuf> {
         checked(canonical(ws.dir.as_deref().context(
-            "the env has no folder to pull into (`luoto pull --to <dir>` picks one)",
+            "the env has no folder to pull into (`umpio pull --to <dir>` picks one)",
         )?)?)
     };
     if let Some(name) = repo {
         let r = ws.repos.get(name).with_context(|| {
             format!(
-                "the env has no repo `{}` (`luoto repo list`)",
+                "the env has no repo `{}` (`umpio repo list`)",
                 crate::text::display(name)
             )
         })?;
@@ -935,7 +935,7 @@ mod tests {
         let plan = plan_of(&raw, d, &[]);
         assert!(!plan.based);
         let changes: Vec<&str> = plan.entries.iter().map(|e| e.change.as_str()).collect();
-        assert_eq!(changes, ["changed", "new"], "as before luoto kept a base");
+        assert_eq!(changes, ["changed", "new"], "as before umpio kept a base");
         // The risky one was left out: what the copy started from is still a guess.
         let partly = apply_pull(&plan, PLAIN);
         assert!(!plan.whole(partly.written.len()));
@@ -1092,7 +1092,7 @@ mod tests {
             repos: BTreeMap::from([(
                 "old".to_string(),
                 config::Repo {
-                    dir: Some("/nonexistent/luoto-test".into()),
+                    dir: Some("/nonexistent/umpio-test".into()),
                     ..Default::default()
                 },
             )]),

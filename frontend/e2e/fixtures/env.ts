@@ -2,7 +2,7 @@ import type { EnvDetail } from "../../src/lib/types";
 
 export default {
   name: "web",
-  path: "/home/me/.local/share/luoto/config/envs/web.toml",
+  path: "/home/me/.local/share/umpio/config/envs/web.toml",
   rules: [
     { id: "debian-0", origin: "preset:debian", host: "deb.debian.org", access: "read" },
     {
@@ -251,7 +251,7 @@ export default {
     { kind: "plain", name: "RUST_LOG", value: "debug" },
     { kind: "secret", name: "DATABASE_URL", kept: "op://Dev/local-db/url" },
   ],
-  luoto_variables: ["GIT_TERMINAL_PROMPT"],
+  umpio_variables: ["GIT_TERMINAL_PROMPT"],
   ports: { published: [], forwarded: [5173], temporary: [54815], taken: [3000] },
   isolation: "gVisor: its own user-space kernel (builds about 1.6× slower)",
   sudo: true,

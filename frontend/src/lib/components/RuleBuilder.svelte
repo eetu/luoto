@@ -161,7 +161,7 @@
       expires: ttl === KEEP ? rule?.expires : expiresIn(ttl),
       mode: tunnel ? "tunnel" : undefined,
       allow_private: allowPrivate || undefined,
-      note: rule ? rule.note : keep ? "kept from open egress" : "added in luoto ui",
+      note: rule ? rule.note : keep ? "kept from open egress" : "added in umpio ui",
     };
   }
 

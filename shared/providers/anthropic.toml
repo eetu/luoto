@@ -1,7 +1,7 @@
 description = "Anthropic API (Claude models; Claude Code)"
 host = "api.anthropic.com"
 login_hosts = ["claude.ai", "claude.com", "platform.claude.com", "console.anthropic.com"]
-login_how = "run `claude` in `luoto shell` and log in (the session has full scopes)"
+login_how = "run `claude` in `umpio shell` and log in (the session has full scopes)"
 suggested = "oauth_token"
 
 [[deny]]
@@ -20,7 +20,7 @@ prefix = "sk-ant-api"
 how = "In the Claude Console (https://platform.claude.com): API keys > Create key. It can have its own spend limit."
 header = "x-api-key"
 format = "{secret}"
-env = { ANTHROPIC_API_KEY = "sk-ant-api03-luoto-placeholder-0000000000000000000000000000000000000000000000000000000000000000-AAAAAAA" }
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-umpio-placeholder-0000000000000000000000000000000000000000000000000000000000000000-AAAAAAA" }
 
 [auth.oauth_token]
 label = "Claude subscription token"
@@ -29,7 +29,7 @@ prefix = "sk-ant-oat"
 how = "Run `claude setup-token` on your machine (not in the env): it opens your browser and, once you approve, prints a token valid for a year. Needs Claude Code here and a Pro, Max, Team or Enterprise plan; see https://code.claude.com/docs/en/authentication#generate-a-long-lived-token"
 header = "authorization"
 format = "Bearer {secret}"
-env = { CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-luoto-placeholder-000000000000000000000000000000000000000000000000000000000000000000-AAAAAAA" }
+env = { CLAUDE_CODE_OAUTH_TOKEN = "sk-ant-oat01-umpio-placeholder-000000000000000000000000000000000000000000000000000000000000000000-AAAAAAA" }
 
 # Server tools: the provider reaches the network for the request. Refused unless the env sets
 # `server_tools = true` under [credentials.anthropic].

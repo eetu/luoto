@@ -56,7 +56,7 @@ INKS = {
 # One pixel of the splash, and where its grid starts.
 CELL = 15
 ART = ((WIDTH - CELL * len(PIXELS[0])) // 2, 62)
-NAME = [("luoto", "600", INKS["F"]), (".", "600", ACCENT)]
+NAME = [("umpio", "600", INKS["F"]), (".", "600", ACCENT)]
 TRACKING = -0.04
 FONTS = json.loads((HERE / "glyphs.json").read_text())
 
@@ -111,7 +111,7 @@ def text(runs: Runs, size: float, center: float, baseline: float) -> str:
 def svg() -> str:
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" \
 width="{WIDTH}" height="{HEIGHT}" role="img" \
-aria-label="luoto">
+aria-label="umpio">
 <!-- Written by make.py. The island mirrors the still frame of cli/src/splash.rs; the text is
 Inter (Copyright 2016 The Inter Project Authors, SIL Open Font License 1.1) as outlines. -->
 <rect width="{WIDTH}" height="{HEIGHT}" fill="{BACKGROUND}"/>

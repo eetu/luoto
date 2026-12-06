@@ -1,5 +1,5 @@
 // The panel under the surface (the dock): its terminal, a login shell in an env per session,
-// which the env holds past this page (`sandbox pty`), over a WebSocket to `luoto ui` that comes
+// which the env holds past this page (`sandbox pty`), over a WebSocket to `umpio ui` that comes
 // back after a reload or a dropped connection, and its output, what the env's installs printed.
 // Shells and their states are reactive; each session's xterm.js and socket are held here,
 // outside reactive state.
@@ -284,7 +284,7 @@ export function saveGroups(): void {
 
 /**
  * The shells `env` holds that this page doesn't show, as tabs: after a reload, or a restart of
- * `luoto ui`. Asked once per env while it runs.
+ * `umpio ui`. Asked once per env while it runs.
  */
 export async function restore(env: string): Promise<void> {
   if (restored.has(env)) return;
@@ -595,7 +595,7 @@ function connect(key: string): void {
           setState(key, "ended", "the shell is gone");
         }
       },
-      () => setState(key, "ended", "luoto ui stopped: open the link it prints"),
+      () => setState(key, "ended", "umpio ui stopped: open the link it prints"),
     );
   };
 }

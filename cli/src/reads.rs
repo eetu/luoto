@@ -1,5 +1,5 @@
 //! What a test's thread read of an env and compiled from it: its file, its accepted
-//! luoto.toml, its state and its config compiled, each counted as it happens. The handle
+//! umpio.toml, its state and its config compiled, each counted as it happens. The handle
 //! (`env::Env`) reads each once; tests hold it to that. Nothing is counted outside tests.
 
 /// How often each was read (or compiled) on this thread since the last [`take`].
@@ -7,7 +7,7 @@
 pub struct Reads {
     /// The env's file (`EnvConfig::load`, `EnvFile::load`).
     pub file: usize,
-    /// Its accepted luoto.toml (`project::accepted`).
+    /// Its accepted umpio.toml (`project::accepted`).
     pub accepted: usize,
     /// Its state (`EnvState::load`).
     pub state: usize,

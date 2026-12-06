@@ -1,5 +1,5 @@
 // The one place that talks to the backend. Every call carries the per-run token that
-// `luoto ui` printed in the link's fragment (kept in sessionStorage, never in a URL).
+// `umpio ui` printed in the link's fragment (kept in sessionStorage, never in a URL).
 
 import { NAME, storageKey } from "./identity";
 import type {
@@ -12,7 +12,6 @@ import type {
   EnvDisk,
   HostSummary,
   Installs,
-  LuotoEvent,
   Meta,
   Narrowing,
   NewEnv,
@@ -34,6 +33,7 @@ import type {
   SetupInfo,
   TerminalCreated,
   TerminalInfo,
+  UmpioEvent,
   VaultView,
   VmDisk,
 } from "./types";
@@ -123,7 +123,7 @@ export const api = {
   /** What `host` resolves to on this machine: its private addresses. */
   resolve: (host: string) => request<Resolved>("GET", `/resolve?host=${encodeURIComponent(host)}`),
   events: (name: string, host: string, minutes: number) =>
-    request<LuotoEvent[]>(
+    request<UmpioEvent[]>(
       "GET",
       `${env(name)}/events?minutes=${minutes}&host=${encodeURIComponent(host)}`,
     ),
@@ -228,7 +228,7 @@ export function terminalSocket(name: string, id: string, cols: number, rows: num
 
 /** Follow the live event stream (fetch-based SSE, so the token can travel in a header). */
 export async function followEvents(
-  onEvent: (e: LuotoEvent) => void,
+  onEvent: (e: UmpioEvent) => void,
   signal: AbortSignal,
 ): Promise<void> {
   const res = await fetch("/api/stream", {
@@ -249,7 +249,7 @@ export async function followEvents(
       for (const line of chunk.split("\n")) {
         if (line.startsWith("data:")) {
           try {
-            onEvent(JSON.parse(line.slice(5).trim()) as LuotoEvent);
+            onEvent(JSON.parse(line.slice(5).trim()) as UmpioEvent);
           } catch {
             /* keep-alive or malformed line */
           }

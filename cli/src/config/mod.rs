@@ -35,7 +35,7 @@ mod tests {
 
     pub(super) const SAMPLE: &str = r#"
 # my env
-image = "localhost/luoto-base:dev"
+image = "localhost/umpio-base:dev"
 presets = ["npm"]   # registries
 
 [workspace]

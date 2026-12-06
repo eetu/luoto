@@ -270,7 +270,7 @@ fn agent_news(state: &str) -> &'static str {
     }
 }
 
-/// `luoto: claude-code in web` / `done with its turn`; for several, one line each.
+/// `umpio: claude-code in web` / `done with its turn`; for several, one line each.
 fn agents_note(env: &str, agents: &BTreeMap<String, String>) -> Note {
     let name = |agent: &str| {
         if agent.is_empty() {
@@ -386,7 +386,7 @@ impl Notices {
     }
 }
 
-/// Post `n`, and say so in the watcher's log, so `luoto logs watcher` lists what was shown.
+/// Post `n`, and say so in the watcher's log, so `umpio logs watcher` lists what was shown.
 pub fn show_logged(n: &Note) {
     match post(n) {
         Ok(true) => println!("{} notified: {}", Utc::now(), n.title),
@@ -551,7 +551,7 @@ mod tests {
             &ev(6, EventKind::Http, Some(Verdict::Allow), "ok.example"),
             true,
         );
-        n.take(&denied(7, "probe.selftest.luoto.invalid"), true);
+        n.take(&denied(7, "probe.selftest.umpio.invalid"), true);
         assert_eq!(n.hosts.named, ["new.example"]);
         assert!(n.requests.is_empty());
     }
@@ -738,7 +738,7 @@ mod tests {
     #[test]
     fn the_text_reaches_the_notifier_as_arguments() {
         let n = Note {
-            title: "luoto: web has a request".into(),
+            title: "umpio: web has a request".into(),
             body: "read access to x\" & do shell script \"id: <b>".into(),
         };
         let args = |c: Command| -> Vec<String> {

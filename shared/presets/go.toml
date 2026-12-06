@@ -8,8 +8,8 @@ tools = ["go", "go:*"]
 # domains the Go project, Google, the CNCF and Uber run, plus gopkg.in, a redirector to GitHub.
 # A module elsewhere is denied by path; allowing it takes its module and checksum paths (the go
 # command looks sums up at sum.golang.org itself), e.g. for filippo.io:
-#   luoto allow proxy.golang.org --path '/filippo.io/**'
-#   luoto allow sum.golang.org --path '/lookup/filippo.io/**'
+#   umpio allow proxy.golang.org --path '/filippo.io/**'
+#   umpio allow sum.golang.org --path '/lookup/filippo.io/**'
 
 [[rule]]
 host = "proxy.golang.org"

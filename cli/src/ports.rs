@@ -2,7 +2,7 @@
 //! each connection into the env through `sandbox relay`, which connects from inside, so a
 //! server bound to the env's own localhost (Vite, Next, …) works without flags. The watcher
 //! forwards every port an env starts listening on and records them in `<data>/forwards.json`
-//! for `status` and the UI; `luoto forward` does one by hand.
+//! for `status` and the UI; `umpio forward` does one by hand.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read, Write};
@@ -564,7 +564,7 @@ pub fn parse_spec(spec: &str) -> Result<(u16, u16)> {
 pub fn ui_port_refused(port: u16) -> Result<()> {
     if crate::names::ui_ports().contains(&port) {
         bail!(
-            "port {port} is `luoto ui`'s, where a page the env serves could act as the UI; \
+            "port {port} is `umpio ui`'s, where a page the env serves could act as the UI; \
              forward it to another (`LOCAL:{port}`)"
         );
     }

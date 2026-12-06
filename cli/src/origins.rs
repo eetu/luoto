@@ -1,5 +1,5 @@
-//! `luoto config show`: an env's config as `up` applies it, one row per setting and list item,
-//! each with the layer it came from (`--origin`): the env's own file, its accepted luoto.toml,
+//! `umpio config show`: an env's config as `up` applies it, one row per setting and list item,
+//! each with the layer it came from (`--origin`): the env's own file, its accepted umpio.toml,
 //! config.toml, a `[library]` it uses, or the built-in default. What the env's file drops (`-name`)
 //! shows as dropped where a layer under it gives it; what the organization baseline refuses
 //! (`Baseline::refuses`), and a rule past its `expires`, as left out.
@@ -20,7 +20,7 @@ use crate::text::display;
 pub enum From {
     /// The env's own file.
     Env,
-    /// The accepted luoto.toml.
+    /// The accepted umpio.toml.
     Project,
     /// config.toml.
     Global,
@@ -201,7 +201,7 @@ fn rows(
         out.add("repo", format!("{} {}", display(name), display(at)), from);
     }
 
-    // A list item: the env's own, else the luoto.toml's, else config.toml's.
+    // A list item: the env's own, else the umpio.toml's, else config.toml's.
     let item = |own_has: bool, project_has: bool| match (own_has, project_has) {
         (true, _) => From::Env,
         (_, true) => From::Project,
@@ -444,7 +444,7 @@ fn credentials(creds: &Credentials, cfg: &EnvConfig, baseline: &Baseline, out: &
     }
 }
 
-/// The text `luoto config show` prints: a heading, then a row per value, with its layer when
+/// The text `umpio config show` prints: a heading, then a row per value, with its layer when
 /// `origin`, and what `up` leaves out of it.
 pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
     let lines: Vec<(&str, String)> = rows
@@ -467,7 +467,7 @@ pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
         })
         .collect();
     crate::prompt::rows(
-        &format!("env `{env}`, as `luoto up -e {env}` applies it"),
+        &format!("env `{env}`, as `umpio up -e {env}` applies it"),
         &lines,
         width,
     )
@@ -484,7 +484,7 @@ mod tests {
         global: &GlobalConfig,
         layered: &EnvConfig,
     ) -> Row {
-        rows(own, Some(team), global, layered, "luoto-base")
+        rows(own, Some(team), global, layered, "umpio-base")
             .into_iter()
             .find(|r| r.key == "isolation")
             .unwrap()
@@ -515,7 +515,7 @@ mod tests {
         global.layer_under(&mut layered);
         own.drops.clone().apply(&mut layered);
 
-        let rows = rows(&own, Some(&team), &global, &layered, "luoto-base");
+        let rows = rows(&own, Some(&team), &global, &layered, "umpio-base");
         let find = |key: &str, value: &str| {
             rows.iter()
                 .find(|r| r.key == key && r.value.starts_with(value))
@@ -574,7 +574,7 @@ mod tests {
         .cfg;
         let mut held = own.clone();
         held.baseline = crate::baseline::parse("tunnels = false\n").unwrap();
-        let rows = super::rows(&own, None, &global, &held, "luoto-base");
+        let rows = super::rows(&own, None, &global, &held, "umpio-base");
         let left = |key: &str, value: &str| {
             rows.iter()
                 .find(|r| r.key == key && r.value.starts_with(value))

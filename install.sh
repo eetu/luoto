@@ -1,26 +1,23 @@
 #!/bin/sh
-# Install luoto from a GitHub release: the build for this OS and CPU, checked against the
+# Install umpio from a GitHub release: the build for this OS and CPU, checked against the
 # release's SHA256SUMS and, when the GitHub CLI is logged in, its build provenance (that the
-# release workflow of its repository built it). A release of umpio, luoto's next name,
-# installs umpio, and a `luoto` already here becomes a link to it.
+# repository's release workflow built it).
 #
-#   curl -fsSL https://raw.githubusercontent.com/eetu/luoto/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh | sh
 #
-# Run it again (or `luoto upgrade`) to update. LUOTO_VERSION=0.1.0 picks a release (default:
-# the latest), LUOTO_INSTALL_DIR the directory (default: ~/.local/bin). LUOTO_GITHUB_URL serves
+# Run it again (or `umpio upgrade`) to update. UMPIO_VERSION=0.9.0 picks a release (default:
+# the latest), UMPIO_INSTALL_DIR the directory (default: ~/.local/bin). UMPIO_GITHUB_URL serves
 # GitHub's release paths from elsewhere (the tests' stub releases). Nothing runs as root.
 # Windows: use Scoop (see the README).
 set -eu
 
-# Where releases are looked for, in order: the repository moves to umpio/umpio with the name.
-repos="umpio/umpio eetu/luoto"
-github="${LUOTO_GITHUB_URL:-https://github.com}"
-dir="${LUOTO_INSTALL_DIR:-$HOME/.local/bin}"
-product=luoto
+repo=umpio/umpio
+github="${UMPIO_GITHUB_URL:-https://github.com}"
+dir="${UMPIO_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() {
-  say "$product install: $*"
+  say "umpio install: $*"
   exit 1
 }
 
@@ -39,56 +36,30 @@ target="$arch-$os"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-# The release and its SHA256SUMS, from the first repository that has it.
-find_release() {
-  for r in $repos; do
-    if [ -n "${LUOTO_VERSION:-}" ]; then
-      v="${LUOTO_VERSION#v}"
-    else
-      # GitHub redirects the latest release to its tag's page.
-      url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$github/$r/releases/latest" \
-        2>"$tmp/curl.err") || continue
-      case "$url" in
-        */tag/v*) v="${url##*/tag/v}" ;;
-        *) continue ;;
-      esac
-    fi
-    case "$v" in
-      "" | *[!0-9A-Za-z.+-]*) die "unexpected version '$v'" ;;
-    esac
-    if curl -fsSL -o "$tmp/SHA256SUMS" "$github/$r/releases/download/v$v/SHA256SUMS" \
-      2>"$tmp/curl.err"; then
-      repo=$r
-      version=$v
-      return 0
-    fi
-  done
-  return 1
-}
-find_release || die "no release ${LUOTO_VERSION:+v${LUOTO_VERSION#v} }found ($(tail -n 1 "$tmp/curl.err" 2>/dev/null))"
-
-# The archive the release lists for this target names the product it ships.
-listed() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS"; }
-for p in umpio luoto; do
-  if [ -n "$(listed "$p-$version-$target.tar.gz")" ]; then
-    product=$p
-    break
-  fi
-done
-name="$product-$version-$target"
-want=$(listed "$name.tar.gz")
-[ -n "$want" ] || die "no $target build in v$version"
-# A build's provenance names its repository as it was named when it was built: the product's
-# own first, then the other (a luoto build made after the move).
-case "$product" in
-  umpio) built_in="umpio/umpio eetu/luoto" ;;
-  *) built_in="eetu/luoto umpio/umpio" ;;
-esac
-
-if [ "$("$dir/$product" --version 2>/dev/null || true)" = "$product $version" ]; then
-  say "$product $version is already installed in $dir"
+if [ -n "${UMPIO_VERSION:-}" ]; then
+  version="${UMPIO_VERSION#v}"
 else
-  say "downloading $product $version for $target"
+  # GitHub redirects the latest release to its tag's page.
+  url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$github/$repo/releases/latest") ||
+    die "cannot reach GitHub"
+  case "$url" in
+    */tag/v*) version="${url##*/tag/v}" ;;
+    *) die "no release found" ;;
+  esac
+fi
+case "$version" in
+  "" | *[!0-9A-Za-z.+-]*) die "unexpected version '$version'" ;;
+esac
+name="umpio-$version-$target"
+
+if [ "$("$dir/umpio" --version 2>/dev/null || true)" = "umpio $version" ]; then
+  say "umpio $version is already installed in $dir"
+else
+  curl -fsSL -o "$tmp/SHA256SUMS" "$github/$repo/releases/download/v$version/SHA256SUMS" ||
+    die "no release v$version"
+  want=$(awk -v f="$name.tar.gz" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+  [ -n "$want" ] || die "no $target build in v$version"
+  say "downloading umpio $version for $target"
   curl -fsSL -o "$tmp/$name.tar.gz" "$github/$repo/releases/download/v$version/$name.tar.gz" ||
     die "no $target build in v$version"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -100,37 +71,30 @@ else
   say "checksum ok"
 
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    vouched=
-    for r in $built_in; do
-      if gh attestation verify "$tmp/$name.tar.gz" --repo "$r" >/dev/null 2>&1; then
-        vouched=$r
-        break
-      fi
-    done
-    [ -n "$vouched" ] ||
-      die "build provenance check failed: not built by the release workflow of ${built_in%% *}"
-    say "build provenance ok ($vouched)"
+    gh attestation verify "$tmp/$name.tar.gz" --repo "$repo" >/dev/null 2>&1 ||
+      die "build provenance check failed: not built by the release workflow of $repo"
+    say "build provenance ok"
   else
     say "skipped the build provenance check (needs the GitHub CLI, logged in)"
   fi
 
   tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
   mkdir -p "$dir"
-  # A rename replaces a running binary safely (`luoto upgrade` runs this script).
-  install -m 755 "$tmp/$name/$product" "$dir/.$product.new"
-  mv -f "$dir/.$product.new" "$dir/$product"
-  say "installed $product $version in $dir"
+  # A rename replaces a running binary safely (`umpio upgrade` runs this script).
+  install -m 755 "$tmp/$name/umpio" "$dir/.umpio.new"
+  mv -f "$dir/.umpio.new" "$dir/umpio"
+  say "installed umpio $version in $dir"
 fi
 
-# A luoto binary here becomes a link to the renamed product.
-if [ "$product" != luoto ] && [ -f "$dir/luoto" ] && [ ! -L "$dir/luoto" ] &&
+# luoto -> umpio: the luoto binary here becomes a link, so its command runs umpio.
+if [ -f "$dir/luoto" ] && [ ! -L "$dir/luoto" ] &&
   case "$("$dir/luoto" --version 2>/dev/null || true)" in "luoto "*) true ;; *) false ;; esac; then
-  ln -sf "$product" "$dir/.luoto.new"
+  ln -sf umpio "$dir/.luoto.new"
   mv -f "$dir/.luoto.new" "$dir/luoto"
-  say "luoto is now $product: \`luoto\` in $dir runs it too"
+  say "luoto is now umpio: \`luoto\` in $dir runs it too"
 fi
 case ":$PATH:" in
   *":$dir:"*) ;;
   *) say "add $dir to your PATH" ;;
 esac
-say "next: $product setup"
+say "next: umpio setup"

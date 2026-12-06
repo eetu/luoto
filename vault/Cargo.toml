@@ -7,11 +7,11 @@ license.workspace = true
 publish = false
 
 [[bin]]
-name = "luoto-vault"
+name = "umpio-vault"
 path = "src/main.rs"
 
 [features]
-# Lets integration tests point token mints (GitHub's API; Entra ID by LUOTO_TEST_AZURE_LOGIN) at a
+# Lets integration tests point token mints (GitHub's API; Entra ID by UMPIO_TEST_AZURE_LOGIN) at a
 # local test server over plain HTTP.
 test-hooks = []
 

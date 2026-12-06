@@ -25,7 +25,7 @@ use crate::state::State;
 /// its JSON envelope.
 const MAX_BODY: usize = 2 * MAX_AGENT_MESSAGE;
 
-const HELP: &str = "luoto sandbox gate. Endpoints:\n\
+const HELP: &str = "umpio sandbox gate. Endpoints:\n\
   GET  /_sandbox/status          policy, credentials, recent denials, requests\n\
   POST /_sandbox/check           {\"url\":\"https://…\",\"method\":\"GET\"}\n\
   POST /_sandbox/requests        {\"host\":\"docs.rs\",\"access\":\"read\",\"reason\":\"…\"}\n\
@@ -105,7 +105,7 @@ pub async fn handle(state: Arc<State>, req: Request<Incoming>) -> Response<Body>
                     }
                     Err(CredentialError::Locked) => plain(
                         StatusCode::LOCKED,
-                        "vault is locked: `luoto vault unlock`\n",
+                        "vault is locked: `umpio vault unlock`\n",
                     ),
                     Err(CredentialError::Failed(e)) => {
                         plain(StatusCode::BAD_GATEWAY, format!("{e}\n"))

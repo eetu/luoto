@@ -30,7 +30,7 @@ use shared::policy::{AccessLevel, Mode, RuleOrigin, Severity, validate_rule};
 #[command(
     name = "sandbox",
     version,
-    about = "Inspect and request egress from inside a luoto sandbox"
+    about = "Inspect and request egress from inside a umpio sandbox"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -59,7 +59,7 @@ enum Cmd {
         #[arg(required_unless_present_any = ["package", "tool", "preset", "var", "push"])]
         target: Option<String>,
         /// Commits that the env's credential may not push (they change a workflow): the user
-        /// reviews them on the host, and luoto pushes the branch from there. The repository
+        /// reviews them on the host, and umpio pushes the branch from there. The repository
         /// is the one here; BRANCH is its current branch unless named, never a protected one.
         #[arg(long, value_name = "BRANCH", num_args = 0..=1, default_missing_value = "",
               conflicts_with_all = ["target", "package", "tool", "preset", "var", "write", "ws", "private", "paths"])]
@@ -72,14 +72,14 @@ enum Cmd {
         /// kept in the env's config like a package.
         #[arg(long, value_name = "TOOL@VERSION", conflicts_with_all = ["target", "write", "private", "paths"])]
         tool: Option<String>,
-        /// One of luoto's presets (`npm`, `pypi`, …) for a registry or service, instead of its
+        /// One of umpio's presets (`npm`, `pypi`, …) for a registry or service, instead of its
         /// hosts one by one.
         #[arg(long, conflicts_with_all = ["target", "package", "tool", "write", "private", "paths"])]
         preset: Option<String>,
         /// An environment variable with a plain value the code needs (`RUST_LOG`): the user
         /// gives or accepts its value on the host, and new shells here get it. `NAME=value`
         /// suggests the value, which the user sees filled in. Not for a secret: the user adds
-        /// one on the host (`luoto var set NAME`).
+        /// one on the host (`umpio var set NAME`).
         #[arg(long, value_name = "NAME[=VALUE]", conflicts_with_all = ["target", "package", "tool", "preset", "write", "private", "paths"])]
         var: Option<String>,
         /// Ask for write access (any method) instead of read-only.
@@ -115,13 +115,13 @@ enum Cmd {
         #[arg(long, default_value = ssh_agent::SOCKET)]
         socket: std::path::PathBuf,
     },
-    /// Serve the env's tun link to the gate (started by init.sh when `LUOTO_NET=tun`).
+    /// Serve the env's tun link to the gate (started by init.sh when `UMPIO_NET=tun`).
     #[command(hide = true)]
     Net {
         #[arg(long, default_value = shared::dir!(dev_net, "net.sock"))]
         socket: std::path::PathBuf,
     },
-    /// List a folder and send its changes, for a live share (run by luoto's watcher).
+    /// List a folder and send its changes, for a live share (run by umpio's watcher).
     #[command(hide = true)]
     LiveWatch {
         root: std::path::PathBuf,
@@ -130,10 +130,10 @@ enum Cmd {
         #[arg(long)]
         include: Vec<String>,
     },
-    /// Write what a live share sends under a folder (run by luoto's watcher).
+    /// Write what a live share sends under a folder (run by umpio's watcher).
     #[command(hide = true)]
     LiveApply { root: std::path::PathBuf },
-    /// Link the luoto briefing and register the MCP server for an agent (used by `luoto agent add`).
+    /// Link the umpio briefing and register the MCP server for an agent (used by `umpio agent add`).
     #[command(hide = true)]
     AgentSetup {
         #[arg(long)]
@@ -156,8 +156,8 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
         rest: Vec<String>,
     },
-    /// Run a command as luoto's root work runs: in root's own environment, not the image's
-    /// (`luoto` starts init.sh and its root execs so).
+    /// Run a command as umpio's root work runs: in root's own environment, not the image's
+    /// (`umpio` starts init.sh and its root execs so).
     #[command(hide = true)]
     Root {
         /// NAME=value set for it.
@@ -166,16 +166,16 @@ enum Cmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
-    /// Run the steps `luoto up` sends on stdin, each as its user, and print how each ended.
+    /// Run the steps `umpio up` sends on stdin, each as its user, and print how each ended.
     #[command(hide = true)]
     Provision,
-    /// `luoto ui`'s terminal sessions, held here past any one viewer.
+    /// `umpio ui`'s terminal sessions, held here past any one viewer.
     #[command(hide = true)]
     Pty {
         #[command(subcommand)]
         cmd: pty::PtyCmd,
     },
-    /// Verify isolation from inside (run by `luoto up` and `luoto doctor`).
+    /// Verify isolation from inside (run by `umpio up` and `umpio doctor`).
     Selftest {
         #[arg(long)]
         json: bool,
@@ -349,9 +349,9 @@ fn render_status_in<Tz: chrono::TimeZone>(s: &SandboxStatus, tz: &Tz) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let mut out = format!("luoto env: {}   (gate {})\n", s.env, s.gate_version);
+    let mut out = format!("umpio env: {}   (gate {})\n", s.env, s.gate_version);
     if s.credentials_locked {
-        out.push_str("credentials: LOCKED — the user must run `luoto vault unlock` on the host\n");
+        out.push_str("credentials: LOCKED — the user must run `umpio vault unlock` on the host\n");
     }
     if let Some(open) = &s.open {
         let until = open
@@ -430,11 +430,11 @@ where
         "\nNeed more access? sandbox request <host> [--write] --reason \"…\" --wait\n\
          Not HTTP(S) (a database)? sandbox request <host>:<port> --reason \"…\" --wait\n\
          On the user's network or VPN? add --private to the request\n\
-         The user can also grant it on the host: luoto allow -e {} <host> [--write] [--for 1h]\n\
+         The user can also grant it on the host: umpio allow -e {} <host> [--write] [--for 1h]\n\
          A system package or toolchain to keep: sandbox request --package <name> | --tool node@24 \
          --reason \"…\" --wait\n\
          A plain variable the code needs: sandbox request --var <NAME>[=<value>] --reason \"…\" \
-         --wait (a secret: ask the user to run luoto var set -e {} <NAME> on the host)\n\
+         --wait (a secret: ask the user to run umpio var set -e {} <NAME> on the host)\n\
          Commits git here may not push (a change to a workflow): sandbox request --push \
          [<branch>] --reason \"…\" --wait (the user reviews them and pushes from the host)\n",
         s.env, s.env
@@ -475,7 +475,7 @@ fn check(url: &str, method: &str) -> Result<ExitCode> {
 }
 
 fn approve_hint(env: &str, id: u64) -> String {
-    format!("luoto approve -e {env} {id}")
+    format!("umpio approve -e {env} {id}")
 }
 
 /// What a request asks for, for people.
@@ -650,7 +650,7 @@ fn file(new: NewAccessRequest, wait: Option<Duration>) -> Result<Outcome> {
 
 fn describe_filed(r: &AccessRequest) -> String {
     format!(
-        "Request #{} filed: {}.{}\nAsk the user to approve it on the host:  {}   (or in `luoto ui`)",
+        "Request #{} filed: {}.{}\nAsk the user to approve it on the host:  {}   (or in `umpio ui`)",
         r.id,
         what(r),
         risks_said(r),

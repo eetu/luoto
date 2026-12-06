@@ -8,8 +8,8 @@ its own guide: [azure.md](azure.md).
 
 ## Set it up
 
-In the env's own config (`luoto edit`). Neither `config.toml` nor a repository's `luoto.toml`
-can carry it; a `luoto.toml` can name `hetzner` (or another) under `[needs] credentials`, and
+In the env's own config (`umpio edit`). Neither `config.toml` nor a repository's `umpio.toml`
+can carry it; a `umpio.toml` can name `hetzner` (or another) under `[needs] credentials`, and
 `up` then asks each developer for it.
 
 ```toml
@@ -128,7 +128,7 @@ Not yet run against the live APIs.
 
 ## Troubleshooting
 
-- **403 with `x-proxy-error: blocked-by-luoto`** on a POST, PUT, PATCH or DELETE: the env
+- **403 with `x-proxy-error: blocked-by-umpio`** on a POST, PUT, PATCH or DELETE: the env
   reads. Add `write = true` under the cloud's credential.
 - **403 from the cloud** (its own JSON error): the token's permissions refused it, such as a
   Hetzner Read token on a write (`forbidden`). A 401 is a token the cloud doesn't know:
@@ -137,4 +137,4 @@ Not yet run against the live APIs.
   `UPCLOUD_PASSWORD` is set in the env (`[env]`, a shell profile); remove it.
 - **doctl uses another token**: a context other than `default` is active; `doctl auth switch
   --context default`.
-- **`luoto vault unlock`** in an error: the vault was locked or restarted.
+- **`umpio vault unlock`** in an error: the vault was locked or restarted.

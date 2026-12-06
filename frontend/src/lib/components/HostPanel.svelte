@@ -6,7 +6,7 @@
   import RuleBuilder from "$lib/components/RuleBuilder.svelte";
   import { openMenu } from "$lib/menu.svelte";
   import { act, ago, app, bytes, copyText, leftText, ruleText } from "$lib/stores/app.svelte";
-  import type { CompiledRule, LuotoEvent } from "$lib/types";
+  import type { CompiledRule, UmpioEvent } from "$lib/types";
 
   let { host, back }: { host: string; back?: { kind: "rule"; id: string } } = $props();
 
@@ -25,7 +25,7 @@
       host === "localhost",
   );
   // Newest first, as the API returns them.
-  let attempts = $state<LuotoEvent[]>([]);
+  let attempts = $state<UmpioEvent[]>([]);
   let expanded = $state<Record<string, boolean>>({});
   /** A path picked from an attempt for the rule form; a new object each pick. */
   let pathHint = $state<{ path: string }>();
@@ -77,7 +77,7 @@
     path: string;
     count: number;
     /** The newest attempt, whose details the row shows. */
-    latest: LuotoEvent;
+    latest: UmpioEvent;
     first: string | null;
   };
 

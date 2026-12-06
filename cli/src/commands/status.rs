@@ -20,12 +20,12 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if envs.is_empty() {
-        out!("no envs yet: `luoto init` in a project folder, or `luoto init <new-folder>`");
+        out!("no envs yet: `umpio init` in a project folder, or `umpio init <new-folder>`");
         return Ok(ExitCode::SUCCESS);
     }
     let states = states(&ctx)?;
     if states.vm_stopped && !json {
-        out!("luoto's VM is stopped; `luoto up` starts it with the env\n");
+        out!("umpio's VM is stopped; `umpio up` starts it with the env\n");
     }
     let sizes = if size && !states.vm_stopped {
         crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt))
@@ -119,7 +119,7 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// An env in `luoto list --json`.
+/// An env in `umpio list --json`.
 #[derive(serde::Serialize)]
 struct ListedEnv {
     env: String,
@@ -135,7 +135,7 @@ struct ListedEnv {
     presets: Vec<String>,
 }
 
-/// An env in `luoto list`.
+/// An env in `umpio list`.
 struct ListRow {
     env: String,
     dev: String,
@@ -149,7 +149,7 @@ struct ListRow {
     presets: String,
 }
 
-/// `luoto list`: a heading, then each env on a line, its columns as wide as what they hold,
+/// `umpio list`: a heading, then each env on a line, its columns as wide as what they hold,
 /// and its presets on the lines under it, wrapped to `width`.
 fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
     let wide = |head: &str, of: &dyn Fn(&ListRow) -> &str| {
@@ -216,7 +216,7 @@ fn from(ws: &config::Workspace) -> String {
     }
 }
 
-/// How `luoto status` prints.
+/// How `umpio status` prints.
 pub enum StatusAs {
     Text,
     /// What the text says, as JSON.
@@ -241,7 +241,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     let states = states(&ctx)?;
     let (dev, gate) = if states.vm_stopped {
         (
-            "stopped (luoto's VM is off)".to_string(),
+            "stopped (umpio's VM is off)".to_string(),
             "stopped".to_string(),
         )
     } else {
@@ -332,7 +332,7 @@ fn sudo_row(
     }
     .to_string();
     if recreate {
-        sudo_text.push_str(&format!(" after `luoto up -e {name} --recreate`"));
+        sudo_text.push_str(&format!(" after `umpio up -e {name} --recreate`"));
     }
     rows.insert(4, ("sudo", sudo_text));
     j.insert("sudo".into(), sudo.into());
@@ -406,7 +406,7 @@ fn workspace_rows(
             "workspace",
             format!(
                 "cloned from {}{} in the env; nothing on this machine (work leaves by git push, \
-                 or `luoto pull -e {name} --to <new folder>`)",
+                 or `umpio pull -e {name} --to <new folder>`)",
                 crate::text::display(url),
                 ws.branch
                     .as_deref()
@@ -418,11 +418,11 @@ fn workspace_rows(
             "workspace",
             if ws.repos.values().any(|r| r.dir.is_some()) {
                 format!(
-                    "virtual: no folder of its own; /workspace holds its repos (`luoto pull -e \
+                    "virtual: no folder of its own; /workspace holds its repos (`umpio pull -e \
                      {name}` brings each copied from a folder back to it)"
                 )
             } else if ws.repos.is_empty() {
-                "virtual: no folder of its own, nothing from this machine; `luoto repo add` adds \
+                "virtual: no folder of its own, nothing from this machine; `umpio repo add` adds \
                  repos"
                     .to_string()
             } else {
@@ -433,14 +433,14 @@ fn workspace_rows(
         ),
         (Some(dir), _) => (
             "folder",
-            format!("{dir} (copied in; `luoto pull -e {name}` brings changes back)"),
+            format!("{dir} (copied in; `umpio pull -e {name}` brings changes back)"),
         ),
     });
     if ws.dangerously_pull_on_stop {
         rows.push((
             "pull",
             format!(
-                "at every stop, with nobody reviewing it (`luoto pull --on-stop off -e {name}` \
+                "at every stop, with nobody reviewing it (`umpio pull --on-stop off -e {name}` \
                  ends that)"
             ),
         ));
@@ -490,7 +490,7 @@ fn policy_row(
     let ca = match (&s.ca_pem_sha256, current) {
         _ if !s.ca_installed => "missing".to_string(),
         (Some(gate), Some(c)) if *gate != c.pem_sha256() => {
-            format!("outdated (`luoto up -e {name}` installs the current one)")
+            format!("outdated (`umpio up -e {name}` installs the current one)")
         }
         _ => "ok".to_string(),
     };
@@ -615,7 +615,7 @@ fn ports_text(name: &str, p: &ports::EnvPorts) -> String {
     }
     for port in &p.taken {
         out.push_str(&format!(
-            "\n{port} is taken on this machine: `luoto forward -e {name} <port>:{port}`"
+            "\n{port} is taken on this machine: `umpio forward -e {name} <port>:{port}`"
         ));
     }
     out
@@ -679,7 +679,7 @@ fn print_rules(p: &env::Plan) {
         }
     }
     if !p.cfg.mute.is_empty() {
-        head!("\nmuted (still denied; `luoto egress --all` shows them):");
+        head!("\nmuted (still denied; `umpio egress --all` shows them):");
         for m in &p.cfg.mute {
             let paths = if m.paths.is_empty() {
                 String::new()
@@ -700,7 +700,7 @@ fn print_rules(p: &env::Plan) {
     }
 }
 
-/// A rule in `luoto status`.
+/// A rule in `umpio status`.
 struct RuleRow {
     id: String,
     host: String,
@@ -713,7 +713,7 @@ struct RuleRow {
 /// Read access in the rules table; a line under the table says which methods it is.
 const READ_ONLY: &str = "read-only";
 
-/// The rules of `luoto status`, in the policy's order: a heading, each origin on a line
+/// The rules of `umpio status`, in the policy's order: a heading, each origin on a line
 /// before the run of rules it made, each rule under it (id, host, access, in columns as wide
 /// as what they hold, but a host too long for `width` with its access on the line under it), and
 /// what narrows a rule on the lines under it, wrapped to `width`.
@@ -762,7 +762,7 @@ fn rule_lines(rows: &[RuleRow], width: usize) -> Vec<String> {
     out
 }
 
-/// `luoto config show`: the env's config as `up` applies it, each value with its layer when
+/// `umpio config show`: the env's config as `up` applies it, each value with its layer when
 /// `origin` (`origins.rs`).
 pub fn config_show(name: &str, origin: bool, json: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -776,7 +776,7 @@ pub fn config_show(name: &str, origin: bool, json: bool) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto installs`: what the env installs, whether it holds each, and how its last installs
+/// `umpio installs`: what the env installs, whether it holds each, and how its last installs
 /// ended.
 pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -791,12 +791,12 @@ pub fn installs(name: &str, json: bool) -> Result<ExitCode> {
         block!("{b}");
     }
     if !i.read {
-        out!("env `{name}` is not running, so what it holds is unknown: `luoto up -e {name}`");
+        out!("env `{name}` is not running, so what it holds is unknown: `umpio up -e {name}`");
     } else if i.missing() {
-        out!("`luoto up -e {name}` installs what is missing");
+        out!("`umpio up -e {name}` installs what is missing");
     }
     if i.last.parts().any(|(_, e)| e.failed.is_some()) {
-        out!("`luoto logs installs -e {name}` has what the installs printed");
+        out!("`umpio logs installs -e {name}` has what the installs printed");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -850,7 +850,7 @@ mod tests {
             size: None,
             used: used.into(),
             from: "~/src/web".into(),
-            image: "localhost/luoto-base:dev".into(),
+            image: "localhost/umpio-base:dev".into(),
             presets: presets.into(),
         };
         let lines = list_lines(
@@ -869,11 +869,11 @@ mod tests {
             lines,
             [
                 "ENV  DEV      GATE     USED     FROM       IMAGE",
-                "web  running  running  now      ~/src/web  localhost/luoto-base:dev",
+                "web  running  running  now      ~/src/web  localhost/umpio-base:dev",
                 "  presets  debian, github, github-releases, toolchains, crates, npm, pypi, go,",
                 "           ruby",
-                "api  running  running  45d ago  ~/src/web  localhost/luoto-base:dev",
-                "old  running  running  unknown  ~/src/web  localhost/luoto-base:dev",
+                "api  running  running  45d ago  ~/src/web  localhost/umpio-base:dev",
+                "old  running  running  unknown  ~/src/web  localhost/umpio-base:dev",
             ]
         );
         fits(&lines);

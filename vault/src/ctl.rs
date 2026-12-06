@@ -1,4 +1,4 @@
-//! Control socket (host → vault, via `exec -i luoto-vault ctl`). One JSON line each way.
+//! Control socket (host → vault, via `exec -i umpio-vault ctl`). One JSON line each way.
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -97,7 +97,7 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
     }
 }
 
-/// `luoto-vault ctl`: forward one request from stdin to the socket, print the response.
+/// `umpio-vault ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
     shared::ctl::client(shared::identity::VAULT_BIN)
 }

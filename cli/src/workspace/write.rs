@@ -151,7 +151,7 @@ pub(crate) fn write_entry(
                 #[cfg(not(unix))]
                 {
                     let _ = t;
-                    bail!("a symlink, which luoto doesn't write on this system");
+                    bail!("a symlink, which umpio doesn't write on this system");
                 }
             }
         }
@@ -288,7 +288,7 @@ mod tests {
         let d = dir.path();
         let mode = |p: &str| std::fs::metadata(d.join(p)).unwrap().permissions().mode() & 0o777;
         // A file of yours by the old temp name, a private file, and a folder where a file goes.
-        std::fs::write(d.join("notes.luoto-tmp"), b"mine").unwrap();
+        std::fs::write(d.join("notes.umpio-tmp"), b"mine").unwrap();
         std::fs::write(d.join("key.pem"), b"old").unwrap();
         std::fs::set_permissions(d.join("key.pem"), std::fs::Permissions::from_mode(0o600))
             .unwrap();
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(done.failed.len(), 1, "{:?}", done.failed);
         assert_eq!(done.failed[0].0, "blocked");
         assert_eq!(done.written.len(), 4);
-        assert_eq!(std::fs::read(d.join("notes.luoto-tmp")).unwrap(), b"mine");
+        assert_eq!(std::fs::read(d.join("notes.umpio-tmp")).unwrap(), b"mine");
         assert_eq!(std::fs::read(d.join("key.pem")).unwrap(), b"new");
         assert_eq!(mode("key.pem"), 0o600, "the mode it had");
         assert_eq!(mode("new.sh"), 0o755);

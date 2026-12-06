@@ -40,7 +40,7 @@
             ? "not read yet: unlock reads it"
             : cred.state === "locked"
               ? "the vault is locked: unlock"
-              : "registered at the env's next luoto up"}{#if sharing.length}; also used by
+              : "registered at the env's next umpio up"}{#if sharing.length}; also used by
           {sharing.map((c) => `${c.env} (${c.binding})`).join(", ")}: rotating it changes them too{/if}
       </p>
     </div>

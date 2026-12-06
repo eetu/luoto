@@ -27,7 +27,7 @@ pub struct CredentialRequest {
 /// Why the vault gave no value, and the HTTP status that carries it from the vault to the gate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CredentialError {
-    /// The binding's secret is not loaded: `luoto vault unlock`.
+    /// The binding's secret is not loaded: `umpio vault unlock`.
     Locked,
     /// The env has no such binding, or the vault doesn't know the env's token.
     NotBound,
@@ -178,7 +178,7 @@ pub struct CredentialValue {
 }
 
 /// How the vault produces a binding's value. Secret material is referenced, never inlined:
-/// `*_ref` fields name a resolved source ref loaded into the vault by `luoto vault unlock`.
+/// `*_ref` fields name a resolved source ref loaded into the vault by `umpio vault unlock`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BindingSpec {

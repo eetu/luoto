@@ -1,4 +1,4 @@
-//! `project`: an env's luoto.toml reviewed, suggested and its needs shown.
+//! `project`: an env's umpio.toml reviewed, suggested and its needs shown.
 
 use std::process::ExitCode;
 
@@ -10,7 +10,7 @@ use crate::env::{Ctx, Env};
 use crate::prompt::confirm;
 use crate::{names, project, sync, workspace};
 
-/// Show, accept or drop the project's luoto.toml settings for an env.
+/// Show, accept or drop the project's umpio.toml settings for an env.
 pub fn project(
     name: &str,
     apply: Option<project::Take>,
@@ -34,7 +34,7 @@ pub fn project(
         let running = dev_runs();
         if let project::FolderCopy::Newer(_) = project::folder_copy(&ctx, name, || running)? {
             out!(
-                "{PROJECT_FILE} in your folder changed since the env took its copy: `luoto project \
+                "{PROJECT_FILE} in your folder changed since the env took its copy: `umpio project \
                  apply -e {name}` takes it in"
             );
         }
@@ -44,7 +44,7 @@ pub fn project(
     if !project::taken_intact(took.as_deref(), st.text.as_deref()) {
         bail!(
             "{PROJECT_FILE} in `{name}` is no longer the text taken from your folder: something in \
-             the env changed it meanwhile. Nothing is applied; `luoto project apply -e {name}` \
+             the env changed it meanwhile. Nothing is applied; `umpio project apply -e {name}` \
              reviews what is there"
         );
     }
@@ -85,7 +85,7 @@ pub fn project(
         }
         project::State::Unread => {
             out!(
-                "env `{name}` is not running, and its {PROJECT_FILE} is only in the env: `luoto up \
+                "env `{name}` is not running, and its {PROJECT_FILE} is only in the env: `umpio up \
                  -e {name}` reads it"
             );
             if !st.accepted.is_empty() {
@@ -101,9 +101,9 @@ pub fn project(
     let pending = st.pending();
     if !accept {
         if pending {
-            out!("apply:  `luoto project apply -e {name}`");
+            out!("apply:  `umpio project apply -e {name}`");
             if st.state != project::State::Declined {
-                out!("ignore: `luoto project ignore -e {name}`");
+                out!("ignore: `umpio project ignore -e {name}`");
             }
         }
         return Ok(ExitCode::SUCCESS);
@@ -114,14 +114,14 @@ pub fn project(
     if !yes && !confirm("Apply these settings to this env?") {
         return Err(crate::prompt::declined(
             "applied",
-            &format!("luoto project apply -e {name} --yes"),
+            &format!("umpio project apply -e {name} --yes"),
         ));
     }
     let running = project::apply(&ctx, name, &text)?;
     if running {
         out!("applied to `{name}`");
     } else {
-        out!("accepted; applies on `luoto up -e {name}`");
+        out!("accepted; applies on `umpio up -e {name}`");
     }
     // Without a terminal, what they need was printed above.
     if crate::prompt::interactive()
@@ -133,7 +133,7 @@ pub fn project(
     Ok(ExitCode::SUCCESS)
 }
 
-/// Print a luoto.toml from the env's settings, or write it to the env's folder, or into the
+/// Print a umpio.toml from the env's settings, or write it to the env's folder, or into the
 /// running env for an env cloned from a remote (replacing one there only with `overwrite`,
 /// after showing what changes).
 pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitCode> {
@@ -151,7 +151,7 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
     }
     if cfg.workspace.dir.is_none() && cfg.workspace.url.is_none() {
         bail!(
-            "a virtual workspace has no {PROJECT_FILE} to write; `luoto project suggest -e {name}` \
+            "a virtual workspace has no {PROJECT_FILE} to write; `umpio project suggest -e {name}` \
              prints one for a repository of the team's"
         );
     }
@@ -165,7 +165,7 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
             if !ctx.rt.is_running(&names::dev(name)) {
                 bail!(
                     "env `{name}` has its workspace only in the env, and it is stopped: \
-                     `luoto up -e {name}` first"
+                     `umpio up -e {name}` first"
                 );
             }
             (
@@ -197,7 +197,7 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
         }
         if !overwrite {
             bail!(
-                "{path} not written: `luoto project suggest -e {name} --write --overwrite` \
+                "{path} not written: `umpio project suggest -e {name} --write --overwrite` \
                  replaces it (its comments too)"
             );
         }
@@ -210,7 +210,7 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto project needs`: the `[needs]` questions again, and a running env takes the answers.
+/// `umpio project needs`: the `[needs]` questions again, and a running env takes the answers.
 pub fn project_needs(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if crate::needs::ask(&ctx, name, crate::wizard::Mode::Change)? {

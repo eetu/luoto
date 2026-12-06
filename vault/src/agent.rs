@@ -45,7 +45,7 @@ pub fn conn_id_ok(conn: &str) -> bool {
 }
 
 /// The env's key, parsed from its secret for each message: nothing derived from it outlives
-/// the secret, which `luoto vault lock` wipes.
+/// the secret, which `umpio vault lock` wipes.
 pub struct Key {
     private: PrivateKey,
     blob: Vec<u8>,
@@ -56,7 +56,7 @@ impl Key {
         let private =
             PrivateKey::from_openssh(pem.trim()).map_err(|e| format!("not an OpenSSH key: {e}"))?;
         if private.is_encrypted() {
-            return Err("the key has a passphrase; give luoto one without".into());
+            return Err("the key has a passphrase; give umpio one without".into());
         }
         let blob = private
             .public_key()

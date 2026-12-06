@@ -1,4 +1,4 @@
-//! Questions asked one at a time: the `luoto init` walk-through (`c` at its prompt), where each
+//! Questions asked one at a time: the `umpio init` walk-through (`c` at its prompt), where each
 //! starts from the current value and Esc keeps it, and the credential questions of `up`,
 //! `agent run`, `agent auth` and `repo auth`, where Esc goes back a question.
 
@@ -91,7 +91,7 @@ pub fn customize(p: &mut Proposal) -> Result<()> {
     Ok(())
 }
 
-/// `luoto setup`'s runtime, of those of `offered` that are ready, in their order; `None` for
+/// `umpio setup`'s runtime, of those of `offered` that are ready, in their order; `None` for
 /// Esc.
 pub fn pick_runtime(
     offered: &[crate::setup::RuntimeOption],
@@ -121,7 +121,7 @@ pub fn pick_runtime(
         .map(|c| c.value))
 }
 
-/// Which luoto.toml to go on with where the folder's and the env's both changed (`rows`
+/// Which umpio.toml to go on with where the folder's and the env's both changed (`rows`
 /// from `project::copy_rows`, the env's first); `None` for Esc.
 pub fn pick_copy(
     rows: Vec<(crate::project::CopyChoice, String, String)>,
@@ -142,7 +142,7 @@ pub fn pick_copy(
     .map(|c| c.value))
 }
 
-/// What `luoto open` does where `editor` lacks the setting it needs: `true` once it's in,
+/// What `umpio open` does where `editor` lacks the setting it needs: `true` once it's in,
 /// `false` to open it anyway; `None` for Esc (later).
 pub fn editor_setting(editor: &str) -> Result<Option<bool>> {
     let options = table(
@@ -245,7 +245,7 @@ fn pick_presets(p: &mut Proposal) -> Result<()> {
     Ok(())
 }
 
-/// What `luoto egress keep` keeps of `rows` (label, description, checked at first): the
+/// What `umpio egress keep` keeps of `rows` (label, description, checked at first): the
 /// indexes picked, or `None` for Esc, which keeps nothing.
 pub fn pick_kept(rows: &[(String, String, bool)]) -> Result<Option<Vec<usize>>> {
     let selected: Vec<usize> = rows
@@ -1170,7 +1170,7 @@ fn op_paste(global: &GlobalConfig, ask: &SecretAsk) -> Result<Step<String>> {
             }
             let vault = &list[i];
             let note = format!(
-                "{}. luoto hands it to its gate, which adds it to requests, so it stays \
+                "{}. umpio hands it to its gate, which adds it to requests, so it stays \
                  outside the sandbox.",
                 ask.label
             );
@@ -2239,9 +2239,9 @@ mod tests {
         let now = kind(
             "anthropic",
             "oauth_token",
-            "keyring:luoto/anthropic.oauth_token",
+            "keyring:umpio/anthropic.oauth_token",
         );
-        let kept = Step::Got(Secret::Ref("keyring:luoto/anthropic.oauth_token".into()));
+        let kept = Step::Got(Secret::Ref("keyring:umpio/anthropic.oauth_token".into()));
         let r = run(
             "claude",
             std::slice::from_ref(&now),
@@ -2257,7 +2257,7 @@ mod tests {
         assert!(!m.labels.iter().any(|l| l.starts_with("Later")));
         assert_eq!(
             r.kept[0].current.as_deref(),
-            Some("keyring:luoto/anthropic.oauth_token")
+            Some("keyring:umpio/anthropic.oauth_token")
         );
         assert!(!r.kept[0].later);
 
@@ -2311,7 +2311,7 @@ mod tests {
         let ask = SecretAsk {
             label: "GitHub token for acme",
             acct: "github.acme",
-            title: "luoto GitHub token for acme",
+            title: "umpio GitHub token for acme",
             later: true,
             known: &known,
             current: Some("env:NOW"),

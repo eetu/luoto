@@ -1,5 +1,5 @@
 //! `sandbox net`: the dev end of the tun link of an env without a network card (started by
-//! init.sh as root when `LUOTO_NET=tun`). Creates tun0 to the gate, routes everything
+//! init.sh as root when `UMPIO_NET=tun`). Creates tun0 to the gate, routes everything
 //! through it, then pumps its packets over the socket the host connects to.
 
 use std::path::Path;

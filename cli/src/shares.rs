@@ -1,9 +1,9 @@
-//! Shares (`[shares.<name>]`, `luoto share`): a folder kept live in an env at `/shares/<name>`,
+//! Shares (`[shares.<name>]`, `umpio share`): a folder kept live in an env at `/shares/<name>`,
 //! from another env's `/workspace` (or a folder under it) or a folder of this machine. The
 //! background watcher relays each change as it settles (`liverelay.rs`), so the receiving env's
 //! file watchers fire. It lands in a volume of the receiving env's own, mounted only while it
 //! has a share; nothing it writes there goes back, and what it changes is written over at the
-//! source's next change. Only the receiving env's own file names one; `luoto import` leaves an
+//! source's next change. Only the receiving env's own file names one; `umpio import` leaves an
 //! archive's out. A folder of this machine is checked whenever its relay starts ([`checked`]):
 //! inside the home folder (never home itself, a dot-folder or `~/Library`) or on a disk, never
 //! a key folder ([`KEYS`]) or one inside it.
@@ -175,7 +175,7 @@ pub fn check_config(shares: &BTreeMap<String, Share>) -> Result<()> {
     Ok(())
 }
 
-/// Where luoto 0.7 and older kept shares' clones, which luoto's podman VM may still mount:
+/// Where luoto 0.7 and older kept shares' clones, which umpio's podman VM may still mount:
 /// nothing is put there now; an env's go with it ([`forget`]) and uninstall removes it.
 pub fn old_root() -> Result<PathBuf> {
     let base = directories::BaseDirs::new().context("cannot determine the home directory")?;
@@ -247,7 +247,7 @@ fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
             && (real.starts_with(&own) || own.starts_with(real))
         {
             bail!(
-                "{} holds luoto's own files: share another folder",
+                "{} holds umpio's own files: share another folder",
                 real.display()
             );
         }
@@ -304,7 +304,7 @@ pub fn default_name(source: &Source) -> String {
     }
 }
 
-/// What `luoto share add` was given, as a source: a folder (a path, or a word naming a folder
+/// What `umpio share add` was given, as a source: a folder (a path, or a word naming a folder
 /// here and no env), or an env and maybe a folder under its `/workspace`.
 fn given_source(paths: &Paths, given: &str) -> Result<Source> {
     let given = given.trim();
@@ -322,7 +322,7 @@ fn given_source(paths: &Paths, given: &str) -> Result<Source> {
     Ok(Source::Folder(std::path::absolute(given)?))
 }
 
-/// `luoto share add`: keep `from` live in env `env` at `/shares/<name>`.
+/// `umpio share add`: keep `from` live in env `env` at `/shares/<name>`.
 pub fn add(
     env: &str,
     from: &str,
@@ -342,7 +342,7 @@ pub fn add(
                 bail!("env `{env}` can't share its own folder with itself");
             }
             if !ctx.paths.env_config(src).exists() {
-                bail!("no env `{src}` (`luoto list` lists them)");
+                bail!("no env `{src}` (`umpio list` lists them)");
             }
             if path == DEFAULT_PATH {
                 src.clone()
@@ -352,7 +352,7 @@ pub fn add(
         }
         Source::Folder(p) => written_path(
             &checked(&ctx.paths, &name, &p.to_string_lossy()).map_err(|e| {
-                anyhow::anyhow!("{e:#} (`luoto share add -e {env} <another folder>`)")
+                anyhow::anyhow!("{e:#} (`umpio share add -e {env} <another folder>`)")
             })?,
         ),
     };
@@ -391,7 +391,7 @@ pub fn add(
                 ("from", shown),
                 ("in the env", in_env(&name)),
                 ("flows", flows),
-                ("remove it", format!("luoto share rm -e {env} {name}")),
+                ("remove it", format!("umpio share rm -e {env} {name}")),
             ],
         )
     );
@@ -404,30 +404,30 @@ pub fn add(
     if !ctx.rt.is_running(&dev) {
         if made && !had_shares {
             out!(
-                "live from `luoto up -e {env} --recreate`, which gives it {IN_ENV} (its volumes \
+                "live from `umpio up -e {env} --recreate`, which gives it {IN_ENV} (its volumes \
                  are kept)"
             );
         } else {
-            out!("live from its next `luoto up -e {env}`");
+            out!("live from its next `umpio up -e {env}`");
         }
     } else if !ctx
         .rt
         .exec_sh(&dev, crate::env::UID, &format!("test -w {IN_ENV}"))
     {
         out!(
-            "the running env gets {IN_ENV} after `luoto up -e {env} --recreate` (its volumes are \
+            "the running env gets {IN_ENV} after `umpio up -e {env} --recreate` (its volumes are \
              kept)"
         );
     }
     if let Source::Env { env: src, .. } = &source
         && !ctx.rt.is_running(&crate::names::dev(src))
     {
-        out!("it waits for env `{src}` to run (`luoto up -e {src}`)");
+        out!("it waits for env `{src}` to run (`umpio up -e {src}`)");
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto share rm`: the share, and its folder in the running env.
+/// `umpio share rm`: the share, and its folder in the running env.
 pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
     if !valid_name(name) {
         return Err(name_error(name));
@@ -437,7 +437,7 @@ pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
     let source = f.cfg.shares.get(name).and_then(|s| s.source().ok());
     if !f.remove_from_table("shares", name)? {
         bail!(
-            "env `{env}` has no share `{}` (`luoto share list -e {env}` lists its shares)",
+            "env `{env}` has no share `{}` (`umpio share list -e {env}` lists its shares)",
             display(name)
         );
     }
@@ -461,7 +461,7 @@ pub fn rm(env: &str, name: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto share sync`: list each share's source again (or only `name`'s).
+/// `umpio share sync`: list each share's source again (or only `name`'s).
 pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let cfg = EnvFile::load(&ctx.paths, env)?.cfg;
@@ -469,29 +469,29 @@ pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
         && !cfg.shares.contains_key(n)
     {
         bail!(
-            "env `{env}` has no share `{}` (`luoto share list -e {env}` lists its shares)",
+            "env `{env}` has no share `{}` (`umpio share list -e {env}` lists its shares)",
             display(n)
         );
     }
     if cfg.shares.is_empty() {
-        out!("env `{env}` has no share (`luoto share add -e {env} <folder or env>`)");
+        out!("env `{env}` has no share (`umpio share add -e {env} <folder or env>`)");
         return Ok(ExitCode::SUCCESS);
     }
     // The watcher lists it: one runs from here on.
     crate::connect::ensure_running(&ctx, env)?;
     for n in cfg.shares.keys().filter(|n| name.is_none_or(|w| w == *n)) {
         crate::liverelay::request_rescan(&ctx.paths, env, n)?;
-        out!("asked luoto's watcher to list share `{n}` again");
+        out!("asked umpio's watcher to list share `{n}` again");
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto share list`.
+/// `umpio share list`.
 pub fn list(env: &str) -> Result<ExitCode> {
     let paths = Paths::get()?;
     let cfg = EnvFile::load(&paths, env)?.cfg;
     if cfg.shares.is_empty() {
-        out!("env `{env}` has no share (`luoto share add -e {env} <folder or env>`)");
+        out!("env `{env}` has no share (`umpio share add -e {env} <folder or env>`)");
     }
     let running = Ctx::load()
         .map(|ctx| ctx.rt.is_running(&crate::names::dev(env)))
@@ -526,11 +526,11 @@ pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<L
             let source_env = source.as_ref().and_then(Source::env);
             let state = match seen.iter().find(|s| &s.name == name) {
                 _ if source_env.is_some_and(|e| !paths.env_config(e).exists()) => format!(
-                    "no env `{}` (`luoto share rm -e {env} {name}`)",
+                    "no env `{}` (`umpio share rm -e {env} {name}`)",
                     source_env.unwrap_or_default()
                 ),
                 _ if !running => {
-                    format!("not syncing: the env isn't running (`luoto up -e {env}`)")
+                    format!("not syncing: the env isn't running (`umpio up -e {env}`)")
                 }
                 None => "starting".to_string(),
                 Some(s) => state_text(env, source_env, s),
@@ -559,12 +559,12 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
         State::Live => "live".to_string(),
         State::Waiting => {
             let up = source_env
-                .map(|e| format!(" (`luoto up -e {e}`)"))
+                .map(|e| format!(" (`umpio up -e {e}`)"))
                 .unwrap_or_default();
             format!("waiting for {}{up}", s.from)
         }
         State::NeedsRecreate => {
-            return format!("needs `luoto up -e {env} --recreate` for {IN_ENV}");
+            return format!("needs `umpio up -e {env} --recreate` for {IN_ENV}");
         }
         State::Ended => format!(
             "stopped{}; tried again shortly",
@@ -595,7 +595,7 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
     out
 }
 
-/// Env `env`'s [`shared::live::View`], as JSON for `/run/luoto/live.json`.
+/// Env `env`'s [`shared::live::View`], as JSON for `/run/umpio/live.json`.
 pub fn view_json(paths: &Paths, env: &str) -> String {
     let receives = EnvFile::load(paths, env)
         .map(|f| {
@@ -627,7 +627,7 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
     serde_json::to_string(&view).unwrap_or_default()
 }
 
-/// Bring `/run/luoto/live.json` up to date in the running envs among `envs`.
+/// Bring `/run/umpio/live.json` up to date in the running envs among `envs`.
 pub fn write_views(ctx: &Ctx, envs: &[&str]) {
     for env in envs {
         let dev = crate::names::dev(env);
@@ -720,10 +720,10 @@ mod tests {
 
     #[test]
     fn a_word_given_to_share_add_is_an_env_unless_only_a_folder_here_has_it() {
-        let luoto = tempfile::tempdir().unwrap();
+        let umpio = tempfile::tempdir().unwrap();
         let p = Paths {
-            config: luoto.path().join("config"),
-            data: luoto.path().join("data"),
+            config: umpio.path().join("config"),
+            data: umpio.path().join("data"),
         };
         assert!(matches!(
             given_source(&p, "pipeline").unwrap(),
@@ -769,10 +769,10 @@ mod tests {
             .unwrap()
             .home_dir()
             .to_path_buf();
-        let luoto = tempfile::tempdir().unwrap();
+        let umpio = tempfile::tempdir().unwrap();
         let p = Paths {
-            config: luoto.path().join("config"),
-            data: luoto.path().join("data"),
+            config: umpio.path().join("config"),
+            data: umpio.path().join("data"),
         };
         assert!(checked(&p, "home", "~").is_err());
         assert!(checked(&p, "root", "/").is_err());
@@ -783,7 +783,7 @@ mod tests {
             }
         }
         let ok = tempfile::Builder::new()
-            .prefix("luoto-test-")
+            .prefix("umpio-test-")
             .tempdir_in(&home)
             .unwrap();
         let folder = ok.path().to_string_lossy().into_owned();
@@ -807,7 +807,7 @@ mod tests {
             );
         }
         // Neither a folder holding the CLI's own files nor one inside them.
-        let config = ok.path().join("luoto-config");
+        let config = ok.path().join("umpio-config");
         std::fs::create_dir_all(&config).unwrap();
         let config_shown = config.to_string_lossy().into_owned();
         assert!(checked(&p, "cfg", &config_shown).is_ok());
@@ -832,7 +832,7 @@ mod tests {
         let text = |source: Option<&str>, s: &LiveStatus| state_text("web", source, s);
         assert_eq!(
             text(Some("api"), &status("api", State::Waiting)),
-            "waiting for api (`luoto up -e api`)"
+            "waiting for api (`umpio up -e api`)"
         );
         assert_eq!(
             text(None, &status("~/dev/app", State::Waiting)),
@@ -844,7 +844,7 @@ mod tests {
         };
         assert_eq!(
             text(Some("api"), &counted),
-            "needs `luoto up -e web --recreate` for /shares"
+            "needs `umpio up -e web --recreate` for /shares"
         );
         let ended = LiveStatus {
             error: Some("receiver: no space left".into()),
@@ -893,8 +893,8 @@ mod tests {
                 .map(|l| (l.name, l.from, l.state))
                 .collect()
         };
-        let stopped = "not syncing: the env isn't running (`luoto up -e web`)";
-        let gone = "no env `gone` (`luoto share rm -e web old`)";
+        let stopped = "not syncing: the env isn't running (`umpio up -e web`)";
+        let gone = "no env `gone` (`umpio share rm -e web old`)";
         let row = |n: &str, f: &str, s: &str| (n.to_string(), f.to_string(), s.to_string());
         assert_eq!(
             states(false),

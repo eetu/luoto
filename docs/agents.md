@@ -12,15 +12,15 @@ Gemini API key is untested); installed only for OpenCode and Codex; untested for
 
 ## How an agent is set up
 
-`luoto agent add <agent>` (or the first `luoto agent run <agent>`) adds the agent to the env's
+`umpio agent add <agent>` (or the first `umpio agent run <agent>`) adds the agent to the env's
 `agents`, and `up` installs it inside the env, never on your machine. `up` installs every agent
-listed there, or in the accepted `luoto.toml`, that the env lacks, so `agents = ["claude"]` in
-a team's `luoto.toml` gives everyone Claude Code; for one with no credential it first asks
+listed there, or in the accepted `umpio.toml`, that the env lacks, so `agents = ["claude"]` in
+a team's `umpio.toml` gives everyone Claude Code; for one with no credential it first asks
 how it authenticates, as `agent add` does, and writes the answer into the env's config. The
-install gets its download hosts only for that run, as expiring rules; `luoto egress` shows
-them. Then luoto:
+install gets its download hosts only for that run, as expiring rules; `umpio egress` shows
+them. Then umpio:
 
-- links its user-level instructions to the briefing (`/opt/luoto/AGENTS.md`), which
+- links its user-level instructions to the briefing (`/opt/umpio/AGENTS.md`), which
   tells it that egress is filtered and how to ask you for access;
 - registers the sandbox MCP server (`sandbox mcp`), so it can read the policy and file access
   requests;
@@ -29,9 +29,9 @@ them. Then luoto:
   in, a tool run), blocked on a permission or an MCP form, done at the end of a turn and idle
   once its session ends; Codex, done. Each report goes to the terminal as OSC 7501 (the
   Program Status Protocol, which terminals and agent managers that show agents' status read
-  and others ignore), and to luoto, which shows a desktop notification when the agent is done
+  and others ignore), and to umpio, which shows a desktop notification when the agent is done
   or waits on you ([notifications](configuration.md#notifications)) and the state in
-  `luoto ui`'s env list.
+  `umpio ui`'s env list.
 
 Model and effort, credentials without the prompt and your own settings in every env:
 [guides/agent-settings.md](guides/agent-settings.md).
@@ -46,13 +46,13 @@ keeps it in memory, and the gate adds it to the agent's requests to that provide
 sees a placeholder of the right format. Without one, the env's first `up` (also after `init`),
 `agent add` and `agent run` ask how the agent signs in, the provider's usual kind first and
 marked (recommended), then say where to get the one you pick and ask where it is kept: pasted
-into your OS keychain (`keyring:luoto/<provider>.<kind>`, or `.2`, `.3`, … when an entry is
+into your OS keychain (`keyring:umpio/<provider>.<kind>`, or `.2`, `.3`, … when an entry is
 already there) or into a new 1Password item (the secret reaches `op` on stdin), found by
 browsing the keychain, 1Password or Vault (queried only when you pick `(browse)`), or
 somewhere else (`op://`, `vault://`, `keyring:`, `env:`, `file:`), read once you press enter.
 A pasted or referenced value that doesn't start as its kind does (`sk-ant-oat` for a Claude
 subscription token, `sk-ant-api` for an Anthropic API key) is asked for again. Browsing the
-keychain lists `luoto`'s entries there; browsing 1Password goes account, vault and item,
+keychain lists `umpio`'s entries there; browsing 1Password goes account, vault and item,
 filtered as you type, then the field the item's kind keeps a secret in (or one you type), with
 the ref naming the account, vault and item by ID (`?account=<account ID>`); browsing Vault
 (`[sources.vault]`) goes KV mount, path and field name, showing and keeping no value.
@@ -60,7 +60,7 @@ the ref naming the account, vault and item by ID (`?account=<account ID>`); brow
 
 Esc goes back a question. At the first, Esc or "Later" writes nothing, and the next `up` or
 `agent run` asks again. The questions end with a summary: the credential the env has now
-(its reference, never its value) and `luoto agent auth -e <env> <agent>`, which asks them
+(its reference, never its value) and `umpio agent auth -e <env> <agent>`, which asks them
 again for an agent the env has, each opening on what it has, marked (current); Esc at the
 first leaves it unchanged. For OpenCode it first asks which provider, so it can have a
 credential for several. Without a terminal, `agent add --credential` sets it
@@ -71,7 +71,7 @@ replaces only the provider's kind or `login_inside`: its `server_tools` and `wri
 the env's home, where any code in the sandbox can read it. Providers that allow it open their
 sign-in hosts for it; `up` warns about it. On a terminal it is set only when you pick
 it. Without one (`init --yes`, `agent add` in a script, a new env from the UI) it is what an
-agent with no credential gets, so an agent you add can work at once; `luoto agent auth`
+agent with no credential gets, so an agent you add can work at once; `umpio agent auth`
 replaces it with a credential kind, which moves the credential outside.
 
 Server tools have the provider reach the network for a request: fetch a URL, call an MCP
@@ -108,10 +108,10 @@ use prompts to improve its products, until its Google Cloud project has billing.
   as API usage and can have its own spend limit.
 - A setup token carries only the `user:inference` scope, so Claude in the env can't see your
   plan: `/usage` shows a cost estimate instead of session and weekly limits, and the default
-  model is Sonnet (`/model opus`, or `luoto agent run claude -- --model opus`). The limits are
+  model is Sonnet (`/model opus`, or `umpio agent run claude -- --model opus`). The limits are
   shared with your other Claude sessions; `/usage` on the host shows them.
 - The env has its own `~/.claude` in its home volume. Give it a portable subset of yours
-  through `~/.config/luoto/home/.claude/`: a short `settings.json` of its own (`luoto setup`
+  through `~/.config/umpio/home/.claude/`: a short `settings.json` of its own (`umpio setup`
   starts one; your host's usually has hooks and `env` entries that point at your machine), and
   `CLAUDE.md`, `rules/` or `skills/` (symlinks are followed). Leave out `~/.claude.json` and
   your history: code in the sandbox can read everything there.
@@ -152,7 +152,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   before `GH_TOKEN` (set by a GitHub credential).
 - The gate adds the token on the Copilot API hosts and on GitHub's `/copilot_internal/**` and
   `/user`, apart from a GitHub credential's repository paths.
-- The briefing goes to `~/.copilot/instructions/luoto.instructions.md`, without `applyTo`
+- The briefing goes to `~/.copilot/instructions/umpio.instructions.md`, without `applyTo`
   frontmatter. Unverified: whether Copilot loads it, and which hosts and paths it needs
   ([ROADMAP.md](../ROADMAP.md)); telemetry hosts are left denied.
 
@@ -166,7 +166,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   `ERROR: logging before google.Init` lines that are only its own logging.
 - Signs in with your Google account inside the env (`[credentials.antigravity] login_inside
   = true`, which you pick when `agent add` asks, and which it sets without a terminal): run
-  `agy` in `luoto shell`, open the URL it prints in your
+  `agy` in `umpio shell`, open the URL it prints in your
   browser and paste the code back. Its backend is `cloudcode-pa.googleapis.com` and
   `daily-cloudcode-pa.googleapis.com`; the token comes from `oauth2.googleapis.com`.
 - Also reads the signed-in profile (`www.googleapis.com` `/oauth2/v2/userinfo` and
@@ -175,7 +175,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
 - Runs with `AGY_CLI_DISABLE_AUTO_UPDATE=1`. MCP servers live in
   `~/.gemini/config/mcp_config.json`, the briefing in `~/.gemini/GEMINI.md`.
 - Denied on purpose, and it works without them (a `[[mute]]` keeps their denials out of
-  `luoto egress`, the UI and notifications):
+  `umpio egress`, the UI and notifications):
 
   | host | what it is | why it stays closed |
   | --- | --- | --- |
@@ -195,7 +195,7 @@ How each agent uses a `[servers]` entry with a model API
   Verified with a server on this machine (MTPLX, and a stand-in): reached through the gate,
   its token added over plain HTTP, `claude -p` sending its requests there.
 - **Codex:** a provider and a profile per server in `~/.codex/config.toml` (Responses API,
-  `env_key = "LUOTO_MODEL_TOKEN"`), the one it starts on as the default profile and `cloud`
+  `env_key = "UMPIO_MODEL_TOKEN"`), the one it starts on as the default profile and `cloud`
   for OpenAI. Written as unit tests expect; not run against a server yet.
 - **OpenCode:** an `@ai-sdk/openai-compatible` provider per server (bundled with OpenCode, no
   download) beside the cloud's in its model picker, the one it starts on as `model`. Verified
@@ -212,7 +212,7 @@ How each agent uses a `[servers]` entry with a model API
 
 An agent is a file in `shared/agents/`: `command`, the `yolo` flags, `providers`, the
 `install` commands and their `install_hosts`, `tools` it needs from mise, `env`, `briefing`
-paths, the `mcp` registration kind, its `headless` command line for `luoto run` (`{prompt}`
+paths, the `mcp` registration kind, its `headless` command line for `umpio run` (`{prompt}`
 where the prompt goes), `[[first_run]]` answers to its first-start questions (a value at a
 path in a JSON config of the home), `[settings.<option>]` for `model` and `effort`, and
 `[[rule]]`s for hosts it reads besides its provider.

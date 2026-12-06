@@ -160,7 +160,7 @@ pub fn risky(rel: &str) -> Option<&'static str> {
         "rust-analyzer.toml" => return Some("rust-analyzer runs the commands it names"),
         "bunfig.toml" => return Some("bun preloads the scripts it names"),
         PROJECT_FILE => {
-            return Some("luoto applies its settings to an env made from this folder");
+            return Some("umpio applies its settings to an env made from this folder");
         }
         ".gitattributes" | ".gitmodules" => return Some("git filters and submodule URLs"),
         ".mise.toml" | "mise.toml" | ".tool-versions" | ".mise.local.toml" | "mise.local.toml"

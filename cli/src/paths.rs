@@ -1,7 +1,7 @@
 //! Where the CLI keeps things on the host. macOS and Linux use XDG-style dot directories
-//! (`~/.config/luoto`, `~/.local/share/luoto`) so they are easy to find and edit;
-//! Windows uses the platform's roaming/local app data. A source build uses `luoto-dev` for
-//! `luoto` (`names::instance`). `LUOTO_HOME` overrides both (tests).
+//! (`~/.config/umpio`, `~/.local/share/umpio`) so they are easy to find and edit;
+//! Windows uses the platform's roaming/local app data. A source build uses `umpio-dev` for
+//! `umpio` (`names::instance`). `UMPIO_HOME` overrides both (tests).
 
 use std::path::PathBuf;
 
@@ -45,7 +45,7 @@ impl Paths {
         }
     }
 
-    /// Where instance `inst` keeps things, `LUOTO_HOME` aside.
+    /// Where instance `inst` keeps things, `UMPIO_HOME` aside.
     pub fn of(inst: &str) -> Result<Self> {
         #[cfg(windows)]
         {
@@ -111,7 +111,7 @@ impl Paths {
 }
 
 /// The organization baseline (`baseline.rs`): a file of the machine's, outside any user's
-/// folders, for whoever manages it to write; under `LUOTO_HOME`, there.
+/// folders, for whoever manages it to write; under `UMPIO_HOME`, there.
 pub fn baseline() -> PathBuf {
     if let Some(home) = std::env::var_os(HOME_VAR) {
         return PathBuf::from(home).join("baseline.toml");

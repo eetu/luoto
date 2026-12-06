@@ -192,7 +192,7 @@ pub struct DenyRule {
     pub reason: String,
 }
 
-/// A `[[deny]]` of the user's config, `config.toml` or a `luoto.toml`: refused whatever allows
+/// A `[[deny]]` of the user's config, `config.toml` or a `umpio.toml`: refused whatever allows
 /// it, a preset included. It only tightens, so a repository may write one.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
@@ -614,7 +614,7 @@ pub struct GitGuard {
 /// The rule name of what open egress lets out.
 pub const OPEN_RULE: &str = "open";
 
-/// Open egress (`luoto egress open`): a request no rule allows goes out anyway, as rule
+/// Open egress (`umpio egress open`): a request no rule allows goes out anyway, as rule
 /// [`OPEN_RULE`], over HTTP(S) to any host and port, until `until`. It never reaches what the
 /// policy keeps from a rule: an explicit deny, private addresses, a host that gets a
 /// credential (its rules stay its only access), the self-test's name, and what `except`
@@ -751,7 +751,7 @@ impl DenyReason {
             }
             DenyReason::Locked => format!(
                 "the vault is locked (it was locked, or restarted and holds nothing yet), so no \
-                 credential for {host} can be added; the user runs `luoto vault unlock` on the host"
+                 credential for {host} can be added; the user runs `umpio vault unlock` on the host"
             ),
             DenyReason::Guard { reason } => reason.clone(),
         }
@@ -1134,7 +1134,7 @@ pub enum RuleOrigin {
     /// An access request from the sandbox, which the user approves seeing its risks: it may
     /// ask for what a user's rule may be, but never a CA file of their machine.
     Request,
-    /// What code in the sandbox writes to apply whole (a `luoto.toml`'s rules, install hosts):
+    /// What code in the sandbox writes to apply whole (a `umpio.toml`'s rules, install hosts):
     /// never a risky wildcard or an address range.
     Sandbox,
 }

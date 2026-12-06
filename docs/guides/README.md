@@ -10,16 +10,16 @@ Step by step, for a task; the reference is [configuration](../configuration.md),
   your machine, and what you are asked before anything of it runs.
 - [Several repositories in one env](multi-repo.md): from the command line, a team's launchpad,
   or both, and the credentials they need.
-- [Headless runs](headless.md): `luoto run` for scripts and schedules, from a report to a pull
+- [Headless runs](headless.md): `umpio run` for scripts and schedules, from a report to a pull
   request, and letting GitHub merge it.
 - [Azure](azure.md): `az`, terraform and the SDKs on your subscriptions as a managed identity,
   from your `az` login or a service principal, with the tokens outside the env.
 - [Cloud APIs](cloud-apis.md): Hetzner, UpCloud, DigitalOcean and Cloudflare for their CLIs
   and terraform, read-only unless the env writes, with the tokens outside the env.
-- [Private package feeds](package-feeds.md): `luoto feed add` for Azure DevOps, GitHub
+- [Private package feeds](package-feeds.md): `umpio feed add` for Azure DevOps, GitHub
   Packages and self-hosted Gitea, Forgejo and GitLab feeds, with your token outside the env.
 - [Environment variables](env-vars.md): plain values, secrets the code reads and tokens it
-  never sees, with `luoto var`.
+  never sees, with `umpio var`.
 - [Agent settings](agent-settings.md): model and effort, credentials without the prompt,
   commits without AI attribution.
 - [Your settings in every env](your-settings.md): shell, prompt, git, terminal workspace

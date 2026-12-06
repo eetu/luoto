@@ -1,6 +1,6 @@
 import type { Page, Request, WebSocketRoute } from "@playwright/test";
 
-import type { LuotoEvent } from "../src/lib/types";
+import type { UmpioEvent } from "../src/lib/types";
 import detect from "./fixtures/detect";
 import disk from "./fixtures/disk";
 import egress from "./fixtures/egress";
@@ -15,7 +15,7 @@ import requests from "./fixtures/requests";
 import setup from "./fixtures/setup";
 import vault from "./fixtures/vault";
 
-// Fixtures are real `luoto ui` responses (env renamed to `web`), each checked against its
+// Fixtures are real `umpio ui` responses (env renamed to `web`), each checked against its
 // generated API type by `yarn typecheck`, so one that drifts from the Rust types fails there.
 const fixtures = {
   detect,
@@ -50,7 +50,7 @@ export type Route = {
 
 type NewRuleBody = { rule: { allow_private?: boolean }; force?: boolean };
 
-/** As luoto answers a rule that reaches private addresses: its risk, until forced. */
+/** As umpio answers a rule that reaches private addresses: its risk, until forced. */
 const privateRisk = (req: Request): boolean => {
   const b = req.postDataJSON() as NewRuleBody;
   return !!b.rule.allow_private && !b.force;
@@ -65,7 +65,7 @@ export const binary = (text: string): Binary =>
   (globalThis as unknown as { Buffer: { from: (s: string) => Binary } }).Buffer.from(text);
 
 /** What a terminal's socket answers unless a test says otherwise: a prompt, as output is, in a
- * binary message (a text message is luoto's own: `{"exit":…}` or `{"error":…}`). */
+ * binary message (a text message is umpio's own: `{"exit":…}` or `{"error":…}`). */
 export const PROMPT = "dev@web:/workspace$ ";
 
 const routes: Route[] = [
@@ -108,18 +108,18 @@ const routes: Route[] = [
 
 /**
  * Hold the page's event stream open (a route answers a stream whole, then it ends) and return
- * a function that sends an event of `web`'s gate down it, as `luoto ui` streams one.
+ * a function that sends an event of `web`'s gate down it, as `umpio ui` streams one.
  */
-export async function liveEvents(page: Page): Promise<(e: Partial<LuotoEvent>) => Promise<void>> {
+export async function liveEvents(page: Page): Promise<(e: Partial<UmpioEvent>) => Promise<void>> {
   await page.addInitScript(() => {
     const fetch = window.fetch.bind(window);
-    const w = window as unknown as { luotoEvent: (line: string) => void };
+    const w = window as unknown as { umpioEvent: (line: string) => void };
     window.fetch = (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
       if (new URL(url, location.href).pathname !== "/api/stream") return fetch(input, init);
       const body = new ReadableStream<Uint8Array>({
         start: (c) => {
-          w.luotoEvent = (line) => c.enqueue(new TextEncoder().encode(`data: ${line}\n\n`));
+          w.umpioEvent = (line) => c.enqueue(new TextEncoder().encode(`data: ${line}\n\n`));
         },
       });
       const headers = { "content-type": "text/event-stream" };
@@ -128,7 +128,7 @@ export async function liveEvents(page: Page): Promise<(e: Partial<LuotoEvent>) =
   });
   let seq = 0;
   return async (e) => {
-    const event: LuotoEvent = {
+    const event: UmpioEvent = {
       seq: ++seq,
       run: "r1",
       ts: null,
@@ -138,7 +138,7 @@ export async function liveEvents(page: Page): Promise<(e: Partial<LuotoEvent>) =
       ...e,
     };
     await page.evaluate(
-      (line) => (window as unknown as { luotoEvent: (line: string) => void }).luotoEvent(line),
+      (line) => (window as unknown as { umpioEvent: (line: string) => void }).umpioEvent(line),
       JSON.stringify(event),
     );
   };

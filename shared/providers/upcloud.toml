@@ -13,4 +13,4 @@ header = "authorization"
 format = "Bearer {secret}"
 # The token only: upcloud-go-api's client from the environment refuses UPCLOUD_USERNAME or
 # UPCLOUD_PASSWORD beside it.
-env = { UPCLOUD_TOKEN = "ucat_LUOTOPLACEHOLDER0000000000" }
+env = { UPCLOUD_TOKEN = "ucat_UMPIOPLACEHOLDER0000000000" }

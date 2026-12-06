@@ -11,7 +11,7 @@ import { OUT, readResults, type Suspicions, writeSheet } from "./sheet.ts";
 // sheet. `node e2e/review/claude.ts [--dry-run]`; `--dry-run` builds the requests and sends
 // none.
 
-const MODEL = process.env.LUOTO_REVIEW_MODEL ?? "claude-opus-5-5";
+const MODEL = process.env.UMPIO_REVIEW_MODEL ?? "claude-opus-5-5";
 const DRY = process.argv.includes("--dry-run");
 /** Credentials the SDK finds: a key or token in the environment, or an `ant auth login` profile. */
 const SIGNED_IN =

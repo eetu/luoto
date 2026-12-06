@@ -1,5 +1,5 @@
 //! The organization baseline: one file that whoever manages this machine writes
-//! ([`crate::paths::baseline`]) and no env file, `luoto.toml`, request or approval loosens.
+//! ([`crate::paths::baseline`]) and no env file, `umpio.toml`, request or approval loosens.
 //! Every entry point asks this module: `compile` leaves out what it refuses of a config,
 //! `rules::risks` refuses a rule it refuses, and opening egress, choosing isolation and `up`
 //! ask it before they act. A file that doesn't load fails every one of them.
@@ -86,7 +86,7 @@ fn load_from(path: &Path) -> Result<Baseline> {
 fn broken(path: &Path, why: &str) -> anyhow::Error {
     anyhow!(
         "the organization baseline {} doesn't load ({}); whoever manages this machine fixes it \
-         (`luoto doctor` shows it)",
+         (`umpio doctor` shows it)",
         path.display(),
         crate::text::display(why)
     )
@@ -165,13 +165,13 @@ impl Baseline {
         match flavor {
             Flavor::Apple => None,
             Flavor::Podman => Some(
-                "the organization baseline runs every env on gVisor, which isn't set up: `luoto \
+                "the organization baseline runs every env on gVisor, which isn't set up: `umpio \
                  setup` sets it up"
                     .into(),
             ),
             Flavor::Docker => Some(
-                "the organization baseline runs every env on gVisor, which luoto sets up on \
-                 podman, not Docker: `luoto setup --runtime podman`"
+                "the organization baseline runs every env on gVisor, which umpio sets up on \
+                 podman, not Docker: `umpio setup --runtime podman`"
                     .into(),
             ),
         }
@@ -283,11 +283,11 @@ mod tests {
         );
 
         let podman = b.refuses_start(Flavor::Podman, false).unwrap();
-        assert!(podman.contains("`luoto setup`"), "{podman}");
+        assert!(podman.contains("`umpio setup`"), "{podman}");
         assert!(b.refuses_start(Flavor::Podman, true).is_none());
         let docker = b.refuses_start(Flavor::Docker, false).unwrap();
         assert!(
-            docker.contains("`luoto setup --runtime podman`"),
+            docker.contains("`umpio setup --runtime podman`"),
             "{docker}"
         );
         assert!(b.refuses_start(Flavor::Apple, false).is_none());
@@ -316,11 +316,11 @@ mod tests {
                 "line 2: unknown field `tunels`",
             ),
             ("gvisor = yes\n", "line 1:"),
-            ("version = 99\n", "from a newer luoto"),
+            ("version = 99\n", "from a newer umpio"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load_from(&path).unwrap_err().to_string();
-            for want in [why, &path.display().to_string(), "`luoto doctor`"] {
+            for want in [why, &path.display().to_string(), "`umpio doctor`"] {
                 assert!(e.contains(want), "{want}: {e}");
             }
             assert!(!e.contains('\n'), "{e}");

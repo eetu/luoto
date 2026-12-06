@@ -1,8 +1,8 @@
 //! The images a release binary runs, pinned by digest. The release workflow builds and signs
 //! the images first and compiles their references (its `images.json`) into the binary through
-//! `LUOTO_IMAGES`, so `luoto setup` pulls exactly the images that were released with it; a value
+//! `UMPIO_IMAGES`, so `umpio setup` pulls exactly the images that were released with it; a value
 //! `parse` would refuse fails the build (build.rs). A binary built from source has none and runs
-//! images built locally (`luoto setup --build`).
+//! images built locally (`umpio setup --build`).
 
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
@@ -64,11 +64,11 @@ mod tests {
     #[test]
     fn release_pins_must_be_digests_for_every_component() {
         let full = r#"{"version":"0.1.0","images":{
-            "gate":"ghcr.io/eetu/luoto-gate@sha256:aa","vault":"ghcr.io/eetu/luoto-vault@sha256:bb",
-            "tools":"ghcr.io/eetu/luoto-tools@sha256:cc","base":"ghcr.io/eetu/luoto-base@sha256:dd"}}"#;
+            "gate":"ghcr.io/umpio/umpio-gate@sha256:aa","vault":"ghcr.io/umpio/umpio-vault@sha256:bb",
+            "tools":"ghcr.io/umpio/umpio-tools@sha256:cc","base":"ghcr.io/umpio/umpio-base@sha256:dd"}}"#;
         assert_eq!(
             parse(full).unwrap()["gate"],
-            "ghcr.io/eetu/luoto-gate@sha256:aa"
+            "ghcr.io/umpio/umpio-gate@sha256:aa"
         );
         assert!(parse(&full.replace("@sha256:aa", ":0.1.0")).is_none());
         assert!(parse(r#"{"images":{"gate":"x@sha256:aa"}}"#).is_none());

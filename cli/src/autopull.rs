@@ -1,5 +1,5 @@
 //! Pulling with nobody reviewing: an env whose `[workspace] dangerously_pull_on_stop` is set
-//! (or a `luoto run --dangerously-pull`) has its files written into its folder when it stops.
+//! (or a `umpio run --dangerously-pull`) has its files written into its folder when it stops.
 //! `stop` is the one way an env stops: the CLI, the UI and the watcher call it.
 //!
 //! The pull reads the stopped env's `work` volume through a container of the tools image
@@ -33,7 +33,7 @@ use crate::transfer::{MOUNT, VolumeBox};
 use crate::workspace::{self, Keep, PullPlan, PullTarget, TarError};
 use crate::{names, notify};
 
-/// `luoto run`'s exit code when the agent succeeded and its unattended pull left something
+/// `umpio run`'s exit code when the agent succeeded and its unattended pull left something
 /// out (sysexits' EX_TEMPFAIL: look, then try again).
 pub const INCOMPLETE: u8 = 75;
 
@@ -407,7 +407,7 @@ pub fn lock(paths: &Paths, env: &str) -> Result<Lock> {
     let f = lock_file(paths, env)?;
     if f.try_lock().is_err() {
         let _waiting = crate::progress::waiting(&format!(
-            "waiting for another luoto to be done with `{env}`"
+            "waiting for another umpio to be done with `{env}`"
         ));
         f.lock().context("lock the env's pulls")?;
     }
@@ -750,7 +750,7 @@ pub fn last(paths: &Paths, env: &str) -> Option<Summary> {
 
 /// The commands that review a stopped env's files: a pull asks the running env.
 fn review(env: &str) -> String {
-    format!("`luoto up -e {env}`, then `luoto pull -e {env}`")
+    format!("`umpio up -e {env}`, then `umpio pull -e {env}`")
 }
 
 /// `s` in lines the terminal holds, those after the first indented.
@@ -864,9 +864,9 @@ impl Report {
         }
         let env = &self.env;
         let title = match self.written() {
-            0 => format!("luoto pulled nothing from `{env}`"),
-            1 => format!("luoto pulled 1 file from `{env}`"),
-            n => format!("luoto pulled {n} files from `{env}`"),
+            0 => format!("umpio pulled nothing from `{env}`"),
+            1 => format!("umpio pulled 1 file from `{env}`"),
+            n => format!("umpio pulled {n} files from `{env}`"),
         };
         let mut body = match self.folders.is_empty() {
             true => String::new(),
@@ -1195,14 +1195,14 @@ fn plan_folder(
 ) -> Option<Work> {
     let Some(old) = target.base(&ctx.paths, env) else {
         report.deferred = Some(
-            "luoto has no record of what the env's copy started from (an env made before it \
+            "umpio has no record of what the env's copy started from (an env made before it \
              kept one, or imported): a reviewed pull that leaves nothing starts one"
                 .to_string(),
         );
         return None;
     };
     if let Some(op) = mid_operation(&target.dest) {
-        report.deferred = Some(format!("{op}; `luoto down -e {env}` tries again"));
+        report.deferred = Some(format!("{op}; `umpio down -e {env}` tries again"));
         report.retry = true;
         return None;
     }
@@ -1382,11 +1382,11 @@ fn pull_stopped(ctx: &Ctx, env: &str, report: &mut Report) -> Result<()> {
 /// Why an env stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// `luoto down`.
+    /// `umpio down`.
     Down,
     /// The watcher, after `idle_stop`.
     Idle,
-    /// A `luoto run` ended (`--down`, `--rm`, `--dangerously-pull`).
+    /// A `umpio run` ended (`--down`, `--rm`, `--dangerously-pull`).
     Run,
     /// The UI's stop.
     Ui,
@@ -1433,7 +1433,7 @@ pub struct Stopped {
 }
 
 /// Stop the env, and pull its files into its folders first when its own file says so
-/// (`dangerously_pull_on_stop`) or `asked` (`luoto run --dangerously-pull`): from its volume,
+/// (`dangerously_pull_on_stop`) or `asked` (`umpio run --dangerously-pull`): from its volume,
 /// once it has stopped. An env that wasn't running is pulled when a pull is owed to it.
 pub fn stop(ctx: &Ctx, env: &str, why: Why, asked: bool) -> Result<Stopped> {
     stop_with(ctx, env, why, asked, None)
@@ -1551,7 +1551,7 @@ fn any_owing(paths: &Paths) -> bool {
 #[derive(Debug, PartialEq, Eq)]
 enum Owed {
     /// Nothing to do now: nothing is owed, or it was tried often enough and waits for
-    /// `luoto down`.
+    /// `umpio down`.
     Nothing,
     /// Pull it.
     Pull,
@@ -1588,7 +1588,7 @@ fn tidy(paths: &Paths, env: &str) {
 /// remove it, which is said and never done.
 fn unpulled_note(env: &str, removal: bool) -> String {
     let removal = match removal {
-        true => format!(" Its run was to remove it afterwards: `luoto rm -e {env}` does."),
+        true => format!(" Its run was to remove it afterwards: `umpio rm -e {env}` does."),
         false => String::new(),
     };
     format!(
@@ -1598,7 +1598,7 @@ fn unpulled_note(env: &str, removal: bool) -> String {
 }
 
 /// Whether a stopped env has a pull to finish that no CLI process is at: for the watcher, which
-/// knows which envs run (`running`) and starts `luoto recover` for the rest.
+/// knows which envs run (`running`) and starts `umpio recover` for the rest.
 pub fn due(paths: &Paths, running: &dyn Fn(&str) -> bool) -> bool {
     owing(paths).iter().any(|env| {
         let waits = cut_short(paths, env)
@@ -1629,7 +1629,7 @@ pub fn attend(paths: &Paths) {
             untold.push(env);
         }
     }
-    // A running watcher sees an env stop, and has `luoto recover` pull it.
+    // A running watcher sees an env stop, and has `umpio recover` pull it.
     if untold.is_empty() || crate::watch::running(paths) {
         return;
     }
@@ -1658,7 +1658,7 @@ pub fn attend(paths: &Paths) {
             Owed::Pull if vm_stopped => {
                 let _ = Pending::update(paths, &env, told);
                 crate::progress::note(&format!(
-                    "env `{env}` stopped before its files were pulled: `luoto down -e {env}` \
+                    "env `{env}` stopped before its files were pulled: `umpio down -e {env}` \
                      pulls them"
                 ));
             }
@@ -1666,8 +1666,8 @@ pub fn attend(paths: &Paths) {
                 let _ = Pending::update(paths, &env, told);
                 watch = true;
                 crate::progress::note(&format!(
-                    "env `{env}` stopped before its files were pulled: luoto pulls them in the \
-                     background (`luoto logs watcher` shows it; `luoto down -e {env}` waits \
+                    "env `{env}` stopped before its files were pulled: umpio pulls them in the \
+                     background (`umpio logs watcher` shows it; `umpio down -e {env}` waits \
                      for it)"
                 ));
             }
@@ -1678,7 +1678,7 @@ pub fn attend(paths: &Paths) {
     }
 }
 
-/// `luoto recover`, which the watcher runs: finish what a crash or a stop the CLI didn't see
+/// `umpio recover`, which the watcher runs: finish what a crash or a stop the CLI didn't see
 /// left undone, for every env. Clean up after a pull cut short, and pull an env that stopped
 /// with one owed, when its file still says to (else say so). On stderr, and as a
 /// notification when that is no terminal. A removal that was to follow is never done here.
@@ -1702,7 +1702,7 @@ pub fn recover(ctx: &Ctx) {
         }
         if crate::machine::stopped(&ctx.rt) {
             note(format!(
-                "env `{env}` stopped before its files were pulled: `luoto down -e {env}` pulls \
+                "env `{env}` stopped before its files were pulled: `umpio down -e {env}` pulls \
                  them"
             ));
             continue;
@@ -1716,7 +1716,7 @@ pub fn recover(ctx: &Ctx) {
             note(unpulled_note(&env, pending.rm));
             if notifying {
                 notify::show_logged(&notify::Note {
-                    title: format!("luoto pulled nothing from `{env}`"),
+                    title: format!("umpio pulled nothing from `{env}`"),
                     body: format!("it stopped before its files were pulled: {}", review(&env)),
                 });
             }
@@ -1724,7 +1724,7 @@ pub fn recover(ctx: &Ctx) {
         }
         // Said, never done: a removal is not resumed.
         let removal = match pending.rm {
-            true => format!(" Its run was to remove it afterwards: `luoto rm -e {env}` does."),
+            true => format!(" Its run was to remove it afterwards: `umpio rm -e {env}` does."),
             false => String::new(),
         };
         note(format!(
@@ -1845,11 +1845,11 @@ mod tests {
         ] {
             assert!(unattended(p).is_some(), "{p}");
         }
-        // And `luoto init --yes` in the folder accepts its luoto.toml: held in every pull.
-        for p in ["luoto.toml", "api/luoto.toml", "Luoto.TOML"] {
+        // And `umpio init --yes` in the folder accepts its umpio.toml: held in every pull.
+        for p in ["umpio.toml", "api/umpio.toml", "Umpio.TOML"] {
             assert!(workspace::risky_nested(p).is_some(), "{p}");
         }
-        assert!(workspace::risky_nested("docs/luoto.toml.md").is_none());
+        assert!(workspace::risky_nested("docs/umpio.toml.md").is_none());
     }
 
     #[test]
@@ -2104,9 +2104,9 @@ mod tests {
         // (setting, asked, hold)
         assert_eq!(pull_at_stop(false, false, false), Pull::No);
         assert_eq!(pull_at_stop(false, false, true), Pull::No);
-        // `luoto down`, the UI's stop and the idle stop: only the setting.
+        // `umpio down`, the UI's stop and the idle stop: only the setting.
         assert_eq!(pull_at_stop(true, false, false), Pull::Yes);
-        // `luoto run --dangerously-pull`, with or without it.
+        // `umpio run --dangerously-pull`, with or without it.
         assert_eq!(pull_at_stop(false, true, false), Pull::Yes);
         assert_eq!(pull_at_stop(true, true, false), Pull::Yes);
         // After an interrupted run nothing lands unreviewed.
@@ -2202,9 +2202,9 @@ mod tests {
         assert!(!due(&p, &|e: &str| e == "web"));
         {
             let _held = lock(&p, "web").unwrap();
-            assert!(!due(&p, &none), "another luoto is at it");
+            assert!(!due(&p, &none), "another umpio is at it");
         }
-        // Tried often enough: it waits for `luoto down`.
+        // Tried often enough: it waits for `umpio down`.
         Pending::update(&p, "web", |x| x.attempts = MAX_ATTEMPTS).unwrap();
         assert!(!due(&p, &none));
         // A pull cut short is cleaned up whatever is owed.
@@ -2236,7 +2236,7 @@ mod tests {
             p.runs = 1;
         });
         assert_eq!(owed(&killed, true), Owed::Tell);
-        // Tried and deferred three times: it waits for `luoto down`.
+        // Tried and deferred three times: it waits for `umpio down`.
         let tried = pending(&|p| {
             p.pull = true;
             p.attempts = MAX_ATTEMPTS;
@@ -2282,7 +2282,7 @@ mod tests {
         // new file never written, and names no pull would have journaled.
         std::fs::write(d.join("done.txt"), "new").unwrap();
         std::fs::write(d.join("todo.txt"), "old").unwrap();
-        std::fs::write(d.join(".luoto-00112233aabbccdd.tmp"), "ne").unwrap();
+        std::fs::write(d.join(".umpio-00112233aabbccdd.tmp"), "ne").unwrap();
         std::fs::write(d.join("edited.txt"), "mine").unwrap();
         std::fs::write(d.join("keep.tmp"), "mine").unwrap();
         let journal = Journal {
@@ -2292,25 +2292,25 @@ mod tests {
                 entries: vec![
                     plan(
                         "done.txt",
-                        ".luoto-0000000000000001.tmp",
+                        ".umpio-0000000000000001.tmp",
                         "new",
                         Some("old"),
                     ),
                     plan(
                         "todo.txt",
-                        ".luoto-00112233aabbccdd.tmp",
+                        ".umpio-00112233aabbccdd.tmp",
                         "new",
                         Some("old"),
                     ),
                     plan(
                         "edited.txt",
-                        ".luoto-0000000000000002.tmp",
+                        ".umpio-0000000000000002.tmp",
                         "new",
                         Some("old"),
                     ),
-                    plan("fresh.txt", ".luoto-0000000000000003.tmp", "new", None),
+                    plan("fresh.txt", ".umpio-0000000000000003.tmp", "new", None),
                     plan("x.txt", "keep.tmp", "new", None),
-                    plan("../outside.txt", ".luoto-0000000000000004.tmp", "new", None),
+                    plan("../outside.txt", ".umpio-0000000000000004.tmp", "new", None),
                 ],
             }],
         };
@@ -2325,10 +2325,10 @@ mod tests {
                 temps: 1
             })
         );
-        assert!(!d.join(".luoto-00112233aabbccdd.tmp").exists());
+        assert!(!d.join(".umpio-00112233aabbccdd.tmp").exists());
         assert!(
             d.join("keep.tmp").exists(),
-            "only luoto's own temp names go"
+            "only umpio's own temp names go"
         );
         assert_eq!(recover_journal(&p, "web"), None, "once");
         // A journal marked complete is nothing to recover.
@@ -2411,22 +2411,22 @@ mod tests {
             ("vite.config.ts".into(), "code".into()),
         ];
         let note = report(vec![f]).note().unwrap();
-        assert_eq!(note.title, "luoto pulled 14 files from `web`");
+        assert_eq!(note.title, "umpio pulled 14 files from `web`");
         assert_eq!(
             note.body,
-            "into /srv/work/web; 2 held back: `luoto up -e web`, then `luoto pull -e web`"
+            "into /srv/work/web; 2 held back: `umpio up -e web`, then `umpio pull -e web`"
         );
         assert!(!note.body.contains("envrc") && !note.body.contains("evil"));
         let mut deferred = folder(0);
         deferred.deferred = Some("a merge is under way in it".into());
         let note = report(vec![deferred]).note().unwrap();
-        assert_eq!(note.title, "luoto pulled nothing from `web`");
+        assert_eq!(note.title, "umpio pulled nothing from `web`");
         assert!(note.body.ends_with(
-            "not all of it could be pulled: `luoto up -e web`, then `luoto pull -e web`"
+            "not all of it could be pulled: `umpio up -e web`, then `umpio pull -e web`"
         ));
         assert_eq!(
             report(vec![folder(1)]).note().unwrap().title,
-            "luoto pulled 1 file from `web`"
+            "umpio pulled 1 file from `web`"
         );
     }
 
@@ -2451,12 +2451,12 @@ mod tests {
              deleted in the env, kept here:\n  old.rs\n\
              never copied, so only in the env:\n  node_modules\n\
              2 file(s) your .gitignore ignores stay in the env\n\
-             `luoto up -e web`, then `luoto pull -e web` reviews what was left\n"
+             `umpio up -e web`, then `umpio pull -e web` reviews what was left\n"
         );
         assert_eq!(
             r.line(),
-            "pulled 3 file(s) from `web` into /srv/work/web; 2 left for you: `luoto up -e web`, \
-             then `luoto pull -e web` reviews"
+            "pulled 3 file(s) from `web` into /srv/work/web; 2 left for you: `umpio up -e web`, \
+             then `umpio pull -e web` reviews"
         );
         // The env is stopped by then, and a pull asks a running one.
         assert_eq!(

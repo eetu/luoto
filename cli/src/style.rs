@@ -1,6 +1,6 @@
 //! How the CLI's own text looks on a terminal: what a line is about in bold, keys and column
 //! headings dim, the commands it names (in backticks) bold, markers in the UI's accent (the
-//! only color not the terminal's), the `luoto:` of an error in the terminal's red and `warning:`
+//! only color not the terminal's), the `umpio:` of an error in the terminal's red and `warning:`
 //! in its yellow, which follow the user's theme. Text is formatted plain, then styled as it
 //! is printed: every style is a zero-width escape, so widths and wrapping hold. A stream
 //! that is no terminal, and any with `NO_COLOR` set, gets the text as it is.
@@ -167,7 +167,7 @@ impl Style {
         self.marker(if self.unicode { "● " } else { "* " })
     }
 
-    /// `luoto: `, before an error.
+    /// `umpio: `, before an error.
     pub fn error(self, label: &str) -> String {
         self.wrap(
             &format!("{BOLD}{RED}"),
@@ -313,7 +313,7 @@ impl Style {
         }
     }
 
-    /// A line of `luoto doctor`, or several: the label before its first `: ` dim, a check's
+    /// A line of `umpio doctor`, or several: the label before its first `: ` dim, a check's
     /// `ok` dim and its `FAIL` as an error's label, the commands bold.
     pub fn check(self, text: &str) -> String {
         if !self.on {
@@ -340,7 +340,7 @@ impl Style {
 
     /// A block as `prompt::summary` and `prompt::rows` lay it out: its first line in bold,
     /// the key of each `  key   value` row dim, the commands bold (in backticks, or a value
-    /// that is one: `luoto …`).
+    /// that is one: `umpio …`).
     pub fn summary(self, text: &str) -> String {
         if !self.on {
             return text.to_string();
@@ -506,13 +506,13 @@ mod tests {
     }
 
     const SUMMARY: &str = "\negress of `web` is open until 14:05\n  reaches      any host\n  \
-                           close it     luoto egress close -e web\n               (a `luoto \
+                           close it     umpio egress close -e web\n               (a `umpio \
                            up` applies it)";
 
     #[test]
     fn off_leaves_every_text_as_it_is() {
         let p = Style::PLAIN;
-        for s in [SUMMARY, "run `luoto up`", "", "a ` b"] {
+        for s in [SUMMARY, "run `umpio up`", "", "a ` b"] {
             assert_eq!(p.head(s), s);
             assert_eq!(p.dim(s), s);
             assert_eq!(p.marker(s), s);
@@ -532,7 +532,7 @@ mod tests {
 
     #[test]
     fn styles_add_no_width_and_drop_no_character() {
-        for s in [SUMMARY, "run `luoto up`, then `luoto status`", "a ` b"] {
+        for s in [SUMMARY, "run `umpio up`, then `umpio status`", "a ` b"] {
             assert_eq!(plain(&ON.commands(s)), s);
             assert_eq!(plain(&ON.summary(s)), s);
             assert_eq!(plain(&ON.row(s)), s);
@@ -543,8 +543,8 @@ mod tests {
     #[test]
     fn commands_are_bold_between_their_backticks() {
         assert_eq!(
-            ON.commands("run `luoto up`, then `a` or ` b"),
-            "run `\x1b[1mluoto up\x1b[22m`, then `\x1b[1ma\x1b[22m` or ` b"
+            ON.commands("run `umpio up`, then `a` or ` b"),
+            "run `\x1b[1mumpio up\x1b[22m`, then `\x1b[1ma\x1b[22m` or ` b"
         );
         // A command ends with its line.
         assert_eq!(ON.commands("a ` b\nc ` d"), "a ` b\nc ` d");
@@ -557,13 +557,13 @@ mod tests {
         let theirs = "a`b` c";
         assert_eq!(
             ON.literal(
-                "{theirs}: run `luoto up -e {env}` for {}, then `{theirs}`",
+                "{theirs}: run `umpio up -e {env}` for {}, then `{theirs}`",
                 format_args!(
-                    "{theirs}: run `luoto up -e {env}` for {}, then `{theirs}`",
+                    "{theirs}: run `umpio up -e {env}` for {}, then `{theirs}`",
                     theirs
                 )
             ),
-            "a`b` c: run `\x1b[1mluoto up -e web\x1b[22m` for a`b` c, then \
+            "a`b` c: run `\x1b[1mumpio up -e web\x1b[22m` for a`b` c, then \
              `\x1b[1ma`b` c\x1b[22m`"
         );
         // Braces written twice are text, and padding is the argument's.
@@ -610,8 +610,8 @@ mod tests {
             ON.summary(SUMMARY),
             "\n\x1b[1megress of `web` is open until 14:05\x1b[22m\n  \
              \x1b[2mreaches\x1b[22m      any host\n  \
-             \x1b[2mclose it\x1b[22m     \x1b[1mluoto egress close -e web\x1b[22m\n               \
-             (a `\x1b[1mluoto up\x1b[22m` applies it)"
+             \x1b[2mclose it\x1b[22m     \x1b[1mumpio egress close -e web\x1b[22m\n               \
+             (a `\x1b[1mumpio up\x1b[22m` applies it)"
         );
     }
 
@@ -630,20 +630,20 @@ mod tests {
     #[test]
     fn an_aside_is_dim_up_to_its_bold_command() {
         assert_eq!(
-            ON.aside("  no rule allows a.example → luoto allow -e web a.example"),
+            ON.aside("  no rule allows a.example → umpio allow -e web a.example"),
             "\x1b[2m  no rule allows a.example\x1b[22m \x1b[38;5;208m→\x1b[39m \
-             \x1b[1mluoto allow -e web a.example\x1b[22m"
+             \x1b[1mumpio allow -e web a.example\x1b[22m"
         );
         assert_eq!(ON.aside("  rule npm-0"), "\x1b[2m  rule npm-0\x1b[22m");
-        let off = "  no rule allows a.example → luoto allow -e web a.example";
+        let off = "  no rule allows a.example → umpio allow -e web a.example";
         assert_eq!(Style::PLAIN.aside(off), off);
     }
 
     #[test]
     fn a_check_has_a_dim_label_and_a_failure_stands_out() {
         assert_eq!(
-            ON.check("vault: not running (`luoto up` starts it)\n  ok   udp   no reply\n  FAIL dns   answered"),
-            "\x1b[2mvault:\x1b[22m not running (`\x1b[1mluoto up\x1b[22m` starts it)\n  \
+            ON.check("vault: not running (`umpio up` starts it)\n  ok   udp   no reply\n  FAIL dns   answered"),
+            "\x1b[2mvault:\x1b[22m not running (`\x1b[1mumpio up\x1b[22m` starts it)\n  \
              \x1b[2mok  \x1b[22m udp   no reply\n  \
              \x1b[1m\x1b[31mFAIL\x1b[39m\x1b[22m dns   answered"
         );
@@ -652,8 +652,8 @@ mod tests {
     #[test]
     fn labels_take_the_terminals_red_and_yellow() {
         assert_eq!(
-            ON.error("luoto: "),
-            "\x1b[1m\x1b[31mluoto: \x1b[39m\x1b[22m"
+            ON.error("umpio: "),
+            "\x1b[1m\x1b[31mumpio: \x1b[39m\x1b[22m"
         );
         assert_eq!(
             ON.warning("warning: "),

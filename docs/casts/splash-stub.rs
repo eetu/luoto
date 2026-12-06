@@ -1,4 +1,4 @@
-//! The picture that opens `luoto setup`: none yet.
+//! The picture that opens `umpio setup`: none yet.
 
 /// Run `work` behind a spinner named `label`, then print what `lines` says of what it found.
 pub fn during<T: Send>(

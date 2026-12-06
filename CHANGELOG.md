@@ -1,7 +1,7 @@
 # Changelog
 
-Notable changes to luoto are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and luoto uses
+Notable changes to umpio (luoto until 0.9.0) are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and umpio uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): while it is 0.y, a minor
 release may break.
 
@@ -9,14 +9,17 @@ release may break.
 
 ### Added
 
-- A `luoto.toml` pins toolchains its repository's own files don't, in `[install.tools]` (Java
-  for a pyspark project, say); `luoto project suggest` carries an env's into it.
+- An `umpio.toml` pins toolchains its repository's own files don't, in `[install.tools]` (Java
+  for a pyspark project, say); `umpio project suggest` carries an env's into it.
 
 ### Changed
 
-- `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, a `luoto.toml` and an
-  env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
-  they were; `luoto doctor --fix` rewrites them.
+- **Breaking:** luoto is now umpio: `umpio`, `umpio.toml`, `UMPIO_*`, `~/.config/umpio`. Its
+  first command moves what luoto kept: folders, keychain entries and envs (each stopped, its
+  volumes copied). A `luoto.toml` and the `luoto` command still work, for now.
+- `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and
+  an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
+  they were; `umpio doctor --fix` rewrites them.
 
 ## [0.8.6] - 2026-12-06
 
@@ -925,7 +928,7 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.8.6...HEAD
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4

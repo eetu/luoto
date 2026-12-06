@@ -1,10 +1,10 @@
-//! The file `luoto export` writes and `luoto import` reads: one tar archive holding an env's
+//! The file `umpio export` writes and `umpio import` reads: one tar archive holding an env's
 //! config, what moves of its state, and the contents of its workspace and home volumes.
 //!
 //! ```text
 //! manifest.json        always first: format, source instance and version, env, parts
 //! env/config.toml      the env's own file
-//! env/project.toml     the accepted luoto.toml, if any
+//! env/project.toml     the accepted umpio.toml, if any
 //! env/state.json       what moves of its state (Moved)
 //! volumes/work/…       the workspace volume, its root first
 //! volumes/home/…       the home volume (left out by `--no-home`)
@@ -28,10 +28,12 @@ use tar::{EntryType, Header};
 
 /// The archive format this version writes and reads.
 pub const FORMAT: u32 = 1;
-const KIND: &str = "luoto-env";
+const KIND: &str = "umpio-env";
+/// [`KIND`] in an archive luoto (umpio until 0.9.0) wrote, in the same format.
+const KIND_LUOTO: &str = "luoto-env";
 const MANIFEST: &str = "manifest.json";
 const END: &str = "end.json";
-/// Cap on the small files: manifest, config, luoto.toml, state, end.
+/// Cap on the small files: manifest, config, umpio.toml, state, end.
 const MAX_FILE: u64 = 1 << 20;
 /// Longest entry name or link target: Linux's PATH_MAX, and room for a part's folder.
 const MAX_NAME: usize = 4096 + 64;
@@ -43,7 +45,7 @@ const NAME_FIELD: usize = 100;
 pub enum Part {
     /// The env's file, `envs/<env>.toml`.
     Config,
-    /// The accepted luoto.toml.
+    /// The accepted umpio.toml.
     Project,
     State,
     Work,
@@ -87,8 +89,9 @@ pub struct Manifest {
     /// Always [`KIND`].
     pub kind: String,
     pub format: u32,
-    /// The version of the CLI that wrote it.
-    pub luoto: String,
+    /// The version of the CLI that wrote it (`luoto` in what luoto wrote).
+    #[serde(alias = "luoto")]
+    pub umpio: String,
     /// The instance it came from (`names::instance`).
     pub instance: String,
     pub env: String,
@@ -103,7 +106,7 @@ impl Manifest {
         Manifest {
             kind: KIND.into(),
             format: FORMAT,
-            luoto: shared::VERSION.into(),
+            umpio: shared::VERSION.into(),
             instance: crate::names::instance().into(),
             env: env.into(),
             created: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -115,26 +118,26 @@ impl Manifest {
     /// archive from a newer version says so rather than failing to parse.
     fn parse(json: &[u8]) -> Result<Self> {
         let v: serde_json::Value = serde_json::from_slice(json).map_err(|_| not_ours())?;
-        if v["kind"].as_str() != Some(KIND) {
+        if !matches!(v["kind"].as_str(), Some(KIND | KIND_LUOTO)) {
             return Err(not_ours());
         }
         let format = v["format"].as_u64().ok_or_else(not_ours)?;
         if format > u64::from(FORMAT) {
             bail!(
-                "it is archive format {format}, from luoto {}; this luoto reads up to format \
+                "it is archive format {format}, from umpio {}; this umpio reads up to format \
                  {FORMAT}: upgrade it",
-                crate::text::display(v["luoto"].as_str().unwrap_or("?"))
+                crate::text::display(v["umpio"].as_str().or(v["luoto"].as_str()).unwrap_or("?"))
             );
         }
         let m: Manifest =
-            serde_json::from_value(v).context("its manifest doesn't parse: not one luoto wrote")?;
+            serde_json::from_value(v).context("its manifest doesn't parse: not one umpio wrote")?;
         if m.format == 0 {
             return Err(not_ours());
         }
         let ordered = m.parts.windows(2).all(|w| w[0] < w[1]);
         let has = |p| m.parts.contains(&p);
         if !ordered || !has(Part::Config) || !has(Part::State) || !has(Part::Work) {
-            bail!("its manifest lists parts no luoto writes");
+            bail!("its manifest lists parts no umpio writes");
         }
         crate::config::validate_name(&m.env).context("its manifest names no env")?;
         Ok(m)
@@ -142,7 +145,7 @@ impl Manifest {
 }
 
 fn not_ours() -> anyhow::Error {
-    anyhow!("not an env archive (`luoto export` writes them)")
+    anyhow!("not an env archive (`umpio export` writes them)")
 }
 
 /// What moves of an env's state (`state.rs`); its subnet, vault token, CA and the stamps of
@@ -161,7 +164,7 @@ pub struct Moved {
     /// Repos answered as public, needing no credential (`repos.rs`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub public_repos: BTreeSet<String>,
-    /// The sha256 of the luoto.toml text the user declined (`project.rs`).
+    /// The sha256 of the umpio.toml text the user declined (`project.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined_project: Option<String>,
 }
@@ -179,7 +182,7 @@ impl Moved {
             let ok = !k.is_empty() && k.len() <= 512 && k.bytes().all(|b| b.is_ascii_graphic());
             if !ok {
                 bail!(
-                    "its state names a repo as `{}`, which luoto never writes",
+                    "its state names a repo as `{}`, which umpio never writes",
                     crate::text::display(k)
                 );
             }
@@ -977,7 +980,7 @@ mod tests {
             (KIND, FORMAT, "web")
         );
         assert_eq!(m.instance, crate::names::instance());
-        assert_eq!(m.luoto, shared::VERSION);
+        assert_eq!(m.umpio, shared::VERSION);
         assert_eq!(head.config, "presets = [\"npm\"]\n");
         assert_eq!(head.project.as_deref(), Some("ports = [5173]\n"));
         assert_eq!(head.state, state());
@@ -1266,7 +1269,7 @@ mod tests {
     }
 
     #[test]
-    fn only_an_archive_luoto_wrote_in_a_format_it_reads_is_imported() {
+    fn only_an_archive_umpio_wrote_in_a_format_it_reads_is_imported() {
         assert!(import_err(b"plain text, not a tar").contains("not an env archive"));
         let mut other = tar::Builder::new(Vec::new());
         put_file(&mut other, "README", b"hi").unwrap();
@@ -1290,15 +1293,15 @@ mod tests {
         assert!(with(m.clone()).contains("not an env archive"));
         m["kind"] = KIND.into();
         m["parts"] = serde_json::json!(["config", "state"]);
-        assert!(with(m.clone()).contains("parts no luoto writes"));
+        assert!(with(m.clone()).contains("parts no umpio writes"));
         m["parts"] = serde_json::json!(["state", "config", "work"]);
-        assert!(with(m.clone()).contains("parts no luoto writes"));
+        assert!(with(m.clone()).contains("parts no umpio writes"));
         m["parts"] = serde_json::json!(["config", "state", "work"]);
         m["env"] = "../x".into();
         assert!(with(m).contains("names no env"));
     }
 
-    /// What `luoto export` wrote before the volumes in each release
+    /// What `umpio export` wrote before the volumes in each release
     /// (`cli/tests/fixtures/upgrade/<version>/archive/`).
     #[test]
     fn an_archive_a_released_version_exported_still_imports() {
@@ -1327,7 +1330,7 @@ mod tests {
             let mut dec = Decoder::new(&mut archive).unwrap();
             let head = read_head(&mut dec).unwrap_or_else(|e| panic!("{at}: {e:#}"));
             assert_eq!(
-                head.manifest.luoto,
+                head.manifest.umpio,
                 version.file_name().to_string_lossy(),
                 "{at}"
             );
@@ -1357,8 +1360,8 @@ mod tests {
             "/home/dev:/etc",
             "/home/dev,ro",
             "/workspace",
-            "/opt/luoto/x",
-            "/run/luoto",
+            "/opt/umpio/x",
+            "/run/umpio",
         ] {
             let s = Moved {
                 home: Some(home.into()),

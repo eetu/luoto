@@ -18,4 +18,4 @@ how = "github.com/settings/personal-access-tokens > Generate new token, with the
 header = "authorization"
 format = "Bearer {secret}"
 # Copilot CLI reads COPILOT_GITHUB_TOKEN before GH_TOKEN, which a GitHub credential sets.
-env = { COPILOT_GITHUB_TOKEN = "github_pat_11LUOTOPLACEHOLDER0000_luotoplaceholderluotoplaceholderluotoplaceholderluotoplaceh" }
+env = { COPILOT_GITHUB_TOKEN = "github_pat_11UMPIOPLACEHOLDER0000_umpioplaceholderumpioplaceholderumpioplaceholderumpioplaceh" }

@@ -1,4 +1,4 @@
-//! The config format: `version` in config.toml, env files and a repo's luoto.toml. A file
+//! The config format: `version` in config.toml, env files and a repo's umpio.toml. A file
 //! without one is format 1. A format change bumps the format by appending a step to
 //! [`MIGRATIONS`]; every file is upgraded in memory before it is parsed, so older files keep
 //! loading (CLAUDE.md lists what else a migration brings).
@@ -148,7 +148,7 @@ pub fn upgrade(path: &Path, text: &str) -> Result<Upgraded> {
         && let Ok(mut pending) = PENDING.lock()
     {
         let line = format!(
-            "{}: config format {}, read as {CURRENT} ({}); `luoto doctor --fix` rewrites it",
+            "{}: config format {}, read as {CURRENT} ({}); `umpio doctor --fix` rewrites it",
             crate::ssh::tilde(path),
             up.from,
             crate::text::display(&up.notes.join("; "))
@@ -232,7 +232,7 @@ fn upgrade_with(path: &Path, text: &str, steps: &[Step]) -> Result<Upgraded> {
     };
     if from > current {
         bail!(
-            "{} is config format {from}, from a newer luoto; this one reads up to {current}",
+            "{} is config format {from}, from a newer umpio; this one reads up to {current}",
             path.display()
         );
     }
@@ -315,7 +315,7 @@ mod tests {
         assert_eq!(upgrade_with(p, same, steps).unwrap().text, same);
 
         let err = upgrade_with(p, "version = 3\n", steps).unwrap_err();
-        assert!(err.to_string().contains("newer luoto"));
+        assert!(err.to_string().contains("newer umpio"));
         assert!(upgrade_with(p, "version = 0\n", steps).is_err());
         assert!(upgrade_with(p, "version = \"1\"\n", steps).is_err());
     }
@@ -490,7 +490,7 @@ mod tests {
         let p = || std::path::PathBuf::from("/read-only/web.toml");
         let newer = format!("version = {}\n", CURRENT + 1);
         let e = format!("{:#}", EnvConfig::parse(p(), &newer).unwrap_err());
-        assert!(e.contains("newer luoto"), "{e}");
+        assert!(e.contains("newer umpio"), "{e}");
         let unknown = format!("version = {CURRENT}\nshel = \"zsh\"\n");
         let e = format!("{:#}", EnvConfig::parse(p(), &unknown).unwrap_err());
         assert!(e.contains("shel"), "{e}");

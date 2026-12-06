@@ -18,8 +18,8 @@ export default {
     },
   ],
   desktop_notifications: false,
-  instance: "luoto",
-  runtime: "podman 6.1.4, in luoto's VM",
+  instance: "umpio",
+  runtime: "podman 6.1.4, in umpio's VM",
   vault: {
     envs: [{ bindings: [], env: "web", missing: [] }],
     loaded_refs: [],

@@ -9,7 +9,7 @@
 //! allow them for installs, round after round while each retry is denied new ones. Toolchains
 //! are checked offline on every `up` (a project may have moved to a new version); packages and
 //! commands rerun only when they change or the container is recreated (they live in its
-//! filesystem). How each part's last install ended is kept for `luoto installs`
+//! filesystem). How each part's last install ended is kept for `umpio installs`
 //! ([`crate::installs`]).
 
 use std::cell::RefCell;
@@ -45,9 +45,9 @@ const SYSTEM: &str = r#"set -e
 export PYTHONWARNINGS=ignore::SyntaxWarning
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
-  # A source the env doesn't allow (luoto-base lists cli.github.com) fails the update; apt
+  # A source the env doesn't allow (umpio-base lists cli.github.com) fails the update; apt
   # leaves that source out and installs from the rest.
-  apt-get update -q || echo "luoto: a package source could not be read; using the others" >&2
+  apt-get update -q || echo "umpio: a package source could not be read; using the others" >&2
   apt-get install -y -q --no-install-recommends "$@"
 elif command -v apk >/dev/null 2>&1; then
   apk add --no-cache "$@"
@@ -72,7 +72,7 @@ pub fn merged(lower: &Install, upper: &Install) -> Install {
 }
 
 /// Default toolchains for the env, lowest precedence first: agents' needs, then
-/// `[install.tools]` (config.toml's, the luoto.toml's, the env's).
+/// `[install.tools]` (config.toml's, the umpio.toml's, the env's).
 pub fn tools_for(ctx: &Ctx, cfg: &EnvConfig) -> BTreeMap<String, toml::Value> {
     let mut t = BTreeMap::new();
     for a in cfg.agents.names().filter_map(|a| profiles::agent(a)) {
@@ -110,7 +110,7 @@ pub fn digest(d: &Install) -> String {
     ))
 }
 
-/// `[install]` as written by `origin`: hosts from a repository's luoto.toml get the checks the
+/// `[install]` as written by `origin`: hosts from a repository's umpio.toml get the checks the
 /// sandbox's own requests get (no `*`, no multi-tenant wildcards, no private addresses).
 pub fn check(d: &Install, origin: RuleOrigin) -> Result<()> {
     for p in &d.packages {
@@ -151,7 +151,7 @@ fn mise_conf(tools: &BTreeMap<String, toml::Value>) -> Result<String> {
         tools: &'a BTreeMap<String, toml::Value>,
     }
     Ok(format!(
-        "# Managed by luoto (`luoto up`). ~/.config/mise and the project's files take precedence.\n{}",
+        "# Managed by umpio (`umpio up`). ~/.config/mise and the project's files take precedence.\n{}",
         toml::to_string(&Conf {
             settings: Settings {
                 trusted_config_paths: ["/workspace"],
@@ -1087,7 +1087,7 @@ mod tests {
         };
         assert!(check(&pkg("-oAPT::x"), RuleOrigin::Host).is_err());
         assert!(check(&pkg("postgresql-client"), RuleOrigin::Host).is_ok());
-        // A luoto.toml names packages from the image's sources, never a file in the env.
+        // A umpio.toml names packages from the image's sources, never a file in the env.
         assert!(check(&pkg("/workspace/x.deb"), RuleOrigin::Sandbox).is_err());
         assert!(check(&pkg("tool.rpm"), RuleOrigin::Sandbox).is_err());
         assert!(check(&pkg("jq"), RuleOrigin::Sandbox).is_ok());
@@ -1096,7 +1096,7 @@ mod tests {
             ..Default::default()
         };
         assert!(check(&hosts("*.com"), RuleOrigin::Host).is_err());
-        // A repository's luoto.toml gets the sandbox's checks: no `*`.
+        // A repository's umpio.toml gets the sandbox's checks: no `*`.
         assert!(check(&hosts("*"), RuleOrigin::Sandbox).is_err());
         assert!(check(&hosts("pypi.org"), RuleOrigin::Sandbox).is_ok());
     }
@@ -1105,7 +1105,7 @@ mod tests {
     #[test]
     fn the_probe_frames_files_exactly() {
         let d = tempfile::tempdir().unwrap();
-        let conf = d.path().join("luoto.toml");
+        let conf = d.path().join("umpio.toml");
         std::fs::write(&conf, "[settings]\n\n").unwrap();
         let out = std::process::Command::new("sh")
             .args(["-c", PROBE])

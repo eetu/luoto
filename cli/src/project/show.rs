@@ -1,4 +1,4 @@
-//! A luoto.toml as the review shows it: its lines, a summary, a diff.
+//! A umpio.toml as the review shows it: its lines, a summary, a diff.
 
 use shared::policy::{Access, AccessLevel, Deny, Mode, Policy, Rule};
 

@@ -38,7 +38,7 @@ fn link_briefing(path: &Path) -> Result<()> {
             if !text.contains(BRIEFING) {
                 let mut text = text;
                 text.push_str(&format!(
-                    "\n\n<!-- luoto -->\nThis environment is a luoto sandbox: read {BRIEFING} before using the network.\n"
+                    "\n\n<!-- umpio -->\nThis environment is a umpio sandbox: read {BRIEFING} before using the network.\n"
                 ));
                 std::fs::write(path, text)?;
             }
@@ -437,7 +437,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_or_missing_briefing_becomes_the_link_to_luotos() {
+    fn a_linked_or_missing_briefing_becomes_the_link_to_umpios() {
         let home = tempfile::tempdir().unwrap();
         let mine = home.path().join("dotfiles/AGENTS.md");
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn a_hook_is_added_once_beside_the_users_own() {
-        let path = std::env::temp_dir().join(format!("luoto-test-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umpio-test-{}.json", std::process::id()));
         std::fs::write(
             &path,
             r#"{"hooks": {"Stop": [{"hooks": [{"command": "mine"}]}]}}"#,
@@ -495,10 +495,10 @@ mod tests {
 
     #[test]
     fn toml_settings_keep_the_rest_of_the_file() {
-        let path = std::env::temp_dir().join(format!("luoto-test-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umpio-test-{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "# mine\napproval_policy = \"never\"\n\n[mcp_servers.luoto-sandbox]\ncommand = \"x\"\n",
+            "# mine\napproval_policy = \"never\"\n\n[mcp_servers.umpio-sandbox]\ncommand = \"x\"\n",
         )
         .unwrap();
         merge_toml(&path, &["model"], json!("gpt-5.5")).unwrap();
@@ -508,7 +508,7 @@ mod tests {
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(doc["model"].as_str(), Some("gpt-5.5"));
         assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
-        assert!(text.starts_with("# mine") && text.contains("[mcp_servers.luoto-sandbox]"));
+        assert!(text.starts_with("# mine") && text.contains("[mcp_servers.umpio-sandbox]"));
     }
 
     #[test]
@@ -572,13 +572,13 @@ mod tests {
 
     #[test]
     fn a_value_if_absent_leaves_the_users_own() {
-        let dir = std::env::temp_dir().join(format!("luoto-absent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("umpio-absent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let notify = |file: &Path| {
             let set = json!({
                 "file": "~/x",
                 "path": ["notify"],
-                "value": ["/opt/luoto/bin/sandbox", "state", "done", "--app", "codex"],
+                "value": ["/opt/umpio/bin/sandbox", "state", "done", "--app", "codex"],
                 "if_absent": true,
             });
             let j: JsonSet = serde_json::from_value(set).unwrap();
@@ -598,7 +598,7 @@ mod tests {
             .collect();
         assert_eq!(
             args,
-            ["/opt/luoto/bin/sandbox", "state", "done", "--app", "codex"]
+            ["/opt/umpio/bin/sandbox", "state", "done", "--app", "codex"]
         );
         let mine = dir.join("mine.toml");
         std::fs::write(&mine, "notify = [\"my-notifier\"]\n").unwrap();
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn null_removes_a_key_and_only_it() {
-        let dir = std::env::temp_dir().join(format!("luoto-null-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("umpio-null-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let toml = dir.join("config.toml");
         std::fs::write(

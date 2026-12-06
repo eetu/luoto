@@ -1,4 +1,4 @@
-//! Servers end to end, against the container runtime this build's instance uses (`luoto-dev`),
+//! Servers end to end, against the container runtime this build's instance uses (`umpio-dev`),
 //! with its images built (`just images`): `just e2e`. It runs small HTTP servers on this
 //! machine, makes one env there, `e2e-srv-<pid>`, and removes it again.
 //!
@@ -16,7 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
 /// The variables the servers' tokens are read from (`env:<name>`), named for this run: the
 /// vault keeps a ref's value until it is locked, so a name another run used would bring that
@@ -29,8 +29,8 @@ fn tokens() -> [(String, String); 2] {
     ]
 }
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .envs(tokens())
         .stdin(Stdio::null())
@@ -40,19 +40,19 @@ fn luoto(args: &[&str]) -> Output {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
     text
 }
 
 /// What `script` prints in `env`, however it exits.
 fn peek(env: &str, script: &str) -> String {
-    let out = luoto(&["shell", "-e", env, "--", "sh", "-c", script]);
+    let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -75,7 +75,7 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
@@ -228,7 +228,7 @@ const UPGRADE: &str = "-H 'Connection: Upgrade' -H 'Upgrade: websocket' \
                        -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='";
 
 #[test]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn servers_on_this_machine_get_their_own_token_paths_methods_and_websockets() {
     let [(var_a, token_a), (var_b, token_b)] = tokens();
     let (ref_a, ref_b) = (format!("env:{var_a}"), format!("env:{var_b}"));
@@ -426,7 +426,7 @@ fn servers_on_this_machine_get_their_own_token_paths_methods_and_websockets() {
 
     // In the env: the placeholder, never a token.
     assert_eq!(peek(e, "printenv API_KEY"), "placeholder");
-    let inside = peek(e, "env; cat /run/luoto/* 2>/dev/null");
+    let inside = peek(e, "env; cat /run/umpio/* 2>/dev/null");
     assert!(!inside.contains(&token_a) && !inside.contains(&token_b));
 
     let st = said(&["status", "-e", e], 0);

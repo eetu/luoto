@@ -1,7 +1,7 @@
 //! When an env was last used, and what work it held as it stopped: two files in its state
 //! folder, each written whole so the watcher and a command never read one to change it.
 //! `used` is the time of its last `up`, of the watcher's last look that found something
-//! running in it, or of its stop. `work.json` is what `luoto rm` would have named as it
+//! running in it, or of its stop. `work.json` is what `umpio rm` would have named as it
 //! stopped (`repos::unpushed`), kept until its next `up`: a stopped env can't be asked.
 
 use std::path::PathBuf;

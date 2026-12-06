@@ -15,7 +15,7 @@ how = "aistudio.google.com/apikey > Create API key (it starts with AIza). On the
 header = "x-goog-api-key"
 format = "{secret}"
 query = "key"
-env = { GEMINI_API_KEY = "AIzaSyLuotoPlaceholder0000000000000000000" }
+env = { GEMINI_API_KEY = "AIzaSyUmpioPlaceholder0000000000000000000" }
 
 # Server tools: the provider reaches the network for the request. Refused unless the env sets
 # `server_tools = true` under [credentials.gemini].

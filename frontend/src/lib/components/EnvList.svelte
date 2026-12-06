@@ -138,11 +138,11 @@
           },
       {
         label: "Copy shell command",
-        run: () => copyText(`luoto shell -e ${env.name}`),
+        run: () => copyText(`umpio shell -e ${env.name}`),
       },
       {
         label: "Copy VS Code command",
-        run: () => copyText(`luoto open -e ${env.name} --with code`),
+        run: () => copyText(`umpio open -e ${env.name} --with code`),
       },
     ]);
   }

@@ -1,6 +1,6 @@
 //! What an env's installs left: how each part's last install ended (`installs.json` in its
 //! state folder, written by `deps::ensure`), and what the env holds of what it installs
-//! (`luoto installs`, the UI's installs section), read from the running env only when asked.
+//! (`umpio installs`, the UI's installs section), read from the running env only when asked.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -156,7 +156,7 @@ pub struct Tool {
     pub name: String,
     /// The version asked for: `24`, `latest`.
     pub wanted: String,
-    /// Where it is asked for: `this env`, `luoto.toml`, `config.toml`, `agent <name>`, or a
+    /// Where it is asked for: `this env`, `umpio.toml`, `config.toml`, `agent <name>`, or a
     /// file mise reads (`.tool-versions`, `~/.config/mise/config.toml`).
     pub from: String,
     pub have: Have,
@@ -168,7 +168,7 @@ pub struct Tool {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Package {
     pub name: String,
-    /// `this env`, `luoto.toml` or `config.toml`.
+    /// `this env`, `umpio.toml` or `config.toml`.
     pub from: String,
     pub have: Have,
 }
@@ -265,7 +265,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
 }
 
 /// The config's toolchains ([`deps::tools_for`]): each tool's version and where it is asked
-/// for, of the env's own file, its luoto.toml's `team` and config.toml.
+/// for, of the env's own file, its umpio.toml's `team` and config.toml.
 fn tool_origins(
     ctx: &Ctx,
     own: &EnvConfig,
@@ -382,7 +382,7 @@ fn source_shown(path: &str, home: &str) -> String {
     }
 }
 
-/// `luoto installs`: what the env installs and holds, and how its last installs ended, as
+/// `umpio installs`: what the env installs and holds, and how its last installs ended, as
 /// lines that fit `width`.
 pub fn lines(env: &str, i: &Installs, now: DateTime<Utc>, width: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -486,7 +486,7 @@ mod tests {
               "node": [{"version": "24.11.1", "requested_version": "24", "installed": true,
                         "source": {"type": ".tool-versions", "path": "/workspace/.tool-versions"}}],
               "emsdk": [{"version": "6.0.2", "requested_version": "6.0.2", "installed": false,
-                         "source": {"type": "mise.toml", "path": "/etc/mise/conf.d/luoto.toml"}}],
+                         "source": {"type": "mise.toml", "path": "/etc/mise/conf.d/umpio.toml"}}],
               "go": [{"version": "1.23.4", "installed": true,
                       "source": {"type": "mise.toml", "path": "/home/dev/.config/mise/config.toml"}}]
             }"#,
@@ -519,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_of_luotos_no_folder_uses_counts_any_version_installed() {
+    fn a_tool_of_umpios_no_folder_uses_counts_any_version_installed() {
         // Offline, mise can't resolve `latest` and lists nothing current for it.
         let held = held("{}", r#"{"rust": [{"version": "1.91.0"}]}"#);
         let rows = tool_rows(
@@ -536,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_pin_stands_for_luotos_own_version_of_the_tool() {
+    fn a_project_pin_stands_for_umpios_own_version_of_the_tool() {
         let held = held(
             r#"{"node": [{"version": "20.1.0", "requested_version": "20", "installed": true,
                           "source": {"path": "/workspace/.nvmrc"}}]}"#,

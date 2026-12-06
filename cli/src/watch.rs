@@ -1,13 +1,13 @@
 //! The background watcher: one per config dir, started by `up`, `down`, commands that work
-//! in an env and `luoto ui` while an env runs. Every 2 s it lists luoto's containers,
+//! in an env and `umpio ui` while an env runs. Every 2 s it lists umpio's containers,
 //! forwards the ports running envs listen on (see `ports`), on Apple joins their tun links and
-//! their gates' links to the vault (see `tunlink`), keeps the event store `luoto ui` reads
+//! their gates' links to the vault (see `tunlink`), keeps the event store `umpio ui` reads
 //! (see `history`) and posts desktop notifications (see `notify`); what an env listens on and
 //! what its gate (and the vault) logs come from one long-lived `exec` and one `logs -f` each,
 //! not a call per look, and nothing else follows a gate. Every 30 s it reads again the
 //! credentials upstreams refused, from sources that need no one, and the Azure CLI's tokens
 //! the vault holds before they expire; every 5 minutes it looks at the disk; every minute it
-//! stops envs that have been idle for `idle_stop` (see `idle`), and luoto's VM once no env has
+//! stops envs that have been idle for `idle_stop` (see `idle`), and umpio's VM once no env has
 //! run for that long. It exits when nothing is left to watch, once what the gates logged as
 //! they stopped is stored. A new binary (rebuilt, or a command run from another, as
 //! after a Homebrew upgrade) takes over: this one closes what runs through it and starts that
@@ -65,7 +65,7 @@ fn gave_up<T>(since: &mut Option<Instant>, links: &HashMap<String, T>) -> bool {
 }
 
 /// Run this binary with `args` as a child whose output is the watcher's log.
-fn luoto(args: &[&str]) -> std::io::Result<std::process::Child> {
+fn umpio(args: &[&str]) -> std::io::Result<std::process::Child> {
     Command::new(std::env::current_exe()?)
         .args(args)
         .stdin(Stdio::null())
@@ -91,7 +91,7 @@ fn settle_stops(paths: &Paths, stopping: &mut HashMap<String, Stopping>, notifyi
                 let _ = s.child.kill();
                 let _ = s.child.wait();
                 out!(
-                    "{} gave up stopping `{name}`: it took over {} min; `luoto down -e {name}` \
+                    "{} gave up stopping `{name}`: it took over {} min; `umpio down -e {name}` \
                      stops it",
                     Utc::now(),
                     STOP_LIMIT.as_secs() / 60
@@ -198,7 +198,7 @@ fn start(paths: &Paths, exe: &Path) {
         c.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
     if let Ok(mut child) = c.spawn() {
-        // Reaped by a thread, for long-running callers (`luoto ui`).
+        // Reaped by a thread, for long-running callers (`umpio ui`).
         std::thread::spawn(move || child.wait());
     }
 }
@@ -277,7 +277,7 @@ fn runs(exe: &Path) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// The watcher itself (`luoto watch`, started by `spawn`).
+/// The watcher itself (`umpio watch`, started by `spawn`).
 pub fn watch() -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let lock_file = lock_path(&ctx.paths);
@@ -287,7 +287,7 @@ pub fn watch() -> Result<ExitCode> {
     let mut w = Watcher::new(&ctx.paths);
     loop {
         std::thread::sleep(TICK);
-        // `stop` (luoto uninstall) removed it, and waits for this process to leave.
+        // `stop` (umpio uninstall) removed it, and waits for this process to leave.
         if !lock_file.exists() {
             return Ok(ExitCode::SUCCESS);
         }
@@ -526,7 +526,7 @@ impl Watcher {
             self.recover_checked = Some(Instant::now());
             let busy = |e: &str| running.iter().any(|r| r == e) || self.stopping.contains_key(e);
             if autopull::due(paths, &busy) {
-                match luoto(&["recover"]) {
+                match umpio(&["recover"]) {
                     Ok(child) => self.recovering = Some(child),
                     Err(e) => println!("{} pulls owed not seen to: {e}", Utc::now()),
                 }
@@ -578,7 +578,7 @@ impl Watcher {
         }
     }
 
-    /// No env runs: nothing is forwarded or relayed, and luoto's VM stops once none has run
+    /// No env runs: nothing is forwarded or relayed, and umpio's VM stops once none has run
     /// for the idle limit. An env being stopped is still to be reported.
     fn no_envs(&mut self, ctx: &Ctx) -> Option<Result<ExitCode>> {
         self.forwards.clear();
@@ -593,8 +593,8 @@ impl Watcher {
         if !self.stopping.is_empty() {
             return None;
         }
-        // Without a VM of luoto's own there is nothing left to stop.
-        if !machine::is_luoto(ctx.rt.connection.as_deref()) {
+        // Without a VM of umpio's own there is nothing left to stop.
+        if !machine::is_umpio(ctx.rt.connection.as_deref()) {
             return Some(Ok(ExitCode::SUCCESS));
         }
         let since = *self.no_env_since.get_or_insert_with(Instant::now);
@@ -602,7 +602,7 @@ impl Watcher {
         if limit.is_some_and(|l| since.elapsed() >= l) {
             if env::stop_vm_if_unused(ctx).unwrap_or(false) {
                 println!(
-                    "{} stopped luoto's VM: no env ran for {limit:?}",
+                    "{} stopped umpio's VM: no env ran for {limit:?}",
                     Utc::now()
                 );
             }
@@ -780,7 +780,7 @@ impl Watcher {
                 continue;
             }
             self.idle_since.remove(name);
-            match luoto(&["down", "-e", name, "--idle"]) {
+            match umpio(&["down", "-e", name, "--idle"]) {
                 Ok(child) => {
                     if autopull::on(&ctx.paths, name) {
                         out!("{} stopping `{name}` and pulling its files", Utc::now());
@@ -840,7 +840,7 @@ impl Older {
 fn older_note(older: &OlderHelper) -> notify::Note {
     notify::Note {
         title: format!(
-            "{}: env `{}` has an older luoto's helper",
+            "{}: env `{}` has an older umpio's helper",
             names::instance(),
             older.env
         ),
@@ -994,7 +994,7 @@ impl Azcli {
 
 /// Credentials an upstream refused (401) since the last look (`refused`: their bindings, by
 /// env, as the gates' follows saw them): read again from the secret store when that needs no
-/// one there (`secrets::unattended`), else named in the log for `luoto vault reload`; only
+/// one there (`secrets::unattended`), else named in the log for `umpio vault reload`; only
 /// those the vault holds (`sync::renew`). Each reference at most once per [`REREAD_AFTER`].
 fn reread_refused(
     ctx: &Ctx,
@@ -1020,7 +1020,7 @@ fn reread_refused(
             } else {
                 out!(
                     "{} `{name}`: an upstream refused credential `{b}` ({r}); if it changed, \
-                     `luoto vault reload` reads it again",
+                     `umpio vault reload` reads it again",
                     Utc::now()
                 );
             }
@@ -1092,7 +1092,7 @@ mod tests {
         assert!(older.0.is_empty());
         let note = older_note(&o);
         assert!(
-            note.body.starts_with("`luoto up -e web` updates it."),
+            note.body.starts_with("`umpio up -e web` updates it."),
             "{note:?}"
         );
     }

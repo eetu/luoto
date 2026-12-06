@@ -49,7 +49,7 @@ export const KNOWN: Known[] = [
   {
     probe: "hscroll",
     target: "dialog div.halo-dialog.halo-card[role=dialog] > div",
-    reason: "an unbroken luoto.toml line makes the new-env dialog's body scroll sideways",
+    reason: "an unbroken umpio.toml line makes the new-env dialog's body scroll sideways",
   },
   {
     probe: "hscroll",

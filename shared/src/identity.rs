@@ -9,7 +9,7 @@
 #[macro_export]
 macro_rules! product {
     () => {
-        "luoto"
+        "umpio"
     };
 }
 
@@ -17,43 +17,37 @@ macro_rules! product {
 /// keychain service, config and data folders, VM, containers, volumes and networks.
 pub const NAME: &str = product!();
 /// A source build's instance, beside a release's in the same VM.
-pub const DEV_INSTANCE: &str = "luoto-dev";
+pub const DEV_INSTANCE: &str = "umpio-dev";
 /// The GitHub repository releases come from (`install.sh` and the release workflow name it
 /// too).
-pub const REPO: &str = "eetu/luoto";
-/// The product's next name, and the repository [`REPO`] moves to with it: an upgrade finds
-/// its releases there and installs it under that name (`install.sh` names both too).
-pub const RENAMED: &str = "umpio";
-pub const RENAMED_REPO: &str = "umpio/umpio";
-/// Where releases are looked for, in order.
-pub const RELEASE_REPOS: [&str; 2] = [RENAMED_REPO, REPO];
+pub const REPO: &str = "umpio/umpio";
 
 /// [`PROJECT_FILE`] as a literal, for `concat!`.
 #[macro_export]
 macro_rules! project_file {
     () => {
-        "luoto.toml"
+        "umpio.toml"
     };
 }
 
 /// A repository's team settings, at its root.
 pub const PROJECT_FILE: &str = project_file!();
-/// The end of the file `export` writes: `<env>.luoto.tar`.
-pub const ARCHIVE_SUFFIX: &str = ".luoto.tar";
+/// The end of the file `export` writes: `<env>.umpio.tar`.
+pub const ARCHIVE_SUFFIX: &str = ".umpio.tar";
 /// What the files the product writes beside others start with while they are being written.
-pub const TEMP_PREFIX: &str = ".luoto-";
+pub const TEMP_PREFIX: &str = ".umpio-";
 /// What a live share's receiver writes a file to before it renames it into place.
-pub const LIVE_TEMP_PREFIX: &str = ".luoto-live-";
+pub const LIVE_TEMP_PREFIX: &str = ".umpio-live-";
 
-/// What an image's repository starts with: `luoto-gate`, `luoto-vault`, `luoto-tools` and
-/// `luoto-base` (`cli/src/release.rs` lists the components).
-pub const IMAGE_PREFIX: &str = "luoto-";
+/// What an image's repository starts with: `umpio-gate`, `umpio-vault`, `umpio-tools` and
+/// `umpio-base` (`cli/src/release.rs` lists the components).
+pub const IMAGE_PREFIX: &str = "umpio-";
 /// The gate's binary, in its image.
-pub const GATE_BIN: &str = "luoto-gate";
+pub const GATE_BIN: &str = "umpio-gate";
 /// The vault's binary, in its image.
-pub const VAULT_BIN: &str = "luoto-vault";
+pub const VAULT_BIN: &str = "umpio-vault";
 /// The gVisor wrapper in the product's VM (`cli/src/machine.rs`).
-pub const RUNSC_WRAPPER: &str = "luoto-runsc";
+pub const RUNSC_WRAPPER: &str = "umpio-runsc";
 
 /// A folder the product keeps in its containers, or a path under it, as a literal (for
 /// `concat!` and `const`): `dir!(run)`, `dir!(run, "ctl.sock")`.
@@ -61,50 +55,50 @@ pub const RUNSC_WRAPPER: &str = "luoto-runsc";
 macro_rules! dir {
     // The dev container's read-only tools volume.
     (opt) => {
-        "/opt/luoto"
+        "/opt/umpio"
     };
     // The tmpfs of the dev container, the gate and the vault.
     (run) => {
-        "/run/luoto"
+        "/run/umpio"
     };
     // The dev container's own configuration (its CA bundle).
     (etc) => {
-        "/etc/luoto"
+        "/etc/umpio"
     };
     // What the dev container's installs keep (`cli/src/deps.rs`).
     (var) => {
-        "/var/lib/luoto"
+        "/var/lib/umpio"
     };
     // The gate's state (its CA, its events on Apple), in its own volume.
     (gate_state) => {
-        "/var/lib/luoto-gate"
+        "/var/lib/umpio-gate"
     };
     // The vault's sockets: a folder per env in its socket volume, or its one socket on Apple.
     (vault_sockets) => {
-        "/run/luoto-vault"
+        "/run/umpio-vault"
     };
     // On Apple's `container`: the gate's published sockets.
     (gate_net) => {
-        "/run/luoto-gate-net"
+        "/run/umpio-gate-net"
     };
     // On Apple's `container`: the dev container's published tun socket.
     (dev_net) => {
-        "/run/luoto-net"
+        "/run/umpio-net"
     };
     // The sockets of the dev user's terminal sessions (`tools/src/pty.rs`).
     (pty) => {
-        "/tmp/luoto-pty"
+        "/tmp/umpio-pty"
     };
     ($dir:ident, $path:literal) => {
         concat!($crate::dir!($dir), "/", $path)
     };
 }
 
-/// `LUOTO_<name>`: a variable the product sets or reads.
+/// `UMPIO_<name>`: a variable the product sets or reads.
 #[macro_export]
 macro_rules! env_var {
     ($name:literal) => {
-        concat!("LUOTO_", $name)
+        concat!("UMPIO_", $name)
     };
 }
 
@@ -119,28 +113,28 @@ pub const DEV_NET_DIR: &str = dir!(dev_net);
 /// What every variable the product sets in a container starts with ([`env_var!`]).
 pub const ENV_PREFIX: &str = env_var!("");
 
-/// `luoto.<name>`: a label on the containers, volumes, networks and images the product makes.
+/// `umpio.<name>`: a label on the containers, volumes, networks and images the product makes.
 #[macro_export]
 macro_rules! label {
     ($name:literal) => {
-        concat!("luoto.", $name)
+        concat!("umpio.", $name)
     };
 }
 
 /// What every label the product puts on a thing starts with ([`label!`]).
 pub const LABEL_PREFIX: &str = label!("");
 /// The header on the gate's 403, saying why it denied a request.
-pub const DENIED_HEADER: &str = "x-luoto-denied";
+pub const DENIED_HEADER: &str = "x-umpio-denied";
 /// What the gate's 403 page and the self-test's probes are known by.
-pub const BLOCKED_BY: &str = "blocked-by-luoto";
+pub const BLOCKED_BY: &str = "blocked-by-umpio";
 /// The hosts the self-test probes, which no DNS answers.
-pub const SELFTEST_DOMAIN: &str = "selftest.luoto.invalid";
+pub const SELFTEST_DOMAIN: &str = "selftest.umpio.invalid";
 /// What `setup`'s listener on the host network answers, which the self-test must not reach.
-pub const PROBE_BANNER: &str = "luoto-probe";
+pub const PROBE_BANNER: &str = "umpio-probe";
 /// The MCP server the sandbox helper registers with each agent.
-pub const MCP_SERVER: &str = "luoto-sandbox";
+pub const MCP_SERVER: &str = "umpio-sandbox";
 /// The ref a push request's commits are fetched into (`cli/src/push.rs`).
-pub const PUSH_REF: &str = "refs/luoto/push";
+pub const PUSH_REF: &str = "refs/umpio/push";
 
 /// Variables one side sets and another reads.
 pub mod vars {

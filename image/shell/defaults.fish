@@ -1,4 +1,4 @@
-# luoto defaults for fish (conf.d; ~/.config/fish/config.fish runs after and wins).
+# umpio defaults for fish (conf.d; ~/.config/fish/config.fish runs after and wins).
 set -g fish_greeting
 if status is-interactive; and command -q fzf
     fzf --fish | source

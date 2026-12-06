@@ -25,7 +25,7 @@ const LINGERING: &[&str] = &[
 pub const PROBE: &str = concat!(shared::env_var!("PROBE"), "=1");
 
 /// Lists the dev container's processes besides init (PID 1), what init keeps running (its
-/// `sleep`, the `sandbox` helper for the env's network link, ssh-agent and `luoto ui`'s terminal
+/// `sleep`, the `sandbox` helper for the env's network link, ssh-agent and `umpio ui`'s terminal
 /// sessions, and each session's shell, whose jobs count but not it), and what the CLI runs
 /// there itself: this check and its probes ([`PROBE`]), with what they started. A process is
 /// the CLI's by the one it descends from that came from outside the container (an `exec`: its
@@ -146,7 +146,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn luotos_own_processes_in_the_env_are_no_activity() {
+    fn umpios_own_processes_in_the_env_are_no_activity() {
         assert!(PROCESSES.contains(&format!("grep -qxF {PROBE} && m=y")));
         let probe: &[&str] = &["PATH=/bin", PROBE];
         let init = [
@@ -167,7 +167,7 @@ mod tests {
             (40, 1, "vite", &[]),
         ]);
         assert_eq!(listed(&used), ["node", "vite", "zsh"]);
-        // A terminal session of `luoto ui` held with nobody viewing: its shell is no work,
+        // A terminal session of `umpio ui` held with nobody viewing: its shell is no work,
         // what runs in it is.
         let mut held = init.to_vec();
         held.extend([(50, 1, "sandbox", &[][..]), (51, 50, "fish", &[])]);
@@ -195,11 +195,11 @@ mod tests {
             listed(&forged),
             ["agent", "cargo", "orphan", "server", "zsh"]
         );
-        // `LUOTO_PROBE=10`, or the mark inside another value, is no mark.
+        // `UMPIO_PROBE=10`, or the mark inside another value, is no mark.
         let near = [
             (1, 0, "init.sh", &[][..]),
-            (20, 0, "sh", &["LUOTO_PROBE=10"]),
-            (22, 0, "bash", &["X=LUOTO_PROBE=1"]),
+            (20, 0, "sh", &["UMPIO_PROBE=10"]),
+            (22, 0, "bash", &["X=UMPIO_PROBE=1"]),
         ];
         assert_eq!(listed(&near), ["bash", "sh"]);
     }

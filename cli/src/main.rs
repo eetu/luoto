@@ -97,8 +97,8 @@ use clap_complete::CompleteEnv;
 use commands as c;
 
 fn main() -> ExitCode {
-    // `COMPLETE=<shell> luoto` prints the shell hook; the hook calls back here to complete.
-    // The hook calls `luoto` (`luoto-dev` for a source build, `just link-dev`) from PATH, not
+    // `COMPLETE=<shell> umpio` prints the shell hook; the hook calls back here to complete.
+    // The hook calls `umpio` (`umpio-dev` for a source build, `just link-dev`) from PATH, not
     // argv[0], which in Homebrew is a versioned path.
     CompleteEnv::with_factory(Cli::command)
         .completer(names::instance())
@@ -357,7 +357,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             if denied || unruled || since.is_some() || follow || raw || all || json {
                 anyhow::bail!(
                     "`--denied`, `--unruled`, `--since`, `--follow`, `--raw`, `--all` and \
-                     `--json` are for `luoto egress` itself, not its subcommands"
+                     `--json` are for `umpio egress` itself, not its subcommands"
                 );
             }
             egress_cmd(env(e.env)?, action)
@@ -409,7 +409,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
     }
 }
 
-/// The prompt `luoto run` gives its agent: `--prompt`, `--prompt-file` or stdin.
+/// The prompt `umpio run` gives its agent: `--prompt`, `--prompt-file` or stdin.
 fn run_prompt(prompt: Option<String>, prompt_file: Option<String>) -> Result<String> {
     Ok(match (prompt, prompt_file) {
         (Some(p), _) => p,
@@ -424,7 +424,7 @@ fn run_prompt(prompt: Option<String>, prompt_file: Option<String>) -> Result<Str
     })
 }
 
-/// `luoto up` of the env named or the folder's; a folder with none is offered `luoto init`.
+/// `umpio up` of the env named or the folder's; a folder with none is offered `umpio init`.
 fn up_or_init(
     e: EnvArg,
     no_selftest: bool,
@@ -444,7 +444,7 @@ fn up_or_init(
     }
 }
 
-/// `luoto project` and its subcommands.
+/// `umpio project` and its subcommands.
 fn project_cmd(name: String, action: Option<ProjectCmd>) -> Result<ExitCode> {
     match action {
         None => c::project(&name, None, false, false),
@@ -464,7 +464,7 @@ fn project_cmd(name: String, action: Option<ProjectCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto agent` and its subcommands.
+/// `umpio agent` and its subcommands.
 fn agent_cmd(
     e: GroupEnv,
     action: Option<AgentCmd>,
@@ -473,7 +473,7 @@ fn agent_cmd(
     let action = action.unwrap_or(AgentCmd::List { available: false });
     if let AgentCmd::List { available: true } = action {
         if e.env.is_some() {
-            anyhow::bail!("`luoto agent list --available` lists every env's; drop `-e`");
+            anyhow::bail!("`umpio agent list --available` lists every env's; drop `-e`");
         }
         return agents::available();
     }
@@ -487,7 +487,7 @@ fn agent_cmd(
     }
 }
 
-/// `luoto repo` and its subcommands.
+/// `umpio repo` and its subcommands.
 fn repo_cmd(name: String, action: Option<RepoCmd>) -> Result<ExitCode> {
     match action.unwrap_or(RepoCmd::List) {
         RepoCmd::List => repos::list(&name),
@@ -510,7 +510,7 @@ fn repo_cmd(name: String, action: Option<RepoCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto feed` and its subcommands.
+/// `umpio feed` and its subcommands.
 fn feed_cmd(name: String, action: Option<FeedCmd>) -> Result<ExitCode> {
     match action.unwrap_or(FeedCmd::List) {
         FeedCmd::List => feeds::list(&name),
@@ -524,7 +524,7 @@ fn feed_cmd(name: String, action: Option<FeedCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto server` and its subcommands.
+/// `umpio server` and its subcommands.
 fn server_cmd(name: String, action: Option<ServerCmd>) -> Result<ExitCode> {
     match action.unwrap_or(ServerCmd::List) {
         ServerCmd::List => servers::list(&name),
@@ -560,7 +560,7 @@ fn server_cmd(name: String, action: Option<ServerCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto share` and its subcommands.
+/// `umpio share` and its subcommands.
 fn share_cmd(name: String, action: Option<ShareCmd>) -> Result<ExitCode> {
     match action.unwrap_or(ShareCmd::List) {
         ShareCmd::List => shares::list(&name),
@@ -575,7 +575,7 @@ fn share_cmd(name: String, action: Option<ShareCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto var` and its subcommands.
+/// `umpio var` and its subcommands.
 fn var_cmd(name: String, action: Option<VarCmd>) -> Result<ExitCode> {
     match action.unwrap_or(VarCmd::List) {
         VarCmd::List => vars::list(&name),
@@ -584,7 +584,7 @@ fn var_cmd(name: String, action: Option<VarCmd>) -> Result<ExitCode> {
     }
 }
 
-/// `luoto egress open|close|keep`.
+/// `umpio egress open|close|keep`.
 fn egress_cmd(name: String, action: EgressCmd) -> Result<ExitCode> {
     match action {
         EgressCmd::Open { window } => c::egress_open(&name, window.as_deref()),
@@ -596,7 +596,7 @@ fn egress_cmd(name: String, action: EgressCmd) -> Result<ExitCode> {
     }
 }
 
-/// `luoto vault` and its subcommands.
+/// `umpio vault` and its subcommands.
 fn vault_cmd(action: Option<VaultCmd>) -> Result<ExitCode> {
     match action.unwrap_or(VaultCmd::Status) {
         VaultCmd::Status => c::vault_status(),

@@ -25,7 +25,7 @@ use crate::{api, respond};
 
 /// The answer to a connection over the cap, written without reading its request.
 const BUSY: &[u8] = b"HTTP/1.1 503 Service Unavailable\r\nconnection: close\r\n\r\n\
-luoto gate: too many open connections\n";
+umpio gate: too many open connections\n";
 
 pub async fn serve(state: Arc<State>, listener: TcpListener) {
     loop {
@@ -151,7 +151,7 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
         return respond::plain(
             StatusCode::SERVICE_UNAVAILABLE,
             format!(
-                "luoto gate has no CA yet; run `luoto up -e {}` on the host\n",
+                "umpio gate has no CA yet; run `umpio up -e {}` on the host\n",
                 state.cfg.env
             ),
         );
@@ -161,7 +161,7 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
             return;
         };
         let tunnel = format!(
-            "If you trust it, allow it as a tunnel: luoto allow -e {} {host} --port {port} \
+            "If you trust it, allow it as a tunnel: umpio allow -e {} {host} --port {port} \
              --tunnel",
             state.cfg.env
         );

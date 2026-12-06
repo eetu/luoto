@@ -44,7 +44,7 @@ pub fn allow(name: &str, o: AllowOpts) -> Result<ExitCode> {
         rows.push(("trusts CA", crate::text::display(ca)));
     }
     rows.push(("rule", id.clone()));
-    rows.push(("revoke it", format!("luoto revoke -e {name} {id}")));
+    rows.push(("revoke it", format!("umpio revoke -e {name} {id}")));
     let title = format!("allowed {}", rule.host);
     // Each try reads the env anew: others may write while the user answers.
     rules::accepting_risks(o.force, |force| {
@@ -53,7 +53,7 @@ pub fn allow(name: &str, o: AllowOpts) -> Result<ExitCode> {
     block!("{}", crate::prompt::summary(&title, &rows));
     if !private.is_empty() && !rule.allow_private {
         out!(
-            "{} resolves to {private}, which the rule doesn't reach: `luoto allow -e {name} {} \
+            "{} resolves to {private}, which the rule doesn't reach: `umpio allow -e {name} {} \
              --private` makes one that does",
             rule.host,
             rules::allow_args(&rule)
@@ -78,7 +78,7 @@ fn fmt_request(r: &AccessRequest) -> String {
                     .iter()
                     .map(|h| format!("\n     {h}"))
                     .collect::<String>(),
-                None => "\n     nothing: luoto has no such preset".into(),
+                None => "\n     nothing: umpio has no such preset".into(),
             };
             format!(
                 "{}, kept in the env's config\n   opens:{opens}",
@@ -152,9 +152,9 @@ fn print_request(e: &str, r: &AccessRequest) {
         style.head(&format!("{e} #{}", r.id)),
         fmt_request(r),
         style.dim("approve:"),
-        style.head(&format!("luoto approve -e {e} {}", r.id)),
+        style.head(&format!("umpio approve -e {e} {}", r.id)),
         style.dim("reject:"),
-        style.head(&format!("luoto reject -e {e} {}", r.id))
+        style.head(&format!("umpio reject -e {e} {}", r.id))
     );
 }
 
@@ -199,7 +199,7 @@ pub fn requests(name: Option<&str>, follow: bool, json: bool) -> Result<ExitCode
     }
 }
 
-/// How `luoto approve` grants: its flags.
+/// How `umpio approve` grants: its flags.
 pub struct Approval {
     /// The rule reaches the host on the user's network or VPN.
     pub private: bool,
@@ -209,7 +209,7 @@ pub struct Approval {
     pub force: bool,
 }
 
-/// A question `luoto approve` asks before it grants.
+/// A question `umpio approve` asks before it grants.
 #[derive(Debug, PartialEq)]
 enum Ask<'a> {
     /// The request asks for the host on the user's network or VPN, which the flags don't give.
@@ -220,7 +220,7 @@ enum Ask<'a> {
     Resolved(&'a str),
 }
 
-/// What `luoto approve` grants once its questions are answered.
+/// What `umpio approve` grants once its questions are answered.
 #[derive(Debug, PartialEq)]
 struct Grant {
     /// On the user's network or VPN.
@@ -231,7 +231,7 @@ struct Grant {
     at: String,
 }
 
-/// How `luoto approve` grants `req` of env `name` with `how`, from `ask`'s answers: `risks`
+/// How `umpio approve` grants `req` of env `name` with `how`, from `ask`'s answers: `risks`
 /// what approving with private access or without asks to confirm, `resolved` the private
 /// addresses the host resolves to here. A no to the approval declines it.
 fn decide(
@@ -257,7 +257,7 @@ fn decide(
         let private = if private { " --private" } else { "" };
         return Err(crate::prompt::declined(
             "approved",
-            &format!("luoto approve -e {name} {}{private} --yes", req.id),
+            &format!("umpio approve -e {name} {}{private} --yes", req.id),
         ));
     }
     let asked = private;
@@ -277,7 +277,7 @@ fn decide(
     Ok(Grant { private, force, at })
 }
 
-/// `luoto approve`; `install_hosts` are allowed for the env's installs before an install
+/// `umpio approve`; `install_hosts` are allowed for the env's installs before an install
 /// request installs.
 pub fn approve(
     name: &str,
@@ -318,7 +318,7 @@ pub fn approve(
         if !narrow.is_empty() || ttl.is_some() || how.private || !install_hosts.is_empty() {
             bail!(
                 "request #{id} asks for a push: there is no access to narrow, widen or expire \
-                 (`luoto approve -e {name} {id}` reviews it)"
+                 (`umpio approve -e {name} {id}` reviews it)"
             );
         }
         return approve_push(&ctx, name, &req, how.yes);
@@ -397,7 +397,7 @@ pub fn approve(
             );
             if !at.is_empty() && !rule.allow_private {
                 out!(
-                    "{} resolves to {at}, which the rule doesn't reach: `luoto allow -e {name} {} \
+                    "{} resolves to {at}, which the rule doesn't reach: `umpio allow -e {name} {} \
                      --private` makes one that does",
                     crate::text::display(&rule.host),
                     rules::allow_args(&rule)
@@ -416,7 +416,7 @@ fn install_denied_text(name: &str, id: u64, failed: &str, hosts: &[String]) -> S
         .map(|h| format!("--install-host {}", crate::text::sh_quote(h)))
         .collect();
     format!(
-        "{}; the gate denied {}: `luoto approve -e {name} {id} {}` allows {} for installs and \
+        "{}; the gate denied {}: `umpio approve -e {name} {id} {}` allows {} for installs and \
          retries",
         crate::text::display(failed),
         crate::text::display(&hosts.join(", ")),
@@ -425,7 +425,7 @@ fn install_denied_text(name: &str, id: u64, failed: &str, hosts: &[String]) -> S
     )
 }
 
-/// `luoto approve` of a push request: what it pushes, read on this machine, then the push.
+/// `umpio approve` of a push request: what it pushes, read on this machine, then the push.
 /// The commits and the diff are shown whole, lines uncut: they are what is reviewed.
 fn approve_push(
     ctx: &Ctx,
@@ -461,7 +461,7 @@ fn approve_push(
     if !yes && !confirm("Push it from this machine, with your git?") {
         return Err(crate::prompt::declined(
             "pushed",
-            &format!("luoto approve -e {name} {} --yes", req.id),
+            &format!("umpio approve -e {name} {} --yes", req.id),
         ));
     }
     let said = crate::push::approve(ctx, name, req)?;
@@ -487,7 +487,7 @@ mod tests {
         let one = install_denied_text("web", 3, "apt-get failed", &["dl.example".into()]);
         assert!(
             one.ends_with(
-                "the gate denied dl.example: `luoto approve -e web 3 --install-host \
+                "the gate denied dl.example: `umpio approve -e web 3 --install-host \
                  dl.example` allows it for installs and retries"
             ),
             "{one}"
@@ -495,7 +495,7 @@ mod tests {
         let two = install_denied_text("web", 3, "x", &["a.example".into(), "b.example".into()]);
         assert!(
             two.contains(
-                "`luoto approve -e web 3 --install-host a.example --install-host b.example` \
+                "`umpio approve -e web 3 --install-host a.example --install-host b.example` \
                  allows them"
             ),
             "{two}"
@@ -589,12 +589,12 @@ mod tests {
         let (grant, _, _) = decided(&request(true), ASKED, &[], &[true, false]);
         let e = grant.unwrap_err().to_string();
         assert!(
-            e.contains("`luoto approve -e web 3 --private --yes`"),
+            e.contains("`umpio approve -e web 3 --private --yes`"),
             "{e}"
         );
         let (grant, _, risks_for) = decided(&request(true), ASKED, &[], &[false, false]);
         let e = grant.unwrap_err().to_string();
-        assert!(e.contains("`luoto approve -e web 3 --yes`"), "{e}");
+        assert!(e.contains("`umpio approve -e web 3 --yes`"), "{e}");
         assert_eq!(risks_for, Some(false));
     }
 
@@ -659,7 +659,7 @@ mod tests {
             text.ends_with("reason (written by the sandbox, untrusted): \"to install packages\"")
         );
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
-        assert!(fmt_request(&req("nope")).contains("nothing: luoto has no such preset"));
+        assert!(fmt_request(&req("nope")).contains("nothing: umpio has no such preset"));
 
         let push = AccessRequest {
             install: Some(shared::api::Install::Push {

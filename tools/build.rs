@@ -1,4 +1,4 @@
-//! Links libghostty-vt into `sandbox` on Linux, where a terminal session of `luoto ui` keeps its
+//! Links libghostty-vt into `sandbox` on Linux, where a terminal session of `umpio ui` keeps its
 //! screen (`src/vt.rs`): from `LIBGHOSTTY_VT_DIR`, or `target/libghostty-vt`, which
 //! `just libghostty` fills (`libghostty.sh`).
 

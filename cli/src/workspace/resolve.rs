@@ -135,7 +135,7 @@ fn no_env_here(paths: &Paths, cwd: &Path) -> String {
         })
         .collect();
     let mut msg = format!(
-        "no env for {} — name one with -e, or create it here with `luoto init`",
+        "no env for {} — name one with -e, or create it here with `umpio init`",
         cwd.display()
     );
     if !remote.is_empty() {
@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn names_from_dirs() {
         assert_eq!(name_from("/Users/x/dev/My_Project"), "my-project");
-        assert_eq!(name_from("eetu/luoto.git"), "luoto");
+        assert_eq!(name_from("umpio/umpio.git"), "umpio");
         assert_eq!(name_from("/tmp/x/"), "x");
         assert_eq!(name_from("/x/Data%20Lake%20(TF)"), "data-lake-tf");
         assert_eq!(name_from("/x/Pääkäyttäjä"), "paakayttaja");
