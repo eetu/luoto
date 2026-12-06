@@ -170,12 +170,12 @@ impl std::fmt::Display for RequestStatus {
 }
 
 /// What the sandbox asks to have in the env besides a host: software, a preset's access, or a
-/// variable with a plain value. Approved, it joins the env's config (`[deps] system`,
-/// `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
-/// never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
-/// chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
-/// credential may not push (a workflow change), which the user reviews and the CLI pushes from
-/// the host.
+/// variable with a plain value. Approved, it joins the env's config (`[install] packages`,
+/// `[install.tools]`, `presets`, `[env]`), so it holds for every container the env gets. A
+/// secret is never asked for from inside: the user adds one (`luoto var set NAME`), so the
+/// sandbox never chooses which of theirs it gets. A push is the one that joins nothing:
+/// commits the env's credential may not push (a workflow change), which the user reviews and
+/// the CLI pushes from the host.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Install {

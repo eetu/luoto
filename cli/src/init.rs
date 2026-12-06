@@ -343,7 +343,10 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         image: o.image.clone(),
         workspace,
         presets,
-        tools,
+        install: config::Install {
+            tools,
+            ..Default::default()
+        },
         agents: config::Agents::from_names(o.agents.clone()),
         ports: o.ports.clone(),
         isolation: o.isolation,
@@ -566,9 +569,9 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
             crate::text::display(&shown)
         })
         .collect();
-    for (k, v) in &p.cfg.tools {
+    for (k, v) in &p.cfg.install.tools {
         if !p.found.tools.iter().any(|t| &t.tool == k) {
-            let v = v.as_str().unwrap_or("?");
+            let v = crate::deps::version_text(v);
             let why = match p
                 .found
                 .defaults
@@ -1000,7 +1003,7 @@ pub fn offer(
     let tools: Vec<&detect::ToolPin> = found
         .defaults
         .iter()
-        .filter(|t| !file.cfg.tools.contains_key(&t.tool))
+        .filter(|t| !file.cfg.install.tools.contains_key(&t.tool))
         .collect();
     if presets.is_empty() && tools.is_empty() {
         return Ok(false);
@@ -1042,7 +1045,7 @@ pub fn offer(
         file.set_list("presets", &all)?;
     }
     for t in &tools {
-        file.set_in_table("tools", &t.tool, &t.version)?;
+        file.set_tool(&t.tool, &t.version)?;
     }
     head!("updated {}", crate::ssh::tilde(&file.path));
     Ok(true)
@@ -1252,7 +1255,7 @@ mod tests {
         assert!(p.found.presets.is_empty() && p.found.tools.is_empty());
         assert!(p.found.defaults.is_empty());
         assert_eq!(p.cfg.presets, DEFAULT_PRESETS);
-        assert!(p.cfg.tools.is_empty());
+        assert!(p.cfg.install.tools.is_empty());
         assert!(!paths.envs_dir().exists(), "a proposal writes nothing");
         assert!(!Path::new("Web-App").exists() && !Path::new("web-app").exists());
 

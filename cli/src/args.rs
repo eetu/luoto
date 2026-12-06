@@ -512,7 +512,7 @@ pub(super) enum Cmd {
         #[arg(long)]
         force: bool,
         /// An install request: let the env's installs reach this host too (repeatable; saved to
-        /// `[deps] hosts`), as when the gate denied the install it.
+        /// `[install] hosts`), as when the gate denied the install it.
         #[arg(long = "install-host", value_name = "HOST")]
         install_hosts: Vec<String>,
     },

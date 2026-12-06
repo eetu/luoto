@@ -292,8 +292,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   env's user namespace. Nothing of a volume is unpacked on the host. Before it asks, import
   lists what the config opens: the secret refs it reads on this machine, the hosts each
   credential goes to, secrets put in the sandbox, `isolation`, `image`, `ports`, presets,
-  `[[allow]]` rules, mutes, the CAs it trusts (one naming a file is dropped), `[deps]`, private
-  git hosts and the storage hosts their feeds may redirect to. Until your yes, the folders it
+  `[[allow]]` rules, mutes, the CAs it trusts (one naming a file is dropped), `[install]`,
+  private git hosts and the storage hosts their feeds may redirect to. Until your yes, the folders it
   names are only text, never looked up; it refuses your home folder or one that holds it.
   They are where `pull` writes, which the list says; the workspace came in the archive, and
   is copied in from them only if the env's workspace volume is made anew (a new VM, a removed
@@ -340,7 +340,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   which would hide what code from the repository tries. It is read as the unprivileged user,
   with symlinks refused and its size capped. The review spells out what reaches past the gate:
   an `image` is pulled by the runtime outside the gate and becomes the dev container, `ports`
-  are published on your machine's 127.0.0.1, `[deps] run` commands run in the env, and its
+  are published on your machine's 127.0.0.1, `[install] run` commands run in the env, and its
   repositories are cloned.
 - **Self-test.** `luoto up` verifies from inside, whenever a container restarts (skip with
   `--no-selftest`), that raw-IP TCP, UDP and DNS cannot leave before any secret, dotfile or

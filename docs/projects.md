@@ -17,8 +17,11 @@ sudo = false                     # no root for the env's user, unless a develope
 host = "api.stripe.com"
 note = "payments test API"
 
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
+
+[install.tools]                  # a runtime the repo's own files don't pin
+java = "21"
 
 [needs]                          # what each developer gives their own env
 github = ["acme/web"]            # repos to push to
@@ -52,15 +55,16 @@ what the env has. Without a terminal it prints what to add instead.
 
 It also takes `image`, `agents`, `[[deny]]`, `sudo = false` (no root for the env's user,
 [sudo](configuration.md#sudo)) and the team's repositories (`[repos.<name>]`,
-[below](#several-repositories)); toolchains belong in `mise.toml`. Layering: `config.toml` <
-the accepted `luoto.toml` < the env's own config.
+[below](#several-repositories)). Toolchains the repo pins in `mise.toml` or `.tool-versions`
+win over its `[install.tools]`. Layering: `config.toml` < the accepted `luoto.toml` < the env's
+own config.
 
 `luoto project suggest` drafts one from an env that works: the accepted `luoto.toml` with the
-env's own presets, agents, ports, `[deps]`, remote repos, allow rules (notes kept, such as
+env's own presets, agents, ports, `[install]`, remote repos, allow rules (notes kept, such as
 `approved request #3`) and denies on top. It lists on stderr what it leaves out as yours or not
-a `luoto.toml`'s to carry: credentials and secrets, mutes, your folders, toolchain defaults,
-your own `image` and `sudo = false`, expiring grants, and rules the sandbox couldn't ask for
-(`*`, multi-tenant wildcards, address ranges, private addresses). `--write` puts it in the
+a `luoto.toml`'s to carry: credentials and secrets, mutes, your folders, your own `image` and
+`sudo = false`, expiring grants, and rules the sandbox couldn't ask for (`*`, multi-tenant
+wildcards, address ranges, private addresses). `--write` puts it in the
 env's folder; one already there is replaced only with `--overwrite`, after the changes are
 listed.
 

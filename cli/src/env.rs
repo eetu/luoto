@@ -364,7 +364,7 @@ pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
 
 /// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
 /// accepted luoto.toml layered in, config.toml's options for its agents, denies, mutes and
-/// `[deps]`, what the user's file drops (`-name`) left out, and the organization baseline over
+/// `[install]`, what the user's file drops (`-name`) left out, and the organization baseline over
 /// all of them.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     Env::new(ctx, env).into_layered()
@@ -1241,8 +1241,8 @@ fn offer_suggestions(
     Ok(install)
 }
 
-/// The env's toolchains, `[deps]` and agents installed, when `install`: the login user,
-/// and what was read ahead for the lines that end `up`.
+/// The env's toolchains, packages, setup commands and agents installed, when `install`: the
+/// login user, and what was read ahead for the lines that end `up`.
 fn run_installs(
     ctx: &Ctx,
     env: &str,
@@ -1299,7 +1299,7 @@ fn run_installs(
             ));
         }
     }
-    // After deps: the image or [deps] may be what brings `az`, which then runs in the
+    // After installs: the image or `[install]` may be what brings `az`, which then runs in the
     // workspace (a mise shim reads its files), so not before the installs were wanted.
     if install && let Some(c) = &p.cfg.credentials.azure {
         crate::azure_identity::login_in_env(ctx, env, c);
@@ -1380,7 +1380,7 @@ fn say_next(
 
 /// After the env's own remote is cloned in: what installing would act on (the toolchains the
 /// clone pins, which mise installs reading its files, the presets those installs open for a
-/// while, the env's agents and `[deps]`), then one question. `accept` is `init --yes`'s answer.
+/// while, the env's agents and `[install]`), then one question. `accept` is `init --yes`'s answer.
 /// Whether to install on this `up`; without one, the next `up` installs.
 fn ask_installs(
     ctx: &Ctx,
@@ -1398,7 +1398,10 @@ fn ask_installs(
             defaults
                 .iter()
                 .filter(|(k, _)| !found.tools.iter().any(|t| &t.tool == *k))
-                .map(|(k, v)| format!("{k} {} (default)", v.as_str().unwrap_or("?"))),
+                .map(|(k, v)| {
+                    let v = deps::version_text(v);
+                    crate::text::display(&format!("{k} {v} (default)"))
+                }),
         )
         .collect();
     let tools = found
@@ -1429,9 +1432,9 @@ fn ask_installs(
     if !agents.is_empty() {
         println!("  agents     {}", agents.join(", "));
     }
-    let d = &cfg.deps;
-    if !d.system.is_empty() || !d.run.is_empty() {
-        println!("  [deps]     system packages and setup commands, as the env's config says");
+    let d = &cfg.install;
+    if !d.packages.is_empty() || !d.run.is_empty() {
+        println!("  install    system packages and setup commands, as the env's config says");
     }
     if accept {
         return true;

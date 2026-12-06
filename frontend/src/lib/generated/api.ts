@@ -117,7 +117,7 @@ export type Decision = {
   /** A variable request's answer: its plain value. */
   var?: string | null;
   /**
-   * An install request: hosts its install may reach too, saved to the env's `[deps] hosts`
+   * An install request: hosts its install may reach too, saved to the env's `[install] hosts`
    * (those the gate denied it, as the user allowed them).
    */
   install_hosts?: string[];
@@ -359,12 +359,12 @@ export type How =
 
 /**
  * What the sandbox asks to have in the env besides a host: software, a preset's access, or a
- * variable with a plain value. Approved, it joins the env's config (`[deps] system`,
- * `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
- * never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
- * chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
- * credential may not push (a workflow change), which the user reviews and the CLI pushes from
- * the host.
+ * variable with a plain value. Approved, it joins the env's config (`[install] packages`,
+ * `[install.tools]`, `presets`, `[env]`), so it holds for every container the env gets. A
+ * secret is never asked for from inside: the user adds one (`luoto var set NAME`), so the
+ * sandbox never chooses which of theirs it gets. A push is the one that joins nothing:
+ * commits the env's credential may not push (a workflow change), which the user reviews and
+ * the CLI pushes from the host.
  */
 export type Install =
   /** A package of the image's package manager (apt, apk or dnf). */
@@ -390,14 +390,14 @@ export type Installs = {
   read: boolean;
   tools: Tool[];
   packages: Package[];
-  /** `[deps] run`: setup commands, run after the packages. */
+  /** `[install] run`: setup commands, run after the packages. */
   commands: string[];
   /**
-   * The packages and setup commands installed are those `[deps]` asks for now; none when
-   * not read or `[deps]` asks for none.
+   * The packages and setup commands installed are those `[install]` asks for now; none
+   * when not read or it asks for none.
    */
   deps_current: boolean | null;
-  /** `[deps] hosts`: what installs may reach besides the presets. */
+  /** `[install] hosts`: what installs may reach besides the presets. */
   hosts: string[];
   last: Last;
 };

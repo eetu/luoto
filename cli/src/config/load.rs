@@ -78,9 +78,9 @@ pub fn parse_global(text: &str) -> Result<GlobalConfig> {
     no_drops(
         "config.toml",
         [
-            ("[deps] system", &cfg.deps.system),
-            ("[deps] run", &cfg.deps.run),
-            ("[deps] hosts", &cfg.deps.hosts),
+            ("[install] packages", &cfg.install.packages),
+            ("[install] run", &cfg.install.run),
+            ("[install] hosts", &cfg.install.hosts),
         ],
     )?;
     // Model servers are each env's own, and so is which one an agent starts on.

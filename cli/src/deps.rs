@@ -1,14 +1,14 @@
 //! What an env installs into itself on `up`: system packages and setup commands from
-//! `[deps]`, and toolchains through mise — the versions the project's own files pin
+//! `[install]`, and toolchains through mise — the versions the project's own files pin
 //! (`.tool-versions`, `mise.toml`, `.node-version`, `package.json`'s `packageManager`, …),
-//! over the env's and config.toml's `[tools]` and what installed agents need.
+//! over `[install.tools]` and what installed agents need.
 //!
 //! Everything installs inside the sandbox, through the gate. Download hosts are granted only
-//! while the install runs: presets that serve the tools being installed, plus `[deps] hosts`.
-//! When an install is denied somewhere else, the user sees the hosts and may allow them for
-//! installs, round after round while each retry is denied new ones. Toolchains are checked
-//! offline on every `up` (a project may have moved to a new version); packages and commands
-//! rerun only when `[deps]` changes or the container is recreated (they live in its
+//! while the install runs: presets that serve the tools being installed, plus
+//! `[install] hosts`. When an install is denied somewhere else, the user sees the hosts and may
+//! allow them for installs, round after round while each retry is denied new ones. Toolchains
+//! are checked offline on every `up` (a project may have moved to a new version); packages and
+//! commands rerun only when they change or the container is recreated (they live in its
 //! filesystem). How each part's last install ended is kept for `luoto installs`
 //! ([`crate::installs`]).
 
@@ -23,7 +23,7 @@ use shared::policy::{Rule, RuleOrigin, rule_error};
 use shared::provision::{Outcome, Step, sh};
 use shared::{presets, profiles};
 
-use crate::config::{Deps, EnvConfig, EnvFile, extend_unique};
+use crate::config::{EnvConfig, EnvFile, Install, extend_unique};
 use crate::connect::LOGIN;
 use crate::detect::{self, DEPTH, Detected, IDIOMATIC_TOOLS, SKIP_DIRS};
 use crate::env::{Ctx, UID};
@@ -60,17 +60,19 @@ else
   exit 1
 fi"#;
 
-/// config.toml's deps, then the env's: lists append without duplicates.
-pub fn merged(global: &Deps, env: &Deps) -> Deps {
-    let mut d = global.clone();
-    extend_unique(&mut d.system, env.system.iter().cloned());
-    d.run.extend(env.run.iter().cloned());
-    extend_unique(&mut d.hosts, env.hosts.iter().cloned());
+/// A layer's `[install]` under another's: lists append without duplicates, and a tool takes
+/// the upper layer's version.
+pub fn merged(lower: &Install, upper: &Install) -> Install {
+    let mut d = lower.clone();
+    extend_unique(&mut d.packages, upper.packages.iter().cloned());
+    d.run.extend(upper.run.iter().cloned());
+    extend_unique(&mut d.hosts, upper.hosts.iter().cloned());
+    d.tools.extend(upper.tools.clone());
     d
 }
 
-/// Default toolchains for the env, lowest precedence first: agents' needs, config.toml's
-/// `[tools]`, the env's `[tools]`.
+/// Default toolchains for the env, lowest precedence first: agents' needs, then
+/// `[install.tools]` (config.toml's, the luoto.toml's, the env's).
 pub fn tools_for(ctx: &Ctx, cfg: &EnvConfig) -> BTreeMap<String, toml::Value> {
     let mut t = BTreeMap::new();
     for a in cfg.agents.names().filter_map(|a| profiles::agent(a)) {
@@ -78,9 +80,15 @@ pub fn tools_for(ctx: &Ctx, cfg: &EnvConfig) -> BTreeMap<String, toml::Value> {
             t.insert(k, toml::Value::String(v));
         }
     }
-    t.extend(ctx.global.tools.clone());
-    t.extend(cfg.tools.clone());
+    t.extend(ctx.global.install.tools.clone());
+    t.extend(cfg.install.tools.clone());
     t
+}
+
+/// A tool's version as people read it: `22`, or all of a table
+/// (`{ version = "22", postinstall = "…" }`), which may run more than mise.
+pub fn version_text(v: &toml::Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), str::to_string)
 }
 
 /// What the env's workspace says about itself ([`detect`]), read inside it, where the work
@@ -96,26 +104,28 @@ pub fn detect_in_env(ctx: &Ctx, env: &str) -> Result<Detected> {
     Ok(detect::detect_tree(&detect::Listed { files, texts }))
 }
 
-pub fn digest(d: &Deps) -> String {
+pub fn digest(d: &Install) -> String {
     hex::encode(Sha256::digest(
-        serde_json::to_vec(&(VERSION, &d.system, &d.run)).unwrap_or_default(),
+        serde_json::to_vec(&(VERSION, &d.packages, &d.run)).unwrap_or_default(),
     ))
 }
 
-/// `[deps]` as written by `origin`: hosts from a repository's luoto.toml get the checks the
+/// `[install]` as written by `origin`: hosts from a repository's luoto.toml get the checks the
 /// sandbox's own requests get (no `*`, no multi-tenant wildcards, no private addresses).
-pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
-    for p in &d.system {
+pub fn check(d: &Install, origin: RuleOrigin) -> Result<()> {
+    for p in &d.packages {
         if p.is_empty() || p.starts_with('-') || p.contains(char::is_whitespace) {
-            bail!("[deps] system: `{p}` is not a package name");
+            bail!("[install] packages: `{p}` is not a package name");
         }
         if origin == RuleOrigin::Sandbox && shared::api::package_file(p) {
-            bail!("[deps] system: `{p}` is a package file, not a package from the image's sources");
+            bail!(
+                "[install] packages: `{p}` is a package file, not a package from the image's sources"
+            );
         }
     }
     for h in &d.hosts {
         if let Some(i) = host_issue(h, origin) {
-            bail!("[deps] hosts: {h}: {i}");
+            bail!("[install] hosts: {h}: {i}");
         }
     }
     Ok(())
@@ -240,7 +250,7 @@ pub struct Held {
     pub installed: serde_json::Map<String, serde_json::Value>,
     /// The state of each package asked about, in order.
     pub packages: Vec<Have>,
-    /// The digest of the `[deps]` last installed (`MARKER`).
+    /// The digest of the packages and setup commands last installed (`MARKER`).
     pub marker: Option<String>,
 }
 
@@ -297,7 +307,7 @@ struct Probe {
     mise: bool,
     /// The mise config written for the env (`MISE_CONF`).
     conf: Option<String>,
-    /// The digest of the `[deps]` last installed (`MARKER`).
+    /// The digest of the packages and setup commands last installed (`MARKER`).
     marker: Option<String>,
     /// `ID` from os-release.
     os: String,
@@ -559,9 +569,9 @@ impl Job {
     }
 }
 
-fn run_job(e: &Env, d: &Deps, job: &mut Job) -> Result<()> {
+fn run_job(e: &Env, d: &Install, job: &mut Job) -> Result<()> {
     if job.system {
-        let args = exec(&e.dev).user("0").sh_with(SYSTEM, &d.system);
+        let args = exec(&e.dev).user("0").sh_with(SYSTEM, &d.packages);
         e.step(&args, "system packages")?;
         job.system = false;
     }
@@ -640,7 +650,8 @@ fn denied_since(
 }
 
 /// The hosts `evs` denied that an install may offer to allow: neither a muted denial nor an
-/// explicit deny's, which no grant lifts, and only a host a project's `[deps] hosts` could name.
+/// explicit deny's, which no grant lifts, and only a host a project's `[install] hosts` could
+/// name.
 fn candidates(mut evs: Vec<shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
     mutes.hide(&mut evs);
     evs.retain(|e| e.reason.as_deref() != Some("explicit"));
@@ -656,14 +667,14 @@ fn candidates(mut evs: Vec<shared::events::Event>, mutes: &events::Mutes) -> Vec
 pub enum Scope {
     /// All it lacks (`up`).
     All,
-    /// System packages and setup commands (`[deps]`): an approved package.
+    /// System packages and setup commands: an approved package.
     Packages,
     /// Toolchains: an approved tool.
     Tools,
 }
 
 impl Scope {
-    /// Whether it covers `[deps]`: system packages and setup commands.
+    /// Whether it covers system packages and setup commands.
     fn packages(self) -> bool {
         self != Scope::Tools
     }
@@ -673,22 +684,22 @@ impl Scope {
     }
 }
 
-/// What a run covering `scope` has to do: `[deps]` (`d`) when the env's `marker` isn't its
-/// digest, and the toolchains `missing`; none when nothing is.
+/// What a run covering `scope` has to do: packages and commands (`d`) when the env's
+/// `marker` isn't their digest, and the toolchains `missing`; none when nothing is.
 fn job_for(
     scope: Scope,
-    d: &Deps,
+    d: &Install,
     marker: Option<&str>,
     missing: Vec<(String, Vec<String>)>,
 ) -> Option<Job> {
-    let packages = !(d.system.is_empty() && d.run.is_empty());
+    let packages = !(d.packages.is_empty() && d.run.is_empty());
     let due = scope.packages() && packages && marker != Some(digest(d).as_str());
     let tools = if scope.tools() { missing } else { Vec::new() };
     if !due && tools.is_empty() {
         return None;
     }
     Some(Job {
-        system: due && !d.system.is_empty(),
+        system: due && !d.packages.is_empty(),
         tools,
         run: due && !d.run.is_empty(),
     })
@@ -708,7 +719,7 @@ fn ended(parts: &[Part], left: &[Part]) -> (Vec<Part>, Option<Part>) {
 /// What becomes of hosts the gate denied an install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// Allowed for the env's installs (saved to `[deps] hosts`), and the install runs again.
+    /// Allowed for the env's installs (saved to `[install] hosts`), and the install runs again.
     Allow,
     /// None allowed: the install fails.
     Stop,
@@ -744,7 +755,7 @@ pub fn ask_terminal(env: &str, otherwise: Answer) -> impl FnMut(&[String]) -> An
         if !crate::prompt::interactive() {
             otherwise
         } else if confirm(&format!(
-            "Allow them for installs in `{env}` (saved to [deps] hosts) and retry?"
+            "Allow them for installs in `{env}` (saved to [install] hosts) and retry?"
         )) {
             Answer::Allow
         } else {
@@ -832,7 +843,7 @@ pub fn ensure_with(
     on_denied: &mut dyn FnMut(&[String]) -> Answer,
     ahead: Ahead,
 ) -> Result<bool> {
-    let d = &cfg.deps;
+    let d = &cfg.install;
     check(d, RuleOrigin::Host)?;
     let e = Env::new(ctx, env, home);
     *e.ahead.borrow_mut() = ahead;
@@ -853,7 +864,9 @@ pub fn ensure_with(
         }
     } else {
         if scope.tools() && !tools.is_empty() {
-            crate::progress::note("the env's image has no mise, so [tools] are not installed");
+            crate::progress::note(
+                "the env's image has no mise, so [install.tools] are not installed",
+            );
         }
         Vec::new()
     };
@@ -861,7 +874,7 @@ pub fn ensure_with(
     let marker = found.marker;
     let want = digest(d);
     let Some(mut job) = job_for(scope, d, marker.as_deref(), missing) else {
-        if scope.packages() && d.system.is_empty() && d.run.is_empty() && marker.is_some() {
+        if scope.packages() && d.packages.is_empty() && d.run.is_empty() && marker.is_some() {
             ctx.rt
                 .run(exec(&e.dev).user("0").argv(["rm", "-f", MARKER]))?;
         }
@@ -945,7 +958,7 @@ pub fn ensure_with(
             }
             .into(),
             Some(_) => anyhow!(
-                "{why}; the gate denied {} (`[deps] hosts` allows hosts for installs)",
+                "{why}; the gate denied {} (`[install] hosts` allows hosts for installs)",
                 crate::text::display(&denied.join(", "))
             ),
         });
@@ -990,7 +1003,7 @@ mod tests {
             [probe.clone(), mise.clone(), files.clone(), missing.clone()]
         );
         // Default tools: what mise holds too.
-        let node: EnvConfig = toml::from_str("[tools]\nnode = \"22\"\n").unwrap();
+        let node: EnvConfig = toml::from_str("[install.tools]\nnode = \"22\"\n").unwrap();
         assert_eq!(
             reads(&node, Scope::Tools),
             [probe, mise, files, missing, e.installed_step()]
@@ -999,8 +1012,8 @@ mod tests {
 
     #[test]
     fn an_install_runs_only_the_parts_its_scope_covers() {
-        let d = Deps {
-            system: vec!["libgbm1".into()],
+        let d = Install {
+            packages: vec!["libgbm1".into()],
             run: vec!["make setup".into()],
             ..Default::default()
         };
@@ -1015,13 +1028,13 @@ mod tests {
             parts(Scope::Packages, None),
             [Part::Packages, Part::Commands]
         );
-        // An approved tool: stale `[deps]` neither runs nor loses its marker.
+        // An approved tool: stale packages neither run nor loses its marker.
         assert_eq!(parts(Scope::Tools, None), [Part::Tools]);
         let current = digest(&d);
         assert_eq!(parts(Scope::All, Some(&current)), [Part::Tools]);
         assert!(job_for(Scope::Packages, &d, Some(&current), missing()).is_none());
         assert!(job_for(Scope::Tools, &d, None, Vec::new()).is_none());
-        let only_run = Deps {
+        let only_run = Install {
             run: vec!["make setup".into()],
             ..Default::default()
         };
@@ -1051,25 +1064,25 @@ mod tests {
 
     #[test]
     fn merge_appends_without_duplicates() {
-        let g = Deps {
-            system: vec!["git".into()],
+        let g = Install {
+            packages: vec!["git".into()],
             hosts: vec!["a.example".into()],
             ..Default::default()
         };
-        let e = Deps {
-            system: vec!["git".into(), "jq".into()],
+        let e = Install {
+            packages: vec!["git".into(), "jq".into()],
             hosts: vec!["a.example".into(), "b.example".into()],
             ..Default::default()
         };
         let m = merged(&g, &e);
-        assert_eq!(m.system, ["git", "jq"]);
+        assert_eq!(m.packages, ["git", "jq"]);
         assert_eq!(m.hosts, ["a.example", "b.example"]);
     }
 
     #[test]
     fn rejects_bad_input() {
-        let pkg = |p: &str| Deps {
-            system: vec![p.into()],
+        let pkg = |p: &str| Install {
+            packages: vec![p.into()],
             ..Default::default()
         };
         assert!(check(&pkg("-oAPT::x"), RuleOrigin::Host).is_err());
@@ -1078,7 +1091,7 @@ mod tests {
         assert!(check(&pkg("/workspace/x.deb"), RuleOrigin::Sandbox).is_err());
         assert!(check(&pkg("tool.rpm"), RuleOrigin::Sandbox).is_err());
         assert!(check(&pkg("jq"), RuleOrigin::Sandbox).is_ok());
-        let hosts = |h: &str| Deps {
+        let hosts = |h: &str| Install {
             hosts: vec![h.into()],
             ..Default::default()
         };

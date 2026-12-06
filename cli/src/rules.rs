@@ -556,7 +556,7 @@ pub enum Approved {
 
 /// How an install request's approval treats the hosts the gate denies its install.
 pub struct Installing<'a> {
-    /// Allowed for the env's installs before it runs (saved to `[deps] hosts`).
+    /// Allowed for the env's installs before it runs (saved to `[install] hosts`).
     pub allow: Vec<String>,
     /// End it without installing: the user allows none of the hosts its install was denied.
     pub stop: bool,
@@ -845,13 +845,13 @@ enum Written {
 fn write_install(f: &mut EnvFile, install: &Install) -> Result<Option<Written>> {
     Ok(match install {
         Install::Package { name } => {
-            let new = !f.cfg.deps.system.contains(name);
-            f.add_system_package(name)?;
+            let new = !f.cfg.install.packages.contains(name);
+            f.add_package(name)?;
             new.then(|| Written::Package(name.clone()))
         }
         Install::Tool { name, version } => {
-            let before = f.doc.get("tools").and_then(|t| t.get(name)).cloned();
-            f.set_in_table("tools", name, version)?;
+            let before = f.tool(name);
+            f.set_tool(name, version)?;
             Some(Written::Tool(name.clone(), before))
         }
         Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
@@ -863,28 +863,8 @@ fn write_install(f: &mut EnvFile, install: &Install) -> Result<Option<Written>> 
 fn take_back(paths: &crate::paths::Paths, env: &str, w: &Written) -> Result<()> {
     let mut f = EnvFile::load(paths, env)?;
     match w {
-        Written::Package(p) => {
-            let Some(deps) = f.doc.get_mut("deps").and_then(|d| d.as_table_like_mut()) else {
-                return Ok(());
-            };
-            if let Some(system) = deps.get_mut("system").and_then(|s| s.as_array_mut()) {
-                system.retain(|v| v.as_str() != Some(p.as_str()));
-                if system.is_empty() {
-                    deps.remove("system");
-                }
-            }
-            if deps.is_empty() {
-                f.doc.remove("deps");
-            }
-            f.save()
-        }
-        Written::Tool(t, Some(before)) => {
-            if let Some(tools) = f.doc.get_mut("tools").and_then(|d| d.as_table_like_mut()) {
-                tools.insert(t, before.clone());
-            }
-            f.save()
-        }
-        Written::Tool(t, None) => f.remove_from_table("tools", t).map(drop),
+        Written::Package(p) => f.remove_from_install("packages", p),
+        Written::Tool(t, before) => f.restore_tool(t, before.clone()),
     }
 }
 
@@ -1451,7 +1431,7 @@ mod tests {
             check(&asking(tool("node", "24")), &[], true),
             Ok(Some(Part::Tools))
         );
-        // What a project's `[deps] hosts` couldn't name never reaches the env's.
+        // What a project's `[install] hosts` couldn't name never reaches the env's.
         let e = check(&libgbm1, &host("*.com"), false).unwrap_err();
         assert!(e.contains("*.com"), "{e}");
         let preset = asking(Install::Preset { name: "npm".into() });
@@ -1502,10 +1482,15 @@ mod tests {
         let file = paths.config.join("envs/web.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let read = || std::fs::read_to_string(&file).unwrap();
+        let v = crate::format::CURRENT;
         for text in [
-            "version = 2\n\n[deps]\nsystem = [\"git\"]\n\n[tools]\nnode = \"22\"\n",
-            "version = 2\n",
+            format!(
+                "version = {v}\n\n[install]\npackages = [\"git\"]\n\n[install.tools]\nnode = \"22\"\n"
+            ),
+            format!("version = {v}\n\n[install.tools]\nnode = \"22\"\n"),
+            format!("version = {v}\n"),
         ] {
+            let text = text.as_str();
             std::fs::write(&file, text).unwrap();
             for install in [package("libgbm1"), tool("node", "24"), tool("go", "1.23")] {
                 let mut f = EnvFile::load(&paths, "web").unwrap();
@@ -1516,14 +1501,18 @@ mod tests {
             }
         }
         // Hosts allowed while it ran stay; a package the config had before stays too.
-        std::fs::write(&file, "version = 2\n\n[deps]\nsystem = [\"git\"]\n").unwrap();
+        std::fs::write(
+            &file,
+            format!("version = {v}\n\n[install]\npackages = [\"git\"]\n"),
+        )
+        .unwrap();
         let mut f = EnvFile::load(&paths, "web").unwrap();
         assert!(write_install(&mut f, &package("git")).unwrap().is_none());
         let w = write_install(&mut f, &package("libgbm1")).unwrap().unwrap();
         f.add_install_hosts(&["dl.example".into()]).unwrap();
         take_back(&paths, "web", &w).unwrap();
         let cfg = EnvFile::load(&paths, "web").unwrap().cfg;
-        assert_eq!(cfg.deps.system, ["git"]);
-        assert_eq!(cfg.deps.hosts, ["dl.example"]);
+        assert_eq!(cfg.install.packages, ["git"]);
+        assert_eq!(cfg.install.hosts, ["dl.example"]);
     }
 }

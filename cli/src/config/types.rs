@@ -51,13 +51,9 @@ pub struct GlobalConfig {
     /// installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
-    /// Default toolchains for every env (mise `[tools]` syntax); an env's `[tools]` and the
-    /// project's own version files take precedence.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, toml::Value>,
-    /// Installed in every env on `up`, before the env's own `[deps]`.
+    /// Installed in every env on `up`, under each env's luoto.toml's and its own `[install]`.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub deps: Deps,
+    pub install: Install,
     /// Default options for agents (`[agents.claude] model = "opus"`), wherever an env has
     /// the agent; its luoto.toml and its own config take precedence. Adds no agent to an env.
     #[serde(default, skip_serializing_if = "Agents::is_empty")]
@@ -141,10 +137,10 @@ impl GlobalConfig {
         self.mute.iter().chain(&cfg.mute).cloned().collect()
     }
 
-    /// Put these denies, mutes, CAs and `[deps]` under an env's, each deny noting where it
+    /// Put these denies, mutes, CAs and `[install]` under an env's, each deny noting where it
     /// came from.
     pub fn layer_under(&self, cfg: &mut EnvConfig) {
-        cfg.deps = crate::deps::merged(&self.deps, &cfg.deps);
+        cfg.install = crate::deps::merged(&self.install, &cfg.install);
         let mut deny: Vec<Deny> = self
             .deny
             .iter()
@@ -195,30 +191,35 @@ pub struct VaultSource {
     pub namespace: Option<String>,
 }
 
-/// Extra software for the dev container, installed inside the sandbox on `up`.
+/// `[install]`: software for the dev container, installed inside the sandbox on `up`. The
+/// same table in config.toml, a luoto.toml and an env's file, layered in that order.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Deps {
+pub struct Install {
     /// Packages for the image's package manager (apt, apk or dnf).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub system: Vec<String>,
+    pub packages: Vec<String>,
     /// Shell commands run as the dev user in their home after packages and toolchains;
-    /// rerun when `[deps]` changes, so keep them safe to repeat.
+    /// rerun when `packages` or `run` change, so keep them safe to repeat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
-    /// Extra hosts readable only while deps and toolchains install.
+    /// Extra hosts readable only while packages and toolchains install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// Toolchains (mise `[tools]` syntax), by tool; the project's own version files
+    /// (`.tool-versions`, `.node-version`, `mise.toml`, …) take precedence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, toml::Value>,
 }
 
 /// What an env's own file drops of what config.toml and its accepted luoto.toml give it:
-/// `-name` in its `presets`, `agents` and `[deps]` lists, taken out of them as it loads
+/// `-name` in its `presets`, `agents` and `[install]` lists, taken out of them as it loads
 /// (`EnvFile::parse`) and applied once the layers are merged (`env::layered`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drops {
     pub presets: Vec<String>,
     pub agents: Vec<String>,
-    pub system: Vec<String>,
+    pub packages: Vec<String>,
     pub run: Vec<String>,
     pub hosts: Vec<String>,
 }
@@ -255,9 +256,9 @@ impl Drops {
         let drops = Drops {
             presets: split("presets", &mut cfg.presets)?,
             agents: dropped_agents,
-            system: split("deps.system", &mut cfg.deps.system)?,
-            run: split("deps.run", &mut cfg.deps.run)?,
-            hosts: split("deps.hosts", &mut cfg.deps.hosts)?,
+            packages: split("install.packages", &mut cfg.install.packages)?,
+            run: split("install.run", &mut cfg.install.run)?,
+            hosts: split("install.hosts", &mut cfg.install.hosts)?,
         };
         if let Some(p) = drops
             .presets
@@ -281,9 +282,9 @@ impl Drops {
         let keep = |list: &mut Vec<String>, drops: &[String]| list.retain(|n| !drops.contains(n));
         keep(&mut cfg.presets, &self.presets);
         cfg.agents.0.retain(|(n, _)| !self.agents.contains(n));
-        keep(&mut cfg.deps.system, &self.system);
-        keep(&mut cfg.deps.run, &self.run);
-        keep(&mut cfg.deps.hosts, &self.hosts);
+        keep(&mut cfg.install.packages, &self.packages);
+        keep(&mut cfg.install.run, &self.run);
+        keep(&mut cfg.install.hosts, &self.hosts);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -295,7 +296,7 @@ impl Drops {
         [
             &self.presets,
             &self.agents,
-            &self.system,
+            &self.packages,
             &self.run,
             &self.hosts,
         ]
@@ -764,12 +765,8 @@ pub struct EnvConfig {
     /// Transparent catch-all for tools that ignore the proxy settings (default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent: Option<bool>,
-    /// This env's toolchains (mise `[tools]` syntax), over config.toml's; the project's own
-    /// version files (`.tool-versions`, `.node-version`, `mise.toml`, …) take precedence.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, toml::Value>,
     #[serde(default, skip_serializing_if = "is_default")]
-    pub deps: Deps,
+    pub install: Install,
     /// CAs trusted for the hosts each names, besides the public roots (`trust.rs`): an
     /// internal service's, often accepted from a project's `[needs.ca.<name>]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1070,12 +1067,12 @@ mod tests {
     #[test]
     fn an_envs_drops_come_out_of_its_lists_and_leave_out_what_layers_under_it_give() {
         let text = "presets = [\"debian\", \"-npm\"]\nagents = [\"claude\", \"-codex\"]\n\n\
-                    [deps]\nsystem = [\"-jq\", \"git\"]\nrun = [\"-make setup\"]\n\
+                    [install]\npackages = [\"-jq\", \"git\"]\nrun = [\"-make setup\"]\n\
                     hosts = [\"-dl.example\"]\n";
         let f = EnvFile::parse("t.toml".into(), text).unwrap();
         assert_eq!(f.cfg.presets, ["debian"]);
         assert_eq!(f.cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
-        assert_eq!(f.cfg.deps.system, ["git"]);
+        assert_eq!(f.cfg.install.packages, ["git"]);
         assert_eq!(
             f.cfg.drops.names(),
             ["-npm", "-codex", "-jq", "-make setup", "-dl.example"]
@@ -1084,17 +1081,18 @@ mod tests {
         let mut cfg = f.cfg.clone();
         cfg.presets.push("npm".into());
         cfg.agents.push("codex");
-        cfg.deps = Deps {
-            system: vec!["jq".into(), "git".into(), "ripgrep".into()],
+        cfg.install = Install {
+            packages: vec!["jq".into(), "git".into(), "ripgrep".into()],
             run: vec!["make setup".into(), "make db".into()],
             hosts: vec!["dl.example".into()],
+            ..Install::default()
         };
         f.cfg.drops.apply(&mut cfg);
         assert_eq!(cfg.presets, ["debian"]);
         assert_eq!(cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
-        assert_eq!(cfg.deps.system, ["git", "ripgrep"]);
-        assert_eq!(cfg.deps.run, ["make db"]);
-        assert!(cfg.deps.hosts.is_empty());
+        assert_eq!(cfg.install.packages, ["git", "ripgrep"]);
+        assert_eq!(cfg.install.run, ["make db"]);
+        assert!(cfg.install.hosts.is_empty());
 
         // Tables drop as lists do, and a drop takes no options.
         let tables = EnvFile::parse("t.toml".into(), "[agents.claude]\n[agents.-codex]\n").unwrap();
@@ -1115,7 +1113,7 @@ mod tests {
 
     #[test]
     fn a_drop_is_refused_where_nothing_lies_under_it() {
-        let e = parse_global("[deps]\nsystem = [\"-jq\"]\n").unwrap_err();
+        let e = parse_global("[install]\npackages = [\"-jq\"]\n").unwrap_err();
         assert!(
             format!("{e:#}").contains("only an env's own file (envs/<env>.toml)"),
             "{e:#}"

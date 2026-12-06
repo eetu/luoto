@@ -1014,7 +1014,7 @@ format = "Bearer {secret}"
 RUST_LOG = "debug"
 OPENAI_API_KEY = "sk-proj-abcDEF123456ghiJKL789mnoPQR"
 
-[deps]
+[install]
 run = ["git config --global user.email alice@corp.example"]
 {
   "home": "/home/dev",
@@ -1042,7 +1042,7 @@ format = "Bearer {secret}"
 RUST_LOG = "debug"
 OPENAI_API_KEY = "<redacted>"
 
-[deps]
+[install]
 run = ["git config --global user.email <name>"]
 {
   "home": "/home/dev",

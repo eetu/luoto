@@ -122,10 +122,10 @@ only with private access, which the request asks for (`sandbox request git.corp.
 without a terminal), and the UI has a switch. A name that resolves to this machine is refused:
 only `host.docker.internal` names it. It asks the same way for a system package or a
 toolchain the env should keep (`sandbox request --package postgresql-client`,
-`--tool node@24`): approving installs it and writes it into the env's `[deps] system` or
-`[tools]`, so a recreated container has it too. A plain variable the code needs comes with a
-value to confirm (`sandbox request --var RUST_LOG=debug`); a secret you add yourself
-(`luoto var set`, [environment variables](guides/env-vars.md)).
+`--tool node@24`): approving installs it and writes it into the env's `[install] packages`
+or `[install.tools]`, so a recreated container has it too. A plain variable the code needs
+comes with a value to confirm (`sandbox request --var RUST_LOG=debug`); a secret you add
+yourself (`luoto var set`, [environment variables](guides/env-vars.md)).
 
 For a project whose needs you don't know yet: `luoto init --open` (or `luoto
 egress open` later) lets the env reach any HTTP(S) host for an hour (`--open-for 2h`, `--for 2h`

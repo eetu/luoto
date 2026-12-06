@@ -122,8 +122,7 @@ below; a Finnish company named Luoto works in the same field.
 
 Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --fix` writes.
 
-- One schema at every layer, `[install]` replacing `[deps]` and `[tools]`.
-- With it, an end to what envs and VMs made by luoto 0.4 and 0.7 still get: the pre-0.4.4 env
+- An end to what envs and VMs made by luoto 0.4 and 0.7 still get: the pre-0.4.4 env
   shim (`env.rs`), the old shares (`shares.rs`) and the VM's read-only shares folder
   (`machine.rs`, which `doctor` accepts).
 

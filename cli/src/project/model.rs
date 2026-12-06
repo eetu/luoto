@@ -9,7 +9,7 @@ use shared::identity::PROJECT_FILE;
 use shared::policy::{Deny, Rule, RuleOrigin, rule_error};
 use shared::{presets, profiles};
 
-use crate::config::{Deps, EnvConfig, Repo, extend_unique};
+use crate::config::{EnvConfig, Install, Repo, extend_unique};
 use crate::deps;
 use crate::text::display;
 
@@ -33,7 +33,7 @@ pub struct ProjectConfig {
     #[serde(default, skip_serializing_if = "crate::config::Agents::is_empty")]
     pub agents: crate::config::Agents,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
-    pub deps: Deps,
+    pub install: Install,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub needs: crate::needs::Needs,
     /// Repositories cloned beside the project in the env, each at `/workspace/<name>`.
@@ -86,9 +86,6 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
              (`luoto egress open`)"
         );
     }
-    if table.contains_key("tools") {
-        bail!("{PROJECT_FILE} doesn't take [tools]: pin toolchains in mise.toml or .tool-versions");
-    }
     if table.contains_key("workspace") || table.contains_key("dangerously_pull_on_stop") {
         bail!(
             "{PROJECT_FILE} can't hold `workspace` or `dangerously_pull_on_stop`: whether an env's \
@@ -122,9 +119,9 @@ fn validate(p: &ProjectConfig) -> Result<()> {
         [
             ("presets", &p.presets),
             ("agents", &agents),
-            ("[deps] system", &p.deps.system),
-            ("[deps] run", &p.deps.run),
-            ("[deps] hosts", &p.deps.hosts),
+            ("[install] packages", &p.install.packages),
+            ("[install] run", &p.install.run),
+            ("[install] hosts", &p.install.hosts),
         ],
     )?;
     for n in &p.presets {
@@ -177,7 +174,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
             bail!("{PROJECT_FILE}: deny {}: {}", display(&d.host), display(&e));
         }
     }
-    deps::check(&p.deps, RuleOrigin::Sandbox).context(PROJECT_FILE)?;
+    deps::check(&p.install, RuleOrigin::Sandbox).context(PROJECT_FILE)?;
     crate::needs::check(&p.needs)?;
     if let Some(i) = &p.image
         && !i
@@ -249,7 +246,7 @@ pub fn layer(cfg: &mut EnvConfig, p: &ProjectConfig) {
         .collect();
     denies.append(&mut cfg.deny);
     cfg.deny = denies;
-    cfg.deps = deps::merged(&p.deps, &cfg.deps);
+    cfg.install = deps::merged(&p.install, &cfg.install);
     for (name, r) in &p.repos {
         // The env's own repo of a name (a folder of yours, say) replaces the project's, also
         // when the two differ only by case.
@@ -282,11 +279,10 @@ mod tests {
     use crate::config::{EnvConfig, Repo};
 
     #[test]
-    fn refuses_secrets_tools_and_risky_rules() {
+    fn refuses_secrets_and_risky_rules() {
         assert!(parse("[credentials.github]\ntoken = \"op://x\"").is_err());
         assert!(parse("[credentials.azure]\nsubscriptions = [\"x\"]").is_err());
         assert!(parse("[sandbox_secrets]\nX = \"op://x\"").is_err());
-        assert!(parse("[tools]\nnode = \"22\"").is_err());
         assert!(parse("[[allow]]\nhost = \"*\"").is_err());
         assert!(parse("[[allow]]\nhost = \"10.0.0.0/8\"").is_err());
         assert!(parse("[[allow]]\nhost = \"db.internal\"\nallow_private = true").is_err());
@@ -295,7 +291,7 @@ mod tests {
         for drop in [
             "presets = [\"-npm\"]",
             "agents = [\"-codex\"]",
-            "[deps]\nrun = [\"-x\"]",
+            "[install]\nrun = [\"-x\"]",
         ] {
             let err = parse(drop).unwrap_err();
             assert!(format!("{err:#}").contains("only an env's own"), "{err:#}");
@@ -419,8 +415,10 @@ mod tests {
 ports = [5173]
 [[allow]]
 host = "api.stripe.com"
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
+[install.tools]
+java = "21"
 [needs]
 github = ["acme/web"]
 credentials = ["anthropic"]
@@ -436,7 +434,8 @@ credentials = ["anthropic"]
         assert_eq!(cfg.presets, ["debian", "npm"]);
         assert_eq!(cfg.ports, [5173, 3000]);
         assert_eq!(cfg.allow[0].id.as_deref(), Some("project-1"));
-        assert_eq!(cfg.deps.system, ["libpq-dev"]);
+        assert_eq!(cfg.install.packages, ["libpq-dev"]);
+        assert_eq!(cfg.install.tools["java"].as_str(), Some("21"));
         let needs = crate::needs::snippets("web", &p.needs, &cfg, &Default::default());
         assert_eq!(needs.len(), 2);
         assert!(needs[0].contains("repos = [\"acme/web\"]"));

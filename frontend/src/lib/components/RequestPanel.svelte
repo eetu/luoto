@@ -359,7 +359,7 @@
         <p class="muted small">{denied.failed}</p>
         <p class="small">
           Allow {denied.hosts.length === 1 ? "it" : "them"} for this env's installs and try again? Kept
-          in its file under [deps] hosts, and open, read-only, only while installs run.
+          in its file under [install] hosts, and open, read-only, only while installs run.
         </p>
         <div class="actions">
           <button

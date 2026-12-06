@@ -56,14 +56,18 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
     extend_unique(&mut p.deny, own.deny.iter().cloned());
 
-    extend_unique(&mut p.deps.system, own.deps.system.iter().cloned());
-    extend_unique(&mut p.deps.run, own.deps.run.iter().cloned());
-    for h in &own.deps.hosts {
+    extend_unique(
+        &mut p.install.packages,
+        own.install.packages.iter().cloned(),
+    );
+    extend_unique(&mut p.install.run, own.install.run.iter().cloned());
+    for h in &own.install.hosts {
         match rule_error(&Rule::read(h), RuleOrigin::Sandbox) {
             Some(i) => left_out.push(format!("install host {}: {}", display(h), i.message)),
-            None => extend_unique(&mut p.deps.hosts, [h.clone()]),
+            None => extend_unique(&mut p.install.hosts, [h.clone()]),
         }
     }
+    p.install.tools.extend(own.install.tools.clone());
 
     let mut folders = Vec::new();
     for (name, r) in &own.workspace.repos {
@@ -109,17 +113,6 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
         left_out.push(format!(
             "{}: your env's drops (the team's file keeps what it has)",
             display(&own.drops.names().join(", "))
-        ));
-    }
-    if !own.tools.is_empty() {
-        let tools: Vec<String> = own
-            .tools
-            .iter()
-            .map(|(k, v)| display(&format!("{k} = {v}")))
-            .collect();
-        left_out.push(format!(
-            "toolchain defaults ({}): the project pins toolchains in mise.toml",
-            tools.join(", ")
         ));
     }
     let c = &own.credentials;
@@ -215,7 +208,7 @@ open = true
 [agents.claude]
 model = "opus"
 
-[tools]
+[install.tools]
 node = "lts"
 
 [workspace]
@@ -290,8 +283,8 @@ DATABASE_URL = "op://Dev/db/url"
 [env]
 RUST_LOG = "debug"
 
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
 run = ["git config --global pull.rebase true"]
 hosts = ["dl.k8s.io", "*"]
 "#;
@@ -330,8 +323,9 @@ hosts = ["dl.k8s.io", "*"]
         assert_eq!(p.allow[1].note.as_deref(), Some("approved request #3"));
         assert_eq!(p.allow[2].mode, Mode::Tunnel);
         assert_eq!(p.deny.len(), 1);
-        assert_eq!(p.deps.hosts, ["dl.k8s.io"]);
-        assert_eq!(p.deps.run.len(), 1);
+        assert_eq!(p.install.hosts, ["dl.k8s.io"]);
+        assert_eq!(p.install.run.len(), 1);
+        assert_eq!(p.install.tools["node"].as_str(), Some("lts"));
         assert_eq!(p.repos.keys().collect::<Vec<_>>(), ["api"]);
         assert_eq!(p.repos["api"].branch.as_deref(), Some("dev"));
         assert_eq!(p.needs, crate::needs::Needs::default());
@@ -345,7 +339,6 @@ hosts = ["dl.k8s.io", "*"]
             "repo lib: your folder",
             "repo lan:",
             "image localhost/mine:dev",
-            "toolchain defaults (node = \"lts\")",
             "credentials (github, azure_devops, anthropic, custom.stripe)",
             "sandbox secrets (DATABASE_URL)",
             "1 mute ",
@@ -366,7 +359,7 @@ note = "payments test API"
 [agents.claude]
 model = "sonnet"
 effort = "high"
-[deps]
+[install]
 run = ["make setup"]
 [needs]
 credentials = ["anthropic"]
@@ -388,7 +381,7 @@ note = "payments test API"
 [[allow]]
 id = "r2"
 host = "pypi.org"
-[deps]
+[install]
 run = ["make setup"]
 [workspace.repos.API]
 dir = "/home/me/api"
@@ -406,7 +399,7 @@ branch = "next"
         assert_eq!(claude.model.as_deref(), Some("opus"));
         assert_eq!(claude.effort.as_deref(), Some("high"));
         assert_eq!(p.allow.len(), 2);
-        assert_eq!(p.deps.run, ["make setup"]);
+        assert_eq!(p.install.run, ["make setup"]);
         assert_eq!(p.needs.credentials, ["anthropic"]);
         assert_eq!(p.repos.keys().collect::<Vec<_>>(), ["WEB", "api"]);
         assert_eq!(p.repos["WEB"].branch.as_deref(), Some("next"));

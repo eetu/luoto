@@ -6,13 +6,13 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item, Key, Table};
 
 /// One format to the next: edits the document and says what it changed, for the user.
 type Step = fn(&mut DocumentMut) -> Vec<String>;
 
 /// `MIGRATIONS[i]` upgrades format `i + 1` to `i + 2`.
-const MIGRATIONS: &[Step] = &[servers_and_shares];
+const MIGRATIONS: &[Step] = &[servers_and_shares, install];
 
 /// The format this version reads and writes.
 pub const CURRENT: u32 = MIGRATIONS.len() as u32 + 1;
@@ -41,6 +41,69 @@ fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
             notes.push("shares are `name = { from = \"…\" }`, kept live".into());
         }
     }
+    notes
+}
+
+/// Format 2 to 3: `[deps]` and `[tools]` are one `[install]`, the same table at every layer:
+/// `system` is its `packages`, the toolchains its `tools`.
+fn install(doc: &mut DocumentMut) -> Vec<String> {
+    let root = doc.as_table_mut();
+    // Either one not a table is left for the parse to refuse, as it did.
+    if ["deps", "tools"]
+        .iter()
+        .any(|k| root.get(k).is_some_and(|i| !i.is_table_like()))
+    {
+        return Vec::new();
+    }
+    let deps = root.remove_entry("deps");
+    let tools = root.remove_entry("tools");
+    let mut notes = Vec::new();
+    let (key, mut install) = match deps {
+        None if tools.is_none() => return notes,
+        None => {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            (Key::new("install"), t)
+        }
+        Some((key, item)) => {
+            let key = Key::new("install").with_leaf_decor(key.leaf_decor().clone());
+            let mut t = item.into_table().unwrap_or_default();
+            if t.contains_key("system") {
+                notes.push("`[deps]` is now `[install]`, its `system` `packages`".into());
+                // In order, so the keys and the comments around them stay where they were.
+                let keys: Vec<String> = t.iter().map(|(k, _)| k.to_string()).collect();
+                for k in keys {
+                    let Some((k, v)) = t.remove_entry(&k) else {
+                        continue;
+                    };
+                    let k = if k.get() == "system" {
+                        Key::new("packages").with_leaf_decor(k.leaf_decor().clone())
+                    } else {
+                        k
+                    };
+                    t.insert_formatted(&k, v);
+                }
+            } else {
+                notes.push("`[deps]` is now `[install]`".into());
+            }
+            t.set_dotted(false);
+            (key, t)
+        }
+    };
+    if let Some((_, item)) = tools {
+        notes.push("`[tools]` is now `[install.tools]`".into());
+        let mut t = item.into_table().unwrap_or_default();
+        t.set_dotted(false);
+        // `[install]` where the first of the two was, its tools right under it.
+        let at = match (install.position(), t.position()) {
+            (Some(a), Some(b)) if !install.is_implicit() => Some(a.min(b)),
+            (a, b) => b.or(a),
+        };
+        install.set_position(at);
+        t.set_position(at);
+        install.insert("tools", Item::Table(t));
+    }
+    root.insert_formatted(&key, Item::Table(install));
     notes
 }
 
@@ -267,12 +330,13 @@ mod tests {
         assert_eq!(cfg.servers["mtplx"].api, ["anthropic"]);
         assert!(!up.text.contains("model_servers"), "{}", up.text);
         assert!(
-            up.text.starts_with("# my env\nversion = 2\n"),
+            up.text
+                .starts_with(&format!("# my env\nversion = {CURRENT}\n")),
             "{}",
             up.text
         );
         let plain = upgrade_with(Path::new("y.toml"), "agents = []\n", MIGRATIONS).unwrap();
-        assert!(plain.notes.is_empty() && plain.text.contains("version = 2"));
+        assert!(plain.notes.is_empty() && plain.text.contains(&format!("version = {CURRENT}")));
     }
 
     #[test]
@@ -342,6 +406,74 @@ mod tests {
         let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
         assert_eq!(cfg.shares["recordings"].from, "/Users/me/Recordings");
         assert!(crate::shares::check_config(&cfg.shares).is_ok());
+    }
+
+    #[test]
+    fn format_2_deps_and_tools_are_one_install_where_the_first_of_them_was() {
+        let old = "version = 2\npresets = [\"debian\"]\n\n# defaults\n[tools]\nnode = \"22\"\n\n\
+                   [resources]\ncpus = 2\n\n# what the env installs\n[deps]\n\
+                   hosts = [\"dl.k8s.io\"]\n# apt\nsystem = [\"jq\"] # small\n";
+        let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+        assert_eq!(
+            up.notes,
+            [
+                "`[deps]` is now `[install]`, its `system` `packages`",
+                "`[tools]` is now `[install.tools]`"
+            ]
+        );
+        let cfg: crate::config::EnvConfig = toml::from_str(&up.text).unwrap();
+        assert_eq!(cfg.install.packages, ["jq"]);
+        assert_eq!(cfg.install.hosts, ["dl.k8s.io"]);
+        assert_eq!(cfg.install.tools["node"].as_str(), Some("22"));
+        assert_eq!(cfg.resources.cpus, Some(2.0));
+        let at = |s: &str| {
+            up.text
+                .find(s)
+                .unwrap_or_else(|| panic!("no {s} in {}", up.text))
+        };
+        assert!(at("[install]") < at("[install.tools]"), "{}", up.text);
+        assert!(at("[install.tools]") < at("[resources]"), "{}", up.text);
+        for kept in [
+            "# what the env installs\n[install]",
+            "# apt\npackages = ",
+            "] # small",
+        ] {
+            assert!(up.text.contains(kept), "lost `{kept}`: {}", up.text);
+        }
+        assert!(
+            !up.text.contains("deps") && !up.text.contains("system"),
+            "{}",
+            up.text
+        );
+    }
+
+    #[test]
+    fn format_2_tools_alone_are_install_tools_and_deps_alone_install() {
+        let tools = upgrade_with(
+            Path::new("x.toml"),
+            "version = 2\n[tools]\njava = \"21\"\n",
+            MIGRATIONS,
+        )
+        .unwrap();
+        assert!(
+            tools.text.contains("[install.tools]\njava = \"21\""),
+            "{}",
+            tools.text
+        );
+        assert!(!tools.text.contains("[install]\n"), "{}", tools.text);
+        let deps = upgrade_with(
+            Path::new("x.toml"),
+            "version = 2\n[deps]\nrun = [\"make\"]\n",
+            MIGRATIONS,
+        )
+        .unwrap();
+        assert_eq!(deps.notes, ["`[deps]` is now `[install]`"]);
+        let cfg: crate::config::EnvConfig = toml::from_str(&deps.text).unwrap();
+        assert_eq!(cfg.install.run, ["make"]);
+        // Not a table: refused as it was, not dropped.
+        let wrong =
+            upgrade_with(Path::new("x.toml"), "version = 2\ndeps = 1\n", MIGRATIONS).unwrap();
+        assert!(toml::from_str::<crate::config::EnvConfig>(&wrong.text).is_err());
     }
 
     #[test]

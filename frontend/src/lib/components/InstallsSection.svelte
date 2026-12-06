@@ -91,7 +91,7 @@
           <dt>setup commands</dt>
           <dd class:warn={installs.deps_current === false}>
             {installs.commands.length}{installs.deps_current === false
-              ? ", not run for [deps] as it is"
+              ? ", not run for [install] as it is"
               : ""}
           </dd>
         {/if}

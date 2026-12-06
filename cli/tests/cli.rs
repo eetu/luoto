@@ -61,7 +61,7 @@ impl Home {
         std::fs::create_dir_all(config.join("envs")).unwrap();
         std::fs::write(
             config.join("config.toml"),
-            format!("version = 2\nruntime = \"{}\"\n", stub.display()),
+            format!("version = 3\nruntime = \"{}\"\n", stub.display()),
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
@@ -230,7 +230,7 @@ impl Drop for Ui {
     }
 }
 
-const ENV: &str = "version = 2\npresets = [\"debian\"]\n";
+const ENV: &str = "version = 3\npresets = [\"debian\"]\n";
 
 #[test]
 fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
@@ -559,7 +559,7 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
     let text = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,
-        format!("{text}\n[deps]\nsystem = [\"jq\", \"ripgrep\"]\n"),
+        format!("{text}\n[install]\npackages = [\"jq\", \"ripgrep\"]\n"),
     )
     .unwrap();
     h.accept_project(
@@ -568,8 +568,8 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
     );
     h.write_env(
         "web",
-        "version = 2\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
-         [deps]\nsystem = [\"-jq\"]\n",
+        "version = 3\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
+         [install]\npackages = [\"-jq\"]\n",
     );
     let installs: serde_json::Value =
         serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
@@ -634,7 +634,7 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
 fn agent_rm_of_an_agent_its_own_file_and_luoto_toml_both_give_drops_it() {
     let h = Home::new();
     h.accept_project("web", "agents = [\"claude\"]\n");
-    h.write_env("web", "version = 2\nagents = [\"claude\"]\n");
+    h.write_env("web", "version = 3\nagents = [\"claude\"]\n");
     let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
     assert!(
         rm.contains("drops `claude`, which its luoto.toml gives")
@@ -661,14 +661,14 @@ fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refu
     .unwrap();
     h.write_env(
         "web",
-        "version = 2\nagents = [\"claude\"]\nuses = [\"work\"]\n",
+        "version = 3\nagents = [\"claude\"]\nuses = [\"work\"]\n",
     );
     let list = h.ok(&["agent", "list", "-e", "web"]).stdout;
     assert!(list.contains("env:WORK_KEY"), "{list}");
 
     h.write_env(
         "web",
-        "version = 2\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
+        "version = 3\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
     );
     let refused = h.run(&["agent", "list", "-e", "web"]);
     assert_eq!(refused.code, 1, "{}", refused.all());
@@ -704,7 +704,7 @@ fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_
     let dir = h.home().join("web");
     std::fs::create_dir_all(&dir).unwrap();
     let env = format!(
-        "version = 2\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
+        "version = 3\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
         dir.display()
     );
     h.write_env("web", &env);
@@ -762,11 +762,11 @@ fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
 fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
     let h = Home::new();
     let old = "[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
-               [shares]\ndata = \"/srv/data\"\n";
+               [shares]\ndata = \"/srv/data\"\n\n[tools]\nnode = \"22\"\n";
     h.write_env("old", old);
     let status = h.ok(&["status", "-e", "old"]);
     assert_eq!(
-        status.stderr.matches("read as 2").count(),
+        status.stderr.matches("read as 3").count(),
         1,
         "{}",
         status.stderr
@@ -782,14 +782,16 @@ fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
         "n",
     ]);
     assert!(
-        saved.stderr.contains("is now config format 2"),
+        saved.stderr.contains("is now config format 3"),
         "{}",
         saved.stderr
     );
-    assert!(!saved.stderr.contains("read as 2"), "{}", saved.stderr);
+    assert!(!saved.stderr.contains("read as 3"), "{}", saved.stderr);
     let now = h.read_env("old");
     assert!(
-        now.contains("[servers.m]") && now.contains("data = { from = "),
+        now.contains("[servers.m]")
+            && now.contains("data = { from = ")
+            && now.contains("[install.tools]\nnode = \"22\""),
         "{now}"
     );
     assert!(h.env_file("old").with_extension("toml.v1").exists());
@@ -1063,7 +1065,7 @@ fn a_variable_is_set_listed_and_removed_and_the_file_loads_each_time() {
 #[test]
 fn status_text_and_json_name_the_same_rules_and_no_secret() {
     let h = Home::new();
-    let env = "version = 2\npresets = [\"debian\"]\n\n\
+    let env = "version = 3\npresets = [\"debian\"]\n\n\
                [[allow]]\nid = \"r1a2b3c\"\n\
                host = \"a-rather-long-host-name.internal-services.corp.example.com\"\n\
                access = \"read\"\npaths = [\"/v1/**\", \"/v2/items/**\"]\n\
@@ -1374,8 +1376,8 @@ fn denied_install_env(h: &Home) {
     h.write_env(
         "web",
         &format!(
-            "{ENV}\n[tools]\nemsdk = \"6.0.2\"\n\n[deps]\nsystem = [\"libgbm1\"]\n\
-             hosts = [\"dl.example\"]\n"
+            "{ENV}\n[install]\npackages = [\"libgbm1\"]\nhosts = [\"dl.example\"]\n\n\
+             [install.tools]\nemsdk = \"6.0.2\"\n"
         ),
     );
     let state = h.dir.path().join("luoto/data/envs/web");
@@ -2236,7 +2238,7 @@ impl Home {
         std::fs::write(
             self.dir.path().join("luoto/config/config.toml"),
             format!(
-                "version = 2\nruntime = \"{}\"\n",
+                "version = 3\nruntime = \"{}\"\n",
                 bin.join("container").display()
             ),
         )

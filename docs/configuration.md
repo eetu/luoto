@@ -19,7 +19,7 @@ ports = [5173]                # published by the gate itself (servers listening 
 # auto_forward = false        # don't forward listening ports to localhost here
 # transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
 
-[tools]                       # default toolchains; the project's own version files win
+[install.tools]               # default toolchains; the project's own version files win
 node = "lts"
 
 [workspace]
@@ -140,17 +140,17 @@ file = "~/certs/corp-ca.pem"  # or `pem = """…"""`, as accepting a project's [
 cpus = 4
 memory = "8g"
 
-[deps]                        # installed in the env on `up`
-system = ["postgresql-client"]                  # apt / apk / dnf, whichever the image has
+[install]                     # installed in the env on `up`
+packages = ["postgresql-client"]                # apt / apk / dnf, whichever the image has
 run = ["git config --global pull.rebase true"]  # as you, in your home; keep them repeatable
 hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 ```
 
-`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
+`config.toml` takes `[install]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
 and `sudo` too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
 for every env that has that agent; an env's own, and its `luoto.toml`'s, come on top.
 An env's own file drops what those give it with `-name` in `presets`, `agents` and its
-`[deps]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
+`[install]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
 and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
 `luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env>` lists
 each setting the env applies and marks what `luoto up` leaves out: what its file drops, what
@@ -161,8 +161,8 @@ file, its `luoto.toml`, `config.toml`, a library, the organization baseline, the
 presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
 agents = ["-codex"]
 
-[deps]
-system = ["-jq"]              # config.toml's jq, but not in this env
+[install]
+packages = ["-jq"]            # config.toml's jq, but not in this env
 ```
 
 Credentials go in each env's own file, so none reaches an env that doesn't name it. Ones that
@@ -308,7 +308,7 @@ The env's user has passwordless sudo, so tools and agents can install what they 
 any machine. `sudo = false` (`luoto sudo off -e <env>`, or `luoto init --no-sudo`) leaves it no
 way to root: no sudo rule, and the dev container runs with `no-new-privileges`, so `sudo`, `su`
 and every other setuid program gain nothing. System packages then come only through installs
-you approve (`[deps] system`, a package the sandbox requests); toolchains and user installs
+you approve (`[install] packages`, a package the sandbox requests); toolchains and user installs
 (`npm i -g`, `pipx`) work as before. What luoto runs as root in the env (those installs, its
 own setup) runs in root's own environment, never the image's: a system PATH (with the image's
 own folders only where the user can't write), `HOME=/root`, and no loader or interpreter
@@ -323,8 +323,8 @@ env with sudo off there.
 ```toml
 sudo = false                  # in an env's file, config.toml (every env) or a luoto.toml
 
-[deps]                        # system packages then come only from installs you approve
-system = ["postgresql-client"]
+[install]                     # system packages then come only from installs you approve
+packages = ["postgresql-client"]
 ```
 
 ## Organization baseline
@@ -382,11 +382,11 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
   `luoto init` again in an env's folder offers what the project suggests now and the env lacks
   (it only adds).
 - `up` installs whatever the project now pins and the env lacks, in every folder that pins
-  something (checked offline, so it is quick when nothing changed). `[tools]` in the env or
-  `config.toml` gives defaults for tools the project doesn't pin; your own `~/.config/mise`
-  (via `~/.config/luoto/home/`) sits in between.
+  something (checked offline, so it is quick when nothing changed). `[install.tools]` in the
+  env, its `luoto.toml` or `config.toml` gives defaults for tools the project doesn't pin; your
+  own `~/.config/mise` (via `~/.config/luoto/home/`) comes between those and the project's.
 - A runtime the project names only in prose, such as Java for a pyspark project, goes in with
-  `luoto init --tool java=21` (or `java = "21"` under the env's `[tools]`): mise installs
+  `luoto init --tool java=21` (or `java = "21"` under the env's `[install.tools]`): mise installs
   Temurin 21, and `corretto-21` or `zulu-21` pick another vendor. A committed `.java-version`
   or `mise.toml` gives it to every clone.
 - Inside the env, you or an agent add a language with `mise use go@1.23` (it writes
@@ -402,7 +402,7 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
   one takes `luoto allow proxy.golang.org --path '/<host>/**'` and
   `luoto allow sum.golang.org --path '/lookup/<host>/**'`.
 - When an install is denied hosts the presets don't know, they are named with the question
-  whether to allow them for installs (saved to `[deps] hosts`), then the install runs again, as
+  whether to allow them for installs (saved to `[install] hosts`), then the install runs again, as
   long as each retry is denied new ones: `up` and `luoto approve` on a terminal, the request's
   panel in `luoto ui` (the install's output shows in the
   panel under the env's egress). Without a terminal, `luoto approve` leaves the

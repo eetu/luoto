@@ -799,7 +799,7 @@ struct Decision {
     /// A variable request's answer: its plain value.
     #[serde(default)]
     var: Option<String>,
-    /// An install request: hosts its install may reach too, saved to the env's `[deps] hosts`
+    /// An install request: hosts its install may reach too, saved to the env's `[install] hosts`
     /// (those the gate denied it, as the user allowed them).
     #[serde(default)]
     install_hosts: Vec<String>,

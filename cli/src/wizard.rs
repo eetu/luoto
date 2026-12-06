@@ -284,6 +284,7 @@ fn toolchains(p: &mut Proposal) -> Result<()> {
     }
     let current: Vec<String> = p
         .cfg
+        .install
         .tools
         .iter()
         .map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default()))
@@ -303,13 +304,13 @@ fn toolchains(p: &mut Proposal) -> Result<()> {
     else {
         return Ok(());
     };
-    p.cfg.tools = answer
+    p.cfg.install.tools = answer
         .split_whitespace()
         .filter_map(|t| t.split_once('='))
         .map(|(k, v)| (k.to_string(), toml::Value::String(v.to_string())))
         .collect();
     // A runtime's packages come from its registry, which the env can't read without the preset.
-    for tool in p.cfg.tools.keys() {
+    for tool in p.cfg.install.tools.keys() {
         if let Some(preset) = detect::preset_for(tool)
             && !p.cfg.presets.iter().any(|x| x == preset)
         {

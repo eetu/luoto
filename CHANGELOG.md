@@ -7,6 +7,17 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- A `luoto.toml` pins toolchains its repository's own files don't, in `[install.tools]` (Java
+  for a pyspark project, say); `luoto project suggest` carries an env's into it.
+
+### Changed
+
+- `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, a `luoto.toml` and an
+  env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
+  they were; `luoto doctor --fix` rewrites them.
+
 ## [0.8.6] - 2026-12-06
 
 ### Added

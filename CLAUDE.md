@@ -89,11 +89,12 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   same files inside it (`deps::detect_in_env`: size-capped, printed through
   `text::display`) and adds presets only after the user confirms; `up` offers the same after
   it clones repos.
-- An install runs by part (`deps::Scope`: an approved package runs `[deps]`, a tool the
-  toolchains), and a host the gate denies it is the user's to answer (`deps::Answer`: allow
-  into `[deps] hosts` and retry, stop, or later, which leaves a request pending); the terminal,
-  `luoto approve --install-host` and the UI answer alike. `installs.rs` keeps how each part
-  last ended (`installs.json` in the env's state) and reads what the env holds only when asked.
+- An install runs by part (`deps::Scope`: an approved package runs the packages and setup
+  commands, a tool the toolchains), and a host the gate denies it is the user's to answer
+  (`deps::Answer`: allow into `[install] hosts` and retry, stop, or later, which leaves a
+  request pending); the terminal, `luoto approve --install-host` and the UI answer alike.
+  `installs.rs` keeps how each part last ended (`installs.json` in the env's state) and reads
+  what the env holds only when asked.
 - `push.rs` owns a push the gate's guard refuses (a workflow change): the sandbox asks
   (`sandbox request --push`), luoto streams a bundle of the commits from the env, size-capped,
   into `<data>/pushes/<env>` (gone with the env), takes no ref but the branch asked for,
@@ -138,7 +139,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
   `env::layered`, which a command reads once through an `env::Env`, never across a question).
   A check whether the env has a credential reads `env::own`; a change writes its file alone.
-  An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers under it give
+  An env's own `-name` in `presets`, `agents` and `[install]` drops what layers under it give
   (`Drops` in `config/types.rs`, applied in `env::layered`); nowhere else takes one.
 - `baseline.rs` owns the organization baseline (`paths::baseline`, a file of the machine's):
   `env::layered` puts it on the config, `compile` leaves out what it refuses (`left_out`,
