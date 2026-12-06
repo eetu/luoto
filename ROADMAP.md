@@ -122,9 +122,9 @@ below; a Finnish company named Luoto works in the same field.
 
 Each change is a format migration (`cli/src/format.rs`), which `luoto doctor --fix` writes.
 
-- An end to what envs and VMs made by luoto 0.4 and 0.7 still get: the pre-0.4.4 env
-  shim (`env.rs`), the old shares (`shares.rs`) and the VM's read-only shares folder
-  (`machine.rs`, which `doctor` accepts).
+- An end to what VMs made by luoto 0.7 still get: the read-only shares folder (`machine.rs`,
+  which `doctor` accepts) and the clones in it (`shares.rs`). It needs the mount taken off the
+  VM in place, tried on such a VM: refused, the VM is made anew and its envs' volumes go.
 
 ## Internals
 

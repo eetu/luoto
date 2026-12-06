@@ -215,9 +215,7 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
     } else {
         rt.create_volume(&names::vault_sockets(), &labels("", "vault"))?;
     }
-    if start_or_create(ctx, &spec, image_id, None)? == Launch::Created {
-        remove_old_vault_net(ctx);
-    }
+    start_or_create(ctx, &spec, image_id, None)?;
     wait_until(Duration::from_secs(20), || ctl::vault_status(rt).ok())
         .context("vault did not come up")
 }
@@ -246,15 +244,6 @@ fn nat_network(
         })?;
     }
     rt.create_bridge_network(net, subnet, labels)
-}
-
-/// The network every gate shared with the vault before luoto 0.4.4, once the vault and the
-/// gates were made anew without it. Until the last of them is, removing it fails.
-fn remove_old_vault_net(ctx: &Ctx) {
-    let net = names::old_vault_net();
-    if ctx.rt.network_exists(&net) {
-        let _ = ctx.rt.run(["network", "rm", &net]);
-    }
 }
 
 /// Memory of the gate and vault: their VMs on Apple (its default is 1 GB a container), their
@@ -1749,9 +1738,6 @@ fn start_gate(
     // With a running gate this comes before `apply_policy` (`sync::bind_vault`).
     sync::bind_vault(ctx, env, state, &p.compiled)?;
     let launch = start_or_create(ctx, &gate_spec(ctx, env, p, &a), image_id, None)?;
-    if launch == Launch::Created {
-        remove_old_vault_net(ctx);
-    }
     let gs = wait_until(Duration::from_secs(20), || ctl::gate_status(rt, env).ok())
         .with_context(|| format!("gate for `{env}` did not come up (see `luoto logs -e {env}`)"))?;
     if gs.ca_pem_sha256 != Some(env_ca.pem_sha256()) {

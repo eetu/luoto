@@ -63,12 +63,6 @@ pub fn vault_sockets() -> String {
     format!("{}-vault-sock", instance())
 }
 
-/// The network luoto 0.4.3 and earlier attach every gate and the vault to, removed once
-/// nothing is attached to it.
-pub fn old_vault_net() -> String {
-    vault()
-}
-
 pub const LABEL_ENV: &str = shared::label!("env");
 pub const LABEL_ROLE: &str = shared::label!("role");
 pub const LABEL_SPEC: &str = shared::label!("spec");
