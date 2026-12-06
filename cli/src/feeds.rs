@@ -299,7 +299,7 @@ fn ask_token(ctx: &Ctx, feed: &Feed) -> Result<Option<String>> {
             format!("{} of {host}.", capitalized(token_kind(feed))),
         ),
     };
-    let title = format!("luoto {label}");
+    let title = format!("{} {label}", shared::identity::NAME);
     let how = crate::text::wrap(&how, "  ", crate::text::columns());
     let help = menu_help("later");
     let ask = SecretAsk {

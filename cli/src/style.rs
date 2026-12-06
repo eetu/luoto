@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 
 use crate::progress::Accent;
 
+/// What starts the line of an error that ends a command.
+pub const ERROR_LABEL: &str = concat!(shared::product!(), ": ");
+
 const BOLD: &str = "\x1b[1m";
 const DIM: &str = "\x1b[2m";
 /// Ends bold and dim.
@@ -390,7 +393,7 @@ impl Style {
         };
         let (key, value) = rest.split_at(end);
         let shown = value.trim_start();
-        let value = if shown.starts_with("luoto ") && !shown.contains('`') {
+        let value = if shown.starts_with(concat!(shared::product!(), " ")) && !shown.contains('`') {
             format!(
                 "{}{}",
                 &value[..value.len() - shown.len()],

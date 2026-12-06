@@ -7,20 +7,22 @@
 
 use std::net::Ipv4Addr;
 
+use shared::identity::{DEV_INSTANCE, IMAGE_PREFIX, NAME};
+
 pub fn instance() -> &'static str {
     if crate::release::pinned() {
-        "luoto"
+        NAME
     } else {
-        "luoto-dev"
+        DEV_INSTANCE
     }
 }
 
 /// The instance that shares this one's VM.
 pub fn other_instance() -> &'static str {
-    if instance() == "luoto" {
-        "luoto-dev"
+    if instance() == NAME {
+        DEV_INSTANCE
     } else {
-        "luoto"
+        NAME
     }
 }
 
@@ -67,11 +69,11 @@ pub fn old_vault_net() -> String {
     vault()
 }
 
-pub const LABEL_ENV: &str = "luoto.env";
-pub const LABEL_ROLE: &str = "luoto.role";
-pub const LABEL_SPEC: &str = "luoto.spec";
+pub const LABEL_ENV: &str = shared::label!("env");
+pub const LABEL_ROLE: &str = shared::label!("role");
+pub const LABEL_SPEC: &str = shared::label!("spec");
 /// On a dev container made with `sudo = false`: `off`.
-pub const LABEL_SUDO: &str = "luoto.sudo";
+pub const LABEL_SUDO: &str = shared::label!("sudo");
 
 /// The env's dev container, and its ssh host alias.
 pub fn dev(env: &str) -> String {
@@ -135,7 +137,7 @@ fn octets_of(release: bool) -> std::ops::RangeInclusive<u8> {
 }
 
 pub fn image(component: &str, tag: &str) -> String {
-    format!("localhost/luoto-{component}:{tag}")
+    format!("localhost/{IMAGE_PREFIX}{component}:{tag}")
 }
 
 /// Whether a container, network or volume labelled with `env` and `role` has the name
@@ -200,11 +202,12 @@ mod tests {
         }
         // A release's env `dev-web` (older than the rule against such names) and a source
         // build's env `web` share a container name; the env label tells them apart.
-        assert!(named_by("luoto", "luoto-dev-web", "dev-web", "dev"));
-        assert!(!named_by("luoto", "luoto-dev-web", "web", "dev"));
-        assert!(named_by("luoto-dev", "luoto-dev-web", "web", "dev"));
-        assert!(!named_by("luoto", "luoto-web", "", "dev"));
-        assert!(!named_by("luoto", "luoto-vault", "web", "vault"));
+        let dev_web = format!("{DEV_INSTANCE}-web");
+        assert!(named_by(NAME, &dev_web, "dev-web", "dev"));
+        assert!(!named_by(NAME, &dev_web, "web", "dev"));
+        assert!(named_by(DEV_INSTANCE, &dev_web, "web", "dev"));
+        assert!(!named_by(NAME, &format!("{NAME}-web"), "", "dev"));
+        assert!(!named_by(NAME, &format!("{NAME}-vault"), "web", "vault"));
         assert_eq!(env_of_dev(&dev("dev-web")), Some("dev-web"));
         assert_eq!(env_of_dev(&format!("{}-", instance())), None);
         assert_eq!(env_of_dev(&format!("other-{}", dev("web"))), None);

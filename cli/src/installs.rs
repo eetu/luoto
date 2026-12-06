@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use shared::identity::PROJECT_FILE;
 use shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile};
@@ -211,7 +212,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
         } else if ctx.global.deps.system.iter().any(|s| s == name) {
             "config.toml"
         } else {
-            "luoto.toml"
+            PROJECT_FILE
         }
         .into()
     };
@@ -269,14 +270,17 @@ fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String,
             let from = if own.tools.contains_key(&name) {
                 "this env".to_string()
             } else if cfg.tools.contains_key(&name) {
-                "luoto.toml".to_string()
+                PROJECT_FILE.to_string()
             } else if ctx.global.tools.contains_key(&name) {
                 "config.toml".to_string()
             } else {
                 cfg.agents
                     .names()
                     .find(|a| profiles::agent(a).is_some_and(|p| p.tools.contains_key(&name)))
-                    .map_or_else(|| "luoto".to_string(), |a| format!("agent {a}"))
+                    .map_or_else(
+                        || shared::identity::NAME.to_string(),
+                        |a| format!("agent {a}"),
+                    )
             };
             let wanted = match v {
                 toml::Value::String(s) => s,
@@ -305,7 +309,7 @@ fn tool_rows(
                 let from = match source {
                     Some(deps::MISE_CONF) => wanted
                         .get(name)
-                        .map_or_else(|| "luoto".to_string(), |(_, f)| f.clone()),
+                        .map_or_else(|| shared::identity::NAME.to_string(), |(_, f)| f.clone()),
                     Some(path) => show(&source_shown(path, home)),
                     None => "mise".to_string(),
                 };

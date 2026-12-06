@@ -27,7 +27,7 @@ pub use self::review::{
 pub use self::show::{deny_line, diff, print_entries, rule_line, summary_under};
 pub use self::suggest::suggest;
 
-pub const FILE: &str = "luoto.toml";
+pub const FILE: &str = shared::identity::PROJECT_FILE;
 
 /// Where an env stands with its project's luoto.toml.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

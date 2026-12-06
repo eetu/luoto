@@ -30,7 +30,7 @@ struct ErrorResponse {
 /// Where tokens are minted: Entra ID, or the integration tests' server.
 fn login_base() -> String {
     #[cfg(feature = "test-hooks")]
-    if let Ok(base) = std::env::var("LUOTO_TEST_AZURE_LOGIN") {
+    if let Ok(base) = std::env::var(shared::identity::vars::TEST_AZURE_LOGIN) {
         return base;
     }
     format!("https://{LOGIN_HOST}")

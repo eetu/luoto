@@ -42,9 +42,9 @@ const MARK: &[u8] = b"SECRET-KEY-0c0ffee";
 fn config(cases: u32) -> Config {
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse().ok());
     Config {
-        cases: env("LUOTO_SIM_CASES").map_or(cases, |n: u64| n as u32),
+        cases: env(shared::env_var!("SIM_CASES")).map_or(cases, |n: u64| n as u32),
         failure_persistence: None,
-        rng_seed: RngSeed::Fixed(env("LUOTO_SIM_SEED").unwrap_or(0x006c_756f_746f)),
+        rng_seed: RngSeed::Fixed(env(shared::env_var!("SIM_SEED")).unwrap_or(0x006c_756f_746f)),
         ..Config::default()
     }
 }

@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared::ctl::{GateCtl, VaultStatus};
+use shared::identity::{GATE_STATE_DIR, NAME, OPT_DIR, PROJECT_FILE, RUN_DIR, vars};
 use shared::provision::Step;
 
 use crate::ca::EnvCa;
@@ -55,7 +56,7 @@ fn labels(env: &str, role: &str) -> Vec<(String, String)> {
     vec![
         (names::LABEL_ENV.into(), env.into()),
         (names::LABEL_ROLE.into(), role.into()),
-        ("luoto.version".into(), shared::VERSION.into()),
+        (shared::label!("version").into(), shared::VERSION.into()),
     ]
 }
 
@@ -155,8 +156,8 @@ pub fn ensure_vault(ctx: &Ctx) -> Result<VaultStatus> {
 
 /// Where the vault serves gates: its socket volume on podman and Docker, a folder of its
 /// image (owned by its user) on Apple, where it publishes one socket from there.
-const VAULT_SOCKETS: &str = "/run/luoto-vault";
-const APPLE_VAULT_SOCKET: &str = "/run/luoto-vault/vault.sock";
+const VAULT_SOCKETS: &str = shared::identity::VAULT_SOCKETS_DIR;
+const APPLE_VAULT_SOCKET: &str = shared::dir!(vault_sockets, "vault.sock");
 
 /// The vault from its image `image_id`, its egress network and its socket volume, and what it
 /// holds once it answers.
@@ -180,13 +181,13 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
         hostname: Some(names::vault()),
         networks: vec![(net, None)],
         env: vec![
-            ("LUOTO_CTL_SOCKET".into(), "/run/luoto/ctl.sock".into()),
-            ("LUOTO_VAULT_SOCKETS".into(), VAULT_SOCKETS.into()),
+            (vars::CTL_SOCKET.into(), shared::ctl::CTL_SOCKET.into()),
+            (vars::VAULT_SOCKETS.into(), VAULT_SOCKETS.into()),
         ],
         mounts: vec![(names::vault_sockets(), VAULT_SOCKETS.into(), false)],
         cap_drop_all: true,
         read_only: true,
-        tmpfs: vec!["/run/luoto:rw,mode=1777,size=1m".into()],
+        tmpfs: vec![concat!(shared::dir!(run), ":rw,mode=1777,size=1m").into()],
         ulimits: vec!["core=0".into()],
         memory: Some(SMALL_MEMORY.into()),
         no_swap: true,
@@ -204,8 +205,8 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
             own_dir(dir)?;
         }
         spec.env = vec![
-            ("LUOTO_CTL_SOCKET".into(), "/run/luoto/ctl.sock".into()),
-            ("LUOTO_VAULT_SOCKET".into(), APPLE_VAULT_SOCKET.into()),
+            (vars::CTL_SOCKET.into(), shared::ctl::CTL_SOCKET.into()),
+            (vars::VAULT_SOCKET.into(), APPLE_VAULT_SOCKET.into()),
         ];
         spec.mounts.clear();
         spec.read_only = false;
@@ -324,11 +325,11 @@ fn wait_until<T>(timeout: Duration, mut ready: impl FnMut() -> Option<T>) -> Res
 fn static_dev_env(env: &str, gate_ip: Ipv4Addr) -> Vec<(String, String)> {
     let proxy = format!("http://{}:{}", shared::GATE_HOST, shared::PROXY_PORT);
     let no_proxy = format!("localhost,127.0.0.1,::1,{},{gate_ip}", shared::GATE_HOST);
-    let bundle = "/etc/luoto/ca-bundle.pem".to_string();
+    let bundle = shared::CA_BUNDLE.to_string();
     let mut v: Vec<(String, String)> = vec![
-        ("LUOTO_ENV".into(), env.into()),
-        ("LUOTO_GATE_IP".into(), gate_ip.to_string()),
-        ("LUOTO_UID".into(), UID.into()),
+        (vars::ENV.into(), env.into()),
+        (vars::GATE_IP.into(), gate_ip.to_string()),
+        (vars::UID.into(), UID.into()),
     ];
     for k in shared::PROXY_VARS {
         v.push((k.into(), proxy.clone()));
@@ -656,10 +657,10 @@ fn populate_tools(
         ctx.rt.stop(&names::dev(env))?;
         [
             "--mount".to_string(),
-            format!("type=volume,source={vol},target=/opt/luoto"),
+            format!("type=volume,source={vol},target={OPT_DIR}"),
         ]
     } else {
-        ["-v".to_string(), format!("{vol}:/opt/luoto")]
+        ["-v".to_string(), format!("{vol}:{OPT_DIR}")]
     };
     ctx.rt.run_stdin(
         [
@@ -673,9 +674,18 @@ fn populate_tools(
             &ctx.image("tools"),
             "sh",
             "-c",
-            "rm -rf /opt/luoto/* && cp -a /dist/. /opt/luoto/ && mkdir -p /opt/luoto/env/cas && \
-             cd /opt/luoto/env && awk '/BEGIN CERTIFICATE/{n++} n==1{print > \"ca.crt\"} \
-             n>1{print > (\"cas/\" n \".crt\")}'",
+            concat!(
+                "rm -rf ",
+                shared::dir!(opt),
+                "/* && cp -a /dist/. ",
+                shared::dir!(opt),
+                "/ && mkdir -p ",
+                shared::dir!(opt, "env/cas"),
+                " && cd ",
+                shared::dir!(opt, "env"),
+                " && awk '/BEGIN CERTIFICATE/{n++} n==1{print > \"ca.crt\"} \
+                 n>1{print > (\"cas/\" n \".crt\")}'"
+            ),
         ],
         ca_pem.as_bytes(),
     )?;
@@ -1143,7 +1153,7 @@ fn restart_reviewed(
     }
     if !anew.is_empty() {
         crate::progress::note(&format!(
-            "luoto.toml {}; `luoto up -e {env} --recreate` applies {} (volumes are kept)",
+            "{PROJECT_FILE} {}; `luoto up -e {env} --recreate` applies {} (volumes are kept)",
             anew.join(" and "),
             if anew.len() > 1 { "them" } else { "it" }
         ));
@@ -1524,15 +1534,15 @@ const DEV_LOG_MB: u32 = 10;
 pub const APPLE_GATE_IP: &str = "169.254.1.1";
 pub const APPLE_DEV_IP: &str = "169.254.1.2";
 /// Where the gate listens for its end of the tun link, published to the host.
-const APPLE_GATE_SOCKET: &str = "/run/luoto-gate-net/net.sock";
+const APPLE_GATE_SOCKET: &str = shared::dir!(gate_net, "net.sock");
 /// Where the gate takes the links to the vault the watcher opens, published to the host.
-const APPLE_GATE_UPLINK: &str = "/run/luoto-gate-net/vault.sock";
+const APPLE_GATE_UPLINK: &str = shared::dir!(gate_net, "vault.sock");
 /// Where the gate takes the links the watcher opens to dial private addresses from the host.
-const APPLE_GATE_DIAL: &str = "/run/luoto-gate-net/dial.sock";
+const APPLE_GATE_DIAL: &str = shared::dir!(gate_net, "dial.sock");
 /// The gate's event file on Apple, in its state volume.
-const APPLE_GATE_EVENTS: &str = "/var/lib/luoto-gate/events.jsonl";
+const APPLE_GATE_EVENTS: &str = shared::dir!(gate_state, "events.jsonl");
 /// Where the dev container's `sandbox` listens for its end.
-const APPLE_DEV_SOCKET: &str = "/run/luoto-net/net.sock";
+const APPLE_DEV_SOCKET: &str = shared::dir!(dev_net, "net.sock");
 /// The longest path a unix socket address holds on macOS.
 const SUN_PATH_MAX: usize = 104;
 
@@ -1543,7 +1553,7 @@ fn socket_dir(dir: PathBuf) -> PathBuf {
         return dir;
     }
     let tag = hex::encode(&Sha256::digest(dir.as_os_str().as_encoded_bytes())[..6]);
-    std::env::temp_dir().join(format!("luoto-{tag}"))
+    std::env::temp_dir().join(format!("{NAME}-{tag}"))
 }
 
 /// The host ends of an env's links on Apple, in its state folder (`socket_dir`).
@@ -1618,12 +1628,12 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
             (names::egress_net(env), None),
         ],
         env: vec![
-            ("LUOTO_ENV".into(), env.into()),
-            ("LUOTO_GATE_IP".into(), a.gate.to_string()),
-            ("LUOTO_INTERNAL_SUBNET".into(), a.subnet.clone()),
-            ("LUOTO_DEV_IP".into(), a.dev.to_string()),
+            (vars::ENV.into(), env.into()),
+            (vars::GATE_IP.into(), a.gate.to_string()),
+            (vars::INTERNAL_SUBNET.into(), a.subnet.clone()),
+            (vars::DEV_IP.into(), a.dev.to_string()),
             (
-                "LUOTO_TRANSPARENT".into(),
+                vars::TRANSPARENT.into(),
                 if cfg.transparent.unwrap_or(true) {
                     "1"
                 } else {
@@ -1631,9 +1641,9 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
                 }
                 .into(),
             ),
-            ("LUOTO_DNS".into(), "1".into()),
+            (vars::DNS.into(), "1".into()),
             (
-                "LUOTO_FORWARDS".into(),
+                vars::FORWARDS.into(),
                 cfg.ports
                     .iter()
                     .map(u16::to_string)
@@ -1641,11 +1651,7 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
                     .join(","),
             ),
         ],
-        mounts: vec![(
-            names::volume(env, "gate"),
-            "/var/lib/luoto-gate".into(),
-            false,
-        )],
+        mounts: vec![(names::volume(env, "gate"), GATE_STATE_DIR.into(), false)],
         ports: cfg.ports.iter().map(|p| (*p, *p)).collect(),
         cap_drop_all: true,
         cap_add: ["NET_ADMIN", "NET_BIND_SERVICE", "SETUID", "SETGID", "CHOWN"]
@@ -1667,25 +1673,25 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
     if ctx.rt.flavor == Flavor::Apple {
         let socks = link_sockets(ctx, env);
         spec.networks = vec![(names::egress_net(env), None)];
-        set_env(&mut spec.env, "LUOTO_GATE_IP", APPLE_GATE_IP);
+        set_env(&mut spec.env, vars::GATE_IP, APPLE_GATE_IP);
         set_env(
             &mut spec.env,
-            "LUOTO_INTERNAL_SUBNET",
+            vars::INTERNAL_SUBNET,
             &format!("{APPLE_DEV_IP}/32"),
         );
-        set_env(&mut spec.env, "LUOTO_DEV_IP", APPLE_DEV_IP);
-        set_env(&mut spec.env, "LUOTO_TUN_SOCKET", APPLE_GATE_SOCKET);
+        set_env(&mut spec.env, vars::DEV_IP, APPLE_DEV_IP);
+        set_env(&mut spec.env, vars::TUN_SOCKET, APPLE_GATE_SOCKET);
         // Apple keeps a container's output uncapped and only until it starts again: events go
         // to a capped file in the gate's volume, read by `luoto-gate events`.
-        set_env(&mut spec.env, "LUOTO_EVENTS_FILE", APPLE_GATE_EVENTS);
-        set_env(&mut spec.env, "LUOTO_EVENTS_MB", &GATE_LOG_MB.to_string());
-        set_env(&mut spec.env, "LUOTO_VAULT_UPLINK", APPLE_GATE_UPLINK);
+        set_env(&mut spec.env, vars::EVENTS_FILE, APPLE_GATE_EVENTS);
+        set_env(&mut spec.env, vars::EVENTS_MB, &GATE_LOG_MB.to_string());
+        set_env(&mut spec.env, vars::VAULT_UPLINK, APPLE_GATE_UPLINK);
         // Its VM leaves through macOS's NAT, which translates only out of the primary
         // interface, never onto a VPN: private addresses are dialed from the Mac (`hostdial.rs`).
-        set_env(&mut spec.env, "LUOTO_HOST_DIAL", APPLE_GATE_DIAL);
+        set_env(&mut spec.env, vars::HOST_DIAL, APPLE_GATE_DIAL);
         // Nothing names this machine in Apple's VMs: the gate dials its gateway for it, never
         // DNS, which on a LAN may answer with another machine.
-        set_env(&mut spec.env, "LUOTO_HOST_GATEWAY", "route");
+        set_env(&mut spec.env, vars::HOST_GATEWAY, "route");
         spec.published_sockets = vec![
             (socks.gate.display().to_string(), APPLE_GATE_SOCKET.into()),
             (socks.uplink.display().to_string(), APPLE_GATE_UPLINK.into()),
@@ -1697,11 +1703,14 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
     } else {
         // Docker before 26 mounts whole volumes: the gate sees every env's socket, and the
         // vault's check that a token is its socket's env is all that keeps them apart.
-        spec.mounts
-            .push((names::vault_sockets(), "/run/luoto/vaults".into(), true));
+        spec.mounts.push((
+            names::vault_sockets(),
+            shared::dir!(run, "vaults").into(),
+            true,
+        ));
         spec.env.push((
-            "LUOTO_VAULT_SOCKET".into(),
-            format!("/run/luoto/vaults/{env}/vault.sock"),
+            vars::VAULT_SOCKET.into(),
+            format!("{RUN_DIR}/vaults/{env}/vault.sock"),
         ));
     }
     // A model server on this machine is `host.docker.internal`, which Docker Engine on Linux
@@ -1779,7 +1788,7 @@ const INIT: [&str; 5] = [
     "root",
     "--",
     "/bin/sh",
-    "/opt/luoto/init.sh",
+    shared::dir!(opt, "init.sh"),
 ];
 
 fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) -> Result<RunSpec> {
@@ -1793,7 +1802,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         mounts: [
             (names::volume(env, "work"), "/workspace".into(), false),
             (names::volume(env, "home"), state.home().into(), false),
-            (names::volume(env, "tools"), "/opt/luoto".into(), true),
+            (names::volume(env, "tools"), OPT_DIR.into(), true),
         ]
         .into_iter()
         .chain((!cfg.shares.is_empty()).then(|| {
@@ -1805,7 +1814,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         }))
         .collect(),
         binds: Vec::new(),
-        tmpfs: vec!["/run/luoto:rw,mode=755,size=4m".into()],
+        tmpfs: vec![concat!(shared::dir!(run), ":rw,mode=755,size=4m").into()],
         entrypoint: Some(INIT[0].into()),
         cmd: INIT[1..].iter().map(|s| s.to_string()).collect(),
         user: Some("0:0".into()),
@@ -1813,7 +1822,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         // tools image makes the container's spec stale.
         labels: [
             labels(env, "dev"),
-            vec![("luoto.tools".into(), tools_id.into())],
+            vec![(shared::label!("tools").into(), tools_id.into())],
         ]
         .concat(),
         ..Default::default()
@@ -1873,7 +1882,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
 /// work runs as root from the start (`runtime::Exec::root`), so it needs neither.
 fn no_root(spec: &mut RunSpec) {
     spec.security_opts.push("no-new-privileges".into());
-    spec.env.push(("LUOTO_SUDO".into(), "off".into()));
+    spec.env.push((vars::SUDO.into(), "off".into()));
     spec.labels.push((names::LABEL_SUDO.into(), "off".into()));
 }
 
@@ -1938,10 +1947,10 @@ fn apple_dev_spec(ctx: &Ctx, env: &str, cfg: &EnvConfig, base: RunSpec) -> RunSp
     let dev_sock = link_sockets(ctx, env).dev;
     let gate_ip: Ipv4Addr = APPLE_GATE_IP.parse().unwrap_or(Ipv4Addr::UNSPECIFIED);
     let mut env_vars = static_dev_env(env, gate_ip);
-    env_vars.push(("LUOTO_NET".into(), "tun".into()));
-    env_vars.push(("LUOTO_DEV_IP".into(), APPLE_DEV_IP.into()));
+    env_vars.push((vars::NET.into(), "tun".into()));
+    env_vars.push((vars::DEV_IP.into(), APPLE_DEV_IP.into()));
     // Apple keeps the container's output uncapped: init.sh closes it once ready.
-    env_vars.push(("LUOTO_OUTPUT".into(), "startup".into()));
+    env_vars.push((vars::OUTPUT.into(), "startup".into()));
     RunSpec {
         networks: vec![("none".into(), None)],
         dns: vec![APPLE_GATE_IP.into()],
@@ -2032,7 +2041,7 @@ fn start_dev(
         rt.succeeds(
             exec(&names::dev(env))
                 .root()
-                .argv(["test", "-f", "/run/luoto/ready"]),
+                .argv(["test", "-f", shared::dir!(run, "ready")]),
         )
         .then_some(())
     })
@@ -2067,7 +2076,7 @@ fn after_start(
         sync::runtime_env_step(),
         sync::runtime_env_input(ctx, env, &p.compiled)?,
     );
-    let login = b.add(Step::root(["cat", "/run/luoto/user"]).after(runtime_env));
+    let login = b.add(Step::root(["cat", shared::dir!(run, "user")]).after(runtime_env));
     let personal = personal::steps(ctx, &p.cfg, state.home(), &mut b, runtime_env);
     let agents =
         crate::agents::configure_steps(ctx, env, &p.cfg, &mut b, runtime_env, personal.home())?;
@@ -2497,8 +2506,8 @@ mod tests {
         for flavor in [Flavor::Podman, Flavor::Docker] {
             let a = rt(flavor).run_args(&spec, false).join(" ");
             assert!(a.contains("--security-opt no-new-privileges"), "{a}");
-            assert!(a.contains("LUOTO_SUDO=off"), "{a}");
-            assert!(a.contains("luoto.sudo=off"), "{a}");
+            assert!(a.contains(&format!("{}=off", vars::SUDO)), "{a}");
+            assert!(a.contains(&format!("{}=off", names::LABEL_SUDO)), "{a}");
             assert!(sudo_off_enforced(&rt(flavor)));
         }
         assert!(!sudo_off_enforced(&rt(Flavor::Apple)));

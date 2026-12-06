@@ -99,7 +99,7 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
 
 /// `luoto-vault ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
-    shared::ctl::client("luoto-vault")
+    shared::ctl::client(shared::identity::VAULT_BIN)
 }
 
 #[cfg(test)]

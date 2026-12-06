@@ -359,7 +359,7 @@ mod tests {
             var("UID", None),
             var("A", Some("x\u{202e}y")),
             var("A B", None),
-            var("LUOTO_ENV", None),
+            var(shared::identity::vars::ENV, None),
             var("1X", None),
             var("A=B", None),
             var("A", Some("two\nlines")),

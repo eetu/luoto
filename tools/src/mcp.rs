@@ -91,7 +91,7 @@ fn tools() -> Value {
         },
         {
             "name": "sandbox_request_var",
-            "description": "Ask the user to give this env an environment variable with a plain value the code needs, such as a log level or a setting the user told you. Approved, shells here have it from their next prompt; a command that doesn't see it loads it with `. /run/luoto/env.sh`. Never for a secret (a password, a token, a connection string with credentials), and never ask for one in the chat: tell the user to add it on the host with `luoto var set -e <env> NAME`, which asks where it is kept. A token that only goes in a header to one HTTP API is better set up as a luoto credential, which the gate adds outside the sandbox: suggest that instead.",
+            "description": concat!("Ask the user to give this env an environment variable with a plain value the code needs, such as a log level or a setting the user told you. Approved, shells here have it from their next prompt; a command that doesn't see it loads it with `. ", shared::dir!(run, "env.sh"), "`. Never for a secret (a password, a token, a connection string with credentials), and never ask for one in the chat: tell the user to add it on the host with `luoto var set -e <env> NAME`, which asks where it is kept. A token that only goes in a header to one HTTP API is better set up as a luoto credential, which the gate adds outside the sandbox: suggest that instead."),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -238,7 +238,7 @@ pub fn serve() -> Result<ExitCode> {
             "initialize" => Some(json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "luoto-sandbox", "version": shared::VERSION},
+                "serverInfo": {"name": shared::identity::MCP_SERVER, "version": shared::VERSION},
                 "instructions": INSTRUCTIONS
             })),
             "ping" => Some(json!({})),

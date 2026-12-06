@@ -21,7 +21,7 @@ fn luoto_in(home: Option<&Path>, args: &[&str]) -> Output {
     let mut c = Command::new(LUOTO);
     c.args(args).stdin(Stdio::null());
     if let Some(h) = home {
-        c.env("LUOTO_HOME", h);
+        c.env(shared::env_var!("HOME"), h);
     }
     c.output().unwrap()
 }

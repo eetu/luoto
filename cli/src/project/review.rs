@@ -69,7 +69,9 @@ pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
     ctx.rt
         .run_stdin(
             exec(&dev).stdin().user(crate::env::UID).sh(
-                r#"t=$(mktemp /workspace/.luoto.toml.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" /workspace/luoto.toml || { rm -f "$t"; exit 1; }"#,
+                &format!(
+                    r#"t=$(mktemp /workspace/.{FILE}.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" /workspace/{FILE} || {{ rm -f "$t"; exit 1; }}"#
+                ),
             ),
             text.as_bytes(),
         )
@@ -83,7 +85,7 @@ pub fn read_env(ctx: &Ctx, env: &str) -> Result<Option<String>> {
     let rel = [FILE.to_string()];
     match workspace::read_files(ctx, env, &rel, MAX_BYTES, Oversize::Refuse)?.remove(FILE) {
         Some(b) => Ok(Some(
-            String::from_utf8(b).context("luoto.toml is not UTF-8")?,
+            String::from_utf8(b).with_context(|| format!("{FILE} is not UTF-8"))?,
         )),
         None => Ok(None),
     }
@@ -132,7 +134,7 @@ pub fn accepted(ctx: &Ctx, env: &str) -> Option<(String, ProjectConfig)> {
         Ok(p) => Some((text, p)),
         Err(e) => {
             crate::progress::warn(&format!(
-                "the accepted luoto.toml no longer parses ({e:#}); ignoring it"
+                "the accepted {FILE} no longer parses ({e:#}); ignoring it"
             ));
             None
         }
@@ -447,11 +449,17 @@ fn committed_in_env(ctx: &Ctx, env: &str) -> Option<bool> {
 /// Tracked and the same as in HEAD: an ignored or untracked file is not committed. The
 /// repository is the sandbox's, so nothing of its own runs: no fsmonitor hook, no diff
 /// driver or textconv.
-const COMMITTED: &str = "cd /workspace && git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0; \
+const COMMITTED: &str = concat!(
+    "cd /workspace && git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0; \
      g='git -c core.fsmonitor=false -c core.untrackedCache=false'; \
-     if $g ls-files --error-unmatch -- luoto.toml >/dev/null 2>&1 \
-        && $g diff --quiet --no-ext-diff --no-textconv HEAD -- luoto.toml >/dev/null 2>&1; \
-     then echo committed; else echo uncommitted; fi";
+     if $g ls-files --error-unmatch -- ",
+    shared::project_file!(),
+    " >/dev/null 2>&1 \
+        && $g diff --quiet --no-ext-diff --no-textconv HEAD -- ",
+    shared::project_file!(),
+    " >/dev/null 2>&1; \
+     then echo committed; else echo uncommitted; fi"
+);
 
 /// Only its own two words are read of what the env printed.
 fn read_committed(output: &str) -> Option<bool> {
@@ -528,7 +536,7 @@ pub fn take_from_folder(
         write_env(ctx, env, &text)?;
         set_taken(ctx, env, &text)?;
         remove(&kept_path(ctx, env))?;
-        println!("took luoto.toml from your folder into the env");
+        println!("took {FILE} from your folder into the env");
         Ok(Some(text))
     };
     let step = copy_step(
@@ -541,10 +549,10 @@ pub fn take_from_folder(
         CopyStep::Take => took(folder),
         CopyStep::Quiet => Ok(None),
         CopyStep::Confirm => {
-            if crate::prompt::confirm(
-                "luoto.toml in your folder changed since the env took its copy, which is \
-                 the one luoto reads. Take yours into the env?",
-            ) {
+            if crate::prompt::confirm(&format!(
+                "{FILE} in your folder changed since the env took its copy, which is \
+                     the one luoto reads. Take yours into the env?"
+            )) {
                 took(folder)
             } else {
                 Ok(None)
@@ -552,7 +560,7 @@ pub fn take_from_folder(
         }
         CopyStep::NoteNewer => {
             out!(
-                "note: luoto.toml in your folder changed since the env took its copy: \
+                "note: {FILE} in your folder changed since the env took its copy: \
                  `luoto project apply -e {env}` takes it in"
             );
             Ok(None)
@@ -579,7 +587,7 @@ pub fn take_from_folder(
                 Some(CopyChoice::Folder) => took(folder),
                 Some(CopyChoice::Env) => {
                     write_private(&kept_path(ctx, env), sha(&folder).as_bytes())?;
-                    out!("kept the env's luoto.toml (`luoto project apply -e {env}` asks again)");
+                    out!("kept the env's {FILE} (`luoto project apply -e {env}` asks again)");
                     Ok(None)
                 }
                 _ => {
@@ -594,7 +602,8 @@ pub fn take_from_folder(
 /// What is said when both copies changed and neither was chosen: later on a terminal
 /// (`asked`), or without one, where each choice has its command.
 fn both_note(env: &str, asked: bool) -> String {
-    let what = "note: luoto.toml changed in your folder and in the env; the env's copy is read";
+    let what =
+        format!("note: {FILE} changed in your folder and in the env; the env's copy is read");
     if asked {
         format!("{what} (`luoto project apply -e {env}` asks again)")
     } else {
@@ -631,12 +640,12 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
     let text = st.text.as_deref().unwrap_or_default();
     match st.state {
         State::Invalid => crate::progress::warn(&format!(
-            "the project's luoto.toml is not applied: {}{}",
+            "the project's {FILE} is not applied: {}{}",
             st.error.as_deref().unwrap_or_default(),
             invalid_hint(env, st.text.as_deref(), taken(ctx, env).as_deref())
         )),
         State::Removed => out!(
-            "note: the project no longer has luoto.toml; its accepted settings still apply \
+            "note: the project no longer has {FILE}; its accepted settings still apply \
              (`luoto project ignore -e {env}` drops them)"
         ),
         // Only formatting or comments changed, or the file sets nothing: nothing is granted.
@@ -647,7 +656,7 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
         }
         State::New => {
             println!(
-                "\nthe project's luoto.toml, not applied (written in the repository, so review it):"
+                "\nthe project's {FILE}, not applied (written in the repository, so review it):"
             );
             print_entries(&st.current, "  ");
             if crate::prompt::confirm("Apply these settings to this env?") {
@@ -663,9 +672,9 @@ pub fn review(ctx: &Ctx, env: &str) -> Result<bool> {
             }
         }
         State::Changed => {
-            println!("the project's luoto.toml changed (written in the repository, so review it):");
+            println!("the project's {FILE} changed (written in the repository, so review it):");
             if st.diff.is_empty() {
-                println!("  settings changed in a way this summary can't show; read luoto.toml");
+                println!("  settings changed in a way this summary can't show; read {FILE}");
             }
             for l in &st.diff {
                 println!("  {l}");

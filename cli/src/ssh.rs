@@ -9,7 +9,7 @@ use shared::provision::{Outcome, Step, sh};
 use zeroize::Zeroizing;
 
 use crate::env::{Ctx, UID};
-use crate::paths::Paths;
+use crate::paths::{HOME_VAR, Paths};
 use crate::state::EnvState;
 use crate::{config, names};
 
@@ -105,7 +105,16 @@ fn ensure_key(ctx: &Ctx) -> Result<PathBuf> {
     let key = d.join("id_ed25519");
     if !key.exists() {
         let status = std::process::Command::new("ssh-keygen")
-            .args(["-q", "-t", "ed25519", "-N", "", "-C", "luoto", "-f"])
+            .args([
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                shared::identity::NAME,
+                "-f",
+            ])
             .arg(&key)
             .status()
             .context("run ssh-keygen")?;
@@ -218,9 +227,9 @@ fn block(ctx: &Ctx, env: &str, user: &str) -> Result<String> {
     let exe = std::env::current_exe()?;
     let args = proxy_args(env).join(" ");
     // Editors started from the GUI don't inherit the shell's LUOTO_HOME; carry it explicitly.
-    let proxy = match std::env::var("LUOTO_HOME") {
+    let proxy = match std::env::var(HOME_VAR) {
         Ok(h) if !cfg!(windows) => {
-            format!("env LUOTO_HOME=\"{h}\" \"{}\" {args}", exe.display())
+            format!("env {HOME_VAR}=\"{h}\" \"{}\" {args}", exe.display())
         }
         _ => format!("\"{}\" {args}", exe.display()),
     };

@@ -15,7 +15,7 @@ use serde_json::Value;
 use crate::runtime::Runtime;
 
 /// The machine (and podman connection) luoto creates and uses.
-pub const NAME: &str = "luoto";
+pub const NAME: &str = shared::identity::NAME;
 
 /// gVisor release installed into the machine; bump deliberately (it is in the trusted base).
 pub const GVISOR_RELEASE: &str = "20261019.0";
@@ -311,7 +311,7 @@ pub fn api_socket() -> Option<std::path::PathBuf> {
 /// Podman keeps a container's runtime path but not its flags, so a wrapper carries them to
 /// every later call (start, exec, kill, delete).
 pub fn runsc_path() -> String {
-    format!("{GVISOR_DIR}/luoto-runsc")
+    format!("{GVISOR_DIR}/{}", shared::identity::RUNSC_WRAPPER)
 }
 
 /// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; and

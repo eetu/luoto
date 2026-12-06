@@ -642,7 +642,7 @@ pub struct Recovered {
 
 /// A temporary file's name as `workspace::temp_name` makes them: nothing else is removed.
 fn temp_named(name: &str) -> bool {
-    name.strip_prefix(".luoto-")
+    name.strip_prefix(shared::identity::TEMP_PREFIX)
         .and_then(|n| n.strip_suffix(".tmp"))
         .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }

@@ -21,9 +21,9 @@ use crate::wizard::{Question, Secret, SecretAsk, Step, ask_menu, secret};
 pub const HOST: &str = shared::THIS_MACHINE;
 
 /// The token the sandbox holds for a server; the gate puts the real one in its place.
-pub const PLACEHOLDER: &str = "luoto-model-server-placeholder";
+pub const PLACEHOLDER: &str = concat!(shared::product!(), "-model-server-placeholder");
 /// The variable that holds it, for agents that read a token from one (Codex).
-pub const TOKEN_ENV: &str = "LUOTO_MODEL_TOKEN";
+pub const TOKEN_ENV: &str = shared::env_var!("MODEL_TOKEN");
 
 /// A server's address, parsed.
 #[derive(Debug, Clone, PartialEq)]
@@ -1682,7 +1682,7 @@ mod tests {
         s.param = None;
         s.placeholder_env = [("OPENAI_API_KEY".to_string(), "placeholder".to_string())].into();
         assert!(check("stt", &s).is_ok());
-        for bad in ["PATH", "LUOTO_X", "1KEY", "HTTPS_PROXY"] {
+        for bad in ["PATH", shared::env_var!("X"), "1KEY", "HTTPS_PROXY"] {
             s.placeholder_env = [(bad.to_string(), "x".to_string())].into();
             assert!(check("stt", &s).is_err(), "{bad}");
         }

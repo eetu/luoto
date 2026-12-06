@@ -202,7 +202,10 @@ pub fn handle(
             let mut out = vec![IDENTITIES_ANSWER];
             out.extend_from_slice(&1u32.to_be_bytes());
             put_string(&mut out, &key.blob);
-            put_string(&mut out, b"luoto vault");
+            put_string(
+                &mut out,
+                format!("{} vault", shared::identity::NAME).as_bytes(),
+            );
             (out, Note::Listed)
         }
         Some(EXTENSION) => {

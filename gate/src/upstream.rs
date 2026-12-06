@@ -282,9 +282,10 @@ fn this_machine(at: &str) -> Result<IpAddr, DialError> {
     }
     let unknown = |why: &str| DialError::Failed(format!("this machine's address: {why}"));
     if at != "route" {
-        return Err(unknown(
-            "LUOTO_HOST_GATEWAY is neither an address nor `route`",
-        ));
+        return Err(unknown(&format!(
+            "{} is neither an address nor `route`",
+            shared::identity::vars::HOST_GATEWAY
+        )));
     }
     let table = std::fs::read_to_string("/proc/net/route").map_err(|e| unknown(&e.to_string()))?;
     default_gateway(&table).ok_or_else(|| unknown("the gate has no default route"))

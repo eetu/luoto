@@ -7,7 +7,7 @@ use crate::{complete, init, logs, names, repos, rules, setup};
 
 #[derive(Parser)]
 #[command(
-    name = "luoto",
+    name = shared::identity::NAME,
     version,
     max_term_width = 80,
     about = "Supply-chain-safe dev sandboxes: egress only through your policy",

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
+use shared::identity::vars;
 
 /// Run `argv` as described above, with `set` (`NAME=value`) added; returns only when it can't.
 pub fn run(set: &[String], argv: &[String]) -> Result<ExitCode> {
@@ -49,7 +50,7 @@ fn environment(
 ) -> Result<Vec<(OsString, OsString)>> {
     let from: Vec<(OsString, OsString)> = from.into_iter().collect();
     let var = |name: &str| from.iter().find(|(n, _)| n == name).map(|(_, v)| v);
-    let sudo_off = var("LUOTO_SUDO").is_some_and(|v| v == "off");
+    let sudo_off = var(vars::SUDO).is_some_and(|v| v == "off");
     let image = var("PATH").and_then(|v| v.to_str()).unwrap_or_default();
     let root_path = path(image, sudo_off, writable);
     let mut env: Vec<(OsString, OsString)> = from
@@ -210,10 +211,15 @@ mod tests {
             ("PATH", "/home/dev/.local/bin:/usr/bin"),
             ("HTTPS_PROXY", "http://gate:3128"),
             ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
-            ("LUOTO_SUDO", "off"),
+            (vars::SUDO, "off"),
         ]
         .map(|(n, v)| (OsString::from(n), OsString::from(v)));
-        let env = environment(image, &["LUOTO_PROBE=1".into()], |_| true).unwrap();
+        let env = environment(
+            image,
+            &[concat!(shared::env_var!("PROBE"), "=1").into()],
+            |_| true,
+        )
+        .unwrap();
         let got: Vec<(&str, &str)> = env
             .iter()
             .map(|(n, v)| (n.to_str().unwrap(), v.to_str().unwrap()))
@@ -223,10 +229,10 @@ mod tests {
             [
                 ("HTTPS_PROXY", "http://gate:3128"),
                 ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
-                ("LUOTO_SUDO", "off"),
+                (vars::SUDO, "off"),
                 ("PATH", shared::ROOT_PATH),
                 ("HOME", "/root"),
-                ("LUOTO_PROBE", "1"),
+                (vars::PROBE, "1"),
             ]
         );
         assert!(environment([], &["X".into()], |_| false).is_err());

@@ -99,7 +99,7 @@ pub struct Event {
 }
 
 /// Reserved name used by `sandbox selftest`; its events are hidden from egress views.
-pub const SELFTEST_DOMAIN: &str = "selftest.luoto.invalid";
+pub use crate::identity::SELFTEST_DOMAIN;
 
 pub fn is_selftest(host: &str) -> bool {
     host == SELFTEST_DOMAIN || host.ends_with(&format!(".{SELFTEST_DOMAIN}"))

@@ -17,6 +17,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use shared::api::{AccessRequest, Install};
 use shared::ctl::GateCtl;
+use shared::identity::PUSH_REF;
 use shared::policy::GithubGuard;
 
 use crate::config::EnvConfig;
@@ -326,21 +327,22 @@ fn assemble(
                 "--no-tags",
             ])
             .arg(b)
-            .arg(format!("refs/heads/{branch}:refs/luoto/push"));
+            .arg(format!("refs/heads/{branch}:{PUSH_REF}"));
         run(fetch).context("read the env's commits")?;
     } else {
         let mut keep = git(repo);
-        keep.args(["update-ref", "refs/luoto/push", commit]);
+        keep.args(["update-ref", PUSH_REF, commit]);
         run(keep)?;
     }
     let mut at = git(repo);
-    at.args(["rev-parse", "--verify", "refs/luoto/push^{commit}"]);
+    let fetched = format!("{PUSH_REF}^{{commit}}");
+    at.args(["rev-parse", "--verify", fetched.as_str()]);
     if run(at)?.trim() != commit {
         bail!("the env's commits aren't the commit asked for");
     }
     let mut refs = git(repo);
     refs.args(["for-each-ref", "--format=%(refname)"]);
-    if run(refs)?.lines().ne(["refs/luoto/push"]) {
+    if run(refs)?.lines().ne([PUSH_REF]) {
         return Err(Stale::Extra.into());
     }
     Ok(())
@@ -529,7 +531,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
     };
     let ready = {
         let mut at = git(&repo);
-        at.args(["rev-parse", "--verify", "-q", "refs/luoto/push"]);
+        at.args(["rev-parse", "--verify", "-q", PUSH_REF]);
         run(at).is_ok_and(|s| s.trim() == commit)
     };
     if !ready {

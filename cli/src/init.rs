@@ -8,6 +8,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap_complete::engine::ArgValueCandidates;
+use shared::identity::PROJECT_FILE;
 
 use crate::config::{self, EnvConfig, EnvFile, Workspace};
 use crate::env::{self, Ctx, UpOptions};
@@ -228,7 +229,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
             Source::Remote(url) => {
                 if o.no_project {
                     bail!(
-                        "--no-project is for a folder: a remote's luoto.toml is shown on the first \
+                        "--no-project is for a folder: a remote's {PROJECT_FILE} is shown on the first \
                      `up`, and applies only if you say yes"
                     );
                 }
@@ -524,7 +525,7 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
                     (
                         crate::text::display(n),
                         format!(
-                            "{} (cloned in the env, from luoto.toml)",
+                            "{} (cloned in the env, from {PROJECT_FILE})",
                             crate::text::display(&r.url)
                         ),
                     )
@@ -582,7 +583,7 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
     if ws.url.is_some() {
         row!(
-            "  toolchains and luoto.toml: read from the clone, shown before anything applies{}",
+            "  toolchains and {PROJECT_FILE}: read from the clone, shown before anything applies{}",
             if tools.is_empty() {
                 String::new()
             } else {
@@ -620,11 +621,11 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
         );
     }
     if let Some((_, pc)) = &p.project {
-        row!("  luoto.toml settings written in the repository, so review them:");
+        row!("  {PROJECT_FILE} settings written in the repository, so review them:");
         project::print_entries(&project::summary_under(pc, &p.baseline), "               ");
     }
     if let Some(e) = &p.project_error {
-        row!("  luoto.toml not used: {}", crate::text::display(e));
+        row!("  {PROJECT_FILE} not used: {}", crate::text::display(e));
     }
 }
 
@@ -767,7 +768,9 @@ pub fn create(ctx: &Ctx, p: &mut Proposal, accept_project: bool, quiet: bool) ->
         } else {
             project::forget(ctx, name, Some(text))?;
             if !quiet {
-                out!("luoto.toml not applied (`luoto project apply -e {name}` applies it later)");
+                out!(
+                    "{PROJECT_FILE} not applied (`luoto project apply -e {name}` applies it later)"
+                );
             }
         }
     }
@@ -858,7 +861,9 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
     }
     // The repository wrote luoto.toml, so it gets its own answer.
     let accept_project = match &p.project {
-        Some(_) if interactive => confirm("\nApply the repository's luoto.toml (listed above)?"),
+        Some(_) if interactive => confirm(&format!(
+            "\nApply the repository's {PROJECT_FILE} (listed above)?"
+        )),
         // Without a terminal only `--yes` accepts what the repository wrote.
         Some(_) => o.yes,
         None => false,

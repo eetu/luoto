@@ -13,6 +13,7 @@ use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use shared::identity::PROJECT_FILE;
 
 use crate::config::{
     Credentials, EnvConfig, EnvFile, GitCred, ListAs, Relisted, Repo, Workspace, extend_unique,
@@ -176,7 +177,7 @@ pub fn check_project_url(url: &str) -> Result<()> {
         || host.ends_with(".localhost")
     {
         bail!(
-            "`{}`: a luoto.toml names a remote's host by its name, not an address or a local name",
+            "`{}`: a {PROJECT_FILE} names a remote's host by its name, not an address or a local name",
             display(url)
         );
     }
@@ -791,7 +792,7 @@ fn own_entries(ctx: &Ctx, env: &str, ws: &Workspace) -> BTreeSet<String> {
 
 /// The start of the folder the env's own remote is cloned into before its entries move into
 /// `/workspace`; a random suffix ends it, so no entry of the repository has its name.
-const WORKSPACE_CLONE: &str = ".luoto-clone-";
+const WORKSPACE_CLONE: &str = concat!(".", shared::product!(), "-clone-");
 
 /// What [`clone_workspace`] runs as the dev user: the env's remote cloned into a hidden folder
 /// of `/workspace`, its entries moved up only once the clone is whole, so a clone cut short
@@ -1069,7 +1070,10 @@ fn clone(
     // No prompts: a remote that wants a password or an unknown host key fails instead.
     // Into a hidden folder first, moved into place only when the clone is whole: one cut
     // short leaves nothing the next `up` would take as done.
-    let tmp = sh_quote(&format!("/workspace/.{name}.luoto-clone"));
+    let tmp = sh_quote(&format!(
+        "/workspace/.{name}.{}-clone",
+        shared::identity::NAME
+    ));
     let script = format!(
         "export GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes'\n\
          rm -rf {tmp} && git clone{}{} -- {} {tmp} && mv {tmp} {} || {{ rm -rf {tmp}; exit 1; }}",
@@ -1986,7 +1990,7 @@ fn ask_repo_step(
                 );
                 how = format!("{how}\n{}", text::wrap(&note, "  ", text::columns()));
             }
-            let title = format!("luoto {label}");
+            let title = format!("{} {label}", shared::identity::NAME);
             let known = known_tokens(&f.cfg.credentials, forge);
             let help = menu_help("back");
             let ask = crate::wizard::SecretAsk {
@@ -2072,7 +2076,7 @@ pub fn ask_missing(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<bool> {
     let mut i = 0;
     while let Some((forge, repo)) = items.get(i) {
         let note = if !own.get(forge).is_some_and(|o| o.contains(repo)) {
-            ", named by the project's luoto.toml"
+            concat!(", named by the project's ", shared::project_file!())
         } else if cloned_from.get(forge).is_some_and(|w| w.contains(repo)) {
             ", the env is cloned from it"
         } else {
@@ -2168,7 +2172,7 @@ pub fn add(
     f.set_repo(&name, &repo)?;
     out!("added repo `{name}` to env `{env_name}`, at /workspace/{name}");
     if project::accepted(&ctx, env_name).is_some_and(|(_, p)| p.repos.contains_key(&name)) {
-        out!("  it replaces luoto.toml's repo `{name}` in this env");
+        out!("  it replaces {PROJECT_FILE}'s repo `{name}` in this env");
     }
     let running = ctx.rt.is_running(&names::dev(env_name));
     // Its credential before its clone, which needs it.
@@ -2206,7 +2210,7 @@ pub fn add(
         .filter(|_| ws.dir.is_some() || ws.url.is_some())
     {
         println!(
-            "\nTo give the team the same repo, add it to the folder's luoto.toml:\n\n[repos.{name}]\nurl = \"{u}\"{}",
+            "\nTo give the team the same repo, add it to the folder's {PROJECT_FILE}:\n\n[repos.{name}]\nurl = \"{u}\"{}",
             repo.branch
                 .as_deref()
                 .map(|b| format!("\nbranch = \"{b}\""))
@@ -2225,7 +2229,7 @@ pub fn rm(env_name: &str, name: &str) -> Result<ExitCode> {
     if !f.cfg.workspace.repos.contains_key(name) {
         if in_project {
             bail!(
-                "`{}` comes from the team's luoto.toml; `luoto project ignore -e {env_name}` \
+                "`{}` comes from the team's {PROJECT_FILE}; `luoto project ignore -e {env_name}` \
                  stops applying that file",
                 display(name)
             );
@@ -2243,7 +2247,7 @@ pub fn rm(env_name: &str, name: &str) -> Result<ExitCode> {
         println!("its copy stays at /workspace/{name} in the env until you delete it there");
     }
     if in_project {
-        out!("luoto.toml lists `{name}` too, and applies again");
+        out!("{PROJECT_FILE} lists `{name}` too, and applies again");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2430,7 +2434,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     for r in &repos {
         let from = match r.origin {
             Origin::Env => "",
-            Origin::Project => ", from luoto.toml",
+            Origin::Project => concat!(", from ", shared::project_file!()),
         };
         let what = match r.kind {
             "folder" => format!("copied in from {}", display(&r.source)),

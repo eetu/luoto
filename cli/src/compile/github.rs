@@ -14,7 +14,7 @@ use super::{Builder, Origin, methods};
 use crate::config::{GithubCred, extend_unique};
 use crate::packages;
 
-const GH_PLACEHOLDER: &str = "ghs_luotoPlaceholder0000000000000000000";
+const GH_PLACEHOLDER: &str = concat!("ghs_", shared::product!(), "Placeholder0000000000000000000");
 
 fn split_repo(full: &str) -> Result<(String, String)> {
     let full = full

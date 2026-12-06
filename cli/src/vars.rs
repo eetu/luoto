@@ -129,7 +129,7 @@ pub fn ask(ctx: &Ctx, mode: Mode, env: &str, name: &str, own: &EnvConfig) -> Res
     let label = format!("`{}`", display(name));
     // The env's own: the same name in another env never offers this one's.
     let acct = format!("sandbox.{env}.{name}");
-    let title = format!("luoto {env} {name}");
+    let title = format!("{} {env} {name}", shared::identity::NAME);
     let help = crate::prompt::menu_help(mode.esc());
     let ask = crate::wizard::SecretAsk {
         label: &label,

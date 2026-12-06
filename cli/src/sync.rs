@@ -507,7 +507,7 @@ fn runtime_env(ctx: &Ctx, compiled: &Compiled) -> Result<BTreeMap<String, String
 }
 
 /// The dev container's tmpfs for what luoto writes at `up`.
-const RUN_DIR: &str = "/run/luoto";
+const RUN_DIR: &str = shared::identity::RUN_DIR;
 const ENV_SUM: &str = "env.sum";
 
 /// The sum of what [`bind_vault`] gives the vault: the env's token and bindings (refs, never
@@ -560,6 +560,10 @@ fn fish_quote(v: &str) -> String {
 /// names its last load exported that these don't. A file read half-written lacks the last
 /// line, so the shell loads it again at its next prompt.
 fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
+    let (n, s) = (
+        shared::identity::vars::ENV_NAMES,
+        shared::identity::vars::ENV_SUM,
+    );
     let mut script = String::from("# written by luoto (memory only)\n");
     let mut fish = script.clone();
     let mut names = Vec::new();
@@ -571,11 +575,11 @@ fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
         }
     }
     script.push_str(&format!(
-        "export LUOTO_ENV_NAMES='{}'\nexport LUOTO_ENV_SUM={sum}\n",
+        "export {n}='{}'\nexport {s}={sum}\n",
         names.join(" ")
     ));
     fish.push_str(&format!(
-        "set -gx LUOTO_ENV_NAMES {}\nset -gx LUOTO_ENV_SUM {sum}\n",
+        "set -gx {n} {}\nset -gx {s} {sum}\n",
         names.join(" ")
     ));
     (script, fish)

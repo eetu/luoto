@@ -92,9 +92,9 @@ impl Home {
         c.args(args)
             .current_dir(self.home())
             .env("HOME", self.home())
-            .env("LUOTO_HOME", self.dir.path().join("luoto"))
+            .env(shared::env_var!("HOME"), self.dir.path().join("luoto"))
             .env("NO_COLOR", "1")
-            .env_remove("LUOTO_RUNTIME")
+            .env_remove(shared::env_var!("RUNTIME"))
             .stdin(Stdio::null());
         c
     }

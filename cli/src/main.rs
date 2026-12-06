@@ -115,9 +115,9 @@ fn main() -> ExitCode {
         Err(e) => {
             let msg = text::lines(&format!("{e:#}"));
             let style = style::err();
-            let shown = style.commands(&text::hang("luoto: ", &msg, text::columns()));
-            let shown = shown.strip_prefix("luoto: ").unwrap_or(&shown);
-            eprintln!("{}{shown}", style.error("luoto: "));
+            let shown = style.commands(&text::hang(style::ERROR_LABEL, &msg, text::columns()));
+            let shown = shown.strip_prefix(style::ERROR_LABEL).unwrap_or(&shown);
+            eprintln!("{}{shown}", style.error(style::ERROR_LABEL));
             ExitCode::FAILURE
         }
     }

@@ -30,7 +30,7 @@ fn parse(json: &str) -> Option<BTreeMap<String, String>> {
 
 fn pins() -> Option<&'static BTreeMap<String, String>> {
     static PINS: OnceLock<Option<BTreeMap<String, String>>> = OnceLock::new();
-    PINS.get_or_init(|| option_env!("LUOTO_IMAGES").and_then(parse))
+    PINS.get_or_init(|| option_env!(shared::env_var!("IMAGES")).and_then(parse))
         .as_ref()
 }
 

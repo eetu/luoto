@@ -6,6 +6,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
+use shared::identity::NAME;
+
+/// Where a home of its own for config and data is (tests, experiments).
+pub const HOME_VAR: &str = shared::env_var!("HOME");
 
 pub struct Paths {
     pub config: PathBuf,
@@ -14,7 +18,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn get() -> Result<Self> {
-        let paths = if let Ok(home) = std::env::var("LUOTO_HOME") {
+        let paths = if let Ok(home) = std::env::var(HOME_VAR) {
             let base = PathBuf::from(home);
             Paths {
                 config: base.join("config"),
@@ -109,17 +113,17 @@ impl Paths {
 /// The organization baseline (`baseline.rs`): a file of the machine's, outside any user's
 /// folders, for whoever manages it to write; under `LUOTO_HOME`, there.
 pub fn baseline() -> PathBuf {
-    if let Some(home) = std::env::var_os("LUOTO_HOME") {
+    if let Some(home) = std::env::var_os(HOME_VAR) {
         return PathBuf::from(home).join("baseline.toml");
     }
     #[cfg(target_os = "macos")]
-    let dir = PathBuf::from("/Library/Application Support/luoto");
+    let dir = PathBuf::from("/Library/Application Support").join(NAME);
     #[cfg(windows)]
     let dir =
         PathBuf::from(std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into()))
-            .join("luoto");
+            .join(NAME);
     #[cfg(not(any(target_os = "macos", windows)))]
-    let dir = PathBuf::from("/etc/luoto");
+    let dir = PathBuf::from("/etc").join(NAME);
     dir.join("baseline.toml")
 }
 

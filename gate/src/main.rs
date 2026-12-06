@@ -44,6 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result};
 use shared::ctl::CTL_SOCKET;
 use shared::events::{Event, EventKind};
+use shared::identity::{GATE_BIN, vars};
 use tokio::net::{TcpListener, UdpSocket, UnixListener};
 
 use crate::config::Config;
@@ -55,12 +56,12 @@ fn main() -> ExitCode {
         Some("ctl") => ctl::client(),
         Some("events") => eventlog::command(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("version" | "--version") => {
-            println!("luoto-gate {}", shared::VERSION);
+            println!("{GATE_BIN} {}", shared::VERSION);
             ExitCode::SUCCESS
         }
         None | Some("run") => run(),
         Some(other) => {
-            eprintln!("usage: luoto-gate [run|ctl|events|version] (got `{other}`)");
+            eprintln!("usage: {GATE_BIN} [run|ctl|events|version] (got `{other}`)");
             ExitCode::from(2)
         }
     }
@@ -90,7 +91,10 @@ impl std::io::Write for Diagnostics {
         if left >= len {
             err.write_all(buf)?;
         } else if left > 0 {
-            err.write_all(b"luoto-gate: further diagnostics dropped until the gate restarts\n")?;
+            err.write_all(
+                format!("{GATE_BIN}: further diagnostics dropped until the gate restarts\n")
+                    .as_bytes(),
+            )?;
         }
         Ok(buf.len())
     }
@@ -101,13 +105,13 @@ impl std::io::Write for Diagnostics {
 }
 
 fn run() -> ExitCode {
-    if std::env::var_os("LUOTO_EVENTS_FILE").is_some_and(|v| !v.is_empty()) {
+    if std::env::var_os(vars::EVENTS_FILE).is_some_and(|v| !v.is_empty()) {
         DIAGNOSTICS_LEFT.store(DIAGNOSTICS, Ordering::Relaxed);
     }
     tracing_subscriber::fmt()
         .with_writer(|| Diagnostics)
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("LUOTO_LOG")
+            tracing_subscriber::EnvFilter::try_from_env(shared::env_var!("LOG"))
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
@@ -118,7 +122,7 @@ fn run() -> ExitCode {
         // SAFETY: plain prctl call with constant arguments.
         if unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
             eprintln!(
-                "luoto-gate: no_new_privs: {}",
+                "{GATE_BIN}: no_new_privs: {}",
                 std::io::Error::last_os_error()
             );
             return ExitCode::FAILURE;
@@ -130,14 +134,14 @@ fn run() -> ExitCode {
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("luoto-gate: runtime: {e}");
+            eprintln!("{GATE_BIN}: runtime: {e}");
             return ExitCode::FAILURE;
         }
     };
     match rt.block_on(serve()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("luoto-gate: {e:#}");
+            eprintln!("{GATE_BIN}: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -169,7 +173,7 @@ async fn serve() -> Result<()> {
         .await
         .with_context(|| format!("bind proxy {}", cfg.proxy_addr))?;
     let ctl_path =
-        PathBuf::from(std::env::var("LUOTO_CTL_SOCKET").unwrap_or_else(|_| CTL_SOCKET.into()));
+        PathBuf::from(std::env::var(vars::CTL_SOCKET).unwrap_or_else(|_| CTL_SOCKET.into()));
     if let Some(parent) = ctl_path.parent() {
         std::fs::create_dir_all(parent)?;
     }

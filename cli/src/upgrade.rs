@@ -9,7 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 
 const INSTALLER: &str = include_str!("../../install.sh");
-const REPO: &str = "eetu/luoto";
+const REPO: &str = shared::identity::REPO;
 
 /// The latest release's version, from GitHub's redirect to its tag; None before the first
 /// release. An error means GitHub couldn't be asked.
@@ -93,8 +93,8 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
     let dir = exe.parent().context("the binary's directory")?;
     let mut child = Command::new("sh")
         .arg("-s")
-        .env("LUOTO_VERSION", &latest)
-        .env("LUOTO_INSTALL_DIR", dir)
+        .env(shared::env_var!("VERSION"), &latest)
+        .env(shared::env_var!("INSTALL_DIR"), dir)
         .stdin(Stdio::piped())
         .spawn()
         .context("run the installer")?;

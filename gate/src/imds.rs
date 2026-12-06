@@ -17,6 +17,7 @@ use serde_json::{Map, Value, json};
 use shared::azure_identity::{Audience, IMDS_HOST, IMDS_TOKEN_PATH};
 use shared::creds::CredentialError;
 use shared::events::{Event, EventKind, Verdict, clip_path};
+use shared::identity::NAME;
 use shared::policy::Policy;
 
 use crate::body::{Body, full};
@@ -24,7 +25,7 @@ use crate::handler::{ConnCtx, Target, host_agrees};
 use crate::state::State;
 
 /// What replaces a token's signature in its placeholder.
-const SIGNATURE: &str = "luoto: the gate adds the real token";
+const SIGNATURE: &str = concat!(shared::product!(), ": the gate adds the real token");
 /// The claims a placeholder keeps: what the tools that take a managed identity's token read.
 /// `az login --identity` reads the tenant; terraform's azurerm (`azurerm_client_config`) the
 /// object, application and tenant IDs and the identity type; the Azure SDKs only the times.
@@ -164,7 +165,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
             StatusCode::BAD_REQUEST,
             "invalid_resource",
             format!(
-                "luoto: env `{env}` has no Azure credential for resource `{resource}`. The user \
+                "{NAME}: env `{env}` has no Azure credential for resource `{resource}`. The user \
                  grants Resource Manager (subscriptions), Key Vault (key_vaults), Storage \
                  (storage_accounts) and Microsoft Graph (graph) under [credentials.azure] in \
                  the env's config on the host"
@@ -174,7 +175,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
     };
     let Some(vault) = state.vault() else {
         return bad(&format!(
-            "luoto: the env has no vault yet; the user runs `luoto up -e {}` on the host",
+            "{NAME}: the env has no vault yet; the user runs `luoto up -e {}` on the host",
             state.cfg.env
         ))
         .refused("locked");
@@ -182,15 +183,15 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
     let token = match vault.get(&binding).await {
         Ok(t) => t,
         Err(CredentialError::Locked) => {
-            return bad(
-                "luoto: the vault is locked; the user must run `luoto vault unlock` on the host",
-            )
+            return bad(&format!(
+                "{NAME}: the vault is locked; the user must run `luoto vault unlock` on the host"
+            ))
             .refused("locked");
         }
         Err(CredentialError::NotBound) => {
             let env = &state.cfg.env;
             return bad(&format!(
-                "luoto: credential `{binding}` is not registered with the vault; the user runs \
+                "{NAME}: credential `{binding}` is not registered with the vault; the user runs \
                  `luoto up -e {env}` on the host"
             ))
             .refused("not_bound");
@@ -199,7 +200,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
             let mut a = Answer::error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "server_error",
-                format!("luoto: no token for {}: {m}", aud.resource()),
+                format!("{NAME}: no token for {}: {m}", aud.resource()),
             );
             a.binding = Some(binding);
             return a;
@@ -210,7 +211,7 @@ async fn token(state: &State, req: &Request<Incoming>, target: &Target) -> Answe
             StatusCode::INTERNAL_SERVER_ERROR,
             "server_error",
             format!(
-                "luoto: the token for {} is not a JWT, so no placeholder can carry its claims",
+                "{NAME}: the token for {} is not a JWT, so no placeholder can carry its claims",
                 aud.resource()
             ),
         );

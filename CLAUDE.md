@@ -41,6 +41,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
   container's resolver and default route are the gate, set by luoto.
+- The product's names in code (the project file, folders in containers, images, binaries, the
+  instance, `LUOTO_` variables, labels, headers) come from `shared/src/identity.rs`, the UI's
+  from `frontend/src/lib/identity.ts`; shell, Containerfile, justfile and CI files keep theirs.
 - Adding an ecosystem, agent, model provider, editor or server API is a TOML file in
   `shared/{presets,agents,providers,editors,apis}`, not code. Presets use exact hosts; the preset test rejects
   risky wildcards. An agent or provider also gets its entry in `docs/agents.md` (hosts, known

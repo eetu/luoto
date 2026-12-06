@@ -118,7 +118,7 @@ enum Cmd {
     /// Serve the env's tun link to the gate (started by init.sh when `LUOTO_NET=tun`).
     #[command(hide = true)]
     Net {
-        #[arg(long, default_value = "/run/luoto-net/net.sock")]
+        #[arg(long, default_value = shared::dir!(dev_net, "net.sock"))]
         socket: std::path::PathBuf,
     },
     /// List a folder and send its changes, for a live share (run by luoto's watcher).
@@ -271,7 +271,7 @@ fn main() -> ExitCode {
 }
 
 pub fn env_name() -> String {
-    std::env::var("LUOTO_ENV").unwrap_or_else(|_| "<env>".into())
+    std::env::var(shared::identity::vars::ENV).unwrap_or_else(|_| "<env>".into())
 }
 
 fn status(json: bool) -> Result<ExitCode> {
@@ -300,7 +300,7 @@ where
 }
 
 /// Where init.sh writes `off` in an env made with `sudo = false` (root's tmpfs).
-const SUDO_FILE: &str = "/run/luoto/sudo";
+const SUDO_FILE: &str = shared::dir!(run, "sudo");
 
 fn sudo_off() -> bool {
     std::fs::read_to_string(SUDO_FILE).is_ok_and(|s| s.trim() == "off")
@@ -688,7 +688,11 @@ pub fn describe(o: &Outcome) -> String {
                     .map(|n| format!(" — {n}"))
                     .unwrap_or_else(|| " is in the env now.".into()),
                 if i.variable().is_some() {
-                    "\nA command that doesn't see it loads it with `. /run/luoto/env.sh`."
+                    concat!(
+                        "\nA command that doesn't see it loads it with `. ",
+                        shared::dir!(run, "env.sh"),
+                        "`."
+                    )
                 } else {
                     ""
                 }

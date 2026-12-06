@@ -12,6 +12,7 @@ pub mod forges;
 pub mod frame;
 pub mod glob;
 pub mod host;
+pub mod identity;
 pub mod ignore;
 pub mod live;
 pub mod policy;
@@ -30,11 +31,13 @@ pub const PROXY_PORT: u16 = 3128;
 pub const TRANSPARENT_PORT: u16 = 15001;
 /// Where a gate reaches the vault: a unix socket that is its env's alone (the env's folder of
 /// the vault's socket volume, or on Apple the gate's broker, `gate/src/uplink.rs`).
-pub const VAULT_SOCKET: &str = "/run/luoto/vault/vault.sock";
+pub const VAULT_SOCKET: &str = crate::dir!(run, "vault/vault.sock");
 /// Hostname the sandbox uses for the gate.
 pub const GATE_HOST: &str = "gate";
 /// Where the sandbox helper is in a dev container (the read-only tools volume).
-pub const SANDBOX: &str = "/opt/luoto/bin/sandbox";
+pub const SANDBOX: &str = crate::dir!(opt, "bin/sandbox");
+/// The dev container's CA bundle: the public roots and the gate's CA.
+pub const CA_BUNDLE: &str = crate::dir!(etc, "ca-bundle.pem");
 /// The start of the PATH of whatever luoto runs as root in a dev container (`sandbox root`):
 /// an image's own PATH may name folders its user writes (luoto-base's `~/.local/bin` and mise's
 /// shims).
@@ -66,7 +69,7 @@ pub const CA_VARS: [&str; 9] = [
 /// Whether luoto sets variable `name` in every dev container itself (its proxy, CA bundle and
 /// `LUOTO_` names), so a value of the env's own would break it.
 pub fn luoto_sets(name: &str) -> bool {
-    name.starts_with("LUOTO_")
+    name.starts_with(identity::ENV_PREFIX)
         || name == "NODE_USE_ENV_PROXY"
         || PROXY_VARS
             .iter()

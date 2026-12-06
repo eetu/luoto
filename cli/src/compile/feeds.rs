@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use shared::creds::{Injection, Placement};
+use shared::identity::NAME;
 use shared::policy::{Access, AccessLevel, Redirect, Rule};
 
 use super::{Builder, NETRC_PATH, methods};
@@ -9,7 +10,7 @@ use crate::config::{GitCred, extend_unique};
 use crate::{azure, packages};
 
 /// What clients of an Azure DevOps feed send as their login; the gate puts the PAT instead.
-const FEED_PLACEHOLDER: &str = "luoto-placeholder";
+const FEED_PLACEHOLDER: &str = concat!(shared::product!(), "-placeholder");
 
 /// A `storage_hosts` entry as the gate takes it: one exact host name, lowercased.
 pub(crate) fn storage_host(host: &str, r: &str) -> Result<String> {
@@ -96,18 +97,18 @@ pub(super) fn compile_forge_feeds(
 /// `credentials.toml`) comes after the placeholder, which answers only when it has none.
 fn feed_placeholders(b: &mut Builder, host: &str) {
     let name = host.split(':').next().unwrap_or(host);
-    let line = format!("machine {name} login luoto password {FEED_PLACEHOLDER}\n");
+    let line = format!("machine {name} login {NAME} password {FEED_PLACEHOLDER}\n");
     if !b.netrc.contains(&line) {
         b.netrc.push_str(&line);
     }
     b.dev_env.insert("NETRC".into(), NETRC_PATH.into());
     b.dev_env.insert(
-        "CARGO_CREDENTIAL_ALIAS_LUOTO".into(),
+        format!("CARGO_CREDENTIAL_ALIAS_{}", NAME.to_uppercase()),
         format!("cargo:token-from-stdout echo {FEED_PLACEHOLDER}"),
     );
     b.dev_env.insert(
         "CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS".into(),
-        "luoto cargo:token".into(),
+        format!("{NAME} cargo:token"),
     );
 }
 

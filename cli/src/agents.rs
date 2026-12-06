@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::TimeDelta;
+use shared::identity::PROJECT_FILE;
 use shared::profiles;
 use shared::provision::{Step, login_sh};
 
@@ -1165,7 +1166,7 @@ fn count_interrupts() -> Arc<AtomicUsize> {
 
 /// The variable that marks the processes of one `luoto run` in the env, whatever group or
 /// session they moved to.
-const RUN_MARK: &str = "LUOTO_RUN";
+const RUN_MARK: &str = shared::env_var!("RUN");
 
 /// Signals `$1` to each process whose environment holds `$2` (the run's mark) and to the
 /// process group each leads, which takes in children that dropped the mark.
@@ -1886,7 +1887,7 @@ pub fn rm(env_name: &str, agent: &str) -> Result<ExitCode> {
     if env::layered(&ctx, env_name)?.agents.contains(agent) {
         f.add_agent(&format!("-{agent}"))?;
         sync::reapply(&ctx, env_name)?;
-        let title = format!("env `{env_name}` drops `{agent}`, which its luoto.toml gives");
+        let title = format!("env `{env_name}` drops `{agent}`, which its {PROJECT_FILE} gives");
         let rows = [("add back", format!("luoto agent add {agent} -e {env_name}"))];
         block!("{}", crate::prompt::summary(&title, &rows));
         return Ok(ExitCode::SUCCESS);

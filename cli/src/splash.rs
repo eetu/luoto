@@ -752,7 +752,7 @@ mod tests {
 
     /// The animation on the terminal the test runs in, with lines found half a second in
     /// and a line after it where setup's question would come:
-    /// `cargo test -p luoto splash::tests::on_this_terminal -- --ignored --nocapture`.
+    /// `cargo test -p cli splash::tests::on_this_terminal -- --ignored --nocapture`.
     #[test]
     #[ignore = "draws on the terminal, to be looked at"]
     fn on_this_terminal() {

@@ -641,7 +641,7 @@ fn podman_ready(
     } else if rt.flavor == Flavor::Podman {
         global.gvisor = match which("runsc") {
             Some(runsc) => {
-                let wrapper = paths.data.join("luoto-runsc");
+                let wrapper = paths.data.join(shared::identity::RUNSC_WRAPPER);
                 std::fs::create_dir_all(&paths.data)?;
                 std::fs::write(&wrapper, machine::runsc_wrapper(&runsc))?;
                 #[cfg(unix)]
@@ -985,7 +985,7 @@ pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Resul
 /// its own rules name.
 fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
-    out.say(format!("luoto {}", shared::VERSION));
+    out.say(format!("{} {}", shared::identity::NAME, shared::VERSION));
     let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
     let outdated = crate::format::outdated(&ctx.paths);
     if outdated.is_empty() {
@@ -1168,7 +1168,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         Err(_) => out.say("vault: not running (starts with the first `luoto up`)".into()),
     }
     let probe_port = 47_000 + (rand::random::<u16>() % 1000);
-    let probe_name = format!("luoto-probe-{probe_port}");
+    let probe_name = format!("{}-{probe_port}", shared::identity::PROBE_BANNER);
     // A host-network listener on the env's gateway; Apple's dev containers have no network.
     let probe = crate::progress::wait("starting a probe for the self-tests", || {
         if ctx.rt.flavor == Flavor::Apple {
@@ -1185,7 +1185,10 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             &ctx.image("tools"),
             "sh",
             "-c",
-            &format!("while true; do echo luoto-probe | nc -l -p {probe_port}; done"),
+            &format!(
+                "while true; do echo {} | nc -l -p {probe_port}; done",
+                shared::identity::PROBE_BANNER
+            ),
         ])
     });
     for env_name in config::list_envs(&ctx.paths)? {

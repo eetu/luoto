@@ -35,8 +35,8 @@ use crate::runtime::{Exec, exec};
 use crate::workspace::{self, Oversize};
 use crate::{events, names, sync};
 
-const MARKER: &str = "/var/lib/luoto/deps";
-pub const MISE_CONF: &str = "/etc/mise/conf.d/luoto.toml";
+const MARKER: &str = shared::dir!(var, "deps");
+pub const MISE_CONF: &str = concat!("/etc/mise/conf.d/", shared::product!(), ".toml");
 /// Bump when the package/command steps change meaning, so every env reruns them.
 const VERSION: u32 = 2;
 

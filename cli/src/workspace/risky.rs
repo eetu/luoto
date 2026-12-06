@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Result, bail};
+use shared::identity::PROJECT_FILE;
 
 /// A folder `pull --to` may write: never your home folder or one that holds it.
 pub fn check_pull_dest(dest: &Path) -> Result<()> {
@@ -158,7 +159,7 @@ pub fn risky(rel: &str) -> Option<&'static str> {
         ".devcontainer.json" => return Some("dev container definition run by your IDE"),
         "rust-analyzer.toml" => return Some("rust-analyzer runs the commands it names"),
         "bunfig.toml" => return Some("bun preloads the scripts it names"),
-        "luoto.toml" => {
+        PROJECT_FILE => {
             return Some("luoto applies its settings to an env made from this folder");
         }
         ".gitattributes" | ".gitmodules" => return Some("git filters and submodule URLs"),

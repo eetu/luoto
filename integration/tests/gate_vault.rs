@@ -23,6 +23,8 @@ use sha2::{Digest, Sha256};
 use shared::azure_identity::{Audience, AzureIdentity};
 use shared::creds::{BindingSpec, Injection, Placement};
 use shared::ctl::{GateCtl, VaultCtl};
+use shared::events::SELFTEST_DOMAIN;
+use shared::identity::{DENIED_HEADER, GATE_BIN, VAULT_BIN, vars};
 use shared::policy::{
     Access, AccessLevel, BodyDeny, CompiledRule, GithubGuard, Mode, Policy, Redirect, Rule,
 };
@@ -70,7 +72,7 @@ fn bin_dir() -> PathBuf {
 
 fn spawn_gate(vars: &[(String, OsString)]) -> Proc {
     Proc(
-        Command::new(bin_dir().join("luoto-gate"))
+        Command::new(bin_dir().join(GATE_BIN))
             .envs(vars.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::null())
             .spawn()
@@ -133,7 +135,7 @@ impl Reply {
     }
 
     fn denied(&self, code: &str) -> bool {
-        self.head.contains(&format!("x-luoto-denied: {code}"))
+        self.head.contains(&format!("{DENIED_HEADER}: {code}"))
     }
 }
 
@@ -229,7 +231,7 @@ impl Env {
 
     /// With the gate's limits shrunk by `limits` (`conns=2,idle_ms=300,…`).
     fn start_limited(resolve: &[(&str, SocketAddr)], limits: &str) -> Env {
-        Env::start_with(resolve, &[("LUOTO_TEST_LIMITS", limits)])
+        Env::start_with(resolve, &[(vars::TEST_LIMITS, limits)])
     }
 
     /// With `gate_env` added to the gate's environment.
@@ -292,16 +294,16 @@ impl Env {
         let uplink = dir.path().join("up.sock");
         let dial_sock = dir.path().join("dial.sock");
         let gate_port = free_port();
-        let mut vault = Command::new(bin_dir().join("luoto-vault"));
+        let mut vault = Command::new(bin_dir().join(VAULT_BIN));
         if linked {
-            vault.env("LUOTO_VAULT_SOCKET", &shared);
+            vault.env(vars::VAULT_SOCKET, &shared);
         } else {
             std::fs::create_dir(&vault_sockets).unwrap();
-            vault.env("LUOTO_VAULT_SOCKETS", &vault_sockets);
+            vault.env(vars::VAULT_SOCKETS, &vault_sockets);
         }
         let vault = Proc(
             vault
-                .env("LUOTO_CTL_SOCKET", &vault_sock)
+                .env(vars::CTL_SOCKET, &vault_sock)
                 .envs(vault_env.iter().copied())
                 .stdout(Stdio::null())
                 .spawn()
@@ -310,25 +312,22 @@ impl Env {
         let resolve: Vec<String> = resolve.iter().map(|(h, a)| format!("{h}={a}")).collect();
         let mut gate: Vec<(&str, OsString)> = Vec::new();
         if linked {
-            gate.push((
-                "LUOTO_VAULT_SOCKET",
-                dir.path().join("gv/vault.sock").into(),
-            ));
-            gate.push(("LUOTO_VAULT_UPLINK", uplink.clone().into()));
+            gate.push((vars::VAULT_SOCKET, dir.path().join("gv/vault.sock").into()));
+            gate.push((vars::VAULT_UPLINK, uplink.clone().into()));
         } else {
             let sock = vault_sockets.join(ENV).join("vault.sock");
-            gate.push(("LUOTO_VAULT_SOCKET", sock.into()));
+            gate.push((vars::VAULT_SOCKET, sock.into()));
         }
         if host_dial {
-            gate.push(("LUOTO_HOST_DIAL", dial_sock.clone().into()));
+            gate.push((vars::HOST_DIAL, dial_sock.clone().into()));
         }
         gate.extend([
-            ("LUOTO_ENV", ENV.into()),
-            ("LUOTO_GATE_IP", "10.255.255.1".into()),
-            ("LUOTO_PROXY_ADDR", format!("127.0.0.1:{gate_port}").into()),
-            ("LUOTO_STATE_DIR", dir.path().join("gate").into()),
-            ("LUOTO_CTL_SOCKET", gate_sock.clone().into()),
-            ("LUOTO_TEST_RESOLVE", resolve.join(",").into()),
+            (vars::ENV, ENV.into()),
+            (vars::GATE_IP, "10.255.255.1".into()),
+            (vars::PROXY_ADDR, format!("127.0.0.1:{gate_port}").into()),
+            (vars::STATE_DIR, dir.path().join("gate").into()),
+            (vars::CTL_SOCKET, gate_sock.clone().into()),
+            (vars::TEST_RESOLVE, resolve.join(",").into()),
         ]);
         gate.extend(gate_env.iter().map(|(k, v)| (*k, (*v).into())));
         let gate_vars: Vec<(String, OsString)> =
@@ -691,7 +690,7 @@ async fn this_machine_is_its_gateway_never_a_dns_answer() {
         }
     });
     let at = own.to_string();
-    let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", at.as_str())]);
+    let env = Env::start_with(&[], &[(vars::HOST_GATEWAY, at.as_str())]);
     let mut here = read("model-server", shared::THIS_MACHINE);
     here.rule.allow_private = true;
     here.rule.port = Some(port);
@@ -1315,7 +1314,7 @@ async fn open_egress_lets_out_what_no_rule_allows_and_nothing_more() {
         ("api.test", at),
         ("open.test", at),
         ("muted.test", at),
-        ("selftest.luoto.invalid", at),
+        (SELFTEST_DOMAIN, at),
     ]);
     env.credentials(
         &[(
@@ -1351,11 +1350,11 @@ async fn open_egress_lets_out_what_no_rule_allows_and_nothing_more() {
         r.head
     );
     for url in [
-        "http://muted.test/",
-        "http://selftest.luoto.invalid/",
-        "http://x.selftest.luoto.invalid/",
+        "http://muted.test/".to_string(),
+        format!("http://{SELFTEST_DOMAIN}/"),
+        format!("http://x.{SELFTEST_DOMAIN}/"),
     ] {
-        let r = env.get(url);
+        let r = env.get(&url);
         assert!(r.status == 403 && r.denied("no_rule"), "{url}: {}", r.head);
     }
     let r = env.get(&format!("http://127.0.0.1:{}/", at.port()));
@@ -1864,7 +1863,7 @@ async fn a_tunnel_rule_for_an_address_admits_a_direct_connection_to_it() {
     let redirect = format!("127.0.0.1:{transparent}=10.99.0.5:5432");
     let env = Env::start_with(
         &[("10.99.0.5", echo_server())],
-        &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+        &[(vars::TEST_TRANSPARENT, &redirect)],
     );
     let echoes = || {
         let mut s = TcpStream::connect(("127.0.0.1", transparent)).unwrap();
@@ -2452,7 +2451,7 @@ async fn upstream_certificates_verify_only_for_the_host_their_ca_is_trusted_for(
 #[ignore = "spawns binaries; run with `just it`"]
 async fn a_private_rule_reaches_this_machine_only_by_its_own_name() {
     // This machine as the runtime names it to the gate; no server listens there.
-    let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", "10.255.0.7")]);
+    let env = Env::start_with(&[], &[(vars::HOST_GATEWAY, "10.255.0.7")]);
     let mut rule = read("gw", "10.255.0.7");
     rule.rule.allow_private = true;
     env.apply(Policy {
@@ -2815,7 +2814,7 @@ fn assert_placeholder(placeholder: &str, real: &str) {
 async fn imds_answers_with_a_placeholder_through_both_intakes() {
     let transparent = free_port();
     let redirect = format!("127.0.0.1:{transparent}=169.254.169.254:80");
-    let env = Env::start_with(&[], &[("LUOTO_TEST_TRANSPARENT", &redirect)]);
+    let env = Env::start_with(&[], &[(vars::TEST_TRANSPARENT, &redirect)]);
     let real = entra_token(ARM, 1);
     let real_sig = real.rsplit_once('.').unwrap().1;
     env.credentials(
@@ -3038,7 +3037,7 @@ async fn service_principal(login: &MockServer, delay: Duration, secret: &str) ->
         })
         .mount(login)
         .await;
-    let env = Env::start_both(&[], &[], &[("LUOTO_TEST_AZURE_LOGIN", &login.uri())]);
+    let env = Env::start_both(&[], &[], &[(vars::TEST_AZURE_LOGIN, &login.uri())]);
     env.credentials(
         &[(
             "azure-arm",
@@ -3104,7 +3103,7 @@ async fn a_service_principal_token_is_minted_in_the_vault_reused_and_retired_wit
         })
         .mount(&login)
         .await;
-    let env = Env::start_both(&[], &[], &[("LUOTO_TEST_AZURE_LOGIN", &login.uri())]);
+    let env = Env::start_both(&[], &[], &[(vars::TEST_AZURE_LOGIN, &login.uri())]);
     let client = "11111111-2222-3333-4444-555555555555";
     env.credentials(
         &[(
@@ -3948,7 +3947,7 @@ mod http2_and_grpc {
         });
         let mut client = h2_client(env.gate_port, "grpc.test", &env_ca).await;
         let refused = |r: &H2Reply, code: &str| {
-            r.status == 403 && r.headers.get("x-luoto-denied").is_some_and(|v| v == code)
+            r.status == 403 && r.headers.get(DENIED_HEADER).is_some_and(|v| v == code)
         };
 
         // A tunnel inside the inspected connection would carry what no request shows.
@@ -4078,7 +4077,7 @@ mod http2_and_grpc {
         let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:50051");
         let env = Env::start_with(
             &[("grpc.test", server.addr), ("10.99.0.9", chosen.addr)],
-            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+            &[(vars::TEST_TRANSPARENT, &redirect)],
         );
         env.apply(Policy {
             rules: vec![plain_grpc_rule()],
@@ -4159,7 +4158,7 @@ mod http2_and_grpc {
         let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:80");
         let env = Env::start_with(
             &[("old.test", addr)],
-            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+            &[(vars::TEST_TRANSPARENT, &redirect)],
         );
         env.apply(Policy {
             rules: vec![write("old", "old.test", &[])],
@@ -4511,7 +4510,7 @@ mod pipeline {
     async fn a_credential_over_plain_http_goes_only_to_a_private_address() {
         // This machine, as luoto names it, at a public address: a credential sent there in the
         // clear would cross the network.
-        let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", "8.8.4.4")]);
+        let env = Env::start_with(&[], &[(vars::HOST_GATEWAY, "8.8.4.4")]);
         env.credentials(&[("t.key", static_ref("env:X"))], &[("env:X", KEY)]);
         let here = shared::THIS_MACHINE;
         let mut model = read("model-server", here);
@@ -4670,7 +4669,7 @@ mod pipeline {
         let redirect = format!("127.0.0.1:{transparent}=10.99.0.9:80");
         let env = Env::start_with(
             &[("api.test", *api.address()), ("10.99.0.9", chosen.addr)],
-            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+            &[(vars::TEST_TRANSPARENT, &redirect)],
         );
         env.apply(Policy {
             rules: vec![read("api", "api.test")],
@@ -4712,7 +4711,7 @@ mod pipeline {
         let api = Raw::start(ok);
         let env = Env::start_with(
             &[("api.test", api.addr)],
-            &[("LUOTO_TEST_TRANSPARENT", &redirect)],
+            &[(vars::TEST_TRANSPARENT, &redirect)],
         );
         env.apply(Policy {
             rules: vec![read("api", "api.test")],

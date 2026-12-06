@@ -149,7 +149,11 @@ pub fn mac_roots() -> Vec<Cert> {
 
 #[cfg(target_os = "macos")]
 fn tempdir() -> std::io::Result<std::path::PathBuf> {
-    let dir = std::env::temp_dir().join(format!("luoto-roots-{}", rand::random::<u64>()));
+    let dir = std::env::temp_dir().join(format!(
+        "{}-roots-{}",
+        shared::identity::NAME,
+        rand::random::<u64>()
+    ));
     std::fs::create_dir(&dir)?;
     Ok(dir)
 }

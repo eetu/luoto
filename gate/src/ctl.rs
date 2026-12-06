@@ -163,7 +163,7 @@ fn dispatch(state: &State, mut op: GateCtl) -> CtlResponse {
 
 /// `luoto-gate ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
-    shared::ctl::client("luoto-gate")
+    shared::ctl::client(shared::identity::GATE_BIN)
 }
 
 #[cfg(test)]

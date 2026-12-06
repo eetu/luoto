@@ -19,6 +19,7 @@ use crossterm::queue;
 use crossterm::style::{Color, Print, ResetColor, SetForegroundColor};
 
 use crate::runtime::Runtime;
+use crate::style::ERROR_LABEL;
 use crate::text::{self, Relay};
 
 static VERBOSE: AtomicBool = AtomicBool::new(false);
@@ -76,7 +77,7 @@ pub fn off() {
 fn spins() -> bool {
     !OFF.load(Ordering::Relaxed)
         && !verbose()
-        && std::env::var_os("LUOTO_TRACE").is_none()
+        && std::env::var_os(shared::env_var!("TRACE")).is_none()
         && std::env::var("TERM").map_or(true, |t| t != "dumb")
         && std::io::stderr().is_terminal()
 }
@@ -230,7 +231,7 @@ pub fn note(msg: &str) {
 /// `luoto: msg` on stderr, as an error that ends a command reads: for one failure among
 /// several that leaves the rest to go on.
 pub fn error(msg: &str) {
-    labelled("luoto: ", msg);
+    labelled(ERROR_LABEL, msg);
 }
 
 fn labelled(label: &str, msg: &str) {
@@ -246,7 +247,7 @@ fn labelled_text(label: &str, msg: &str) -> String {
     // The label is the line's start, so styling it moves nothing.
     match (label, s.strip_prefix(label)) {
         ("warning: ", Some(rest)) => format!("{}{rest}", style.warning(label)),
-        ("luoto: ", Some(rest)) => format!("{}{rest}", style.error(label)),
+        (ERROR_LABEL, Some(rest)) => format!("{}{rest}", style.error(label)),
         (_, Some(rest)) => format!("{}{rest}", style.dim(label)),
         _ => s,
     }

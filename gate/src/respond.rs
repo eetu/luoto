@@ -3,6 +3,7 @@
 
 use http::{HeaderValue, Response, StatusCode, header};
 use serde::Serialize;
+use shared::identity::{BLOCKED_BY, DENIED_HEADER, NAME, OPT_DIR};
 use shared::policy::{DenyReason, READ_METHODS};
 
 use crate::body::{Body, empty, full};
@@ -32,12 +33,9 @@ pub fn deny(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/plain; charset=utf-8"),
     );
-    h.insert(
-        "x-proxy-error",
-        HeaderValue::from_static("blocked-by-luoto"),
-    );
+    h.insert("x-proxy-error", HeaderValue::from_static(BLOCKED_BY));
     if let Ok(v) = HeaderValue::from_str(reason.code()) {
-        h.insert("x-luoto-denied", v);
+        h.insert(DENIED_HEADER, v);
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.extensions_mut()
@@ -59,7 +57,7 @@ pub fn deny_grpc(
     let text = denial(env, method, url, host, path, reason);
     let mut resp = grpc(GRPC_PERMISSION_DENIED, text.trim_end());
     if let Ok(v) = HeaderValue::from_str(reason.code()) {
-        resp.headers_mut().insert("x-luoto-denied", v);
+        resp.headers_mut().insert(DENIED_HEADER, v);
     }
     resp
 }
@@ -75,11 +73,11 @@ fn denial(
     let message = reason.message(host);
     let fix = fix(env, method, url, host, path, reason);
     format!(
-        "luoto: egress blocked by the sandbox policy of env \"{env}\"\n\
+        "{NAME}: egress blocked by the sandbox policy of env \"{env}\"\n\
          request: {method} {url}\n\
          reason:  {message}\n\n\
          {fix}\n\n\
-         Agents: this is an intentional security boundary (see /opt/luoto/AGENTS.md).\n\
+         Agents: this is an intentional security boundary (see {OPT_DIR}/AGENTS.md).\n\
          Do not try to work around it; explain to the user what you need and why.\n"
     )
 }

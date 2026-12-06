@@ -52,7 +52,7 @@ impl Dialers {
             rt: Some(
                 tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(2)
-                    .thread_name("luoto-hostdial")
+                    .thread_name(concat!(shared::product!(), "-hostdial"))
                     .enable_all()
                     .build()?,
             ),

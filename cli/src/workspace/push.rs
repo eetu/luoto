@@ -231,7 +231,11 @@ pub fn push(ctx: &Ctx, env: &str, src: &Path, sub: Option<&str>) -> Result<Pushe
         Some(name) => e.argv([
             "sh",
             "-c",
-            r#"t="/workspace/.$0.luoto-copy"; rm -rf "$t" && mkdir "$t" && tar -x -f - -C "$t" && mv "$t" "/workspace/$0""#,
+            concat!(
+                r#"t="/workspace/.$0."#,
+                shared::product!(),
+                r#"-copy"; rm -rf "$t" && mkdir "$t" && tar -x -f - -C "$t" && mv "$t" "/workspace/$0""#
+            ),
             name,
         ]),
     };

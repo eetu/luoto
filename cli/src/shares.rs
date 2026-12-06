@@ -639,7 +639,7 @@ pub fn write_views(ctx: &Ctx, envs: &[&str]) {
             crate::runtime::exec(&dev).stdin().user("0").argv([
                 "sh",
                 "-c",
-                "umask 022; cat > /run/luoto/live.json",
+                concat!("umask 022; cat > ", shared::dir!(run, "live.json")),
             ]),
             json.as_bytes(),
         );

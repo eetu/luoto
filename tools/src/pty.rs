@@ -96,7 +96,7 @@ mod linux {
     use crate::vt::Emulator;
 
     /// The sessions' sockets: the dev user's own folder, made here.
-    const DIR: &str = "/tmp/luoto-pty";
+    const DIR: &str = shared::dir!(pty);
     /// History the emulator keeps (libghostty counts it in bytes of its pages).
     const HISTORY: usize = 4 << 20;
     /// Input not yet taken by the terminal past which its viewer is let go.

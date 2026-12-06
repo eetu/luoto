@@ -55,7 +55,7 @@ pub fn file_args(container: &str, follow: bool, lines: Option<usize>) -> Vec<Str
     // As the user the gate drops to, who owns the file: an exec has no capability to read it.
     let mut args = exec(container)
         .user("65534:65534")
-        .argv(["luoto-gate", "events"]);
+        .argv([shared::identity::GATE_BIN, "events"]);
     if follow {
         args.push("-f".into());
     }

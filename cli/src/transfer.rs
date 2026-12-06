@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use shared::identity::PROJECT_FILE;
 
 use crate::archive::{self, Head, Manifest, Moved, Part};
 use crate::config::{self, EnvConfig, EnvFile};
@@ -360,7 +361,7 @@ impl Progress {
 
 /// The archive's path: `file`, or `<env>.luoto.tar` in it when it is a folder, or here.
 fn destination(file: Option<&str>, env: &str) -> Result<PathBuf> {
-    let name = format!("{env}.luoto.tar");
+    let name = format!("{env}{}", shared::identity::ARCHIVE_SUFFIX);
     let path = match file {
         None => PathBuf::from(&name),
         Some(f) => {
@@ -450,7 +451,7 @@ pub fn export(env: &str, file: Option<&str>, no_home: bool, yes: bool) -> Result
         "  config     {}{}, its repos and your answers about them",
         crate::ssh::tilde(&cfg_path),
         if project.is_some() {
-            ", the accepted luoto.toml"
+            concat!(", the accepted ", shared::project_file!())
         } else {
             ""
         }
@@ -830,7 +831,7 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
     policy_lines(cfg, &mut line);
     if head.project.is_some() {
         line(
-            "luoto.toml",
+            PROJECT_FILE,
             "accepted where it was exported, not here: `up` reviews the workspace's as a new one"
                 .into(),
         );

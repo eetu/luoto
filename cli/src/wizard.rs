@@ -128,14 +128,18 @@ pub fn pick_copy(
 ) -> Result<Option<crate::project::CopyChoice>> {
     let options = table(rows, text::columns());
     let help = menu_help("later");
-    Ok(
-        Select::new("luoto.toml changed in your folder and in the env:", options)
-            .with_formatter(&short)
-            .with_help_message(&help)
-            .without_filtering()
-            .ask()?
-            .map(|c| c.value),
+    Ok(Select::new(
+        concat!(
+            shared::project_file!(),
+            " changed in your folder and in the env:"
+        ),
+        options,
     )
+    .with_formatter(&short)
+    .with_help_message(&help)
+    .without_filtering()
+    .ask()?
+    .map(|c| c.value))
 }
 
 /// What `luoto open` does where `editor` lacks the setting it needs: `true` once it's in,
@@ -780,7 +784,7 @@ fn provider_auth(
             }) if *k == kind => Some(reference.as_str()),
             _ => None,
         };
-        let title = format!("luoto {} {kind}", p.name);
+        let title = format!("{} {} {kind}", shared::identity::NAME, p.name);
         let acct = format!("{}.{kind}", p.name);
         let ask = SecretAsk {
             label: &auth.label,

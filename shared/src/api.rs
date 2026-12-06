@@ -301,7 +301,9 @@ impl Install {
                 let repo = dir.strip_prefix("/workspace/");
                 let dir_ok = dir == "/workspace"
                     || repo.is_some_and(|r| {
-                        plain(r, b"._-", 100) && r != "luoto.toml" && !r.contains("..")
+                        plain(r, b"._-", 100)
+                            && r != crate::identity::PROJECT_FILE
+                            && !r.contains("..")
                     });
                 if !dir_ok {
                     Err(format!(

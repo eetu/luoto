@@ -23,6 +23,7 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
+use shared::identity::PROJECT_FILE;
 use tar::{EntryType, Header};
 
 /// The archive format this luoto writes and reads.
@@ -73,7 +74,7 @@ impl Part {
     pub fn label(self) -> &'static str {
         match self {
             Part::Config => "config",
-            Part::Project => "luoto.toml",
+            Part::Project => PROJECT_FILE,
             Part::State => "state",
             Part::Work => "workspace",
             Part::Home => "home",
@@ -186,7 +187,7 @@ impl Moved {
         if let Some(sha) = &self.declined_project
             && !(sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            bail!("its state's declined luoto.toml is not a sha256");
+            bail!("its state's declined {PROJECT_FILE} is not a sha256");
         }
         Ok(())
     }
@@ -202,9 +203,16 @@ fn check_home(h: &str) -> Result<()> {
         && h[1..]
             .split('/')
             .all(|c| !c.is_empty() && c != "." && c != "..");
-    let reserved = ["/workspace", "/opt/luoto", "/run", "/proc", "/sys", "/dev"]
-        .iter()
-        .any(|r| h == *r || h.starts_with(&format!("{r}/")));
+    let reserved = [
+        "/workspace",
+        shared::identity::OPT_DIR,
+        "/run",
+        "/proc",
+        "/sys",
+        "/dev",
+    ]
+    .iter()
+    .any(|r| h == *r || h.starts_with(&format!("{r}/")));
     if !plain || reserved {
         bail!(
             "its state's home `{}` is not a home folder",

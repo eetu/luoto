@@ -19,10 +19,11 @@ use crate::runtime::{Flavor, Runtime};
 use crate::{config, machine, names, release, ssh, watch};
 
 pub fn uninstall(yes: bool) -> Result<ExitCode> {
-    if std::env::var_os("LUOTO_HOME").is_some() {
+    if std::env::var_os(crate::paths::HOME_VAR).is_some() {
         bail!(
-            "LUOTO_HOME is set, and envs under it share this luoto's vault, images and VM: \
-             `luoto rm` them and delete the folder instead"
+            "{} is set, and envs under it share this luoto's vault, images and VM: \
+             `luoto rm` them and delete the folder instead",
+            crate::paths::HOME_VAR
         );
     }
     let paths = Paths::get()?;

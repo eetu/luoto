@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 
 /// The gate's API: `LUOTO_GATE`, or the gate's name and proxy port.
 pub fn addr() -> String {
-    std::env::var("LUOTO_GATE")
+    std::env::var(shared::env_var!("GATE"))
         .unwrap_or_else(|_| format!("{}:{}", shared::GATE_HOST, shared::PROXY_PORT))
 }
 

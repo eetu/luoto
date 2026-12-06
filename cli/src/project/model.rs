@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::identity::PROJECT_FILE;
 use shared::policy::{Deny, Rule, RuleOrigin, rule_error};
 use shared::{presets, profiles};
 
@@ -52,41 +53,45 @@ pub struct ProjectRepo {
 pub fn parse(text: &str) -> Result<ProjectConfig> {
     // No step so far changes what a luoto.toml may hold, so it is upgraded without a word; one
     // that does shows the team the diff to commit (CLAUDE.md).
-    let up = crate::format::quietly(text).context("luoto.toml is not valid TOML")?;
-    let mut table: toml::Table = up.text.parse().context("luoto.toml is not valid TOML")?;
+    let up = crate::format::quietly(text)
+        .with_context(|| format!("{PROJECT_FILE} is not valid TOML"))?;
+    let mut table: toml::Table = up
+        .text
+        .parse()
+        .with_context(|| format!("{PROJECT_FILE} is not valid TOML"))?;
     table.remove("version");
     for k in ["credentials", "sandbox_secrets"] {
         if table.contains_key(k) {
             bail!(
-                "luoto.toml can't hold `{k}`: secrets stay in each developer's own env config; \
+                "{PROJECT_FILE} can't hold `{k}`: secrets stay in each developer's own env config; \
                  list what the project needs under [needs]"
             );
         }
     }
     if table.contains_key("shares") {
         bail!(
-            "luoto.toml can't hold `shares`: which folders of a machine an env reads is each \
+            "{PROJECT_FILE} can't hold `shares`: which folders of a machine an env reads is each \
              developer's own (`luoto share add`)"
         );
     }
     if table.contains_key("mute") {
         bail!(
-            "luoto.toml can't hold `mute`: muted denials are hidden from you, so only your own \
+            "{PROJECT_FILE} can't hold `mute`: muted denials are hidden from you, so only your own \
              config mutes"
         );
     }
     if table.contains_key("egress") {
         bail!(
-            "luoto.toml can't hold `egress`: only you open an env's egress, for a while \
+            "{PROJECT_FILE} can't hold `egress`: only you open an env's egress, for a while \
              (`luoto egress open`)"
         );
     }
     if table.contains_key("tools") {
-        bail!("luoto.toml doesn't take [tools]: pin toolchains in mise.toml or .tool-versions");
+        bail!("{PROJECT_FILE} doesn't take [tools]: pin toolchains in mise.toml or .tool-versions");
     }
     if table.contains_key("workspace") || table.contains_key("dangerously_pull_on_stop") {
         bail!(
-            "luoto.toml can't hold `workspace` or `dangerously_pull_on_stop`: whether an env's \
+            "{PROJECT_FILE} can't hold `workspace` or `dangerously_pull_on_stop`: whether an env's \
              files land in a folder of yours with nobody reviewing them is only yours to say \
              (`luoto pull --on-stop on`)"
         );
@@ -98,12 +103,12 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
             .map(|(n, _)| n)
     {
         bail!(
-            "luoto.toml: repos.{}: a repository can't name your folders; give its `url`, or \
+            "{PROJECT_FILE}: repos.{}: a repository can't name your folders; give its `url`, or \
              add your own copy with `luoto repo add <folder>`",
             display(name)
         );
     }
-    let mut p: ProjectConfig = toml::Value::Table(table).try_into().context("luoto.toml")?;
+    let mut p: ProjectConfig = toml::Value::Table(table).try_into().context(PROJECT_FILE)?;
     // `true` is the default: it never turns sudo on over a developer's own `false`.
     p.sudo = p.sudo.filter(|on| !on);
     validate(&p)?;
@@ -113,7 +118,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
 fn validate(p: &ProjectConfig) -> Result<()> {
     let agents: Vec<String> = p.agents.names().cloned().collect();
     crate::config::no_drops(
-        "luoto.toml",
+        PROJECT_FILE,
         [
             ("presets", &p.presets),
             ("agents", &agents),
@@ -124,16 +129,16 @@ fn validate(p: &ProjectConfig) -> Result<()> {
     )?;
     for n in &p.presets {
         if presets::get(n).is_none() {
-            bail!("luoto.toml: unknown preset `{}`", display(n));
+            bail!("{PROJECT_FILE}: unknown preset `{}`", display(n));
         }
     }
     for (name, opts) in &p.agents.0 {
         let Some(a) = profiles::agent(name) else {
-            bail!("luoto.toml: unknown agent `{}`", display(name));
+            bail!("{PROJECT_FILE}: unknown agent `{}`", display(name));
         };
         if opts.model_server.is_some() {
             bail!(
-                "luoto.toml: agents.{}: `model_server` is each developer's own choice, in their \
+                "{PROJECT_FILE}: agents.{}: `model_server` is each developer's own choice, in their \
                  env's file",
                 display(name)
             );
@@ -154,46 +159,47 @@ fn validate(p: &ProjectConfig) -> Result<()> {
             .find(|x| loosens(x))
         {
             bail!(
-                "luoto.toml: agents.{}: `{}` turns off or loosens the agent's own prompts, \
+                "{PROJECT_FILE}: agents.{}: `{}` turns off or loosens the agent's own prompts, \
                  which only you do (`luoto agent run --yolo`, your env's own `args`)",
                 display(name),
                 display(y)
             );
         }
-        crate::compile::check_agent_opts(&a, name, opts).context("luoto.toml")?;
+        crate::compile::check_agent_opts(&a, name, opts).context(PROJECT_FILE)?;
     }
     for r in &p.allow {
         if let Some(i) = rule_error(r, RuleOrigin::Sandbox) {
-            bail!("luoto.toml: allow {}: {}", display(&r.host), i.message);
+            bail!("{PROJECT_FILE}: allow {}: {}", display(&r.host), i.message);
         }
     }
     for d in &p.deny {
         if let Err(e) = d.rule() {
-            bail!("luoto.toml: deny {}: {}", display(&d.host), display(&e));
+            bail!("{PROJECT_FILE}: deny {}: {}", display(&d.host), display(&e));
         }
     }
-    deps::check(&p.deps, RuleOrigin::Sandbox).context("luoto.toml")?;
+    deps::check(&p.deps, RuleOrigin::Sandbox).context(PROJECT_FILE)?;
     crate::needs::check(&p.needs)?;
     if let Some(i) = &p.image
         && !i
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"./:_@-".contains(&b))
     {
-        bail!("luoto.toml: `{}` is not an image reference", display(i));
+        bail!("{PROJECT_FILE}: `{}` is not an image reference", display(i));
     }
     let mut folded = std::collections::BTreeSet::new();
     for (name, r) in &p.repos {
-        crate::repos::check_name(name).context("luoto.toml: repos")?;
+        crate::repos::check_name(name).with_context(|| format!("{PROJECT_FILE}: repos"))?;
         if !folded.insert(name.to_lowercase()) {
             bail!(
-                "luoto.toml: repos: `{}` differs from another only by case",
+                "{PROJECT_FILE}: repos: `{}` differs from another only by case",
                 display(name)
             );
         }
         crate::repos::check_project_url(&r.url)
-            .with_context(|| format!("luoto.toml: repos.{name}"))?;
+            .with_context(|| format!("{PROJECT_FILE}: repos.{name}"))?;
         if let Some(b) = &r.branch {
-            crate::repos::check_branch(b).with_context(|| format!("luoto.toml: repos.{name}"))?;
+            crate::repos::check_branch(b)
+                .with_context(|| format!("{PROJECT_FILE}: repos.{name}"))?;
         }
     }
     Ok(())
@@ -222,8 +228,8 @@ pub fn layer(cfg: &mut EnvConfig, p: &ProjectConfig) {
         .map(|(i, r)| Rule {
             id: Some(format!("project-{}", i + 1)),
             note: Some(match &r.note {
-                Some(n) => format!("luoto.toml: {}", display(n)),
-                None => "luoto.toml".into(),
+                Some(n) => format!("{PROJECT_FILE}: {}", display(n)),
+                None => PROJECT_FILE.into(),
             }),
             ..r.clone()
         })
@@ -235,8 +241,8 @@ pub fn layer(cfg: &mut EnvConfig, p: &ProjectConfig) {
         .iter()
         .map(|d| Deny {
             note: Some(match &d.note {
-                Some(n) => format!("luoto.toml: {}", display(n)),
-                None => "luoto.toml".into(),
+                Some(n) => format!("{PROJECT_FILE}: {}", display(n)),
+                None => PROJECT_FILE.into(),
             }),
             ..d.clone()
         })

@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use shared::identity::{DEV_INSTANCE, NAME};
 
 use crate::env::{self, Ctx};
 use crate::notify::Note;
@@ -29,7 +30,7 @@ pub const LOW_FREE: u64 = 10_000_000_000;
 
 /// The label luoto's Containerfile puts on its build stages: their images are build cache,
 /// which no name says is luoto's.
-const LABEL_BUILD: &str = "luoto.build";
+const LABEL_BUILD: &str = shared::label!("build");
 
 /// An env's volumes, and what each holds.
 const VOLUMES: [(&str, &str); 5] = [
@@ -873,7 +874,7 @@ fn current_refs(ctx: &Ctx) -> BTreeSet<String> {
 /// config in another release's format still counts.
 fn local_tags() -> BTreeSet<String> {
     let mut tags = BTreeSet::new();
-    for inst in ["luoto", "luoto-dev"] {
+    for inst in [NAME, DEV_INSTANCE] {
         let tag = Paths::of(inst)
             .ok()
             .and_then(|p| std::fs::read_to_string(p.global_config()).ok())
@@ -881,7 +882,7 @@ fn local_tags() -> BTreeSet<String> {
             .and_then(|t| t.get("images")?.as_str().map(String::from));
         match (inst, tag) {
             (_, Some(t)) => tags.insert(t),
-            ("luoto-dev", None) => tags.insert("dev".into()),
+            (DEV_INSTANCE, None) => tags.insert("dev".into()),
             _ => false,
         };
     }

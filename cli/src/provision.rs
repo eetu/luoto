@@ -207,7 +207,7 @@ mod tests {
             Step::root(["tar", "-x"]).stdin(),
             Zeroizing::new(b"s3cr3t".to_vec()),
         );
-        let user = b.add(Step::root(["cat", "/run/luoto/user"]).after(env));
+        let user = b.add(Step::root(["cat", shared::dir!(run, "user")]).after(env));
         let mut ran = b.run(&ctx, "web");
 
         assert_eq!(output(ran.take(user)).unwrap(), "dev\n");

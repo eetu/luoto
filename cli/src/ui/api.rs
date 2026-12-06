@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use shared::api::{AccessRequest, Narrowing, OpenEgress, RequestStatus};
 use shared::ctl::{GateStatus, VaultStatus};
+use shared::identity::PROJECT_FILE;
 use shared::policy::{CompiledRule, Rule};
 use shared::{presets, profiles};
 
@@ -345,8 +346,8 @@ struct NewEnv {
 fn check_reviewed(text: &str, reviewed: Option<&str>) -> anyhow::Result<()> {
     match reviewed {
         Some(s) if s == project::sha(text) => Ok(()),
-        Some(_) => anyhow::bail!("luoto.toml changed since you reviewed it; review it again"),
-        None => anyhow::bail!("there is a luoto.toml you haven't reviewed; review it first"),
+        Some(_) => anyhow::bail!("{PROJECT_FILE} changed since you reviewed it; review it again"),
+        None => anyhow::bail!("there is a {PROJECT_FILE} you haven't reviewed; review it first"),
     }
 }
 
@@ -748,7 +749,7 @@ async fn terminal_attach(
         .into_response();
     }
     let max = crate::terminal::MAX_MESSAGE;
-    ws.protocols(["luoto"])
+    ws.protocols([shared::identity::NAME])
         .max_message_size(max)
         .max_frame_size(max)
         .on_upgrade(move |socket| ui.terminals.clone().run(socket, name, id, size))

@@ -18,6 +18,7 @@ use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
 use shared::creds::{BindingSpec, Injection};
 use shared::host::normalize_pattern;
+use shared::identity::PROJECT_FILE;
 use shared::policy::{
     BodyDeny, CompiledRule, DenyRule, InternalName, Mode, Open, Policy, Redirect, Rule, RuleOrigin,
     rule_error,
@@ -114,7 +115,7 @@ impl Compiled {
 }
 
 /// Where the env's netrc is (`Compiled::netrc`).
-pub const NETRC_PATH: &str = "/run/luoto/netrc";
+pub const NETRC_PATH: &str = shared::dir!(run, "netrc");
 
 #[derive(Default)]
 struct Builder {
@@ -291,9 +292,9 @@ pub fn compile(
             let host = crate::text::display(&r.host);
             match r.id.as_deref() {
                 // Nothing of the developer's removes it: its review said so, and `status` does.
-                Some(id) if id.starts_with("project-") => b
-                    .warnings
-                    .push(format!("luoto.toml's rule for `{host}` is left out: {why}")),
+                Some(id) if id.starts_with("project-") => b.warnings.push(format!(
+                    "{PROJECT_FILE}'s rule for `{host}` is left out: {why}"
+                )),
                 named => left_out.push(format!(
                     "rule for `{host}` is left out: {why}; `luoto revoke -e {env} {}` removes it",
                     crate::text::sh_quote(named.unwrap_or(&host))

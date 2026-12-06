@@ -8,8 +8,9 @@ use std::process::ExitCode;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use shared::api::{API_PREFIX, AgentReport, STATE_PATH};
+use shared::identity::MCP_SERVER;
 
-const BRIEFING: &str = "/opt/luoto/AGENTS.md";
+const BRIEFING: &str = shared::dir!(opt, "AGENTS.md");
 const HELPER: &str = "/usr/local/bin/sandbox";
 
 /// The home folder, `home`, or why there is none.
@@ -99,7 +100,7 @@ fn state_command(entry: &Value) -> Option<&str> {
     entry.get("hooks")?.as_array()?.iter().find_map(|h| {
         h.get("command")?
             .as_str()
-            .filter(|c| c.starts_with("/opt/luoto/bin/sandbox state "))
+            .filter(|c| c.starts_with(concat!(shared::dir!(opt, "bin/sandbox"), " state ")))
     })
 }
 
@@ -236,35 +237,35 @@ fn register_mcp(kind: &str, h: Option<&Path>) -> Result<()> {
     match kind {
         "claude" => merge_json(
             &h.join(".claude.json"),
-            &["mcpServers", "luoto-sandbox"],
+            &["mcpServers", MCP_SERVER],
             json!({"type": "stdio", "command": HELPER, "args": ["mcp"], "env": {}}),
         ),
         "opencode" => merge_json(
             &h.join(".config/opencode/opencode.json"),
-            &["mcp", "luoto-sandbox"],
+            &["mcp", MCP_SERVER],
             json!({"type": "local", "command": [HELPER, "mcp"], "enabled": true}),
         ),
         "agy" => merge_json(
             &h.join(".gemini/config/mcp_config.json"),
-            &["mcpServers", "luoto-sandbox"],
+            &["mcpServers", MCP_SERVER],
             json!({"type": "stdio", "command": HELPER, "args": ["mcp"]}),
         ),
         "copilot" => merge_json(
             &h.join(".copilot/mcp-config.json"),
-            &["mcpServers", "luoto-sandbox"],
+            &["mcpServers", MCP_SERVER],
             json!({"type": "local", "command": HELPER, "args": ["mcp"], "tools": ["*"]}),
         ),
         "codex" => {
             let p = h.join(".codex/config.toml");
             let text = std::fs::read_to_string(&p).unwrap_or_default();
-            if !text.contains("[mcp_servers.luoto-sandbox]") {
+            if !text.contains(&format!("[mcp_servers.{MCP_SERVER}]")) {
                 if let Some(parent) = p.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 std::fs::write(
                     &p,
                     format!(
-                        "{text}\n[mcp_servers.luoto-sandbox]\ncommand = \"{HELPER}\"\nargs = [\"mcp\"]\n"
+                        "{text}\n[mcp_servers.{MCP_SERVER}]\ncommand = \"{HELPER}\"\nargs = [\"mcp\"]\n"
                     ),
                 )?;
             }
@@ -411,12 +412,12 @@ mod tests {
             }
             let mcp: Vec<(PathBuf, String)> = files(home.path())
                 .into_iter()
-                .filter(|(_, text)| text.contains("luoto-sandbox"))
+                .filter(|(_, text)| text.contains(MCP_SERVER))
                 .collect();
             assert_eq!(mcp.len(), usize::from(a.mcp.is_some()), "{name}: {mcp:?}");
             for (path, text) in &mcp {
                 assert!(text.contains(HELPER), "{name}: {}", path.display());
-                assert_eq!(text.matches("luoto-sandbox").count(), 1, "{name}: {text}");
+                assert_eq!(text.matches(MCP_SERVER).count(), 1, "{name}: {text}");
             }
             for b in &a.briefing {
                 let text = std::fs::read_to_string(expand(b, h).unwrap()).unwrap();
@@ -554,7 +555,7 @@ mod tests {
     fn a_status_hook_takes_the_place_of_its_earlier_form_and_the_users_stay() {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("settings.json");
-        let command = "/opt/luoto/bin/sandbox state blocked --app claude-code";
+        let command = &format!("{} state blocked --app claude-code", shared::SANDBOX);
         let hook = json!({ "type": "command", "command": command });
         let users = json!({ "hooks": [{ "type": "command", "command": "say done" }] });
         std::fs::write(

@@ -134,11 +134,11 @@ pub struct Listening {
 }
 
 /// The line that ends one printing of the tables.
-const LISTENING_END: &str = "--luoto-end--";
+const LISTENING_END: &str = concat!("--", shared::product!(), "-end--");
 /// The most one printing may hold: the sandbox writes what that `exec` prints.
 const LISTENING_CAP: usize = 1 << 20;
 /// Where the newest loop keeps its pid (the tmpfs every dev container has, root's).
-const LISTENING_PID: &str = "/run/luoto/listening.pid";
+const LISTENING_PID: &str = shared::dir!(run, "listening.pid");
 
 /// The loop printing the tables every 2 s while `pid_file` names it. One that can't write or
 /// read the file runs on.

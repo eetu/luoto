@@ -1,6 +1,7 @@
 //! A luoto.toml drafted from an env's own config, for the team.
 
 use anyhow::{Context, Result};
+use shared::identity::PROJECT_FILE;
 use shared::policy::{Rule, RuleOrigin, rule_error};
 
 use super::model::{ProjectConfig, ProjectRepo, parse};
@@ -88,7 +89,7 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
     if !folders.is_empty() {
         left_out.push(format!(
-            "repo{} {}: your folder{} (a luoto.toml names remotes)",
+            "repo{} {}: your folder{} (a {PROJECT_FILE} names remotes)",
             plural(folders.len()),
             folders.join(", "),
             plural(folders.len())
@@ -165,9 +166,10 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     let text = format!(
         "# Suggested by `luoto project suggest` from env `{env}`: the settings it works with that a\n\
          # team can share. Review it before you commit it: everyone who accepts it allows this.\n\n{}",
-        toml::to_string(&p).context("write the suggested luoto.toml")?
+        toml::to_string(&p).with_context(|| format!("write the suggested {PROJECT_FILE}"))?
     );
-    parse(&text).context("the suggested luoto.toml doesn't pass luoto's checks")?;
+    parse(&text)
+        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass luoto's checks"))?;
     Ok(Suggestion {
         config: p,
         text,
