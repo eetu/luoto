@@ -16,8 +16,8 @@ use std::time::Duration;
 use http::header::HOST;
 use http::{Request, StatusCode};
 use hyper::body::Incoming;
-use luoto_shared::events::{EventKind, Intake};
-use luoto_shared::host::split_authority;
+use shared::events::{EventKind, Intake};
+use shared::host::split_authority;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::dns::FakeIps;

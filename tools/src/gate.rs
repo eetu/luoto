@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 /// The gate's API: `LUOTO_GATE`, or the gate's name and proxy port.
 pub fn addr() -> String {
     std::env::var("LUOTO_GATE")
-        .unwrap_or_else(|_| format!("{}:{}", luoto_shared::GATE_HOST, luoto_shared::PROXY_PORT))
+        .unwrap_or_else(|_| format!("{}:{}", shared::GATE_HOST, shared::PROXY_PORT))
 }
 
 pub struct Reply {
@@ -53,7 +53,7 @@ pub fn request_at(
     let body = body.unwrap_or("");
     let req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-        luoto_shared::GATE_HOST,
+        shared::GATE_HOST,
         body.len()
     );
     stream.write_all(req.as_bytes())?;

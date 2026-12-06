@@ -320,7 +320,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             force,
             install_hosts,
         } => {
-            let narrow = luoto_shared::api::Narrowing {
+            let narrow = shared::api::Narrowing {
                 read,
                 methods,
                 paths,

@@ -10,7 +10,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
-use luoto_shared::provision::{As, Outcome, Step};
+use shared::provision::{As, Outcome, Step};
 
 use crate::config::GlobalConfig;
 use crate::names;
@@ -301,7 +301,7 @@ fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)
             c => break c,
         }
     };
-    if rest.next()?? != luoto_shared::SANDBOX {
+    if rest.next()?? != shared::SANDBOX {
         return None;
     }
     let sub = rest.next()??;
@@ -1495,8 +1495,7 @@ impl Exec {
     pub fn argv<S: AsRef<str>>(mut self, argv: impl IntoIterator<Item = S>) -> Vec<String> {
         if self.root {
             self.args.push(self.container);
-            self.args
-                .extend([luoto_shared::SANDBOX.into(), "root".into()]);
+            self.args.extend([shared::SANDBOX.into(), "root".into()]);
             self.args.append(&mut self.env);
             self.args.push("--".into());
         } else {
@@ -1512,7 +1511,7 @@ impl Exec {
 
     /// `script` in `sh -c`.
     pub fn sh(self, script: &str) -> Vec<String> {
-        self.argv(luoto_shared::provision::sh(script))
+        self.argv(shared::provision::sh(script))
     }
 
     /// `script` in `sh -c`, `args` its `$1`, `$2`, … (`$0` is `sh`): values never pasted into
@@ -1522,12 +1521,12 @@ impl Exec {
         script: &str,
         args: impl IntoIterator<Item = S>,
     ) -> Vec<String> {
-        self.argv(luoto_shared::provision::sh_with(script, args))
+        self.argv(shared::provision::sh_with(script, args))
     }
 
     /// `script` in a login `sh` (`sh -lc`: the login PATH, with mise shims and ~/.local/bin).
     pub fn login_sh(self, script: &str) -> Vec<String> {
-        self.argv(luoto_shared::provision::login_sh(script))
+        self.argv(shared::provision::login_sh(script))
     }
 }
 
@@ -1560,7 +1559,7 @@ pub fn provision_args(container: &str) -> Vec<String> {
         "-u",
         "0",
         container,
-        luoto_shared::SANDBOX,
+        shared::SANDBOX,
         "provision",
     ]
     .map(str::to_string)
@@ -2013,7 +2012,7 @@ mod tests {
     #[test]
     fn an_older_helpers_answer_names_the_up_that_updates_it() {
         let dir = tempfile::tempdir().unwrap();
-        let s = luoto_shared::SANDBOX;
+        let s = shared::SANDBOX;
         let rt = scripted(
             dir.path(),
             &format!(
@@ -2063,7 +2062,7 @@ mod tests {
             let at = a.iter().position(|x| x == "c").unwrap();
             assert_eq!(
                 a[at..],
-                ["c", luoto_shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
+                ["c", shared::SANDBOX, "root", "X=1", "--", "tar", "-x"],
                 "{a:?}"
             );
             assert!(a[..at].windows(2).any(|w| w == ["-w", "/"]), "{a:?}");

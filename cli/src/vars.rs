@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
-use luoto_shared::api::{AccessRequest, Install, RequestStatus};
-use luoto_shared::ctl::GateCtl;
+use shared::api::{AccessRequest, Install, RequestStatus};
+use shared::ctl::GateCtl;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::env::Ctx;
@@ -57,7 +57,7 @@ pub fn of(cfg: &EnvConfig) -> BTreeMap<String, Value> {
 
 /// What is wrong with `name` as a variable of the env's.
 pub fn check_name(name: &str) -> Result<()> {
-    match luoto_shared::variable_refused(name) {
+    match shared::variable_refused(name) {
         Some(why) => bail!("{}", display(&why)),
         None => Ok(()),
     }
@@ -448,7 +448,7 @@ mod tests {
             host: String::new(),
             port: None,
             mode: None,
-            access: luoto_shared::policy::AccessLevel::Read,
+            access: shared::policy::AccessLevel::Read,
             paths: vec![],
             private: false,
             ws: false,

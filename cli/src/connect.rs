@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::profiles::{self, Editor, EditorSetting};
+use shared::profiles::{self, Editor, EditorSetting};
 
 use crate::env::{Ctx, UID};
 use crate::runtime::exec;
@@ -101,7 +101,7 @@ pub enum Terminal {
 }
 
 /// The `sandbox` helper in every env's tools volume.
-const HELPER: &str = luoto_shared::SANDBOX;
+const HELPER: &str = shared::SANDBOX;
 
 /// The `exec` arguments of a session running `inner` in a login shell as the dev user, in
 /// `/workspace`.
@@ -215,7 +215,7 @@ fn on_path(program: &str) -> bool {
     })
 }
 
-use luoto_shared::profiles::Requirement;
+use shared::profiles::Requirement;
 
 /// What an env has that an editor may require ([`Requirement`]), read in the env.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,12 +238,12 @@ impl Facts {
     }
 
     /// The step that reads them as `user`.
-    pub fn step(user: &str) -> luoto_shared::provision::Step {
-        luoto_shared::provision::Step::user(user, luoto_shared::provision::sh(FACTS))
+    pub fn step(user: &str) -> shared::provision::Step {
+        shared::provision::Step::user(user, shared::provision::sh(FACTS))
     }
 
     /// What [`Facts::step`] read, where it answered.
-    pub fn from(o: luoto_shared::provision::Outcome) -> Option<Facts> {
+    pub fn from(o: shared::provision::Outcome) -> Option<Facts> {
         crate::provision::output(o)
             .ok()
             .map(|out| Facts::read(&out))
@@ -385,7 +385,7 @@ fn ensure_tool(
     ctx: &Ctx,
     env: &str,
     user: &str,
-    tool: &luoto_shared::profiles::EditorTool,
+    tool: &shared::profiles::EditorTool,
 ) -> Result<()> {
     let dev = names::dev(env);
     let program = crate::text::sh_quote(&tool.program);

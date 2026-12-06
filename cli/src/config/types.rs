@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::policy::{AccessLevel, Deny, Mute, Rule};
 use serde::{Deserialize, Serialize};
+use shared::policy::{AccessLevel, Deny, Mute, Rule};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -262,14 +262,14 @@ impl Drops {
         if let Some(p) = drops
             .presets
             .iter()
-            .find(|p| luoto_shared::presets::get(p).is_none())
+            .find(|p| shared::presets::get(p).is_none())
         {
             bail!("presets: `-{p}` drops no preset luoto has");
         }
         if let Some(a) = drops
             .agents
             .iter()
-            .find(|a| luoto_shared::profiles::agent(a).is_none())
+            .find(|a| shared::profiles::agent(a).is_none())
         {
             bail!("agents: `-{a}` drops no agent luoto has");
         }
@@ -686,7 +686,7 @@ pub enum ProviderValue {
 /// The keys of `[credentials.<provider>]` that say how it authenticates, one at a time: its
 /// auth kinds and `login_inside`.
 pub(super) fn auth_keys(provider: &str) -> Result<Vec<String>> {
-    let p = luoto_shared::profiles::provider(provider)
+    let p = shared::profiles::provider(provider)
         .with_context(|| format!("unknown provider `{provider}`"))?;
     Ok(p.auth
         .into_keys()

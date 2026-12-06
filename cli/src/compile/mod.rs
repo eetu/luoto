@@ -16,13 +16,13 @@ use std::net::Ipv4Addr;
 
 use anyhow::{Result, anyhow, bail};
 use chrono::Utc;
-use luoto_shared::creds::{BindingSpec, Injection};
-use luoto_shared::host::normalize_pattern;
-use luoto_shared::policy::{
+use shared::creds::{BindingSpec, Injection};
+use shared::host::normalize_pattern;
+use shared::policy::{
     BodyDeny, CompiledRule, DenyRule, InternalName, Mode, Open, Policy, Redirect, Rule, RuleOrigin,
     rule_error,
 };
-use luoto_shared::{forges, presets, profiles};
+use shared::{forges, presets, profiles};
 
 use crate::azure;
 use crate::azure_identity::AZCLI;
@@ -392,7 +392,7 @@ pub fn compile(
         git,
         internal_names: gate_ip
             .map(|ip| InternalName {
-                name: luoto_shared::GATE_HOST.into(),
+                name: shared::GATE_HOST.into(),
                 ip,
             })
             .into_iter()
@@ -504,7 +504,7 @@ fn methods(ms: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
+    use shared::policy::{Decision, DenyReason, RequestInfo};
 
     pub(super) const GATE: Option<Ipv4Addr> = Some(Ipv4Addr::new(10, 0, 0, 2));
 
@@ -546,7 +546,7 @@ secret = "env:T"
 "#;
         let mut c = cfg(text);
         let mut global = crate::config::GlobalConfig::default();
-        global.mute.push(luoto_shared::policy::Mute {
+        global.mute.push(shared::policy::Mute {
             host: "stats.example".into(),
             ..Default::default()
         });

@@ -3,8 +3,8 @@
 //! (a company network that inspects TLS, roots this Mac trusts); an env's `[cas.<name>]` covers
 //! the hosts it names (an internal service's CA, usually from a project's `[needs.ca.<name>]`).
 
-use luoto_shared::host::{WildcardRisk, normalize_pattern, wildcard_risk};
 use sha2::{Digest, Sha256};
+use shared::host::{WildcardRisk, normalize_pattern, wildcard_risk};
 
 /// A certificate as people check it.
 #[derive(Clone, Debug, PartialEq)]

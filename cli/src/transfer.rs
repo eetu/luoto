@@ -769,7 +769,7 @@ fn credential_hosts(name: &str, cfg: &EnvConfig) -> Result<Vec<(String, String)>
                 config::extend_unique(&mut hosts, [display(&i.host)]);
             }
             let to = match spec {
-                luoto_shared::creds::BindingSpec::SshAgent { .. } => format!(
+                shared::creds::BindingSpec::SshAgent { .. } => format!(
                     "logs in to {}",
                     cfg.credentials
                         .ssh
@@ -1183,7 +1183,7 @@ fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig) -> EnvState {
         .0
         .iter()
         .filter_map(|(n, o)| {
-            let a = luoto_shared::profiles::agent(n)?;
+            let a = shared::profiles::agent(n)?;
             let (_, w) = crate::agents::settings(&a, o, cfg, &Default::default());
             (!w.is_empty()).then(|| (n.clone(), w))
         })

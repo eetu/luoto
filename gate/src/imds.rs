@@ -13,11 +13,11 @@ use chrono::Utc;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
-use luoto_shared::azure_identity::{Audience, IMDS_HOST, IMDS_TOKEN_PATH};
-use luoto_shared::creds::CredentialError;
-use luoto_shared::events::{Event, EventKind, Verdict, clip_path};
-use luoto_shared::policy::Policy;
 use serde_json::{Map, Value, json};
+use shared::azure_identity::{Audience, IMDS_HOST, IMDS_TOKEN_PATH};
+use shared::creds::CredentialError;
+use shared::events::{Event, EventKind, Verdict, clip_path};
+use shared::policy::Policy;
 
 use crate::body::{Body, full};
 use crate::handler::{ConnCtx, Target, host_agrees};

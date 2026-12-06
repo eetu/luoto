@@ -1,8 +1,8 @@
 //! `[credentials.azure_devops]`: its repos' git and REST.
 
 use anyhow::{Result, bail};
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::policy::{Access, AzureGuard, BodyDeny, DenyRule, Rule};
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::policy::{Access, AzureGuard, BodyDeny, DenyRule, Rule};
 
 use super::feeds::compile_azure_feeds;
 use super::{Builder, Origin, methods};
@@ -191,11 +191,11 @@ mod tests {
     use super::*;
     use crate::compile::compile;
     use crate::compile::tests::{GATE, alias, cfg, decide};
-    use luoto_shared::policy::Decision;
+    use shared::policy::Decision;
 
     #[test]
     fn azure_devops_pull_requests_go_through_rest_but_are_completed_by_people() {
-        use luoto_shared::policy::JsonBody;
+        use shared::policy::JsonBody;
         let text = r#"
 [credentials.azure_devops]
 token = "op://v/ado/pat"

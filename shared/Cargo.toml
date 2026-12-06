@@ -1,5 +1,5 @@
 [package]
-name = "luoto-shared"
+name = "shared"
 description = "Types and policy engine shared by the luoto CLI, gate, vault and sandbox helper"
 edition.workspace = true
 version.workspace = true

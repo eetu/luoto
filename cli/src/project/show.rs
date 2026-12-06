@@ -1,6 +1,6 @@
 //! A luoto.toml as the review shows it: its lines, a summary, a diff.
 
-use luoto_shared::policy::{Access, AccessLevel, Deny, Mode, Policy, Rule};
+use shared::policy::{Access, AccessLevel, Deny, Mode, Policy, Rule};
 
 use super::model::ProjectConfig;
 use crate::baseline::Baseline;
@@ -272,7 +272,7 @@ mod tests {
     use super::*;
     use crate::project::*;
 
-    use luoto_shared::policy::Rule;
+    use shared::policy::Rule;
 
     use crate::baseline::Baseline;
     use crate::config::EnvConfig;

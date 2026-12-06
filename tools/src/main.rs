@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use luoto_shared::api::{
+use shared::api::{
     AccessRequest, CheckQuery, CheckResult, Install, NewAccessRequest, RequestStatus, SandboxStatus,
 };
-use luoto_shared::policy::{AccessLevel, Mode, RuleOrigin, Severity, validate_rule};
+use shared::policy::{AccessLevel, Mode, RuleOrigin, Severity, validate_rule};
 
 #[derive(Parser)]
 #[command(
@@ -317,14 +317,14 @@ fn sudo_text(off: bool) -> &'static str {
 }
 
 /// This env's live shares, as luoto wrote them.
-fn live_view() -> luoto_shared::live::View {
-    std::fs::read(luoto_shared::live::VIEW_FILE)
+fn live_view() -> shared::live::View {
+    std::fs::read(shared::live::VIEW_FILE)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
 }
 
-fn live_text(v: &luoto_shared::live::View) -> String {
+fn live_text(v: &shared::live::View) -> String {
     let mut out = String::new();
     if !v.receives.is_empty() {
         out.push_str("\nshares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
@@ -382,8 +382,8 @@ where
             None => r.host.clone(),
         };
         let access = match r.mode {
-            luoto_shared::policy::Mode::Tunnel => "uninspected tunnel",
-            luoto_shared::policy::Mode::Inspect => r.access.as_str(),
+            shared::policy::Mode::Tunnel => "uninspected tunnel",
+            shared::policy::Mode::Inspect => r.access.as_str(),
         };
         out.push_str(&format!(
             "  {:<40} {}{}{}  [{}]\n",
@@ -526,7 +526,7 @@ pub struct Target {
 pub fn parse_target(target: &str) -> Result<Target> {
     let t = target.trim();
     if t.contains("://") {
-        let (host, port) = luoto_shared::host::split_target(t);
+        let (host, port) = shared::host::split_target(t);
         let host = host.trim_start_matches('[').trim_end_matches(']');
         let port = port
             .filter(|p| !matches!(*p, "80" | "443"))
@@ -1090,7 +1090,7 @@ mod tests {
 
     #[test]
     fn status_says_what_is_shared_live_and_which_way() {
-        use luoto_shared::live::{Received, Sent, View};
+        use shared::live::{Received, Sent, View};
         assert_eq!(live_text(&View::default()), "");
         let said = live_text(&View {
             receives: vec![Received {
@@ -1128,7 +1128,7 @@ mod tests {
         };
         let closed = render_status(&s);
         assert!(closed.contains("every destination is blocked") && !closed.contains("OPEN"));
-        s.open = Some(luoto_shared::api::OpenEgress {
+        s.open = Some(shared::api::OpenEgress {
             until: "2026-11-11T14:05:00Z".parse().ok(),
         });
         let open = render_status_in(&s, &chrono::Utc);

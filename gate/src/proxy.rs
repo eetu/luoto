@@ -9,9 +9,9 @@ use chrono::Utc;
 use http::{Method, Request, Response, StatusCode};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
-use luoto_shared::events::{Event, EventKind, Intake, Verdict};
-use luoto_shared::host::split_authority;
-use luoto_shared::policy::DenyReason;
+use shared::events::{Event, EventKind, Intake, Verdict};
+use shared::host::split_authority;
+use shared::policy::DenyReason;
 use tokio::net::TcpListener;
 
 use crate::body::{Body, empty};

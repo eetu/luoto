@@ -18,10 +18,10 @@ use hyper::client::conn::{http1 as client1, http2 as client2};
 use hyper::server::conn::{http1, http2};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use luoto_shared::creds::{AUTH_HEADERS, AUTH_QUERY_PARAMS, CredentialError, strip_query};
-use luoto_shared::events::{Event, EventKind, Intake, Verdict, clip_path};
-use luoto_shared::host::{canonical_path, split_authority};
-use luoto_shared::policy::{Decision, DenyReason, Policy, RequestInfo};
+use shared::creds::{AUTH_HEADERS, AUTH_QUERY_PARAMS, CredentialError, strip_query};
+use shared::events::{Event, EventKind, Intake, Verdict, clip_path};
+use shared::host::{canonical_path, split_authority};
+use shared::policy::{Decision, DenyReason, Policy, RequestInfo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use zeroize::Zeroizing;
@@ -986,7 +986,7 @@ fn credential_guard(
         return Err(reason);
     }
     // A path the rules read one way would reach another (npm's `@scope%2fname` passes).
-    if luoto_shared::host::hides_a_path(path) {
+    if shared::host::hides_a_path(path) {
         let reason = DenyReason::Guard {
             reason: format!(
                 "paths with `;` or an escaped slash (other than npm's `@scope%2fname`) are not allowed to {}",
@@ -1000,7 +1000,7 @@ fn credential_guard(
     let this_machine = policy
         .plain_http_credentials
         .iter()
-        .any(|h| luoto_shared::host::host_matches(h, &target.host));
+        .any(|h| shared::host::host_matches(h, &target.host));
     let plain_to_this_machine = !target.tls && this_machine;
     if !target.tls && !this_machine && test_server(state, &target.host).is_none() {
         let reason = DenyReason::Guard {

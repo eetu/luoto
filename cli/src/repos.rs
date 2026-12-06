@@ -1316,7 +1316,7 @@ pub(crate) fn private_host(host: &str) -> bool {
         .to_socket_addrs()
         .map(|a| a.map(|s| s.ip()).collect())
         .unwrap_or_default();
-    !addrs.is_empty() && addrs.iter().all(|ip| luoto_shared::host::is_private(*ip))
+    !addrs.is_empty() && addrs.iter().all(|ip| shared::host::is_private(*ip))
 }
 
 /// The user name a new git host credential sends with its token, and, for a host on a private

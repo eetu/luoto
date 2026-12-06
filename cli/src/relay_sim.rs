@@ -17,10 +17,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsE
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use luoto_shared::ignore::Ignore;
-use luoto_shared::live::{Kind, TEMP_PREFIX, permissions};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
+use shared::ignore::Ignore;
+use shared::live::{Kind, TEMP_PREFIX, permissions};
 
 use super::*;
 
@@ -1800,7 +1800,7 @@ impl Hostile {
             }
             Bad::Raw(bytes) => out.extend_from_slice(bytes),
             Bad::Body(body) => {
-                if luoto_shared::frame::encode(body, &mut out).is_err() {
+                if shared::frame::encode(body, &mut out).is_err() {
                     out.extend_from_slice(&[0, 0]);
                 }
             }

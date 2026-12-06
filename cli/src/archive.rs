@@ -102,7 +102,7 @@ impl Manifest {
         Manifest {
             kind: KIND.into(),
             format: FORMAT,
-            luoto: luoto_shared::VERSION.into(),
+            luoto: shared::VERSION.into(),
             instance: crate::names::instance().into(),
             env: env.into(),
             created: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -969,7 +969,7 @@ mod tests {
             (KIND, FORMAT, "web")
         );
         assert_eq!(m.instance, crate::names::instance());
-        assert_eq!(m.luoto, luoto_shared::VERSION);
+        assert_eq!(m.luoto, shared::VERSION);
         assert_eq!(head.config, "presets = [\"npm\"]\n");
         assert_eq!(head.project.as_deref(), Some("ports = [5173]\n"));
         assert_eq!(head.state, state());

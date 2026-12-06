@@ -2,23 +2,23 @@
 //! internet that code in the env calls. The gate allows its exact host and port, only the
 //! endpoints of the model APIs it serves (`api`) and the paths it names (`paths`), and adds its
 //! token there; the sandbox reaches one on this machine as [`HOST`]. The APIs `api` names are
-//! data (`luoto_shared::apis`, `shared/apis`); one an agent can start on makes it a model
+//! data (`shared::apis`, `shared/apis`); one an agent can start on makes it a model
 //! server, beside the agents' providers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::profiles::{self, AgentModelServer, JsonSet};
 use serde_json::Value;
+use shared::profiles::{self, AgentModelServer, JsonSet};
 
 use crate::config::{AgentOpts, EnvConfig, GlobalConfig, Server};
 use crate::prompt::{Ask, menu_help};
 use crate::text;
 use crate::wizard::{Question, Secret, SecretAsk, Step, ask_menu, secret};
 
-/// This machine as the sandbox reaches it ([`luoto_shared::THIS_MACHINE`]).
-pub const HOST: &str = luoto_shared::THIS_MACHINE;
+/// This machine as the sandbox reaches it ([`shared::THIS_MACHINE`]).
+pub const HOST: &str = shared::THIS_MACHINE;
 
 /// The token the sandbox holds for a server; the gate puts the real one in its place.
 pub const PLACEHOLDER: &str = "luoto-model-server-placeholder";
@@ -70,7 +70,7 @@ impl Endpoint {
         };
         // As the gate reads it, so its rule matches: a trailing dot, `127.1` and a long IPv6
         // form are written as the address they are.
-        let host = luoto_shared::host::normalize_host(host)
+        let host = shared::host::normalize_host(host)
             .map_err(|_| format!("`{host}` is not a host name or address"))?;
         let path = path.trim_end_matches('/');
         if path.contains(['?', '#', '*', '\\', '%']) || path.split('/').any(|s| s == "..") {
@@ -101,7 +101,7 @@ impl Endpoint {
     pub fn private_address(&self) -> bool {
         self.host
             .parse::<IpAddr>()
-            .is_ok_and(luoto_shared::host::is_private)
+            .is_ok_and(shared::host::is_private)
     }
 
     /// The host the sandbox names and the gate dials.
@@ -142,7 +142,7 @@ impl Endpoint {
 /// The endpoints of `apis` (as `shared/apis` lists them) under `base`.
 pub fn endpoints(apis: &[String], base: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for a in apis.iter().filter_map(|a| luoto_shared::apis::get(a)) {
+    for a in apis.iter().filter_map(|a| shared::apis::get(a)) {
         for p in a.paths {
             let p = format!("{base}{p}");
             if !out.contains(&p) {
@@ -164,7 +164,7 @@ pub struct Part {
 /// The methods the APIs `apis` name take, each once.
 fn api_methods(apis: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for a in apis.iter().filter_map(|a| luoto_shared::apis::get(a)) {
+    for a in apis.iter().filter_map(|a| shared::apis::get(a)) {
         for m in a.methods {
             if !out.contains(&m) {
                 out.push(m);
@@ -225,8 +225,8 @@ pub fn check(name: &str, s: &Server) -> Result<Endpoint> {
     if !valid_name(name) {
         bail!("{at}: a name is lowercase letters, digits, `-` and `_`");
     }
-    if let Some(a) = s.api.iter().find(|a| luoto_shared::apis::get(a).is_none()) {
-        let known: Vec<&str> = luoto_shared::apis::names().collect();
+    if let Some(a) = s.api.iter().find(|a| shared::apis::get(a).is_none()) {
+        let known: Vec<&str> = shared::apis::names().collect();
         bail!(
             "{at}: api `{a}` is none of {}; another API's paths go in `paths`",
             known.join(", ")
@@ -284,7 +284,7 @@ pub fn check(name: &str, s: &Server) -> Result<Endpoint> {
     if let Some(why) = s
         .placeholder_env
         .keys()
-        .find_map(|n| luoto_shared::variable_refused(n))
+        .find_map(|n| shared::variable_refused(n))
     {
         bail!("{at}: placeholder_env: {why}");
     }
@@ -561,7 +561,7 @@ impl Probe {
         let titles: Vec<String> = self
             .apis()
             .iter()
-            .filter_map(|a| luoto_shared::apis::get(a))
+            .filter_map(|a| shared::apis::get(a))
             .map(|a| a.title)
             .collect();
         let apis = if titles.is_empty() {
@@ -599,7 +599,7 @@ pub fn probe(ep: &Endpoint, token: Option<&str>, header: &str) -> Probe {
         p.contexts = contexts(&body);
         p.owner = owner(&body);
     }
-    for a in luoto_shared::apis::all() {
+    for a in shared::apis::all() {
         if let Some(path) = &a.probe {
             p.serves
                 .insert(a.name, has_endpoint(ep, token, header, path));
@@ -1065,8 +1065,7 @@ fn ask_address() -> Result<Step<Endpoint>> {
 /// What a server that didn't answer serves: the agent's API alone, or every API agents start
 /// on (`shared/apis`).
 fn ask_api(m: &AgentModelServer) -> Result<Option<Vec<String>>> {
-    let for_agents: Vec<luoto_shared::apis::Api> =
-        luoto_shared::apis::all().filter(|a| a.agents).collect();
+    let for_agents: Vec<shared::apis::Api> = shared::apis::all().filter(|a| a.agents).collect();
     let title = |name: &str| {
         for_agents
             .iter()
@@ -1184,7 +1183,7 @@ fn private_host(host: &str) -> bool {
     !addrs.is_empty()
         && addrs
             .iter()
-            .all(|a: &std::net::SocketAddr| luoto_shared::host::is_private(a.ip()))
+            .all(|a: &std::net::SocketAddr| shared::host::is_private(a.ip()))
 }
 
 /// The value of token ref `r` for asking the server, or none (said why) when it doesn't read.
@@ -1273,7 +1272,7 @@ pub fn closed(s: &Server) -> Option<String> {
     let parts: Vec<String> = s
         .api
         .iter()
-        .filter_map(|a| luoto_shared::apis::get(a))
+        .filter_map(|a| shared::apis::get(a))
         .map(|a| a.closed)
         .collect();
     (!parts.is_empty()).then(|| parts.join("; "))
@@ -1502,7 +1501,7 @@ mod tests {
             contexts(body),
             [("q".to_string(), 204800), ("v".to_string(), 32768)].into()
         );
-        let claude = luoto_shared::profiles::agent("claude").unwrap();
+        let claude = shared::profiles::agent("claude").unwrap();
         let mut s = server("http://localhost:8000", &["anthropic", "openai"], Some("q"));
         let opts = AgentOpts {
             model_server: Some("m".into()),
@@ -1524,7 +1523,7 @@ mod tests {
         assert_eq!(window(&s), None);
         s.context = Some(204800);
         assert_eq!(window(&s), Some(Value::String("204800".into())));
-        let opencode = luoto_shared::profiles::agent("opencode").unwrap();
+        let opencode = shared::profiles::agent("opencode").unwrap();
         let servers = [("m".to_string(), s.clone())].into();
         let adds = super::sets(
             opencode.model_server.as_ref().unwrap(),
@@ -1542,7 +1541,7 @@ mod tests {
         assert_eq!(limit("context"), Some(Value::from(204800)));
         assert_eq!(limit("output"), Some(Value::from(32000)));
         assert_eq!(output_cap(8192), 2048);
-        let codex = luoto_shared::profiles::agent("codex").unwrap();
+        let codex = shared::profiles::agent("codex").unwrap();
         let servers = [("m".to_string(), s)].into();
         let adds = super::sets(
             codex.model_server.as_ref().unwrap(),
@@ -1741,7 +1740,7 @@ mod tests {
 
     #[test]
     fn the_apis_are_data_with_their_own_endpoints_and_methods() {
-        let names: Vec<&str> = luoto_shared::apis::names().collect();
+        let names: Vec<&str> = shared::apis::names().collect();
         assert_eq!(names, ["anthropic", "openai", "ollama"]);
         let err = check("x", &server("http://localhost", &["audio"], None)).unwrap_err();
         assert!(
@@ -1782,7 +1781,7 @@ mod tests {
                 "{management}"
             );
         }
-        assert!(!luoto_shared::apis::get("ollama").unwrap().agents);
+        assert!(!shared::apis::get("ollama").unwrap().agents);
         // Beside its OpenAI-compatible endpoints, which agents use.
         let both = server("http://localhost:11434", &["openai", "ollama"], None);
         assert!(check("ollama", &both).is_ok());
@@ -1830,7 +1829,7 @@ mod tests {
 
     #[test]
     fn an_agent_gets_each_server_and_loses_what_it_no_longer_has() {
-        let codex = luoto_shared::profiles::agent("codex").unwrap();
+        let codex = shared::profiles::agent("codex").unwrap();
         let m = codex.model_server.unwrap();
         let servers: BTreeMap<String, Server> = [
             (
@@ -1879,7 +1878,7 @@ mod tests {
 
     #[test]
     fn an_entry_that_needs_a_model_waits_for_one() {
-        let opencode = luoto_shared::profiles::agent("opencode").unwrap();
+        let opencode = shared::profiles::agent("opencode").unwrap();
         let m = opencode.model_server.unwrap();
         let servers: BTreeMap<String, Server> = [(
             "box".to_string(),

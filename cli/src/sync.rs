@@ -6,11 +6,11 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use luoto_shared::ctl::{GateCtl, VaultCtl, VaultStatus};
-use luoto_shared::policy::Rule;
-use luoto_shared::provision::{Outcome, Step};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::ctl::{GateCtl, VaultCtl, VaultStatus};
+use shared::policy::Rule;
+use shared::provision::{Outcome, Step};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::azure_identity::{self, AZCLI};

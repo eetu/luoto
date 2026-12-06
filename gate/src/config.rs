@@ -4,7 +4,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use luoto_shared::{PROXY_PORT, TRANSPARENT_PORT};
+use shared::{PROXY_PORT, TRANSPARENT_PORT};
 
 use crate::limits::Limits;
 
@@ -33,7 +33,7 @@ pub struct Config {
     /// instead of a shared network (an env whose dev has no network card; Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub tun_socket: Option<PathBuf>,
-    /// The env's socket to the vault ([`luoto_shared::VAULT_SOCKET`]).
+    /// The env's socket to the vault ([`shared::VAULT_SOCKET`]).
     pub vault_socket: PathBuf,
     /// Apple: serve `vault_socket` here, over connections the host opens to this socket and
     /// joins to the vault (`uplink.rs`).
@@ -41,7 +41,7 @@ pub struct Config {
     /// Apple: private addresses a rule allows are dialed by the host, over connections it opens
     /// to this socket (`hostdial.rs`).
     pub host_dial: Option<PathBuf>,
-    /// Where [`luoto_shared::THIS_MACHINE`] is, without asking DNS: `route` (the gate's default
+    /// Where [`shared::THIS_MACHINE`] is, without asking DNS: `route` (the gate's default
     /// gateway, which is this machine on Apple's VM network) or an address. None: resolved as
     /// any name, which podman's and Docker's hosts files answer.
     pub host_gateway: Option<String>,
@@ -108,7 +108,7 @@ impl Config {
                 .context("LUOTO_RUN_AS")?,
             tun_socket: var("LUOTO_TUN_SOCKET").map(PathBuf::from),
             vault_socket: PathBuf::from(
-                var("LUOTO_VAULT_SOCKET").unwrap_or_else(|| luoto_shared::VAULT_SOCKET.into()),
+                var("LUOTO_VAULT_SOCKET").unwrap_or_else(|| shared::VAULT_SOCKET.into()),
             ),
             vault_uplink: var("LUOTO_VAULT_UPLINK").map(PathBuf::from),
             host_dial: var("LUOTO_HOST_DIAL").map(PathBuf::from),

@@ -11,9 +11,9 @@ use hickory_proto::op::{Message, MessageType, ResponseCode};
 use hickory_proto::rr::rdata::A;
 use hickory_proto::rr::{RData, Record, RecordType};
 use lru::LruCache;
-use luoto_shared::events::{Event, EventKind, Intake};
-use luoto_shared::host::normalize_host;
-use luoto_shared::policy::Policy;
+use shared::events::{Event, EventKind, Intake};
+use shared::host::normalize_host;
+use shared::policy::Policy;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::time::timeout;
@@ -136,7 +136,7 @@ fn answer(
         .iter()
         .find(|n| n.name == name)
         .map(|n| n.ip)
-        .or(if name == luoto_shared::GATE_HOST {
+        .or(if name == shared::GATE_HOST {
             gate_v4
         } else {
             None
@@ -253,7 +253,7 @@ mod tests {
     #[test]
     fn names_get_fake_addresses_and_only_internal_ones_real() {
         let policy = Policy {
-            internal_names: vec![luoto_shared::policy::InternalName {
+            internal_names: vec![shared::policy::InternalName {
                 name: "db.internal".into(),
                 ip: "10.255.255.7".parse().unwrap(),
             }],
@@ -279,7 +279,7 @@ mod tests {
                 None
             )
         );
-        let gate = format!("{}.", luoto_shared::GATE_HOST);
+        let gate = format!("{}.", shared::GATE_HOST);
         let (_, ips, fresh) = ask(&policy, &mut fake, &query(&[&gate], RecordType::A));
         assert_eq!((ips, fresh), (vec!["10.255.255.1".parse().unwrap()], None));
     }

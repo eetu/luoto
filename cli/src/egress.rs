@@ -7,10 +7,10 @@ use std::collections::BTreeSet;
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
-use luoto_shared::policy::{
+use shared::policy::{
     Access, AccessLevel, CompiledRule, Decision, Policy, RequestInfo, Rule, RuleOrigin, rule_error,
 };
-use luoto_shared::presets;
+use shared::presets;
 
 use crate::config::{EnvFile, extend_unique, new_rule_id};
 use crate::env::Ctx;
@@ -189,7 +189,7 @@ fn rules_for(o: &Opened) -> Vec<Rule> {
         .into_iter()
         .map(|port| {
             let write = o.requests.iter().any(|(m, _, p)| {
-                port_of(*p) == port && !luoto_shared::policy::READ_METHODS.contains(&m.as_str())
+                port_of(*p) == port && !shared::policy::READ_METHODS.contains(&m.as_str())
             });
             Rule {
                 host: o.host.clone(),

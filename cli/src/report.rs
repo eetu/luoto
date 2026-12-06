@@ -11,7 +11,7 @@ use std::process::Stdio;
 
 use anyhow::Result;
 use chrono::Utc;
-use luoto_shared::events::{Event, EventKind};
+use shared::events::{Event, EventKind};
 
 use crate::env::Ctx;
 use crate::paths::{self, Paths};
@@ -141,7 +141,7 @@ fn tail(text: &str, n: usize) -> String {
 fn about(ctx: Option<&Ctx>, paths: &Paths) -> String {
     let mut out = format!(
         "luoto {} ({}, instance {})\nbinary: {}\nos: {}\nconfig: {}\ndata: {}\n",
-        luoto_shared::VERSION,
+        shared::VERSION,
         if crate::release::pinned() {
             "release"
         } else {

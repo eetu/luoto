@@ -55,7 +55,7 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 pub fn upgrade(check: bool) -> Result<ExitCode> {
-    let current = luoto_shared::VERSION;
+    let current = shared::VERSION;
     let Some(latest) = latest()? else {
         println!("no luoto release is published yet");
         return Ok(ExitCode::SUCCESS);

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use luoto_shared::events::{Event, EventKind, Verdict, is_selftest};
+use shared::events::{Event, EventKind, Verdict, is_selftest};
 
 use crate::events::Mutes;
 use crate::{names, text};
@@ -682,7 +682,7 @@ mod tests {
         n.seed("web", &[]);
         n.mutes("web", Some(Mutes::default()));
         n.followed("web", &denied(1, "a.example"));
-        let mute = luoto_shared::policy::Mute {
+        let mute = shared::policy::Mute {
             host: "b.example".into(),
             paths: Vec::new(),
             note: None,

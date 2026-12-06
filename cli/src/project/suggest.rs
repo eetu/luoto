@@ -1,7 +1,7 @@
 //! A luoto.toml drafted from an env's own config, for the team.
 
 use anyhow::{Context, Result};
-use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
+use shared::policy::{Rule, RuleOrigin, rule_error};
 
 use super::model::{ProjectConfig, ProjectRepo, parse};
 use crate::config::{EnvConfig, extend_unique};
@@ -180,7 +180,7 @@ mod tests {
     use super::*;
     use crate::project::*;
 
-    use luoto_shared::policy::Mode;
+    use shared::policy::Mode;
 
     use crate::config::EnvConfig;
 

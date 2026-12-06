@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn the_mark_is_no_name_an_env_may_set() {
         let name = PROBE.split('=').next().unwrap();
-        assert!(luoto_shared::variable_refused(name).is_some());
+        assert!(shared::variable_refused(name).is_some());
     }
 
     #[test]

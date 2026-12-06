@@ -3,8 +3,8 @@
 use std::process::ExitCode;
 
 use anyhow::Result;
-use luoto_shared::events::Verdict;
-use luoto_shared::policy::Mode;
+use shared::events::Verdict;
+use shared::policy::Mode;
 
 use super::states;
 use super::vault::{LOCKED, shown_refs};
@@ -635,10 +635,9 @@ fn print_rules(p: &env::Plan) {
             },
             access: match (&r.rule.mode, &r.rule.access) {
                 (Mode::Tunnel, _) => "tunnel (any)".into(),
-                (
-                    _,
-                    luoto_shared::policy::Access::Level(luoto_shared::policy::AccessLevel::Read),
-                ) => READ_ONLY.into(),
+                (_, shared::policy::Access::Level(shared::policy::AccessLevel::Read)) => {
+                    READ_ONLY.into()
+                }
                 (_, a) => a.describe(),
             },
             origin: r.origin.to_string(),
@@ -816,7 +815,7 @@ pub fn logs(
     } else {
         env::mutes(&ctx, name)?
     };
-    let show = |e: &luoto_shared::events::Event| {
+    let show = |e: &shared::events::Event| {
         (!denied || e.verdict == Some(Verdict::Deny)) && !mutes.hides(e)
     };
     if follow {

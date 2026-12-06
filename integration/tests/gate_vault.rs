@@ -13,12 +13,6 @@ use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use chrono::{TimeDelta, Utc};
-use luoto_shared::azure_identity::{Audience, AzureIdentity};
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::ctl::{GateCtl, VaultCtl};
-use luoto_shared::policy::{
-    Access, AccessLevel, BodyDeny, CompiledRule, GithubGuard, Mode, Policy, Redirect, Rule,
-};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -26,6 +20,12 @@ use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
 };
 use sha2::{Digest, Sha256};
+use shared::azure_identity::{Audience, AzureIdentity};
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::ctl::{GateCtl, VaultCtl};
+use shared::policy::{
+    Access, AccessLevel, BodyDeny, CompiledRule, GithubGuard, Mode, Policy, Redirect, Rule,
+};
 use wiremock::matchers::{any, header, header_exists, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
@@ -48,11 +48,11 @@ fn build() {
                 "build",
                 "-q",
                 "-p",
-                "luoto-gate",
+                "gate",
                 "-p",
-                "luoto-vault",
+                "vault",
                 "--features",
-                "luoto-gate/test-hooks,luoto-vault/test-hooks",
+                "gate/test-hooks,vault/test-hooks",
             ])
             .status()
             .unwrap()
@@ -678,7 +678,7 @@ async fn this_machine_is_its_gateway_never_a_dns_answer() {
         .and_then(|s| s.connect("192.0.2.1:9").and_then(|()| s.local_addr()))
         .ok()
         .map(|a| a.ip())
-        .filter(|ip| luoto_shared::host::is_private(*ip))
+        .filter(|ip| shared::host::is_private(*ip))
     else {
         return;
     };
@@ -692,17 +692,14 @@ async fn this_machine_is_its_gateway_never_a_dns_answer() {
     });
     let at = own.to_string();
     let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", at.as_str())]);
-    let mut here = read("model-server", luoto_shared::THIS_MACHINE);
+    let mut here = read("model-server", shared::THIS_MACHINE);
     here.rule.allow_private = true;
     here.rule.port = Some(port);
     env.apply(Policy {
         rules: vec![here],
         ..Default::default()
     });
-    let r = env.get(&format!(
-        "http://{}:{port}/v1/models",
-        luoto_shared::THIS_MACHINE
-    ));
+    let r = env.get(&format!("http://{}:{port}/v1/models", shared::THIS_MACHINE));
     assert_eq!(r.status, 200, "{}", r.head);
     assert_eq!(r.body, "here");
 }
@@ -1329,9 +1326,9 @@ async fn open_egress_lets_out_what_no_rule_allows_and_nothing_more() {
         )],
         &[("env:X", "real-secret")],
     );
-    let open = |until| luoto_shared::policy::Open {
+    let open = |until| shared::policy::Open {
         until: Some(until),
-        except: vec![luoto_shared::policy::Mute {
+        except: vec![shared::policy::Mute {
             host: "muted.test".into(),
             ..Default::default()
         }],
@@ -4251,7 +4248,7 @@ mod http2_and_grpc {
 mod pipeline {
     use super::*;
 
-    use luoto_shared::policy::DenyRule;
+    use shared::policy::DenyRule;
 
     /// What a raw upstream answers a request with.
     enum Answer {
@@ -4516,7 +4513,7 @@ mod pipeline {
         // clear would cross the network.
         let env = Env::start_with(&[], &[("LUOTO_HOST_GATEWAY", "8.8.4.4")]);
         env.credentials(&[("t.key", static_ref("env:X"))], &[("env:X", KEY)]);
-        let here = luoto_shared::THIS_MACHINE;
+        let here = shared::THIS_MACHINE;
         let mut model = read("model-server", here);
         model.rule.allow_private = true;
         env.apply(Policy {

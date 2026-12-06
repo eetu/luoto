@@ -564,6 +564,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "cli"
+version = "0.8.5"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "crossterm",
+ "directories",
+ "futures-util",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "inquire",
+ "ipnet",
+ "keyring",
+ "keyring-core",
+ "libc",
+ "mime_guess",
+ "notify",
+ "open",
+ "proptest",
+ "rand 0.10.3",
+ "rcgen",
+ "rusqlite",
+ "rust-embed",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared",
+ "subtle",
+ "syn 2.0.119",
+ "tar",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "toml_edit",
+ "tower",
+ "tower-http",
+ "tungstenite",
+ "unicode-width",
+ "x509-parser",
+ "zeroize",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1210,6 +1264,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "gate"
+version = "0.8.5"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "graphql-parser",
+ "hex",
+ "hickory-proto",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "ipnet",
+ "libc",
+ "lru",
+ "memchr",
+ "rand 0.10.3",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared",
+ "tempfile",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1668,6 +1759,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "integration"
+version = "0.8.5"
+dependencies = [
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "wiremock",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1919,195 +2035,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9f71e3591c7ec44d3e563e87bf14ddc2bada8519dca046e5b0e560cd004e2d"
 dependencies = [
  "hashbrown",
-]
-
-[[package]]
-name = "luoto"
-version = "0.8.5"
-dependencies = [
- "anyhow",
- "axum",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "clap",
- "clap_complete",
- "crossterm",
- "directories",
- "futures-util",
- "hex",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "inquire",
- "ipnet",
- "keyring",
- "keyring-core",
- "libc",
- "luoto-shared",
- "mime_guess",
- "notify",
- "open",
- "proptest",
- "rand 0.10.3",
- "rcgen",
- "rusqlite",
- "rust-embed",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "subtle",
- "syn 2.0.119",
- "tar",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "toml",
- "toml_edit",
- "tower",
- "tower-http",
- "tungstenite",
- "unicode-width",
- "x509-parser",
- "zeroize",
-]
-
-[[package]]
-name = "luoto-gate"
-version = "0.8.5"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "graphql-parser",
- "hex",
- "hickory-proto",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "ipnet",
- "libc",
- "lru",
- "luoto-shared",
- "memchr",
- "rand 0.10.3",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "time",
- "tokio",
- "tokio-rustls",
- "tracing",
- "tracing-subscriber",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
-name = "luoto-integration"
-version = "0.8.5"
-dependencies = [
- "base64 0.23.1",
- "bytes",
- "chrono",
- "hex",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jsonwebtoken",
- "luoto-shared",
- "rcgen",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "wiremock",
-]
-
-[[package]]
-name = "luoto-shared"
-version = "0.8.5"
-dependencies = [
- "chrono",
- "hex",
- "idna",
- "ipnet",
- "libc",
- "proptest",
- "psl",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "toml",
- "zeroize",
-]
-
-[[package]]
-name = "luoto-tools"
-version = "0.8.5"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "chrono",
- "clap",
- "hex",
- "libc",
- "luoto-shared",
- "rand 0.10.3",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "toml_edit",
- "zeroize",
-]
-
-[[package]]
-name = "luoto-vault"
-version = "0.8.5"
-dependencies = [
- "anyhow",
- "base64 0.23.1",
- "bytes",
- "chrono",
- "hex",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "jsonwebtoken",
- "libc",
- "luoto-shared",
- "rand 0.10.3",
- "rsa",
- "rustls",
- "rustls-pki-types",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "ssh-key",
- "subtle",
- "tempfile",
- "tokio",
- "tokio-rustls",
- "webpki-roots",
- "zeroize",
 ]
 
 [[package]]
@@ -3201,6 +3128,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "shared"
+version = "0.8.5"
+dependencies = [
+ "chrono",
+ "hex",
+ "idna",
+ "ipnet",
+ "libc",
+ "proptest",
+ "psl",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "zeroize",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3682,6 +3630,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
+name = "tools"
+version = "0.8.5"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "hex",
+ "libc",
+ "rand 0.10.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared",
+ "tempfile",
+ "toml_edit",
+ "zeroize",
+]
+
+[[package]]
 name = "tower"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3910,6 +3878,38 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+
+[[package]]
+name = "vault"
+version = "0.8.5"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "bytes",
+ "chrono",
+ "hex",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "jsonwebtoken",
+ "libc",
+ "rand 0.10.3",
+ "rsa",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "shared",
+ "ssh-key",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "webpki-roots",
+ "zeroize",
+]
 
 [[package]]
 name = "vcpkg"

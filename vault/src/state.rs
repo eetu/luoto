@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use chrono::{DateTime, Utc};
-use luoto_shared::creds::{AgentRequest, BindingSpec, CredentialError, CredentialValue};
-use luoto_shared::ctl::{VaultEnvSummary, VaultStatus};
-use luoto_shared::events::{Event, Source};
 use sha2::{Digest, Sha256};
+use shared::creds::{AgentRequest, BindingSpec, CredentialError, CredentialValue};
+use shared::ctl::{VaultEnvSummary, VaultStatus};
+use shared::events::{Event, Source};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -304,7 +304,7 @@ impl Vault {
             .collect();
         envs.sort_by(|a, b| a.env.cmp(&b.env));
         VaultStatus {
-            version: luoto_shared::VERSION.into(),
+            version: shared::VERSION.into(),
             started: self.started,
             locked: inner.secrets.is_empty(),
             loaded_refs,
@@ -748,7 +748,7 @@ mod tests {
     }
 
     mod ssh {
-        use luoto_shared::api::AgentMessage;
+        use shared::api::AgentMessage;
         use ssh_key::PrivateKey;
 
         use super::*;

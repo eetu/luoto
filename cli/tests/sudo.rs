@@ -57,7 +57,7 @@ impl Drop for Cleanup {
     }
 }
 
-/// For every program on root's PATH (`luoto_shared::ROOT_PATH`), one of the same name first on
+/// For every program on root's PATH (`shared::ROOT_PATH`), one of the same name first on
 /// the user's that leaves a mark when root runs it and otherwise runs the real one; their names
 /// in `~/.planted`.
 const PLANT: &str = r##"mkdir -p ~/.local/bin && : >~/.planted

@@ -6,9 +6,9 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use luoto_shared::events::{Event, EventKind, Intake, Verdict};
-use luoto_shared::policy::{Mute, OPEN_RULE};
 use serde::Serialize;
+use shared::events::{Event, EventKind, Intake, Verdict};
+use shared::policy::{Mute, OPEN_RULE};
 
 use crate::names;
 use crate::runtime::{Flavor, Runtime, exec};
@@ -302,12 +302,12 @@ impl HostSummary {
         let reason = self.last_reason.as_deref();
         let ip = self.host.parse::<std::net::IpAddr>().ok();
         let private = self.host.ends_with(".internal")
-            || ip.is_some_and(luoto_shared::host::is_private)
-            || reason == Some(luoto_shared::policy::DenyReason::PrivateAddress.code());
+            || ip.is_some_and(shared::host::is_private)
+            || reason == Some(shared::policy::DenyReason::PrivateAddress.code());
         // A rule without a port covers 80 and 443.
         let target = || {
             let port = self.last_denied_at.as_ref().map(|(_, p)| *p);
-            luoto_shared::api::target(&self.host, port.filter(|p| *p != 80 && *p != 443))
+            shared::api::target(&self.host, port.filter(|p| *p != 80 && *p != 443))
         };
         if self.dns_only {
             Fix::LookedUp
@@ -323,7 +323,7 @@ impl HostSummary {
                 target: target(),
             }
         } else if denied
-            && (reason == Some("explicit") || ip.is_some_and(luoto_shared::host::is_never_dialed))
+            && (reason == Some("explicit") || ip.is_some_and(shared::host::is_never_dialed))
         {
             Fix::Refused
         } else if let Some(service) = denied
@@ -338,7 +338,7 @@ impl HostSummary {
                 glob: self
                     .last_denied_path
                     .as_deref()
-                    .and_then(luoto_shared::host::path_glob),
+                    .and_then(shared::host::path_glob),
                 write: self.wants_write,
             }
         } else if denied {
@@ -365,7 +365,7 @@ impl HostSummary {
 
 /// Decide each host's [`Fix`], asking `policy` (the env's, when it compiles) about its last
 /// denial first.
-pub fn judge(hosts: &mut [HostSummary], policy: Option<&luoto_shared::policy::Policy>) {
+pub fn judge(hosts: &mut [HostSummary], policy: Option<&shared::policy::Policy>) {
     if let Some(policy) = policy {
         mark_allowed_now(hosts, policy);
     }
@@ -378,7 +378,7 @@ pub fn summarize(events: &[Event], mutes: &Mutes) -> Vec<HostSummary> {
     let mut by: BTreeMap<String, (HostSummary, BTreeMap<String, u64>)> = BTreeMap::new();
     for e in events {
         let Some(host) = e.host.clone() else { continue };
-        if luoto_shared::events::is_selftest(&host) {
+        if shared::events::is_selftest(&host) {
             continue;
         }
         let relevant = matches!(
@@ -443,7 +443,7 @@ pub fn summarize(events: &[Event], mutes: &Mutes) -> Vec<HostSummary> {
                 let write = e
                     .method
                     .as_deref()
-                    .is_some_and(|m| !luoto_shared::policy::READ_METHODS.contains(&m));
+                    .is_some_and(|m| !shared::policy::READ_METHODS.contains(&m));
                 if e.reason.as_deref() == Some("method_not_allowed")
                     || (e.reason.as_deref() == Some("path_not_allowed") && write)
                 {
@@ -479,8 +479,8 @@ pub fn summarize(events: &[Event], mutes: &Mutes) -> Vec<HostSummary> {
 /// request, an allow since) gets that rule in `allowed_now`. Open egress doesn't count, nor
 /// does a rule without `allow_private` for a denial of a private address: the gate refuses
 /// that after the policy allows.
-fn mark_allowed_now(summaries: &mut [HostSummary], policy: &luoto_shared::policy::Policy) {
-    use luoto_shared::policy::{Decision, DenyReason, RequestInfo};
+fn mark_allowed_now(summaries: &mut [HostSummary], policy: &shared::policy::Policy) {
+    use shared::policy::{Decision, DenyReason, RequestInfo};
     let private = DenyReason::PrivateAddress.code();
     for s in summaries.iter_mut() {
         let Some((method, port)) = &s.last_denied_at else {
@@ -553,7 +553,7 @@ pub fn denials(events: &[Event]) -> Vec<Denied> {
         let Some(host) = e
             .host
             .as_deref()
-            .filter(|h| !luoto_shared::events::is_selftest(h))
+            .filter(|h| !shared::events::is_selftest(h))
         else {
             continue;
         };

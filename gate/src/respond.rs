@@ -2,8 +2,8 @@
 //! user can allow it — the text is read by humans and by agents in the sandbox alike.
 
 use http::{HeaderValue, Response, StatusCode, header};
-use luoto_shared::policy::{DenyReason, READ_METHODS};
 use serde::Serialize;
+use shared::policy::{DenyReason, READ_METHODS};
 
 use crate::body::{Body, empty, full};
 
@@ -120,7 +120,7 @@ fn grpc_message(message: &str) -> String {
 /// How the user can allow what `reason` denied. A CONNECT denied for its address is a tunnel
 /// rule's (`url` is `host:port`): any other is decided inside, per request.
 fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &DenyReason) -> String {
-    let port = luoto_shared::host::split_target(url)
+    let port = shared::host::split_target(url)
         .1
         .and_then(|p| p.parse::<u16>().ok());
     let at = |p: u16| match host.contains(':') {
@@ -151,7 +151,7 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
         // for some): allowing all of it would undo that, so the fix names a path, and the
         // method too, or the next denial would offer writes to the whole host.
         DenyReason::PathNotAllowed => {
-            let glob = luoto_shared::host::path_glob(path).unwrap_or_else(|| "<path glob>".into());
+            let glob = shared::host::path_glob(path).unwrap_or_else(|| "<path glob>".into());
             let write = if READ_METHODS.contains(&method) {
                 ""
             } else {

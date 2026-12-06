@@ -1,5 +1,5 @@
 //! `sandbox pty`: `luoto ui`'s terminal sessions, held in the env past any one viewer
-//! (`luoto_shared::pty` has the frames).
+//! (`shared::pty` has the frames).
 //!
 //! `start` forks a holder (a session of its own, no stdio) that owns the pty, the shell and
 //! its screen (`vt::Emulator`) and listens on `<DIR>/<id>.sock`; the `exec` that started it
@@ -52,7 +52,7 @@ pub enum PtyCmd {
 pub fn run(cmd: PtyCmd) -> Result<ExitCode> {
     match cmd {
         PtyCmd::Check => {
-            println!("{}", luoto_shared::pty::PROTOCOL);
+            println!("{}", shared::pty::PROTOCOL);
             Ok(ExitCode::SUCCESS)
         }
         PtyCmd::Start {
@@ -91,9 +91,7 @@ mod linux {
     use std::time::{Duration, Instant};
 
     use anyhow::{Context, Result, bail};
-    use luoto_shared::pty::{
-        Decoder, Detached, Frame, HANGUP_AFTER, PROTOCOL, SIZES, State, WINDOW,
-    };
+    use shared::pty::{Decoder, Detached, Frame, HANGUP_AFTER, PROTOCOL, SIZES, State, WINDOW};
 
     use crate::vt::Emulator;
 
@@ -1256,7 +1254,7 @@ mod linux {
             v.send(Frame::Input(b"go\n".to_vec()));
             let window = WINDOW as usize;
             // Full but for less than a frame: a frame goes whole or waits.
-            let full = window - luoto_shared::pty::MAX_OUTPUT;
+            let full = window - shared::pty::MAX_OUTPUT;
             v.wait("a window of output", |v| v.output_len() > full);
             std::thread::sleep(Duration::from_millis(300));
             assert!(v.output_len() <= window, "nothing past the window");

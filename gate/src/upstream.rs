@@ -7,9 +7,9 @@ use std::time::Duration;
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use luoto_shared::host::{is_never_dialed, is_private, leaves_host};
-use luoto_shared::policy::DenyReason;
 use rustls_pki_types::ServerName;
+use shared::host::{is_never_dialed, is_private, leaves_host};
+use shared::policy::DenyReason;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -83,7 +83,7 @@ pub async fn dial_tcp_to(
     allow_private: bool,
     private_only: bool,
 ) -> Result<Box<dyn Io>, DialError> {
-    let this_name = host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE);
+    let this_name = host.eq_ignore_ascii_case(shared::THIS_MACHINE);
     let mut addrs: Vec<SocketAddr> = if let Some(addr) = test_server(state, host) {
         vec![addr]
     } else {
@@ -207,7 +207,7 @@ fn vet(
     // Only this name reaches this machine, however it resolves (luoto's gateway, the runtime's
     // hosts file); another the sandbox's DNS answers for may point at it too, which no rule for
     // that name lets through.
-    if !host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE) && reach.private {
+    if !host.eq_ignore_ascii_case(shared::THIS_MACHINE) && reach.private {
         let machine = machine();
         if addrs.iter().any(|a| machine.contains(&a.ip())) {
             return Err(on_this_machine(host));
@@ -219,12 +219,12 @@ fn vet(
 /// What the host's dialer answers for one of the Mac's own addresses (`cli/src/hostdial.rs`).
 const OWN_ADDRESS: &str = "this Mac's own address";
 
-/// A name other than [`luoto_shared::THIS_MACHINE`] that resolved to this machine.
+/// A name other than [`shared::THIS_MACHINE`] that resolved to this machine.
 fn on_this_machine(host: &str) -> DialError {
     DialError::Denied(DenyReason::Guard {
         reason: format!(
             "{host} resolves to this machine, which a rule reaches only as `{}`",
-            luoto_shared::THIS_MACHINE
+            shared::THIS_MACHINE
         ),
     })
 }
@@ -259,7 +259,7 @@ fn gateway_in_hosts(hosts: &str) -> Vec<IpAddr> {
             let ip = fields.next()?.parse::<IpAddr>().ok()?;
             fields
                 .any(|n| {
-                    n.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE)
+                    n.eq_ignore_ascii_case(shared::THIS_MACHINE)
                         || n.eq_ignore_ascii_case("host.containers.internal")
                 })
                 .then_some(ip)
@@ -274,7 +274,7 @@ fn refused(ip: IpAddr, gateway: bool, allow_private: bool) -> bool {
     (is_never_dialed(ip) && !(gateway && nat)) || (!allow_private && is_private(ip))
 }
 
-/// [`luoto_shared::THIS_MACHINE`]'s address from `LUOTO_HOST_GATEWAY`: an address, or `route`,
+/// [`shared::THIS_MACHINE`]'s address from `LUOTO_HOST_GATEWAY`: an address, or `route`,
 /// the gate's default gateway.
 fn this_machine(at: &str) -> Result<IpAddr, DialError> {
     if let Ok(ip) = at.parse() {
@@ -544,7 +544,7 @@ mod connect_tests {
 mod vet_props {
     use std::net::{IpAddr, SocketAddr};
 
-    use luoto_shared::host::{is_never_dialed, is_private};
+    use shared::host::{is_never_dialed, is_private};
 
     use super::{DialError, Reach, vet};
     use crate::screen::props::Rng;
@@ -595,7 +595,7 @@ mod vet_props {
         for _ in 0..20_000 {
             let this_name = rng.below(2) == 0;
             let host = if this_name {
-                luoto_shared::THIS_MACHINE
+                shared::THIS_MACHINE
             } else {
                 "api.example"
             };

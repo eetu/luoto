@@ -10,7 +10,7 @@ use inquire::list_option::ListOption;
 use inquire::type_aliases::Sorter;
 use inquire::validator::Validation;
 use inquire::{MultiSelect, Password, Select, Text};
-use luoto_shared::{presets, profiles};
+use shared::{presets, profiles};
 
 use crate::agents::Auth;
 use crate::config::{EnvConfig, GlobalConfig, Isolation};

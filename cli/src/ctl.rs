@@ -1,9 +1,9 @@
 //! Talking to the gate and vault control sockets through the runtime's `exec -i`.
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, VaultCtl, VaultStatus};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, VaultCtl, VaultStatus};
 
 use crate::names;
 use crate::runtime::{Runtime, exec};
@@ -21,7 +21,7 @@ fn call<T: DeserializeOwned>(
     op: &impl Serialize,
 ) -> Result<T> {
     // `ctl` reads stdin to its end: no line break needed, so the buffer is exactly the JSON.
-    let body = luoto_shared::ctl::to_json(op)?;
+    let body = shared::ctl::to_json(op)?;
     let args = exec(container).stdin().argv(argv);
     let res = rt.run_stdin_limited(&args, &body, LIMIT, CAP);
     drop(body);
@@ -91,6 +91,6 @@ mod tests {
         assert!(argv.contains("/luoto-vault\nctl\n"), "{argv}");
         assert!(!argv.contains("s3cr3t"), "{argv}");
         let stdin = std::fs::read(dir.path().join("stdin.log")).unwrap();
-        assert_eq!(stdin, *luoto_shared::ctl::to_json(&op).unwrap());
+        assert_eq!(stdin, *shared::ctl::to_json(&op).unwrap());
     }
 }

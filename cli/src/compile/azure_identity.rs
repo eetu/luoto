@@ -1,11 +1,11 @@
 //! `[credentials.azure]`: a binding per audience, Resource Manager's guards.
 
 use anyhow::Result;
-use luoto_shared::azure_identity::{
+use shared::azure_identity::{
     ARM_HOST, Audience, AzureIdentity, GRAPH_HOST, STORAGE_SERVICES, key_vault_host, storage_hosts,
 };
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::policy::{Access, AccessLevel, DenyRule, READ_METHODS, Rule};
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::policy::{Access, AccessLevel, DenyRule, READ_METHODS, Rule};
 
 use super::{Builder, Origin};
 use crate::azure_identity;
@@ -215,8 +215,8 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::tests::{GATE, cfg, decide};
     use crate::config::EnvConfig;
-    use luoto_shared::policy::Policy;
-    use luoto_shared::policy::{Decision, DenyReason};
+    use shared::policy::Policy;
+    use shared::policy::{Decision, DenyReason};
 
     const SUB: &str = "0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0";
 

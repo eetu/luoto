@@ -39,7 +39,7 @@ FROM chef AS build
 COPY --from=vt /vt /opt/libghostty-vt
 ENV LIBGHOSTTY_VT_DIR=/opt/libghostty-vt
 COPY --from=planner /src/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json -p luoto-gate -p luoto-vault -p luoto-tools
+RUN cargo chef cook --release --recipe-path recipe.json -p gate -p vault -p tools
 COPY Cargo.toml Cargo.lock ./
 COPY shared shared
 COPY gate gate
@@ -49,7 +49,7 @@ COPY tools tools
 COPY cli/Cargo.toml cli/Cargo.toml
 COPY integration/Cargo.toml integration/Cargo.toml
 RUN mkdir -p cli/src integration/src && echo "fn main() {}" > cli/src/main.rs && touch integration/src/lib.rs
-RUN cargo build --release --locked -p luoto-gate -p luoto-vault -p luoto-tools && \
+RUN cargo build --release --locked -p gate -p vault -p tools && \
     mkdir -p /out /vault-run/luoto-vault && \
     cp target/release/luoto-gate target/release/luoto-vault target/release/sandbox /out/
 

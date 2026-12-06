@@ -595,14 +595,14 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
     out
 }
 
-/// Env `env`'s [`luoto_shared::live::View`], as JSON for `/run/luoto/live.json`.
+/// Env `env`'s [`shared::live::View`], as JSON for `/run/luoto/live.json`.
 pub fn view_json(paths: &Paths, env: &str) -> String {
     let receives = EnvFile::load(paths, env)
         .map(|f| {
             f.cfg
                 .shares
                 .iter()
-                .map(|(name, s)| luoto_shared::live::Received {
+                .map(|(name, s)| shared::live::Received {
                     name: name.clone(),
                     from: s
                         .source()
@@ -618,12 +618,12 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
         .filter_map(|(to, name)| {
             let f = EnvFile::load(paths, &to).ok()?;
             match f.cfg.shares.get(&name)?.source().ok()? {
-                Source::Env { path, .. } => Some(luoto_shared::live::Sent { to, folder: path }),
+                Source::Env { path, .. } => Some(shared::live::Sent { to, folder: path }),
                 Source::Folder(_) => None,
             }
         })
         .collect();
-    let view = luoto_shared::live::View { receives, sends };
+    let view = shared::live::View { receives, sends };
     serde_json::to_string(&view).unwrap_or_default()
 }
 
@@ -918,14 +918,14 @@ mod tests {
     fn an_envs_view_names_what_it_receives_and_which_of_its_folders_go_where() {
         let dir = tempfile::tempdir().unwrap();
         let paths = two_envs(dir.path());
-        let view = |env: &str| -> luoto_shared::live::View {
+        let view = |env: &str| -> shared::live::View {
             serde_json::from_str(&view_json(&paths, env)).unwrap()
         };
         let (api, web) = (view("api"), view("web"));
         assert!(api.receives.is_empty());
         assert_eq!(
             api.sends,
-            [luoto_shared::live::Sent {
+            [shared::live::Sent {
                 to: "web".into(),
                 folder: "/workspace".into()
             }]

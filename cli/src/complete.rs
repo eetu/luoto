@@ -2,7 +2,7 @@
 //! so env names and profiles come from the current config and data, not a generated script.
 
 use clap_complete::engine::CompletionCandidate;
-use luoto_shared::{presets, profiles};
+use shared::{presets, profiles};
 
 use crate::{config, paths::Paths};
 

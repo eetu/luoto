@@ -15,7 +15,7 @@ use crate::names;
 use crate::paths::Paths;
 use crate::release;
 use crate::runtime::{Flavor, Runtime};
-use luoto_shared::ctl::LookupReply;
+use shared::ctl::LookupReply;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeInfo {
@@ -985,7 +985,7 @@ pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Resul
 /// its own rules name.
 fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
-    out.say(format!("luoto {}", luoto_shared::VERSION));
+    out.say(format!("luoto {}", shared::VERSION));
     let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
     let outdated = crate::format::outdated(&ctx.paths);
     if outdated.is_empty() {
@@ -1294,7 +1294,7 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
 
 /// Where luoto's containers run has swap: whether the vault stays out of it, and what can be
 /// paged to it anyway. Nothing without swap (luoto's VM, Apple's VMs).
-fn swap_line(v: &luoto_shared::ctl::VaultStatus) -> Option<String> {
+fn swap_line(v: &shared::ctl::VaultStatus) -> Option<String> {
     if v.swap_kib == 0 {
         return None;
     }
@@ -1420,7 +1420,7 @@ mod tests {
 
     #[test]
     fn swap_is_named_only_where_there_is_some() {
-        let v = |swap_kib, swap_max: Option<&str>| luoto_shared::ctl::VaultStatus {
+        let v = |swap_kib, swap_max: Option<&str>| shared::ctl::VaultStatus {
             version: "x".into(),
             started: chrono::Utc::now(),
             locked: false,

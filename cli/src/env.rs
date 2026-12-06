@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::ctl::{GateCtl, VaultStatus};
-use luoto_shared::provision::Step;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::ctl::{GateCtl, VaultStatus};
+use shared::provision::Step;
 
 use crate::ca::EnvCa;
 use crate::compile::{Compiled, compile};
@@ -55,7 +55,7 @@ fn labels(env: &str, role: &str) -> Vec<(String, String)> {
     vec![
         (names::LABEL_ENV.into(), env.into()),
         (names::LABEL_ROLE.into(), role.into()),
-        ("luoto.version".into(), luoto_shared::VERSION.into()),
+        ("luoto.version".into(), shared::VERSION.into()),
     ]
 }
 
@@ -322,28 +322,21 @@ fn wait_until<T>(timeout: Duration, mut ready: impl FnMut() -> Option<T>) -> Res
 }
 
 fn static_dev_env(env: &str, gate_ip: Ipv4Addr) -> Vec<(String, String)> {
-    let proxy = format!(
-        "http://{}:{}",
-        luoto_shared::GATE_HOST,
-        luoto_shared::PROXY_PORT
-    );
-    let no_proxy = format!(
-        "localhost,127.0.0.1,::1,{},{gate_ip}",
-        luoto_shared::GATE_HOST
-    );
+    let proxy = format!("http://{}:{}", shared::GATE_HOST, shared::PROXY_PORT);
+    let no_proxy = format!("localhost,127.0.0.1,::1,{},{gate_ip}", shared::GATE_HOST);
     let bundle = "/etc/luoto/ca-bundle.pem".to_string();
     let mut v: Vec<(String, String)> = vec![
         ("LUOTO_ENV".into(), env.into()),
         ("LUOTO_GATE_IP".into(), gate_ip.to_string()),
         ("LUOTO_UID".into(), UID.into()),
     ];
-    for k in luoto_shared::PROXY_VARS {
+    for k in shared::PROXY_VARS {
         v.push((k.into(), proxy.clone()));
     }
-    for k in luoto_shared::NO_PROXY_VARS {
+    for k in shared::NO_PROXY_VARS {
         v.push((k.into(), no_proxy.clone()));
     }
-    for k in luoto_shared::CA_VARS {
+    for k in shared::CA_VARS {
         v.push((k.into(), bundle.clone()));
     }
     v.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
@@ -1668,7 +1661,7 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
         log_mb: Some(GATE_LOG_MB),
         ..Default::default()
     };
-    let vault_dir = Path::new(luoto_shared::VAULT_SOCKET)
+    let vault_dir = Path::new(shared::VAULT_SOCKET)
         .parent()
         .map_or_else(String::new, |d| d.display().to_string());
     if ctx.rt.flavor == Flavor::Apple {
@@ -1782,7 +1775,7 @@ fn start_gate(
 /// How a dev container starts: init.sh in root's environment, as every root exec
 /// (`runtime::Exec::root`).
 const INIT: [&str; 5] = [
-    luoto_shared::SANDBOX,
+    shared::SANDBOX,
     "root",
     "--",
     "/bin/sh",
@@ -1850,7 +1843,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         hostname: Some(env.into()),
         networks: vec![(names::internal_net(env), Some(a.dev))],
         dns: vec![a.gate.to_string()],
-        add_hosts: vec![(luoto_shared::GATE_HOST.into(), a.gate.to_string())],
+        add_hosts: vec![(shared::GATE_HOST.into(), a.gate.to_string())],
         env: static_dev_env(env, a.gate),
         memory: cfg.resources.memory.clone().filter(|_| !gvisor),
         cpus: cfg.resources.cpus.filter(|_| !gvisor),
@@ -2155,10 +2148,9 @@ impl SelftestReport {
 }
 
 pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestReport> {
-    let mut args =
-        exec(&names::dev(env))
-            .user(UID)
-            .argv([luoto_shared::SANDBOX, "selftest", "--json"]);
+    let mut args = exec(&names::dev(env))
+        .user(UID)
+        .argv([shared::SANDBOX, "selftest", "--json"]);
     if let Some(p) = probe {
         args.push("--probe".into());
         args.push(p.into());
@@ -2265,10 +2257,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
         }
     }
     if ctx.rt.is_running(&names::vault()) {
-        let _ = ctl::vault::<bool>(
-            &ctx.rt,
-            &luoto_shared::ctl::VaultCtl::Unbind { env: env.into() },
-        );
+        let _ = ctl::vault::<bool>(&ctx.rt, &shared::ctl::VaultCtl::Unbind { env: env.into() });
     }
     forget(ctx, env)
 }
@@ -2335,7 +2324,7 @@ mod tests {
         assert_eq!(reads::take(), once);
 
         // A plan taken before the file is written is never the one served after it.
-        let rule = luoto_shared::policy::Rule::read("docs.rs");
+        let rule = shared::policy::Rule::read("docs.rs");
         e.edit(|f| f.add_rule(&rule)).unwrap();
         assert_eq!(e.file().unwrap().allow.len(), 1, "what the edit wrote");
         let hosts = |p: &Plan| {

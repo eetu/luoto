@@ -344,7 +344,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
         .filter(|(i, _)| picked.contains(i))
         .map(|(_, (preset, _))| preset.clone())
         .collect();
-    let rules: Vec<luoto_shared::policy::Rule> = p
+    let rules: Vec<shared::policy::Rule> = p
         .rules
         .iter()
         .enumerate()

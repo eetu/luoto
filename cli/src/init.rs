@@ -408,7 +408,7 @@ fn check(p: &Proposal) -> Result<()> {
 /// (`specs`) gives it, else what its first `up` does (asks, when it `asks`; else a login
 /// inside where the provider allows one).
 fn credential_rows(p: &Proposal, specs: &[String], asks: bool) -> Vec<String> {
-    use luoto_shared::profiles;
+    use shared::profiles;
     let mut rows = Vec::new();
     for name in p.cfg.agents.names() {
         let Some(a) = profiles::agent(name) else {

@@ -1,8 +1,8 @@
 //! Package feeds on a credential: forges', GitHub's and Azure DevOps'.
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::creds::{Injection, Placement};
-use luoto_shared::policy::{Access, AccessLevel, Redirect, Rule};
+use shared::creds::{Injection, Placement};
+use shared::policy::{Access, AccessLevel, Redirect, Rule};
 
 use super::{Builder, NETRC_PATH, methods};
 use crate::config::{GitCred, extend_unique};
@@ -14,7 +14,7 @@ const FEED_PLACEHOLDER: &str = "luoto-placeholder";
 /// A `storage_hosts` entry as the gate takes it: one exact host name, lowercased.
 pub(crate) fn storage_host(host: &str, r: &str) -> Result<String> {
     let ok = !r.contains(['*', '/', ':'])
-        && luoto_shared::host::normalize_host(r).is_ok_and(|h| h == r.to_ascii_lowercase());
+        && shared::host::normalize_host(r).is_ok_and(|h| h == r.to_ascii_lowercase());
     if !ok {
         bail!(
             "credentials.git ({host}): storage_hosts are exact host names (`minio.acme.internal`), \
@@ -230,7 +230,7 @@ mod tests {
     use crate::compile::compile;
     use crate::compile::tests::{GATE, alias, cfg, decide};
     use chrono::Utc;
-    use luoto_shared::policy::{Decision, RequestInfo};
+    use shared::policy::{Decision, RequestInfo};
 
     #[test]
     fn azure_devops_feeds_get_the_token_on_their_organizations_packaging_for_installs() {

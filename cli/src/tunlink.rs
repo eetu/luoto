@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use luoto_shared::frame;
+use shared::frame;
 
 /// How often a blocked read or write looks at the stop flag.
 const POLL: Duration = Duration::from_millis(200);

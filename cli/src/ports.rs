@@ -710,7 +710,7 @@ mod tests {
             dir.path(),
             &format!(
                 "*\" {} root \"*) echo \"error: unrecognized subcommand 'root'\" >&2; exit 2 ;;",
-                luoto_shared::SANDBOX
+                shared::SANDBOX
             ),
         );
         let (t0, mut l) = (Instant::now(), Listeners::default());

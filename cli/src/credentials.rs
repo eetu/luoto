@@ -5,9 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use luoto_shared::creds::SSH_BINDING;
-use luoto_shared::ctl::VaultStatus;
 use serde::Serialize;
+use shared::creds::SSH_BINDING;
+use shared::ctl::VaultStatus;
 
 use crate::compile::{Compiled, Origin};
 use crate::config::EnvConfig;
@@ -194,7 +194,7 @@ fn describe(
         Origin::Provider { provider, kind } => {
             // An agent's provider: `luoto agent auth` asks again.
             let agent = cfg.agents.names().find(|a| {
-                luoto_shared::profiles::agent(a)
+                shared::profiles::agent(a)
                     .is_some_and(|p| p.providers.iter().any(|x| x == provider))
             });
             match agent {
@@ -233,7 +233,7 @@ fn list(items: &[&String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::ctl::VaultEnvSummary;
+    use shared::ctl::VaultEnvSummary;
 
     #[test]
     fn each_credential_says_what_it_is_for_where_it_goes_and_how_to_change_it() {

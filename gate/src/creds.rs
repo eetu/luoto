@@ -15,13 +15,13 @@ use http::{HeaderName, HeaderValue, request::Parts};
 use http_body_util::BodyExt;
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
-use luoto_shared::api::AgentMessage;
-use luoto_shared::creds::{
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use shared::api::AgentMessage;
+use shared::creds::{
     AgentRequest, CredentialError, CredentialRequest, CredentialValue, Injection, Placement,
     VAULT_AGENT_PATH, VAULT_CREDENTIAL_PATH,
 };
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use tokio::net::UnixStream;
 use zeroize::Zeroizing;
 
@@ -270,7 +270,7 @@ pub fn apply(
             let path = parts.uri.path().to_string();
             let query = parts.uri.query().unwrap_or("");
             // The client's own, in any spelling the server reads as `param`, goes first.
-            let kept = luoto_shared::creds::strip_query(query, &[param.as_str()])
+            let kept = shared::creds::strip_query(query, &[param.as_str()])
                 .unwrap_or_else(|| query.to_string());
             let encoded = urlencode(secret);
             let uri = if kept.is_empty() {
@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn strips_token_parameters_in_any_spelling() {
-        use luoto_shared::creds::strip_query;
+        use shared::creds::strip_query;
         let names = ["access_token", "key"];
         assert_eq!(
             strip_query("a=1&ACCESS_TOKEN=x&access%5Ftoken=y&b=2&k%65y=z", &names).as_deref(),

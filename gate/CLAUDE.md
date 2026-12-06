@@ -75,11 +75,11 @@ sockets, then drops to uid 65534 (`system.rs`).
   stderr stops after 1 MiB a start.
 - With `LUOTO_TUN_SOCKET` (a dev without a network card), `system::tun_link` creates tun0
   (169.254.1.1, peer 169.254.1.2) and binds that socket as root before any listener; after the
-  drop a thread runs `luoto_shared::tun::serve`, and the redirects apply to tun0 unchanged.
+  drop a thread runs `shared::tun::serve`, and the redirects apply to tun0 unchanged.
   Only IPv4 from 169.254.1.2 reaches tun0 (the pump checks, an INPUT rule backs it), and the
   gate refuses to start with forwarding on.
 - `creds.rs` asks the vault over HTTP on the env's unix socket (`LUOTO_VAULT_SOCKET`, by
-  default `luoto_shared::VAULT_SOCKET`) with the env's token; a missing or refusing socket is
+  default `shared::VAULT_SOCKET`) with the env's token; a missing or refusing socket is
   an unbound env. One fetch per binding at a time (requests that miss meanwhile wait on it),
   over at most `KEPT` connections kept between calls. With `LUOTO_VAULT_UPLINK` (Apple) `uplink.rs` serves that socket itself,
   pairing each connection with an idle link the host opened to the uplink socket (both bound

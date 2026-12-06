@@ -630,7 +630,7 @@ pub(crate) mod tests {
     #[test]
     fn every_pinned_forge_key_parses() {
         // `host_keys` drops a line it can't read: a typo would stop SSH to that forge.
-        let lines: Vec<String> = luoto_shared::forges::HOST_KEYS
+        let lines: Vec<String> = shared::forges::HOST_KEYS
             .iter()
             .map(|(host, key)| format!("{host} {key}"))
             .collect();

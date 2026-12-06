@@ -1,5 +1,5 @@
 //! Terminal sessions in an env for `luoto ui`: a login shell as the dev user that `sandbox pty`
-//! holds in the env past any one viewer (`luoto_shared::pty`). luoto records the sessions it
+//! holds in the env past any one viewer (`shared::pty`). luoto records the sessions it
 //! started (`terminals.json` in the env's state) and attaches only to those, through an
 //! `exec … sandbox pty attach` per WebSocket, as often as the browser comes back. A reload, a
 //! dropped socket or a restart of `luoto ui` only detaches; closing the tab, the shell exiting,
@@ -14,8 +14,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
-use luoto_shared::pty::{Decoder, Detached, Frame, PING_EVERY, PROTOCOL, SIZES, WINDOW};
 use serde::{Deserialize, Serialize};
+use shared::pty::{Decoder, Detached, Frame, PING_EVERY, PROTOCOL, SIZES, WINDOW};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 
@@ -833,7 +833,7 @@ mod tests {
         let pending = Arc::new(AtomicU64::new(0));
         assert!(queue_input(b"abc", &pending, &in_tx));
         // A paste past one frame: the count is what the writer takes off it.
-        let paste = vec![b'x'; luoto_shared::pty::MAX_INPUT + 1];
+        let paste = vec![b'x'; shared::pty::MAX_INPUT + 1];
         assert!(queue_input(&paste, &pending, &in_tx));
         ctl_tx.send(Frame::Ping.encode()).unwrap();
         drop((ctl_tx, in_tx));

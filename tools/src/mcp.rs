@@ -6,9 +6,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::Result;
-use luoto_shared::api::SandboxStatus;
-use luoto_shared::policy::Mode;
 use serde_json::{Value, json};
+use shared::api::SandboxStatus;
+use shared::policy::Mode;
 
 use crate::{
     check_url, describe, describe_check, gate, parse_target, parse_tool, render_status,
@@ -137,7 +137,7 @@ fn call(name: &str, args: &Value) -> Value {
             if let Some(name) = args["preset"].as_str() {
                 let wait = args["wait_seconds"].as_u64().unwrap_or(0).min(900);
                 let wait = (wait > 0).then(|| Duration::from_secs(wait));
-                let preset = luoto_shared::api::Install::Preset {
+                let preset = shared::api::Install::Preset {
                     name: name.to_string(),
                 };
                 return Ok(match request_install(preset, reason, wait) {
@@ -185,7 +185,7 @@ fn call(name: &str, args: &Value) -> Value {
         "sandbox_request_install" => {
             let reason = args["reason"].as_str().unwrap_or_default();
             let install = match (args["package"].as_str(), args["tool"].as_str()) {
-                (Some(p), None) => luoto_shared::api::Install::Package {
+                (Some(p), None) => shared::api::Install::Package {
                     name: p.to_string(),
                 },
                 (None, Some(t)) => parse_tool(t),
@@ -199,7 +199,7 @@ fn call(name: &str, args: &Value) -> Value {
             })
         }
         "sandbox_request_var" => {
-            let var = luoto_shared::api::Install::Var {
+            let var = shared::api::Install::Var {
                 name: args["name"].as_str().unwrap_or_default().to_string(),
                 value: args["value"].as_str().map(str::to_string),
             };
@@ -238,7 +238,7 @@ pub fn serve() -> Result<ExitCode> {
             "initialize" => Some(json!({
                 "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {"listChanged": false}},
-                "serverInfo": {"name": "luoto-sandbox", "version": luoto_shared::VERSION},
+                "serverInfo": {"name": "luoto-sandbox", "version": shared::VERSION},
                 "instructions": INSTRUCTIONS
             })),
             "ping" => Some(json!({})),

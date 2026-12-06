@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::creds::{BindingSpec, Injection, Placement};
-use luoto_shared::policy::{Access, AccessLevel, BodyDeny, DenyRule, READ_METHODS, Rule};
-use luoto_shared::profiles;
+use shared::creds::{BindingSpec, Injection, Placement};
+use shared::policy::{Access, AccessLevel, BodyDeny, DenyRule, READ_METHODS, Rule};
+use shared::profiles;
 
 use super::{Builder, Origin, methods};
 use crate::config::{CustomCred, ProviderValue};
@@ -185,7 +185,7 @@ pub(super) fn compile_provider(
 /// `[credentials.custom.<name>]`: a header credential for one exact host.
 pub(super) fn compile_custom(b: &mut Builder, cname: &str, c: &CustomCred) -> Result<()> {
     // A credential goes to one exact host: a wildcard would hand it to every tenant there.
-    let host = luoto_shared::host::normalize_host(&c.host)
+    let host = shared::host::normalize_host(&c.host)
         .ok()
         .filter(|_| !c.host.contains(['*', '/']))
         .with_context(|| {
@@ -242,7 +242,7 @@ mod tests {
     use crate::compile::Compiled;
     use crate::compile::compile;
     use crate::compile::tests::{GATE, cfg, decide};
-    use luoto_shared::policy::{Decision, DenyReason};
+    use shared::policy::{Decision, DenyReason};
     use std::collections::BTreeSet;
 
     #[test]
@@ -282,7 +282,7 @@ oauth_token = "op://p/claude/token"
         assert!(c.dev_env.contains_key("CLAUDE_CODE_OAUTH_TOKEN"));
         assert!(c.bindings.contains_key("anthropic.oauth_token"));
         let fetch = r#"{"tools":[{"type":"web_fetch_20260209"}]}"#;
-        let json = luoto_shared::policy::JsonBody::parse(fetch.as_bytes()).unwrap();
+        let json = shared::policy::JsonBody::parse(fetch.as_bytes()).unwrap();
         assert!(p.body_denies.iter().any(|d| d.applies(
             "api.anthropic.com",
             "POST",
@@ -300,8 +300,7 @@ oauth_token = "op://p/claude/token"
         )
         .unwrap();
         let p = &c.policy;
-        let url =
-            luoto_shared::policy::JsonBody::parse(br#"{"tools":[{"url_context":{}}]}"#).unwrap();
+        let url = shared::policy::JsonBody::parse(br#"{"tools":[{"url_context":{}}]}"#).unwrap();
         let host = "generativelanguage.googleapis.com";
         for version in ["v1", "v1beta", "v1alpha"] {
             let path = format!("/{version}/models/gemini-2.5-flash:generateContent");

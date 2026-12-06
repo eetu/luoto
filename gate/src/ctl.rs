@@ -3,9 +3,9 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use luoto_shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, read_request};
-use luoto_shared::events::{Event, EventKind};
-use luoto_shared::policy::Policy;
+use shared::ctl::{CtlResponse, GateCtl, GateStatus, LookupReply, read_request};
+use shared::events::{Event, EventKind};
+use shared::policy::Policy;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
@@ -50,7 +50,7 @@ fn lookup_host(policy: &Policy) -> Option<String> {
             !r.host.contains('*')
                 && r.host.contains('.')
                 && r.host.parse::<std::net::IpAddr>().is_err()
-                && !r.host.eq_ignore_ascii_case(luoto_shared::THIS_MACHINE)
+                && !r.host.eq_ignore_ascii_case(shared::THIS_MACHINE)
                 && !r.allow_private
                 && r.expires.is_none()
         })
@@ -163,12 +163,12 @@ fn dispatch(state: &State, mut op: GateCtl) -> CtlResponse {
 
 /// `luoto-gate ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
-    luoto_shared::ctl::client("luoto-gate")
+    shared::ctl::client("luoto-gate")
 }
 
 #[cfg(test)]
 mod tests {
-    use luoto_shared::policy::{CompiledRule, Rule};
+    use shared::policy::{CompiledRule, Rule};
 
     use super::*;
 
@@ -206,7 +206,7 @@ mod tests {
         let p = policy(vec![
             host("*.npmjs.org"),
             host("10.0.0.1"),
-            host(luoto_shared::THIS_MACHINE),
+            host(shared::THIS_MACHINE),
             host("localhost"),
             expiring,
             private,

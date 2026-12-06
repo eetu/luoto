@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Result, bail};
-use luoto_shared::profiles;
 use serde::{Deserialize, Serialize};
+use shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::env::Ctx;
@@ -154,7 +154,7 @@ impl Need {
             )),
             Need::Azure { subscriptions } => match subscriptions
                 .iter()
-                .find(|s| !luoto_shared::azure_identity::is_guid(s))
+                .find(|s| !shared::azure_identity::is_guid(s))
             {
                 Some(s) => Err(format!(
                     "needs.azure.subscriptions: `{}` is not a subscription ID",
@@ -449,7 +449,7 @@ fn github_url(repo: &str) -> String {
 }
 
 fn exact_host(h: &str) -> bool {
-    !h.contains(['*', '/', ' ']) && luoto_shared::host::normalize_host(h.trim()).is_ok()
+    !h.contains(['*', '/', ' ']) && shared::host::normalize_host(h.trim()).is_ok()
 }
 
 /// What is wrong with `n`, a luoto.toml's.
@@ -769,7 +769,7 @@ fn ask_azure(ctx: &Ctx, mode: Mode, env: &str, own: &EnvConfig, named: &[String]
             mode.esc()
         ))
         .with_validator(|v: &str| {
-            Ok(if luoto_shared::azure_identity::is_guid(v.trim()) {
+            Ok(if shared::azure_identity::is_guid(v.trim()) {
                 inquire::validator::Validation::Valid
             } else {
                 inquire::validator::Validation::Invalid("a subscription ID".into())

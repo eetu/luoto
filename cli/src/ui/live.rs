@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use luoto_shared::events::Event;
+use shared::events::Event;
 use tokio::sync::broadcast;
 
 use super::cache::Cache;
@@ -142,7 +142,7 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use chrono::Utc;
-    use luoto_shared::events::{EventKind, Source};
+    use shared::events::{EventKind, Source};
 
     use super::*;
 

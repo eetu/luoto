@@ -7,8 +7,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
-use luoto_shared::policy::{Mode, Rule};
 use serde::{Deserialize, Serialize};
+use shared::policy::{Mode, Rule};
 
 use crate::config::Isolation;
 use crate::runtime::Flavor;
@@ -197,7 +197,7 @@ impl Baseline {
 
 /// Whether host pattern `pattern` covers every host, or every address of IPv4 or IPv6.
 fn every_host(pattern: &str) -> bool {
-    use luoto_shared::host::{host_matches, normalize_pattern};
+    use shared::host::{host_matches, normalize_pattern};
     let Some(p) = normalize_pattern(pattern) else {
         return false;
     };

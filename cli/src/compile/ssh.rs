@@ -1,9 +1,9 @@
 //! `[credentials.ssh]`: the vault's key for git over SSH.
 
 use anyhow::{Result, bail};
-use luoto_shared::creds::{BindingSpec, SSH_BINDING};
-use luoto_shared::forges;
-use luoto_shared::policy::{Access, AccessLevel, Mode, Rule};
+use shared::creds::{BindingSpec, SSH_BINDING};
+use shared::forges;
+use shared::policy::{Access, AccessLevel, Mode, Rule};
 
 use super::{Builder, Origin};
 use crate::config::{SshCred, extend_unique};
@@ -37,7 +37,7 @@ pub(super) fn compile_ssh(b: &mut Builder, c: Option<&SshCred>) -> Result<(Vec<S
         .hosts
         .iter()
         .map(|h| {
-            luoto_shared::host::normalize_host(h)
+            shared::host::normalize_host(h)
                 .map_err(|e| anyhow::anyhow!("credentials.ssh: host `{h}`: {e}"))
         })
         .collect::<Result<_>>()?;
@@ -71,7 +71,7 @@ pub(super) fn compile_ssh(b: &mut Builder, c: Option<&SshCred>) -> Result<(Vec<S
             (host.clone(), 22, host.clone())
         };
         let before = lines.len();
-        lines.extend(luoto_shared::forges::host_keys(host).map(|k| format!("{known} {k}")));
+        lines.extend(shared::forges::host_keys(host).map(|k| format!("{known} {k}")));
         lines.extend(
             c.host_keys
                 .iter()

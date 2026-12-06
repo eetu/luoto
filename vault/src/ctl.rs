@@ -3,8 +3,8 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use luoto_shared::ctl::{CtlResponse, VaultCtl, read_request};
-use luoto_shared::events::{Event, EventKind};
+use shared::ctl::{CtlResponse, VaultCtl, read_request};
+use shared::events::{Event, EventKind};
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
@@ -99,7 +99,7 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
 
 /// `luoto-vault ctl`: forward one request from stdin to the socket, print the response.
 pub fn client() -> ExitCode {
-    luoto_shared::ctl::client("luoto-vault")
+    shared::ctl::client("luoto-vault")
 }
 
 #[cfg(test)]

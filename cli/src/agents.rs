@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use chrono::TimeDelta;
-use luoto_shared::profiles;
-use luoto_shared::provision::{Step, login_sh};
+use shared::profiles;
+use shared::provision::{Step, login_sh};
 
 use crate::config::{EnvConfig, EnvFile, ProviderValue, Server};
 use crate::connect::session;
@@ -696,7 +696,7 @@ fn register(
 
 /// [`register`]'s step: `sandbox agent-setup` as the dev user.
 fn register_step(a: &profiles::Agent, sets: &[profiles::JsonSet]) -> Step {
-    let mut argv = vec![luoto_shared::SANDBOX.to_string(), "agent-setup".into()];
+    let mut argv = vec![shared::SANDBOX.to_string(), "agent-setup".into()];
     if let Some(kind) = &a.mcp {
         argv.push("--mcp".into());
         argv.push(kind.clone());
@@ -1218,7 +1218,7 @@ impl GateMark {
 
     /// The gate's events after the mark, without the denials a `[[mute]]` hides (as in `luoto
     /// egress`).
-    pub fn since(self, ctx: &Ctx, env: &str) -> Result<Vec<luoto_shared::events::Event>> {
+    pub fn since(self, ctx: &Ctx, env: &str) -> Result<Vec<shared::events::Event>> {
         let mut evs = self
             .at?
             .after(events::gate_events(&ctx.rt, env, Some(&self.since))?);

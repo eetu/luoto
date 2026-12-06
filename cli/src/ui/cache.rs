@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Utc};
-use luoto_shared::api::AccessRequest;
-use luoto_shared::ctl::VaultStatus;
-use luoto_shared::events::{Event, EventKind, Source};
+use shared::api::AccessRequest;
+use shared::ctl::VaultStatus;
+use shared::events::{Event, EventKind, Source};
 
 use crate::env::Ctx;
 use crate::runtime::States;
@@ -179,7 +179,7 @@ impl Cache {
 mod tests {
     use std::cell::Cell;
 
-    use luoto_shared::api::RequestStatus;
+    use shared::api::RequestStatus;
 
     use super::*;
 

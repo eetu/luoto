@@ -42,8 +42,8 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
-use luoto_shared::ctl::CTL_SOCKET;
-use luoto_shared::events::{Event, EventKind};
+use shared::ctl::CTL_SOCKET;
+use shared::events::{Event, EventKind};
 use tokio::net::{TcpListener, UdpSocket, UnixListener};
 
 use crate::config::Config;
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         Some("ctl") => ctl::client(),
         Some("events") => eventlog::command(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("version" | "--version") => {
-            println!("luoto-gate {}", luoto_shared::VERSION);
+            println!("luoto-gate {}", shared::VERSION);
             ExitCode::SUCCESS
         }
         None | Some("run") => run(),
@@ -236,9 +236,7 @@ async fn serve() -> Result<()> {
     #[cfg(target_os = "linux")]
     if let Some((dev, listener)) = tun {
         std::thread::spawn(move || {
-            if let Err(e) =
-                luoto_shared::tun::serve(dev, listener, Some(luoto_shared::tun::DEV_ADDR))
-            {
+            if let Err(e) = shared::tun::serve(dev, listener, Some(shared::tun::DEV_ADDR)) {
                 tracing::error!("tun link: {e}");
             }
         });
@@ -278,7 +276,7 @@ async fn serve() -> Result<()> {
         kind: Some(EventKind::Lifecycle),
         message: Some(format!(
             "gate {} started ({} rules, CA {}, vault {}, {} connections at most)",
-            luoto_shared::VERSION,
+            shared::VERSION,
             state.policy().rules.len(),
             if state.ca().is_some() {
                 "installed"

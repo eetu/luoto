@@ -13,12 +13,12 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, TimeDelta, Utc};
 use futures_util::Stream;
-use luoto_shared::api::{AccessRequest, Narrowing, OpenEgress, RequestStatus};
-use luoto_shared::ctl::{GateStatus, VaultStatus};
-use luoto_shared::policy::{CompiledRule, Rule};
-use luoto_shared::{presets, profiles};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use shared::api::{AccessRequest, Narrowing, OpenEgress, RequestStatus};
+use shared::ctl::{GateStatus, VaultStatus};
+use shared::policy::{CompiledRule, Rule};
+use shared::{presets, profiles};
 
 use super::Ui;
 use crate::config;
@@ -699,7 +699,7 @@ async fn env_events(
     State(ui): State<Ui>,
     Path(name): Path<String>,
     Query(q): Query<Since>,
-) -> ApiResult<Vec<luoto_shared::events::Event>> {
+) -> ApiResult<Vec<shared::events::Event>> {
     let since = Utc::now() - TimeDelta::minutes(q.minutes.unwrap_or(1440));
     blocking(move || {
         let mutes = env::mutes(&Ctx::load()?, &name)?;

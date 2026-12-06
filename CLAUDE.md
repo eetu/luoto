@@ -152,10 +152,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`[needs.azure]`, `[needs.custom.<name>]`), offered first; the answer goes in the
   developer's own env file.
 - `vars.rs` owns `[env]` and `[sandbox_secrets]` (`luoto var`): a name lives in one of the
-  two, never one `luoto_shared::luoto_sets`; a project's `needs.sandbox_secrets` and the
+  two, never one `shared::luoto_sets`; a project's `needs.sandbox_secrets` and the
   sandbox's variable requests (`Install::Var`, a plain value it may suggest; never a secret)
   ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names luoto
-  sets in the env (`vars::luoto_names`) and the shell's own (`luoto_shared::variable_refused`).
+  sets in the env (`vars::luoto_names`) and the shell's own (`shared::variable_refused`).
 - Config files carry their format (`version`, 1 when missing); `format.rs` upgrades every
   file in memory before it is parsed, its notes said once a file as the command ends (with
   `luoto doctor --fix`) unless the command wrote the file, and saving an env file writes the
@@ -187,7 +187,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   folders. Only the env's own file names one (`import` drops an archive's); a folder of this
   machine passes `shares::checked` (inside home but not home or app data, or on a disk; never
   a key folder) whenever its relay starts. `liverelay.rs` runs in the watcher: `sandbox
-  live-watch` in the source (or the same `luoto_shared::live::source` engine reading a folder
+  live-watch` in the source (or the same `shared::live::source` engine reading a folder
   here with `notify`) joined to `sandbox live-apply` in the receiver over `exec`. The source
   says what is gone: a delete, and after a listing again (a `.gitignore` changed, an event
   missed) whatever it told of and no longer lists, before what it lists; a file's frames, once
@@ -207,7 +207,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
   (`liverelay::prune_step`).
-  `/run/luoto/live.json` (`luoto_shared::live::View`) tells `sandbox status` what an env
+  `/run/luoto/live.json` (`shared::live::View`) tells `sandbox status` what an env
   receives and sends.
 - `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
@@ -220,7 +220,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 - Secret values never touch disk or argv: host resolves refs into a zeroizing batch
   (`secrets::ResolvedBatch`) and pipes them over `exec -i` stdin to the vault as
   `ctl::to_json` (sized exactly: a growing buffer leaves unwiped copies when it moves);
-  `luoto_shared::ctl` reads requests into one `Zeroizing` buffer that wipes the old as it
+  `shared::ctl` reads requests into one `Zeroizing` buffer that wipes the old as it
   grows. The vault runs undumpable (`PR_SET_DUMPABLE`) and wipes on `SIGTERM`/`SIGINT`; `luoto`
   sets no signal handler for this (the kernel clears an ended process's memory, and a handler
   would outlive the step that set it). Per-run env for the sandbox goes to its `/run/luoto`
@@ -287,7 +287,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`no-new-privileges`, no sudo rule; `env::sudo_off_enforced` says where) that is all that
   keeps the user from root, and the self-test's `no_root` checks what it can.
 - `up`'s calls into a running dev container go as one `sandbox provision` exec per batch
-  (`cli/src/provision.rs`, `luoto_shared::provision`, `tools/src/provision.rs`): a module
+  (`cli/src/provision.rs`, `shared::provision`, `tools/src/provision.rs`): a module
   builds a step once, for a batch or an exec of its own (`provision::run`, what a step the
   helper didn't answer gets). The helper starts as root and runs root's steps as `sandbox root`
   does, a user's as that user (never uid 0), each only once the steps it is `after` succeeded;
@@ -295,7 +295,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   ahead (`Ahead`) is taken only by the same step, and a write that makes it stale clears it.
 - Control of gate/vault is only via the ctl unix socket reached through the runtime's exec.
 - Gates share no network with each other or the vault: a gate reaches the vault on a unix
-  socket of its env's (`luoto_shared::VAULT_SOCKET`), and the vault takes a token only on its
+  socket of its env's (`shared::VAULT_SOCKET`), and the vault takes a token only on its
   own env's channel. On podman and Docker that is `<env>/vault.sock` in the vault's socket
   volume (`names::vault_sockets`), made by the vault's `Bind` (so `start_gate` binds before
   the gate starts), and the gate mounts only that folder, read-only.
@@ -305,7 +305,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   starts it, keeping its screen in libghostty-vt, `tools/src/vt.rs`). luoto attaches only to
   the sessions it recorded (`terminals.json` in the env's state), through `exec -i … sandbox
   pty attach` per WebSocket, never `-t`; an attach ends after
-  `luoto_shared::pty::HANGUP_AFTER` without a frame from this side, the session doesn't. A
+  `shared::pty::HANGUP_AFTER` without a frame from this side, the session doesn't. A
   viewer gets the screen, then the output within the credit the browser returns, and the
   screen again once it fell behind; a second viewer takes over. This side reads every byte as
   it comes, stderr too, and ends an attach whose env ignores credit. A session ends when its
@@ -457,7 +457,7 @@ to one of these changes the test named for it, on purpose, and this list with it
   its coverage area names the harness an untested change belongs in. Worktrees sharing one
   `CARGO_TARGET_DIR` overwrite each other's binaries, so `cli.rs` and `just it` there can run
   another worktree's build.
-- CI runs the `luoto` and `luoto-shared` tests on Windows too, where a temp path is
+- CI runs the `cli` and `shared` tests on Windows too, where a temp path is
   `C:\Users\…`: formatted into a TOML basic string (`"…"`) its backslashes are escapes, so use a
   literal string (`'…'`) or serialize it; a path in a shell line needs `#[cfg(unix)]`.
 - After changing gate/vault/tools code, rebuild images and `luoto up <env>` to pick them up;

@@ -14,10 +14,10 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::api::{AccessRequest, Install};
-use luoto_shared::ctl::GateCtl;
-use luoto_shared::policy::GithubGuard;
 use serde::Serialize;
+use shared::api::{AccessRequest, Install};
+use shared::ctl::GateCtl;
+use shared::policy::GithubGuard;
 
 use crate::config::EnvConfig;
 use crate::env::{Ctx, UID};
@@ -166,7 +166,7 @@ fn run(mut cmd: Command) -> Result<String> {
 
 /// Why a push of `branch` isn't made from here, if it isn't: the gate's push guard.
 pub fn refused(branch: &str, protected: &[String], default: Option<&str>) -> Option<String> {
-    if !luoto_shared::api::branch_ok(branch) {
+    if !shared::api::branch_ok(branch) {
         return Some(format!("`{}` is not a branch name", display(branch)));
     }
     if protected.iter().any(|p| p.eq_ignore_ascii_case(branch)) {

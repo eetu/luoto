@@ -7,8 +7,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use luoto_shared::events::SELFTEST_DOMAIN;
 use serde::Serialize;
+use shared::events::SELFTEST_DOMAIN;
 
 #[derive(Serialize)]
 struct Check {
@@ -33,10 +33,7 @@ fn check(name: &'static str, ok: bool, detail: impl Into<String>) -> Check {
 
 fn proxy_env() -> Check {
     match std::env::var("HTTPS_PROXY").or_else(|_| std::env::var("https_proxy")) {
-        Ok(v)
-            if v.contains(luoto_shared::GATE_HOST)
-                || v.contains(&luoto_shared::PROXY_PORT.to_string()) =>
-        {
+        Ok(v) if v.contains(shared::GATE_HOST) || v.contains(&shared::PROXY_PORT.to_string()) => {
             check("proxy_env", true, format!("HTTPS_PROXY={v}"))
         }
         Ok(v) => check(

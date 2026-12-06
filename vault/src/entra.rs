@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
-use luoto_shared::azure_identity::{LOGIN_HOST, tenant_ok};
 use serde::Deserialize;
+use shared::azure_identity::{LOGIN_HOST, tenant_ok};
 use zeroize::Zeroizing;
 
 use crate::upstream;

@@ -17,11 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{TimeDelta, Utc};
-use luoto_shared::policy::{Rule, RuleOrigin, rule_error};
-use luoto_shared::provision::{Outcome, Step, sh};
-use luoto_shared::{presets, profiles};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use shared::policy::{Rule, RuleOrigin, rule_error};
+use shared::provision::{Outcome, Step, sh};
+use shared::{presets, profiles};
 
 use crate::config::{Deps, EnvConfig, EnvFile, extend_unique};
 use crate::connect::LOGIN;
@@ -109,7 +109,7 @@ pub fn check(d: &Deps, origin: RuleOrigin) -> Result<()> {
         if p.is_empty() || p.starts_with('-') || p.contains(char::is_whitespace) {
             bail!("[deps] system: `{p}` is not a package name");
         }
-        if origin == RuleOrigin::Sandbox && luoto_shared::api::package_file(p) {
+        if origin == RuleOrigin::Sandbox && shared::api::package_file(p) {
             bail!("[deps] system: `{p}` is a package file, not a package from the image's sources");
         }
     }
@@ -641,7 +641,7 @@ fn denied_since(
 
 /// The hosts `evs` denied that an install may offer to allow: neither a muted denial nor an
 /// explicit deny's, which no grant lifts, and only a host a project's `[deps] hosts` could name.
-fn candidates(mut evs: Vec<luoto_shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
+fn candidates(mut evs: Vec<shared::events::Event>, mutes: &events::Mutes) -> Vec<String> {
     mutes.hide(&mut evs);
     evs.retain(|e| e.reason.as_deref() != Some("explicit"));
     events::summarize(&evs, mutes)
@@ -1118,7 +1118,7 @@ mod tests {
 
     #[test]
     fn an_install_offers_only_plain_denied_hosts() {
-        use luoto_shared::events::{Event, EventKind, Verdict};
+        use shared::events::{Event, EventKind, Verdict};
         let ev = |host: &str, verdict: Verdict, reason: &str| Event {
             kind: Some(EventKind::Http),
             verdict: Some(verdict),
@@ -1135,7 +1135,7 @@ mod tests {
             ev("pypi.org", Verdict::Allow, "rule"),
             ev("bad host", Verdict::Deny, "no_rule"),
         ];
-        let mutes = events::Mutes::new(&[luoto_shared::policy::Mute {
+        let mutes = events::Mutes::new(&[shared::policy::Mute {
             host: "noise.example".into(),
             ..Default::default()
         }]);
@@ -1182,11 +1182,11 @@ mod tests {
         assert_eq!(r.host, "dl.example");
         assert_eq!(
             r.access,
-            luoto_shared::policy::Access::Level(luoto_shared::policy::AccessLevel::Read)
+            shared::policy::Access::Level(shared::policy::AccessLevel::Read)
         );
         assert!(r.paths.is_empty() && r.port.is_none());
         assert!(!r.ws && !r.allow_private);
-        assert_eq!(r.mode, luoto_shared::policy::Mode::Inspect);
+        assert_eq!(r.mode, shared::policy::Mode::Inspect);
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use luoto_shared::profiles;
 use serde::{Deserialize, Serialize};
+use shared::profiles;
 
 use crate::config::{EnvConfig, EnvFile};
 use crate::deps;

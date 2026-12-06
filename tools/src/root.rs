@@ -3,7 +3,7 @@
 //! the image's, which may point HOME, a loader, an interpreter or apt's config at folders the
 //! env's user writes. This binary is static, so no loader variable reaches it, and it replaces
 //! itself with `argv` in root's own environment: [`path`], `HOME=/root`, `/` as its folder, and
-//! the variables luoto sets on the container (`luoto_shared::luoto_sets`).
+//! the variables luoto sets on the container (`shared::luoto_sets`).
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -54,7 +54,7 @@ fn environment(
     let root_path = path(image, sudo_off, writable);
     let mut env: Vec<(OsString, OsString)> = from
         .iter()
-        .filter(|(n, _)| n.to_str().is_some_and(luoto_shared::luoto_sets))
+        .filter(|(n, _)| n.to_str().is_some_and(shared::luoto_sets))
         .cloned()
         .collect();
     env.push(("PATH".into(), root_path.into()));
@@ -68,11 +68,11 @@ fn environment(
     Ok(env)
 }
 
-/// Root's PATH: [`luoto_shared::ROOT_PATH`], then the folders of the image's own (`image`) it
+/// Root's PATH: [`shared::ROOT_PATH`], then the folders of the image's own (`image`) it
 /// lacks, for an image that keeps its tools elsewhere (`/opt/conda/bin`): all of them while the
 /// env's user may become root anyway, else only those nobody else can change (`writable`).
 pub fn path(image: &str, sudo_off: bool, writable: impl Fn(&Path) -> bool) -> String {
-    let mut dirs: Vec<&str> = luoto_shared::ROOT_PATH.split(':').collect();
+    let mut dirs: Vec<&str> = shared::ROOT_PATH.split(':').collect();
     for d in image.split(':') {
         if d.starts_with('/')
             && !dirs.contains(&d)
@@ -224,7 +224,7 @@ mod tests {
                 ("HTTPS_PROXY", "http://gate:3128"),
                 ("SSL_CERT_FILE", "/etc/luoto/ca-bundle.pem"),
                 ("LUOTO_SUDO", "off"),
-                ("PATH", luoto_shared::ROOT_PATH),
+                ("PATH", shared::ROOT_PATH),
                 ("HOME", "/root"),
                 ("LUOTO_PROBE", "1"),
             ]
@@ -238,7 +238,7 @@ mod tests {
         let sys = t.at("sys/bin").display().to_string();
         let open = t.at("open/bin").display().to_string();
         let image = format!("{open}:/usr/bin:relative::{sys}");
-        let base = luoto_shared::ROOT_PATH;
+        let base = shared::ROOT_PATH;
         assert_eq!(
             path(&image, false, t.writable()),
             format!("{base}:{open}:{sys}")

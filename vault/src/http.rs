@@ -17,11 +17,11 @@ use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use luoto_shared::api::{AgentMessage, MAX_AGENT_MESSAGE};
-use luoto_shared::creds::{
+use shared::api::{AgentMessage, MAX_AGENT_MESSAGE};
+use shared::creds::{
     AgentRequest, CredentialError, CredentialRequest, VAULT_AGENT_PATH, VAULT_CREDENTIAL_PATH,
 };
-use luoto_shared::events::{Event, EventKind, Verdict};
+use shared::events::{Event, EventKind, Verdict};
 use tokio::io::AsyncReadExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::task::AbortHandle;
@@ -225,7 +225,7 @@ async fn credential(vault: &Vault, env: &str, body: &[u8]) -> Response<Full<Byte
                 None => "issued".into(),
             });
             // hyper's copy can't be wiped; moving the exactly sized buffer in leaves no other.
-            let mut payload = luoto_shared::ctl::to_json(&v).unwrap_or_default();
+            let mut payload = shared::ctl::to_json(&v).unwrap_or_default();
             reply(StatusCode::OK, Bytes::from(std::mem::take(&mut *payload)))
         }
         Err(e) => refuse(&mut ev, e, "mint_failed"),

@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::policy::{Deny, Rule, RuleOrigin, rule_error};
-use luoto_shared::{presets, profiles};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use shared::policy::{Deny, Rule, RuleOrigin, rule_error};
+use shared::{presets, profiles};
 
 use crate::config::{Deps, EnvConfig, Repo, extend_unique};
 use crate::deps;
@@ -271,7 +271,7 @@ mod tests {
     use crate::project::show::summary;
     use crate::project::*;
 
-    use luoto_shared::policy::Deny;
+    use shared::policy::Deny;
 
     use crate::config::{EnvConfig, Repo};
 

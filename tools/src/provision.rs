@@ -1,4 +1,4 @@
-//! `sandbox provision`: the steps `luoto up` sends (`luoto_shared::provision`), run in order by
+//! `sandbox provision`: the steps `luoto up` sends (`shared::provision`), run in order by
 //! one exec as root. Root's steps run as `sandbox root` runs them ([`crate::root::command`]); a
 //! user's as `exec -u` would: the container's environment (this exec's, which luoto starts
 //! without `sandbox root`) with the user's HOME, in the container's folder unless the step names
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::Result;
-use luoto_shared::provision::{As, Outcome, Step};
+use shared::provision::{As, Outcome, Step};
 use zeroize::Zeroizing;
 
 pub fn run() -> Result<ExitCode> {
@@ -21,7 +21,7 @@ pub fn run() -> Result<ExitCode> {
     }
     let workdir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
     std::env::set_current_dir("/")?;
-    let (steps, inputs) = luoto_shared::provision::decode(std::io::stdin().lock())?;
+    let (steps, inputs) = shared::provision::decode(std::io::stdin().lock())?;
     let users = Users {
         passwd: std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
         group: std::fs::read_to_string("/etc/group").unwrap_or_default(),
@@ -223,7 +223,7 @@ fn spawn(step: &Step, input: &[u8], workdir: &Path, users: &Users) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use luoto_shared::provision::sh;
+    use shared::provision::sh;
 
     const PASSWD: &str = "root:x:0:0:root:/root:/bin/sh\n\
                           dev:x:1000:1000::/home/dev:/usr/bin/fish\n\

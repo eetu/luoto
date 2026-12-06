@@ -9,8 +9,8 @@ use graphql_parser::query::{Definition, OperationDefinition, Selection};
 use http::HeaderMap;
 use http::header::CONTENT_ENCODING;
 use http_body_util::BodyExt;
-use luoto_shared::forges;
-use luoto_shared::policy::{AzureGuard, BodyDeny, GitGuard, GithubGuard, JsonBody, Policy};
+use shared::forges;
+use shared::policy::{AzureGuard, BodyDeny, GitGuard, GithubGuard, JsonBody, Policy};
 
 use crate::body::{Body, collect_limited, full, prefixed};
 

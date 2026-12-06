@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 
 use crate::config::extend_unique;
 
-pub use luoto_shared::forges::{AZURE_DEVOPS as HOST, AZURE_DEVOPS_SSH as SSH_HOST};
+pub use shared::forges::{AZURE_DEVOPS as HOST, AZURE_DEVOPS_SSH as SSH_HOST};
 /// Its legacy SSH host, where the user name is the organization.
 const LEGACY_SSH_HOST: &str = "vs-ssh.visualstudio.com";
 

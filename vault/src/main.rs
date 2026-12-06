@@ -16,8 +16,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::ctl::CTL_SOCKET;
-use luoto_shared::events::{Event, EventKind};
+use shared::ctl::CTL_SOCKET;
+use shared::events::{Event, EventKind};
 use tokio::net::UnixListener;
 
 use crate::http::Channels;
@@ -50,7 +50,7 @@ async fn serve() -> Result<()> {
     let vault = Arc::new(Vault::new(client_tls()));
     vault.emit(Event {
         kind: Some(EventKind::Lifecycle),
-        message: Some(format!("vault {} started (locked)", luoto_shared::VERSION)),
+        message: Some(format!("vault {} started (locked)", shared::VERSION)),
         ..Default::default()
     });
     if let Some(listener) = shared {
@@ -91,7 +91,7 @@ fn main() -> ExitCode {
     match std::env::args().nth(1).as_deref() {
         Some("ctl") => ctl::client(),
         Some("version" | "--version") => {
-            println!("luoto-vault {}", luoto_shared::VERSION);
+            println!("luoto-vault {}", shared::VERSION);
             ExitCode::SUCCESS
         }
         None | Some("run") => {

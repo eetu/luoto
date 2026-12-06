@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
-use luoto_shared::events::{Event, EventKind, Intake, Source, Verdict};
+use shared::events::{Event, EventKind, Intake, Source, Verdict};
 
 use anyhow::Context;
 

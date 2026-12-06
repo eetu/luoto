@@ -14,7 +14,7 @@ redundant_clone = "warn"
 unused_async = "warn"
 
 [workspace.dependencies]
-luoto-shared = { path = "shared" }
+shared = { path = "shared" }
 
 anyhow = "1"
 thiserror = "2"

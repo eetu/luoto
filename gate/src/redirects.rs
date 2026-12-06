@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use http::Uri;
-use luoto_shared::host::{canonical_path, host_matches, normalize_host};
+use shared::host::{canonical_path, host_matches, normalize_host};
 
 /// How long a redirect's URL stays open: a download and its ranged retries.
 pub const TTL: Duration = Duration::from_secs(600);

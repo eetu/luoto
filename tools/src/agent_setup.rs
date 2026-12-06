@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use luoto_shared::api::{API_PREFIX, AgentReport, STATE_PATH};
 use serde_json::{Value, json};
+use shared::api::{API_PREFIX, AgentReport, STATE_PATH};
 
 const BRIEFING: &str = "/opt/luoto/AGENTS.md";
 const HELPER: &str = "/usr/local/bin/sandbox";
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn every_agents_setup_registers_the_helper_once_and_notes_the_briefing_once() {
-        use luoto_shared::profiles;
+        use shared::profiles;
         for name in profiles::agent_names() {
             let a = profiles::agent(name).unwrap();
             let sets: Vec<String> = a
