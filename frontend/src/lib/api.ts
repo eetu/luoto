@@ -1,6 +1,7 @@
 // The one place that talks to the luoto backend. Every call carries the per-run token that
 // `luoto ui` printed in the link's fragment (kept in sessionStorage, never in a URL).
 
+import { NAME, storageKey } from "./identity";
 import type {
   AccessRequest,
   Approved,
@@ -37,7 +38,7 @@ import type {
   VmDisk,
 } from "./types";
 
-const TOKEN_KEY = "luoto:token";
+const TOKEN_KEY = storageKey("token");
 
 export class ApiError extends Error {
   constructor(
@@ -219,7 +220,7 @@ export function terminalSocket(name: string, id: string, cols: number, rows: num
   const scheme = location.protocol === "https:" ? "wss" : "ws";
   const ws = new WebSocket(
     `${scheme}://${location.host}/api${env(name)}/terminals/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}`,
-    ["luoto", `bearer.${token()}`],
+    [NAME, `bearer.${token()}`],
   );
   ws.binaryType = "arraybuffer";
   return ws;

@@ -1,7 +1,9 @@
 <!-- The luoto wordmark: a lit islet above the waves. Full riff on wide screens, `luoto.` on
      narrow. `name` is the instance: `luoto-dev` for a source build. -->
 <script lang="ts">
-  let { name = "luoto" }: { name?: string } = $props();
+  import { NAME } from "$lib/identity";
+
+  let { name = NAME }: { name?: string } = $props();
 </script>
 
 <span class="halo-wordmark luoto-wordmark">

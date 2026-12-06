@@ -10,6 +10,7 @@ import { untrack } from "svelte";
 
 import { api, terminalSocket } from "$lib/api";
 import { isPaletteKey } from "$lib/commands.svelte";
+import { storageKey } from "$lib/identity";
 import { regionKey } from "$lib/layout.svelte";
 import { MAC } from "$lib/platform";
 import { app, errorText, say } from "$lib/stores/app.svelte";
@@ -50,8 +51,8 @@ const isSplitKey = (e: KeyboardEvent): boolean =>
     ? e.metaKey && !e.ctrlKey && (e.code === "Backslash" || e.key === "\\")
     : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === "Digit5");
 
-const OPEN_KEY = "luoto:dock-open";
-const VIEW_KEY = "luoto:dock-view";
+const OPEN_KEY = storageKey("dock-open");
+const VIEW_KEY = storageKey("dock-view");
 
 export type View = "terminal" | "output";
 
@@ -111,7 +112,7 @@ const FAILURES = 3;
  * The shells this browser tab showed, kept for its next load: a reload takes them back
  * though the env still counts the page before it as their viewer.
  */
-const SHOWN_KEY = "luoto:shown-terminals";
+const SHOWN_KEY = storageKey("shown-terminals");
 
 const shownHere = (): Set<string> => {
   try {
@@ -245,7 +246,7 @@ export function evenWidths(key: string): void {
  * Which shells this browser tab showed side by side, by id, with their widths, kept for its
  * next load so a reload keeps the splits.
  */
-const GROUPS_KEY = "luoto:terminal-groups";
+const GROUPS_KEY = storageKey("terminal-groups");
 
 type Kept = { id: string; w: number }[];
 

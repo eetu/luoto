@@ -2,6 +2,7 @@
 // browser keeps Ctrl+Shift+P for a private window). A command the moment rules out stays
 // listed, greyed with the reason, so the palette teaches what exists.
 
+import { storageKey } from "$lib/identity";
 import { MAC } from "$lib/platform";
 
 export type Command = {
@@ -66,7 +67,7 @@ export const matching = (commands: Command[], query: string, recent: string[] = 
 };
 
 /** The commands run lately, newest first, kept in this browser: the palette lists them first. */
-const RECENT_KEY = "luoto:recent-commands";
+const RECENT_KEY = storageKey("recent-commands");
 const RECENT = 5;
 
 const stored = (): string[] => {

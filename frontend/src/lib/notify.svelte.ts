@@ -2,10 +2,11 @@
 // the background. The browser is asked for permission only from the user's click; turning
 // them off here is remembered in this browser. Nothing the sandbox wrote goes into one.
 
+import { storageKey } from "$lib/identity";
 import { say, selectEnv } from "$lib/stores/app.svelte";
 import type { EnvRow } from "$lib/types";
 
-const OFF_KEY = "luoto:notifications-off";
+const OFF_KEY = storageKey("notifications-off");
 
 const supported = (): boolean => typeof Notification !== "undefined";
 
