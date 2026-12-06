@@ -14,10 +14,13 @@ below; a Finnish company named Luoto works in the same field.
   `umpio/umpio`. An older luoto's `luoto upgrade` finds no `luoto-*` archive there, so umpio's
   install line must also link a `luoto` it finds. For one release the binary also answers to
   `luoto`, and says the new name once.
-- **Every channel forwards:** the repo moves to `umpio/umpio` (GitHub redirects the old URLs),
-  `eetu/homebrew-tap` renames the formula (`formula_renames.json`), the Scoop bucket gets
-  `umpio.json` and a last `luoto.json` saying how to move, and images publish to
-  `ghcr.io/umpio/*` while the old ones stay for older binaries.
+- **Every channel forwards:** the repo moves to `umpio/umpio` once 0.8.6 is out (GitHub
+  redirects the old URLs), the tap to `umpio/homebrew-tap` with the formula renamed
+  (`formula_renames.json`), the bucket to `umpio/scoop-umpio` with `umpio.json` and a last
+  `luoto.json` saying how to move, and images publish to `ghcr.io/umpio/*` while the old ones
+  stay for older binaries. The release workflow's `IMAGE_OWNER`, `TAP_REPO`, `BUCKET_REPO`
+  and `TAP_TOKEN` follow; no repo is ever made again at an old name, which would end its
+  redirect.
 - **What a machine holds keeps working:** config and data folders move once (`doctor --fix`);
   an env keeps its `luoto-` containers, volumes and networks (a volume can't be renamed)
   while new ones are `umpio-`; keychain entries are read under `luoto` and moved on the next
