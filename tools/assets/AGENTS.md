@@ -50,8 +50,8 @@ env's name and its current rules.
   rerunning or cancelling a GitHub Actions run are off-limits: a pull request you open waits
   for the user. A branch whose commits change a workflow is pushed by the user from the host:
   commit it on top of the remote's branch, if it has one (fetch first), then
-  `sandbox request --push <branch> --reason "<why>" --wait`; they review it and luoto pushes
-  exactly that commit, never forced. Runs, their logs and artifacts are readable (`gh run view --log`,
+  `sandbox request --push <branch> --reason "<why>" --wait`; they review it, and exactly that
+  commit is pushed, never forced. Runs, their logs and artifacts are readable (`gh run view --log`,
   `gh run download`); a 403 there under a GitHub App means its credential lacks
   `actions = "read"`, which the user adds. GitHub's GraphQL takes only the mutations the user
   allowed, so a refused `gh` command (`gh issue close --comment`) can go over REST:
@@ -69,7 +69,7 @@ env's name and its current rules.
   reaches nobody, so work in `/workspace`. If `sandbox status` says this env's `/workspace` is
   shared with another env, your files reach it as you save them.
   `/workspace` and your home directory persist; the rest of the container's filesystem is
-  reset when luoto recreates it.
+  reset when the container is recreated.
 - **Getting work back.** Work leaves by `git push`, or by a pull that copies the env's files
   into the user's folder; a commit reaches them only by push. A pull never deletes, and holds
   back for the user's review what tools run by themselves: executable files, `.env*`, editor
@@ -93,8 +93,8 @@ env's name and its current rules.
 ## Sensitive and production data
 
 When the user wants to work against data that must not reach the model (production
-databases, a Databricks or Snowflake workspace, customer data), suggest the split luoto
-offers rather than reaching the data from this env: a second env with no agent that holds
+databases, a Databricks or Snowflake workspace, customer data), suggest a split rather
+than reaching the data from this env: a second env with no agent that holds
 the data's credential and runs the code, and this env's folder shared into it, one way. You
 write and test the code here against fake data; the user runs it there. The user sets it up
 on their machine:
@@ -168,7 +168,7 @@ the merge request.
   fish). A secret (a password, a token, a connection string with credentials) you never
   request and never ask for in the chat: tell the user its name and that they add it on the
   host with `luoto var set -e <env> NAME`. A token that only goes in a header to one HTTP API
-  is better as a luoto credential the gate adds outside the sandbox: suggest that instead.
+  is better as a credential the gate adds outside the sandbox: suggest that instead.
 
       sandbox request --var RUST_LOG=debug --reason "<why>" --wait
 
@@ -189,7 +189,7 @@ the merge request.
 
        sandbox request <host> [--write] --reason "<why>" --wait
 
-   A registry or service luoto has a preset for (npm, pypi, crates, go, maven, …) is one
+   A registry or service with a preset (npm, pypi, crates, go, maven, …) is one
    request for all its hosts: `sandbox request --preset npm --reason "<why>" --wait`.
    An HTTP(S) service on another port than 80 or 443 is its URL with that port, which the
    gate inspects there: `sandbox request https://nexus.corp:8443/ --reason "<why>" --wait`.

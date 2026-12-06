@@ -21,7 +21,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   (per-env CA, its key in the gate and in the env's state on this machine, never in the
   sandbox; renewed by `up` 60 days before its two years end) and
   checked against a default-deny policy of host, port, method, path, body size and expiry,
-  unless the env's egress is open (below); explicit denies, luoto's and the user's `[[deny]]`,
+  unless the env's egress is open (below); explicit denies, built-in and the user's `[[deny]]`,
   beat every allow. Non-HTTP TCP goes nowhere except through tunnel rules
   you grant (`luoto allow --tunnel`, a host and port, or an approved port request, after you
   confirm it goes uninspected) and SSH to the hosts an SSH credential
@@ -67,9 +67,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   tunnels, `isolation = "container"`. A machine's baseline file, outside your folders
   (`/Library/Application Support/luoto/baseline.toml`, `/etc/luoto/baseline.toml`), takes
   each away for every env: no env file, `luoto.toml`, request or approval brings it back, and
-  what a config has of it is left out when it applies. A file that doesn't load stops luoto
-  from applying any config. It holds luoto, not the user, who stays trusted: under
-  `LUOTO_HOME` luoto reads the baseline there, and another build need not read one
+  what a config has of it is left out when it applies. A file that doesn't load stops any
+  config from applying. It holds luoto, not the user, who stays trusted: under
+  `LUOTO_HOME` the baseline is read there, and another build need not read one
   ([baseline](docs/configuration.md#organization-baseline)).
 - **Path matching.** A path is matched and forwarded in one canonical form; dot segments, empty
   segments and backslashes are refused.
@@ -119,7 +119,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   limited to the env's repositories. A pushed branch or an opened pull request runs the
   repository's CI as any branch does, with code the sandbox wrote, and CI runs outside the
   sandbox: keep CI secrets in environments and protected branches, and give a token no
-  `workflow` scope, which would let a push change the workflows (luoto can check that only
+  `workflow` scope, which would let a push change the workflows (that can be checked only
   for an App; an App's `actions` permission only as `read`). A workflow change leaves only
   through the user: `sandbox request --push` asks, luoto brings the commits to the host (what
   they build on fetched from GitHub, the bundle's objects checked), shows them and everything
@@ -160,7 +160,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   scope at the forge is the boundary, so prefer a project or repository token. A pushed branch
   runs the forge's CI as any branch does: keep CI secrets in protected variables. `ca` is
   trusted for that host only. `private = true` lets the gate dial that host's private address,
-  never loopback, cloud metadata or luoto's own networks.
+  never loopback, cloud metadata or the envs' own networks.
 - **Azure** (`[credentials.azure]`). Tokens live in the vault: read from your `az` login on
   the host (and read again before they expire), or minted there from a service principal's
   secret, which never leaves it; the vault reaches only `login.microsoftonline.com` for them,
@@ -184,7 +184,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   is refused.
 - **Git over SSH.** The private key stays in the vault, which answers the env's ssh-agent: it
   signs only a public-key login (`SSH_MSG_USERAUTH_REQUEST`) for a session the server bound
-  (`session-bind@openssh.com`) with a host key luoto pins or the credential names, and never a
+  (`session-bind@openssh.com`) with a pinned host key or one the credential names, and never a
   forwarded one. Code in the env can log in with the key while the env runs, but can't read it
   or use it for anything but those hosts. The gate passes the session through unread, so
   neither the repository nor the push guard applies there, and any key gets through: code in
@@ -194,8 +194,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Filesystem.** The sandbox sees only its env's folder, the folders of the repos you add
   to it (a repository's `luoto.toml` names remotes only), and what you share into it. It gets a copy, without what git
   ignores in a repository, and never writes to the host; work leaves through git pushes or a
-  `pull`, reviewed unless you say otherwise (Unattended pulls, below). luoto keeps a
-  fingerprint of each file it copied in, so a pull offers what the env changed: a file you
+  `pull`, reviewed unless you say otherwise (Unattended pulls, below). A fingerprint
+  of each file copied in is kept, so a pull offers what the env changed: a file you
   changed too is a conflict, kept unless `--overwrite`, and nothing is deleted. `pull` reviews
   changes, holds back risky files in any folder within the pull
   (compared case-insensitively, as macOS and Windows name them), refuses `.git` under any
@@ -215,10 +215,10 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   and building or running it on your machine runs it outside the sandbox: read the diff
   first. A pulled `.gitignore` decides what later copies leave out, so review its changes. A
   file that can't be written is named and the rest are written, each through a temporary
-  file of luoto's own beside it, keeping the permissions of the file it replaces. `pull`
+  file of the pull's own beside it, keeping the permissions of the file it replaces. `pull`
   never writes into your home folder or a folder that holds it. With podman on macOS and
-  Windows, envs run only in luoto's own VM, which mounts none of your folders (`luoto doctor`
-  checks; one luoto 0.7 or older made may still mount that version's shares folder,
+  Windows, envs run only in a dedicated VM, which mounts none of your folders (`luoto doctor`
+  checks; one made by release 0.7 or older may still mount that version's shares folder,
   read-only), so an escape into it doesn't reach your home directory.
 - **Unattended pulls** (`luoto pull --on-stop on`, `luoto run --dangerously-pull`). Off unless
   you turn it on, per env: only the env's own file sets `dangerously_pull_on_stop` (not
@@ -265,8 +265,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   for it. git's output on the way, the remote's messages included, is shown escaped.
 - **Shares** (`luoto share`). A folder of this machine, or of another env, is kept up to date
   at `/shares/<name>` in the env whose own file names it (never a `luoto.toml`; `import` drops
-  an archive's), readable by any code there. luoto's watcher joins `sandbox live-watch` in a
-  source env (or, for a folder of this machine, its own watching of it here) to `sandbox
+  an archive's), readable by any code there. The background watcher joins `sandbox live-watch`
+  in a source env (or, for a folder of this machine, its own watching of it here) to `sandbox
   live-apply` in the receiver, each over `exec`; no network, credential or vault channel joins
   the envs, and luoto's VM mounts none of your folders. Every frame is checked on this machine
   before it crosses: plain relative paths, files, folders and links only (no FIFOs or
@@ -277,7 +277,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   checked to be one, when listed and when sent. The receiver writes as its
   own user, never through a link (each folder of a path is checked, then opened only if it is
   still what was checked), and a file lands by rename once its bytes match. Nothing goes back:
-  luoto never reads the receiver's copy for the source, and what the receiver changes in it is
+  the receiver's copy is never read for the source, and what the receiver changes in it is
   written over at the source's next change. A folder of this machine is checked whenever its
   relay starts: inside your home folder but not home itself, a dot-folder or `~/Library`, or on
   a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), never a key folder (`.ssh`, `.aws`, …) or one
@@ -301,9 +301,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   accepted here: the next `up` reviews it as a new one. Folders, CA files and `file:` refs on
   another machine (`\\server\share`, `/net/<host>`) are refused in any config, since looking
   one up sends your Windows credentials there or mounts it.
-- **Isolation.** With podman, dev containers run on gVisor (in luoto's VM on macOS and Windows;
+- **Isolation.** With podman, dev containers run on gVisor (in the VM on macOS and Windows;
   on Linux once `runsc` is installed): the sandbox's system calls reach gVisor's user-space
-  kernel, not the VM's or the host's. In luoto's VM each env's dev container has its own user
+  kernel, not the VM's or the host's. In that VM each env's dev container has its own user
   ID range, and none maps to the VM user that owns podman (and so the vault and the other
   envs). `isolation = "container"` opts an env out of gVisor, leaving the VM's kernel as the
   boundary. With Docker, dev containers are plain containers, in Docker's VM on macOS and
@@ -337,8 +337,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Project settings.** A repository's `luoto.toml` is untrusted input: it applies only in the
   exact version the user accepted, never carries credentials or secret refs, and its rules
   pass the sandbox's own request checks. Its denies only tighten; it can't mute denials,
-  which would hide what code from the repository tries. luoto reads it as the unprivileged
-  user, refuses symlinks and caps its size. The review spells out what reaches past the gate:
+  which would hide what code from the repository tries. It is read as the unprivileged user,
+  with symlinks refused and its size capped. The review spells out what reaches past the gate:
   an `image` is pulled by the runtime outside the gate and becomes the dev container, `ports`
   are published on your machine's 127.0.0.1, `[deps] run` commands run in the env, and its
   repositories are cloned.
@@ -351,15 +351,15 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Sandbox output.** Values read back from the sandbox are checked against a strict format
   before the host uses them (the login name in the generated ssh config), and text from it
   that luoto prints — file names, request paths, event messages, what installers and git
-  print — is shown with control and bidi characters escaped. A terminal session is not
-  luoto's print (Terminal sessions, below).
+  print — is shown with control and bidi characters escaped. A terminal session's output
+  isn't (Terminal sessions, below).
 
 ## Residual risks
 
 - **Covert channels through allowed hosts.** Anything with write access is an upload path
   (that is what write means). Reads can leak a little through URLs to hosts whose logs an
   attacker can see, and through public counters (package download counts). A `*` read grant
-  turns every host into such a channel; luoto asks for confirmation and offers time limits.
+  turns every host into such a channel; adding one asks for confirmation and offers time limits.
 - **Open egress.** While an env's egress is open, any code in it can upload anything to any
   HTTP(S) host and download what it likes. What still holds: secrets stay in the vault and go
   only where their rules allow, private addresses and services on your machine stay
@@ -402,8 +402,8 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   permissions are the limit; UpCloud tokens can't be read-only. A read-only token, for these
   or for Azure, still gives the sandbox whatever it reads: a database's password, a cluster's
   kubeconfig, secret values in Key Vault, each usable from anywhere.
-- **Large clones.** A repository cloned in an env can fill the disk of luoto's VM, which the
-  other envs and the vault share: their availability, not their isolation.
+- **Large clones.** A repository cloned in an env can fill the disk the other envs and the
+  vault share (with podman, the VM's): their availability, not their isolation.
 - **Exhausting the gate.** Code in the sandbox can hold the gate's 1024 connections and
   so stop the env's own traffic, which it could break anyway; other envs have their own gates.
   An HTTP/2 connection is held to 100 open streams and 64 KiB of headers, and to 64 KiB of
@@ -415,7 +415,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   file of its own and no process in the dev container holds its log open once it has started.
   The dev VM's console, which Apple also logs uncapped, has no node left in the container
   (and no MKNOD to make one), and its kernel writes there only what stops it; the runtime
-  adds a few lines for each of luoto's own calls into the container.
+  adds a few lines for each exec into the container.
 - **Container or VM escape.** An exploit that escapes gVisor (or a plain container) lands in
   luoto's VM as the env's own unprivileged IDs; one more kernel exploit there reaches the other
   envs and the vault, which share the VM, and through podman's network helper also the
@@ -431,7 +431,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   sandbox can hold a port a host tool expects first (a local OAuth callback with a fixed
   port, say), and the tool's browser redirect then reaches the sandbox; a tool that asks for
   any free port is never given a forwarded one. Ports already taken on the host are never
-  taken over: a port anything on this machine answers on at localhost is skipped. luoto's UI
+  taken over: a port anything on this machine answers on at localhost is skipped. The UI's
   ports (47878, 47879) are never forwarded, so no env can serve a page on a UI's origin.
   Any page in your browser and any local user can reach a forwarded port, as with any dev
   server on localhost. `auto_forward = false` turns this off.
@@ -448,7 +448,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   sandbox's as the output. luoto attaches only to sessions it started; code in the env, as
   the dev user, can reach a session there, as it could reach its terminal anyway. An attach
   ends within 30 seconds of hearing nothing from this machine.
-- **Agents.** luoto accepts an agent's first-run and workspace-trust prompts for it, and
+- **Agents.** An agent's first-run and workspace-trust prompts are accepted for it, and
   `--yolo` turns its permission prompts off. An agent does what the text it reads tells it
   (a file, a web page, an issue), with everything the env is granted: pushes, pull requests
   and comments under your credential, the model key. The env's grants are the limit.
@@ -499,14 +499,14 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   host you type. Private access never reaches this machine: a name or address resolving to it
   (the runtime's host gateway, the Mac's own addresses) is refused unless the rule names
   `host.docker.internal`. A preset request names one
-  of luoto's presets; approving it opens all of that preset's hosts and keeps it in the env's
-  config (`luoto status` lists them). An install request names a
+  of the built-in presets; approving it opens all of that preset's hosts and keeps it in the
+  env's config (`luoto status` lists them). An install request names a
   package or toolchain the gate has checked to be a plain name; approving it runs that
   package's install scripts as root inside the env (still the sandbox), and its downloads take
   the env's usual presets and install windows. A toolchain may name a backend that installs
   anyone's code (`npm:`, `cargo:`, `ubi:`), which the request says. A variable request names
   a variable and may suggest a plain value, which you confirm or change; it can't ask for a
-  secret, or name one luoto sets in the env (a credential's placeholder, an agent's
+  secret, or name one the env sets itself (a credential's placeholder, an agent's
   settings) or the shell's own.
   Secrets you add yourself (`luoto var set`), so the sandbox never chooses which of yours it
   gets, nor when.
@@ -519,7 +519,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   `luoto setup --build` are as trustworthy as your source tree.
 - **Install windows.** The project's version files, which the sandbox controls, decide which
   toolchains `luoto up` installs, and so which presets it grants for the install (only from
-  luoto's own preset data; other hosts need your yes). While a grant is open, any code in the
+  the built-in preset data; other hosts need your yes). While a grant is open, any code in the
   env can use it. The default `toolchains` preset keeps vendor download servers readable
   permanently; downloading more code is not a new risk inside the sandbox. GitHub release
   files are readable with the default `github-releases` preset, `terraform` or `opentofu`, and

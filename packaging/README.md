@@ -9,8 +9,8 @@ Maintainer-only. Release assets come from `.github/workflows/release.yaml`; `ren
    (an initial commit with a README is enough). The workflow writes `Formula/luoto.rb` and
    `bucket/luoto.json`.
 2. Create a fine-grained personal access token limited to those two repos with
-   **Contents: read and write** (nothing else). Store it in the luoto repo as secret `TAP_TOKEN`.
-3. To enable the publish job, set the luoto repo variable `PUBLISH_PACKAGES` to `true`.
+   **Contents: read and write** (nothing else). Store it in this repo as secret `TAP_TOKEN`.
+3. To enable the publish job, set this repo's variable `PUBLISH_PACKAGES` to `true`.
 4. Images publish to `ghcr.io/eetu/luoto-*`. After the first push, set each package's
    visibility to public (GitHub: Packages > package settings) so users can pull anonymously.
 
