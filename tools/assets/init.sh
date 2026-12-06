@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint of every luoto dev container: root, from the read-only tools volume, in root's own
+# Entrypoint of every dev container: root, from the read-only tools volume, in root's own
 # environment (`sandbox root`), never the image's. Makes an arbitrary image usable behind the
 # gate: CA trust, resolver, user + sudo, proxy config for tools that ignore the environment,
 # git over HTTPS, agent briefing. Each step is best-effort so unusual images still start;
@@ -69,7 +69,7 @@ if [ -f "$CA" ]; then
   if [ -n "$SYSTEM" ] && grep -q "$(sed -n 2p "$CA")" "$SYSTEM" 2>/dev/null; then
     cp "$SYSTEM" "$BUNDLE"
   else
-    # No system store (or it could not be updated): Mozilla roots shipped with luoto, the env
+    # No system store (or it could not be updated): Mozilla roots from the tools image, the env
     # CA and the CAs it trusts.
     {
       cat "${SYSTEM:-$T/ca-bundle.base.pem}" 2>/dev/null || cat "$T/ca-bundle.base.pem"
@@ -159,7 +159,7 @@ fi
 # Every shell, login or not: editors' SSH terminals start non-login shells that miss both the
 # container's PATH and profile.d. User-level installs (agents, `npm i -g`, pipx) go on PATH;
 # the per-run env (agent settings, placeholders, sandbox secrets) lives in memory only.
-# An open interactive shell takes what luoto writes later (`luoto var`, an approved request)
+# An open interactive shell takes what the host writes later (`luoto var`, an approved request)
 # at its next prompt: vars.sum against the LUOTO_ENV_SUM of its last load, and the names that
 # load exported (LUOTO_ENV_NAMES) but this one doesn't are unset.
 cat >/etc/luoto-shell.sh <<'EOF'
@@ -221,7 +221,7 @@ end
 EOF
 fi
 
-# --- git: remote rewrites, written by luoto at `up` ------------------------------------------
+# --- git: remote rewrites, written by the host at `up` ---------------------------------------
 # SSH remotes go to HTTPS unless `[credentials.ssh]` covers their host; Azure DevOps aliases
 # and legacy URLs to dev.azure.com. A missing include is ignored until `up` writes it.
 if have git; then

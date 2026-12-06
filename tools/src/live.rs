@@ -1,5 +1,5 @@
 //! `sandbox live-watch` and `sandbox live-apply`: the two ends of a live share inside envs,
-//! joined by luoto's background watcher over `exec` (`shared::live` has the stream).
+//! joined by the host's background watcher over `exec` (`shared::live` has the stream).
 //!
 //! The watching end lists a folder and sends what changes, told by inotify, within the
 //! credit the host grants on stdin; stdin's end ends it. The applying end writes what it is

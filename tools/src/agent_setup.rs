@@ -1,4 +1,4 @@
-//! `sandbox agent-setup`: point an agent's user-level instructions at the luoto briefing,
+//! `sandbox agent-setup`: point an agent's user-level instructions at the sandbox briefing,
 //! register the sandbox MCP server and answer its first-run questions in its config, without
 //! clobbering what the user has.
 
@@ -95,7 +95,7 @@ fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     Ok(())
 }
 
-/// The `sandbox state` command a hook entry runs, when it is one of luoto's status hooks.
+/// The `sandbox state` command a hook entry runs, when it is one of this helper's status hooks.
 fn state_command(entry: &Value) -> Option<&str> {
     entry.get("hooks")?.as_array()?.iter().find_map(|h| {
         h.get("command")?

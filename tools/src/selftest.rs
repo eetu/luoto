@@ -232,7 +232,7 @@ fn ca_bundle() -> Check {
 }
 
 /// With `sudo = false`: nothing this user runs gains privileges (the kernel's no_new_privs,
-/// which sudo, su and file capabilities all need), and nothing on the PATH luoto's root work
+/// which sudo, su and file capabilities all need), and nothing on the PATH the host's root work
 /// runs on (`sandbox root`), or in root's home, is this user's to change.
 fn no_root() -> Check {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();

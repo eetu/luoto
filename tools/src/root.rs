@@ -1,9 +1,9 @@
-//! `sandbox root -- <argv>`: how luoto starts what it runs as root in a dev container, init.sh
+//! `sandbox root -- <argv>`: how the host starts what it runs as root in a dev container, init.sh
 //! and every root `exec` (`runtime::Exec::root` on the host). The container's environment is
 //! the image's, which may point HOME, a loader, an interpreter or apt's config at folders the
 //! env's user writes. This binary is static, so no loader variable reaches it, and it replaces
 //! itself with `argv` in root's own environment: [`path`], `HOME=/root`, `/` as its folder, and
-//! the variables luoto sets on the container (`shared::luoto_sets`).
+//! the variables the host sets on the container (`shared::luoto_sets`).
 
 use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
@@ -41,7 +41,7 @@ pub fn command(set: &[String], argv: &[String]) -> Result<std::process::Command>
     Ok(c)
 }
 
-/// Root's environment from the container's (`from`): the variables luoto sets, then PATH,
+/// Root's environment from the container's (`from`): the variables the host sets, then PATH,
 /// HOME and `set`.
 fn environment(
     from: impl IntoIterator<Item = (OsString, OsString)>,

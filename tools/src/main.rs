@@ -1,4 +1,4 @@
-//! `sandbox`: the in-sandbox side of luoto. Shows the egress policy, checks URLs, files
+//! `sandbox`: the in-sandbox helper. Shows the egress policy, checks URLs, files
 //! access requests for the user to approve on the host, relays ports, serves MCP and the
 //! ssh-agent socket (the key stays in the vault), and self-tests isolation.
 
@@ -316,7 +316,7 @@ fn sudo_text(off: bool) -> &'static str {
     }
 }
 
-/// This env's live shares, as luoto wrote them.
+/// This env's live shares, as the host wrote them.
 fn live_view() -> shared::live::View {
     std::fs::read(shared::live::VIEW_FILE)
         .ok()

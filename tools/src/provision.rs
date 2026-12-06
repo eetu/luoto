@@ -1,6 +1,6 @@
 //! `sandbox provision`: the steps `luoto up` sends (`shared::provision`), run in order by
 //! one exec as root. Root's steps run as `sandbox root` runs them ([`crate::root::command`]); a
-//! user's as `exec -u` would: the container's environment (this exec's, which luoto starts
+//! user's as `exec -u` would: the container's environment (this exec's, which the host starts
 //! without `sandbox root`) with the user's HOME, in the container's folder unless the step names
 //! one, as the user's uid, gid and groups, set in the child before it runs anything. Here, as
 //! root, nothing is opened but /etc/passwd and /etc/group.
@@ -14,7 +14,7 @@ use shared::provision::{As, Outcome, Step};
 use zeroize::Zeroizing;
 
 pub fn run() -> Result<ExitCode> {
-    // What luoto sends may hold secrets (env.sh): no core dump or ptrace reads it.
+    // What the host sends may hold secrets (env.sh): no core dump or ptrace reads it.
     #[cfg(target_os = "linux")]
     unsafe {
         libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0);
