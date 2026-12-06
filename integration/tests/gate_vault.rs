@@ -254,7 +254,7 @@ impl Env {
         Env::launch(resolve, &[], &[], false, true)
     }
 
-    /// Answer the gate's dials as luoto's watcher does, connecting each requested address to
+    /// Answer the gate's dials as the watcher does, connecting each requested address to
     /// its test server in `targets`; the lines the gate wrote, in order.
     fn dial_from_host(&self, targets: &[(SocketAddr, SocketAddr)]) -> Arc<Mutex<Vec<String>>> {
         let asked = Arc::new(Mutex::new(Vec::new()));
@@ -272,7 +272,7 @@ impl Env {
     }
 
     /// As on Apple: the vault serves one socket on which each connection names its env, and
-    /// the gate serves its vault socket over links the test opens and joins, as luoto's watcher
+    /// the gate serves its vault socket over links the test opens and joins, as the watcher
     /// does.
     fn start_linked(resolve: &[(&str, SocketAddr)]) -> Env {
         Env::launch(resolve, &[], &[], true, false)
@@ -500,7 +500,7 @@ fn credential_request(token: &str, binding: &str) -> String {
     )
 }
 
-/// What luoto's watcher does on Apple: keep a link open to the gate's uplink socket and, once
+/// What the watcher does on Apple: keep a link open to the gate's uplink socket and, once
 /// the gate writes on it, join it to the vault's socket after the env's name.
 fn link_to_vault(uplink: &Path, vault: &Path, stop: &AtomicBool) {
     while !stop.load(Ordering::Relaxed) {
@@ -550,7 +550,7 @@ fn link_to_vault(uplink: &Path, vault: &Path, stop: &AtomicBool) {
     }
 }
 
-/// What luoto's watcher does for a gate's dials on Apple: keep a link open to `sock`, record
+/// What the watcher does for a gate's dials on Apple: keep a link open to `sock`, record
 /// the line the gate writes, answer `ok` and join the link to the requested address's server.
 fn answer_dials(
     sock: &Path,
@@ -2079,7 +2079,7 @@ fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-/// A CA made as `luoto` makes an env's (`cli/src/ca.rs`).
+/// A CA made as the CLI makes an env's (`cli/src/ca.rs`).
 struct TestCa {
     issuer: Issuer<'static, KeyPair>,
     cert: CertificateDer<'static>,
@@ -4508,7 +4508,7 @@ mod pipeline {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "spawns binaries; run with `just it`"]
     async fn a_credential_over_plain_http_goes_only_to_a_private_address() {
-        // This machine, as luoto names it, at a public address: a credential sent there in the
+        // This machine, as the CLI names it, at a public address: a credential sent there in the
         // clear would cross the network.
         let env = Env::start_with(&[], &[(vars::HOST_GATEWAY, "8.8.4.4")]);
         env.credentials(&[("t.key", static_ref("env:X"))], &[("env:X", KEY)]);

@@ -1,7 +1,7 @@
 //! The event file: where events go instead of stdout when `LUOTO_EVENTS_FILE` names one (a
 //! runtime that keeps no bounded log of its own, Apple's). At half its cap the file becomes
 //! `<file>.1`, replacing the older one, so the newest events are kept, up to the cap.
-//! `luoto-gate events` prints and follows the pair for luoto, through the runtime's exec.
+//! `luoto-gate events` prints and follows the pair for the CLI, through the runtime's exec.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-/// Where luoto points `LUOTO_EVENTS_FILE`: the state volume, so events outlive the gate.
+/// Where the CLI points `LUOTO_EVENTS_FILE`: the state volume, so events outlive the gate.
 const DEFAULT: &str = shared::dir!(gate_state, "events.jsonl");
 const POLL: Duration = Duration::from_millis(250);
 

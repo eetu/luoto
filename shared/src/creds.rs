@@ -240,7 +240,7 @@ pub struct AgentRequest {
     pub message: crate::api::AgentMessage,
 }
 
-/// GitHub App permissions luoto refuses to request: each one turns a repo-scoped token into
+/// GitHub App permissions refused for a token: each one turns a repo-scoped token into
 /// a path to CI secrets or account control.
 pub const FORBIDDEN_GITHUB_PERMISSIONS: &[&str] = &[
     "workflows",

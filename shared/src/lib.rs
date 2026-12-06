@@ -1,4 +1,4 @@
-//! Shared types and the policy engine for luoto. No I/O: the CLI, gate, vault and sandbox
+//! Shared types and the policy engine. No I/O: the CLI, gate, vault and sandbox
 //! helper all depend on this crate, so it stays dependency-light and fully unit-tested. The
 //! one exception is `tun`, behind its feature, for the gate and the sandbox helper.
 
@@ -38,7 +38,7 @@ pub const GATE_HOST: &str = "gate";
 pub const SANDBOX: &str = crate::dir!(opt, "bin/sandbox");
 /// The dev container's CA bundle: the public roots and the gate's CA.
 pub const CA_BUNDLE: &str = crate::dir!(etc, "ca-bundle.pem");
-/// The start of the PATH of whatever luoto runs as root in a dev container (`sandbox root`):
+/// The start of the PATH of whatever the CLI runs as root in a dev container (`sandbox root`):
 /// an image's own PATH may name folders its user writes (luoto-base's `~/.local/bin` and mise's
 /// shims).
 pub const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
@@ -66,7 +66,7 @@ pub const CA_VARS: [&str; 9] = [
     "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
-/// Whether luoto sets variable `name` in every dev container itself (its proxy, CA bundle and
+/// Whether the CLI sets variable `name` in every dev container itself (its proxy, CA bundle and
 /// `LUOTO_` names), so a value of the env's own would break it.
 pub fn luoto_sets(name: &str) -> bool {
     name.starts_with(identity::ENV_PREFIX)

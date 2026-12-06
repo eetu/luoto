@@ -37,7 +37,7 @@ pub const TEMP_PREFIX: &str = crate::identity::LIVE_TEMP_PREFIX;
 const TAG_MSG: u8 = 0;
 const TAG_DATA: u8 = 1;
 
-/// Where luoto writes an env's [`View`] of its live shares.
+/// Where the CLI writes an env's [`View`] of its live shares.
 pub const VIEW_FILE: &str = crate::dir!(run, "live.json");
 
 /// An env's live shares, as `sandbox status` tells the code in it: what it receives and where

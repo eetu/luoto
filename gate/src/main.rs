@@ -1,4 +1,4 @@
-//! luoto-gate: the only way out of a luoto sandbox.
+//! luoto-gate: the only way out of a sandbox.
 //!
 //! `luoto-gate run` (default) serves the explicit proxy, the in-sandbox API, DNS, the
 //! transparent catch-all and dev-port relays. `luoto-gate ctl` forwards one control request

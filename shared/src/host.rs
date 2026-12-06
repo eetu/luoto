@@ -311,7 +311,7 @@ fn embedded_v4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 }
 
 /// Addresses the gate never dials, even for a rule that allows private ones: itself
-/// (loopback, unspecified), cloud metadata, multicast, luoto's own vault and env networks
+/// (loopback, unspecified), cloud metadata, multicast, the vault and env networks
 /// (10.212.0.0/16, 10.213.0.0/16) and the gate's fake addresses.
 pub fn is_never_dialed(ip: IpAddr) -> bool {
     match ip {
@@ -675,7 +675,7 @@ mod tests {
             "::",
             "fe80::1",
             "fd00:ec2::254",
-            // luoto's own networks and the gate's fake addresses.
+            // The vault and env networks and the gate's fake addresses.
             "10.212.0.5",
             "10.213.3.2",
             "198.18.0.5",

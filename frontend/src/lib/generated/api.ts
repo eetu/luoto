@@ -363,7 +363,7 @@ export type How =
  * `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
  * never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
  * chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
- * credential may not push (a workflow change), which the user reviews and luoto pushes from
+ * credential may not push (a workflow change), which the user reviews and the CLI pushes from
  * the host.
  */
 export type Install =
@@ -371,13 +371,13 @@ export type Install =
   | { kind: "package"; name: string }
   /** A toolchain mise installs: `node` and `24`, `cargo:ripgrep` and `latest`. */
   | { kind: "tool"; name: string; version: string }
-  /** One of luoto's presets (`npm`, `pypi`, …): the hosts a registry or service needs. */
+  /** One of the built-in presets (`npm`, `pypi`, …): the hosts a registry or service needs. */
   | { kind: "preset"; name: string }
   /** An environment variable with a plain value (`[env]`), which the user gives or accepts. */
   | { kind: "var"; name: string; value?: string }
   /**
    * Commits of a repository in the env, for the host to push to its remote: the user
-   * reviews them there, and luoto pushes exactly `commit` to `branch` with the user's git.
+   * reviews them there, and the CLI pushes exactly `commit` to `branch` with the user's git.
    */
   | { kind: "push"; dir: string; branch: string; commit: string };
 

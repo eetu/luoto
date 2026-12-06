@@ -1,4 +1,4 @@
-//! Gate configuration from the enironment luoto sets on the container.
+//! Gate configuration from the environment the CLI sets on the container.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;

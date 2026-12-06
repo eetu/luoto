@@ -1,5 +1,5 @@
 //! The gate's vault socket on Apple, where a socket can only be published into a container:
-//! luoto's watcher keeps a few links open to the gate's uplink socket, and joins each, once
+//! The watcher keeps a few links open to the gate's uplink socket, and joins each, once
 //! the gate writes on it, to the vault's socket under the env's name. Every connection the
 //! vault client makes here takes one idle link; when either side closes, both do.
 
@@ -83,7 +83,7 @@ impl Idle {
 }
 
 /// Idle, a link has nothing to read: one that reads as ended was closed by the host, and one
-/// with bytes waiting was not opened by luoto's watcher.
+/// with bytes waiting was not opened by the watcher.
 fn open(link: &UnixStream) -> bool {
     matches!(link.try_read(&mut [0u8; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock)
 }

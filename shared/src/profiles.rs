@@ -22,7 +22,7 @@ pub struct Provider {
     /// Extra hosts needed only when the user logs in inside the sandbox.
     #[serde(default)]
     pub login_hosts: Vec<String>,
-    /// How to log in inside the sandbox; luoto says that code in the env can read the session.
+    /// How to log in inside the sandbox; the CLI says that code in the env can read the session.
     #[serde(default)]
     pub login_how: Option<String>,
     #[serde(default)]
@@ -202,7 +202,7 @@ pub struct Agent {
     pub rules: Vec<Rule>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// User-level instruction files linked to the luoto briefing.
+    /// User-level instruction files linked to the sandbox briefing.
     #[serde(default)]
     pub briefing: Vec<String>,
     /// How to register the sandbox MCP server (`claude`, `opencode`, `codex`, `copilot`, `agy`).
@@ -225,7 +225,7 @@ pub struct Agent {
     pub model_server: Option<AgentModelServer>,
 }
 
-/// How an agent uses a model server: the API it speaks there, and what luoto writes in its
+/// How an agent uses a model server: the API it speaks there, and what the CLI writes in its
 /// config with `{name}` (the server's), `{url}` (the server as the sandbox reaches it),
 /// `{model}`, `{context}` (its context window; `{context:n}` alone, as a number), `{output:n}`
 /// (an output cap that goes with the window) and `{token}` (a placeholder the gate replaces)
@@ -285,7 +285,7 @@ pub struct JsonSet {
     pub if_absent: bool,
 }
 
-/// Something an editor needs of the env it opens (`requires`): where the env lacks it, luoto
+/// Something an editor needs of the env it opens (`requires`): where the env lacks it, the CLI
 /// doesn't offer the editor and says why it can't open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -296,7 +296,7 @@ pub enum Requirement {
 }
 
 /// An editor `luoto open` connects to an env. Every editor reaches the env over SSH through
-/// luoto's `ProxyCommand`, so all of them get the same server-side restrictions.
+/// the CLI's `ProxyCommand`, so all of them get the same server-side restrictions.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Editor {

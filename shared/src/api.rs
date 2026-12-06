@@ -174,7 +174,7 @@ impl std::fmt::Display for RequestStatus {
 /// `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
 /// never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
 /// chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
-/// credential may not push (a workflow change), which the user reviews and luoto pushes from
+/// credential may not push (a workflow change), which the user reviews and the CLI pushes from
 /// the host.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -183,7 +183,7 @@ pub enum Install {
     Package { name: String },
     /// A toolchain mise installs: `node` and `24`, `cargo:ripgrep` and `latest`.
     Tool { name: String, version: String },
-    /// One of luoto's presets (`npm`, `pypi`, …): the hosts a registry or service needs.
+    /// One of the built-in presets (`npm`, `pypi`, …): the hosts a registry or service needs.
     Preset { name: String },
     /// An environment variable with a plain value (`[env]`), which the user gives or accepts.
     Var {
@@ -193,7 +193,7 @@ pub enum Install {
         value: Option<String>,
     },
     /// Commits of a repository in the env, for the host to push to its remote: the user
-    /// reviews them there, and luoto pushes exactly `commit` to `branch` with the user's git.
+    /// reviews them there, and the CLI pushes exactly `commit` to `branch` with the user's git.
     Push {
         /// The repository's folder: `/workspace` or `/workspace/<repo>`.
         dir: String,

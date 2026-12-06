@@ -177,7 +177,7 @@ pub async fn dial_tcp_to(
 }
 
 /// The addresses `host` resolved to, if a dial under `reach` may go to every one of them.
-/// `gateway`: they are luoto's own address for this machine, not a DNS answer. `machine`: the
+/// `gateway`: they are the host gateway the CLI names, not a DNS answer. `machine`: the
 /// addresses that are this machine, asked only when a private one may be dialed.
 fn vet(
     host: &str,
@@ -204,7 +204,7 @@ fn vet(
             ),
         }));
     }
-    // Only this name reaches this machine, however it resolves (luoto's gateway, the runtime's
+    // Only this name reaches this machine, however it resolves (the host gateway, the runtime's
     // hosts file); another the sandbox's DNS answers for may point at it too, which no rule for
     // that name lets through.
     if !host.eq_ignore_ascii_case(shared::THIS_MACHINE) && reach.private {
@@ -229,7 +229,7 @@ fn on_this_machine(host: &str) -> DialError {
     })
 }
 
-/// The addresses that are this machine, from the gate: the host gateway luoto names
+/// The addresses that are this machine, from the gate: the host gateway the CLI names
 /// (`LUOTO_HOST_GATEWAY`), the one the runtime writes in the hosts file, and the default
 /// gateway, which is the runtime's host.
 fn this_machine_addrs(state: &State) -> Vec<IpAddr> {
@@ -538,7 +538,7 @@ mod connect_tests {
 }
 
 /// Whatever a name resolves to, a dial goes only where its reach allows, to every address:
-/// never where the gate never dials (luoto's gateway, in its own range, aside), to no private
+/// never where the gate never dials (the host gateway, in its own range, aside), to no private
 /// address without private access, only to private ones for a credential over plain HTTP, and
 /// to this machine only by its own name. The cases come from a seeded generator.
 #[cfg(test)]
@@ -600,7 +600,7 @@ mod vet_props {
             } else {
                 "api.example"
             };
-            // luoto's own address for this machine is one address, for its own name only.
+            // The host gateway is one address, for this machine's own name only.
             let gateway = this_name && rng.below(2) == 0;
             let n = if gateway { 1 } else { 1 + rng.below(4) };
             let addrs: Vec<SocketAddr> = (0..n)
