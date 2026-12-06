@@ -160,7 +160,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   scope at the forge is the boundary, so prefer a project or repository token. A pushed branch
   runs the forge's CI as any branch does: keep CI secrets in protected variables. `ca` is
   trusted for that host only. `private = true` lets the gate dial that host's private address,
-  never loopback, cloud metadata or the envs' own networks.
+  never loopback, cloud metadata or the networks of the envs and the vault.
 - **Azure** (`[credentials.azure]`). Tokens live in the vault: read from your `az` login on
   the host (and read again before they expire), or minted there from a service principal's
   secret, which never leaves it; the vault reaches only `login.microsoftonline.com` for them,

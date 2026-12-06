@@ -68,17 +68,18 @@ pub fn newer(candidate: &str, current: &str) -> bool {
 }
 
 pub fn upgrade(check: bool) -> Result<ExitCode> {
+    use shared::identity::NAME;
     let current = shared::VERSION;
     let Some(latest) = latest()? else {
         println!("no release is published yet");
         return Ok(ExitCode::SUCCESS);
     };
     if newer(current, &latest) {
-        println!("{current} is newer than the latest release, {latest}");
+        println!("{NAME} {current} is newer than the latest release, {latest}");
         return Ok(ExitCode::SUCCESS);
     }
     if !newer(&latest, current) {
-        println!("{current} is the latest release");
+        println!("{NAME} {current} is the latest release");
         return Ok(ExitCode::SUCCESS);
     }
     if check {
@@ -108,6 +109,8 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
         .arg("-s")
         .env(shared::env_var!("VERSION"), &latest)
         .env(shared::env_var!("INSTALL_DIR"), dir)
+        // Upgrades come from GitHub itself, whatever this shell sets.
+        .env_remove(shared::env_var!("GITHUB_URL"))
         .stdin(Stdio::piped())
         .spawn()
         .context("run the installer")?;
@@ -117,7 +120,7 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
         .context("installer stdin")?
         .write_all(INSTALLER.as_bytes())?;
     if !child.wait()?.success() {
-        bail!("the upgrade failed; {current} is unchanged");
+        bail!("the upgrade failed; {NAME} {current} is unchanged");
     }
     let now = installed_as(dir);
     out!(

@@ -182,7 +182,7 @@ use prompts to improve its products, until its Google Cloud project has billing.
   | `play.googleapis.com` | usage statistics | telemetry |
   | `lh3.googleusercontent.com` | your profile picture | it also serves files people upload to Google Photos, Blogger and Sites: a download route for anything |
   | `www.gstatic.com` | static images and fonts | nothing a terminal needs |
-  | the updater manifest | an update check it makes even with auto-update off | the binary stays the version `up` installed |
+  | the updater manifest | an update check it makes even with auto-update off | the binary stays the version installed in the env |
 
 ## Model servers
 

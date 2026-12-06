@@ -488,7 +488,7 @@ The background watcher shows a desktop notification for each new access request 
 denial at each host, when an agent in an env is done with its turn, waits on you or stops on an
 error (those whose hooks report it: [agents](agents.md)), at most every ten seconds an env,
 when the disk that holds envs runs low, and when an idle env's stop, or
-an env's unseen stop, pulled its files (`dangerously_pull_on_stop`: how
+one that went unseen, pulled its files (`dangerously_pull_on_stop`: how
 many, into which folder, how many were held back). macOS asks once to allow
 them; Linux needs `notify-send`. Where they are off (`notifications = false` in
 `config.toml`) or missing, the bell in `luoto ui` gives browser notifications for requests.

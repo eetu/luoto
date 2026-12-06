@@ -37,7 +37,7 @@ with the network named; setup restarts it, after asking, since that stops its co
 What differs between them: [Platforms](how-it-works.md#platforms).
 
 `luoto uninstall` lists what it removes and asks once: every env's containers and volumes,
-the vault, its images and keychain entries, its config and data folders, and its VM
+the vault, the images, the keychain entries, the config and data folders, and the VM
 unless a source build uses it or anything else is in it. The binary stays:
 `brew uninstall luoto`, `scoop uninstall luoto`, or delete `~/.local/bin/luoto`.
 

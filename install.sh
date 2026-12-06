@@ -7,8 +7,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/eetu/luoto/main/install.sh | sh
 #
 # Run it again (or `luoto upgrade`) to update. LUOTO_VERSION=0.1.0 picks a release (default:
-# the latest), LUOTO_INSTALL_DIR the directory (default: ~/.local/bin), LUOTO_GITHUB_URL a
-# mirror of github.com. Nothing runs as root.
+# the latest), LUOTO_INSTALL_DIR the directory (default: ~/.local/bin). LUOTO_GITHUB_URL serves
+# GitHub's release paths from elsewhere (the tests' stub releases). Nothing runs as root.
 # Windows: use Scoop (see the README).
 set -eu
 
@@ -47,7 +47,7 @@ find_release() {
     else
       # GitHub redirects the latest release to its tag's page.
       url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$github/$r/releases/latest" \
-        2>/dev/null) || continue
+        2>"$tmp/curl.err") || continue
       case "$url" in
         */tag/v*) v="${url##*/tag/v}" ;;
         *) continue ;;
@@ -57,7 +57,7 @@ find_release() {
       "" | *[!0-9A-Za-z.+-]*) die "unexpected version '$v'" ;;
     esac
     if curl -fsSL -o "$tmp/SHA256SUMS" "$github/$r/releases/download/v$v/SHA256SUMS" \
-      2>/dev/null; then
+      2>"$tmp/curl.err"; then
       repo=$r
       version=$v
       return 0
@@ -65,7 +65,7 @@ find_release() {
   done
   return 1
 }
-find_release || die "no release ${LUOTO_VERSION:+v${LUOTO_VERSION#v} }found, or GitHub can't be reached"
+find_release || die "no release ${LUOTO_VERSION:+v${LUOTO_VERSION#v} }found ($(tail -n 1 "$tmp/curl.err" 2>/dev/null))"
 
 # The archive the release lists for this target names the product it ships.
 listed() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS"; }
@@ -78,10 +78,11 @@ done
 name="$product-$version-$target"
 want=$(listed "$name.tar.gz")
 [ -n "$want" ] || die "no $target build in v$version"
-# A build's provenance names its repository as it was named when it was built.
+# A build's provenance names its repository as it was named when it was built: the product's
+# own first, then the other (a luoto build made after the move).
 case "$product" in
-  umpio) built_in=umpio/umpio ;;
-  *) built_in=eetu/luoto ;;
+  umpio) built_in="umpio/umpio eetu/luoto" ;;
+  *) built_in="eetu/luoto umpio/umpio" ;;
 esac
 
 if [ "$("$dir/$product" --version 2>/dev/null || true)" = "$product $version" ]; then
@@ -99,9 +100,16 @@ else
   say "checksum ok"
 
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-    gh attestation verify "$tmp/$name.tar.gz" --repo "$built_in" >/dev/null 2>&1 ||
-      die "build provenance check failed: not built by $built_in's release workflow"
-    say "build provenance ok"
+    vouched=
+    for r in $built_in; do
+      if gh attestation verify "$tmp/$name.tar.gz" --repo "$r" >/dev/null 2>&1; then
+        vouched=$r
+        break
+      fi
+    done
+    [ -n "$vouched" ] ||
+      die "build provenance check failed: not built by the release workflow of ${built_in%% *}"
+    say "build provenance ok ($vouched)"
   else
     say "skipped the build provenance check (needs the GitHub CLI, logged in)"
   fi
@@ -114,7 +122,9 @@ else
   say "installed $product $version in $dir"
 fi
 
-if [ "$product" != luoto ] && [ -e "$dir/luoto" ] && [ ! -L "$dir/luoto" ]; then
+# A luoto binary here becomes a link to the renamed product.
+if [ "$product" != luoto ] && [ -f "$dir/luoto" ] && [ ! -L "$dir/luoto" ] &&
+  case "$("$dir/luoto" --version 2>/dev/null || true)" in "luoto "*) true ;; *) false ;; esac; then
   ln -sf "$product" "$dir/.luoto.new"
   mv -f "$dir/.luoto.new" "$dir/luoto"
   say "luoto is now $product: \`luoto\` in $dir runs it too"
