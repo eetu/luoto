@@ -24,8 +24,10 @@ below; a Finnish company named Luoto works in the same field.
   write; `LUOTO_*` variables are still read.
 - **A team's `luoto.toml`** is read while its repo has no `umpio.toml`, for as long as teams
   need.
-- **umpio.dev** for the docs, and a new logo: an enclosed orange dot (`docs/logo/`'s Inter
-  subset needs the new letters).
+- **umpio.dev** for the docs, and a new logo: a sealed jar with the orange dot inside
+  (`docs/logo/`'s Inter subset needs the new letters). `luoto setup`'s splash becomes a
+  firefly in that jar: faint, it wanders and flashes, each flash lighting the glass, then
+  lands where the dot sits and stays lit, over "what happens in umpio stays in umpio."
 
 ## Security
 
