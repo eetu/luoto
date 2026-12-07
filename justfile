@@ -136,8 +136,9 @@ downloads:
 # ones). Their envs are `tz`, `umpio` and `platform`, run by the debug build; it refuses to
 # run if umpio-dev has one of them already. Agents answer from docs/casts/canned.py. The
 # hello cast gives a clone of this checkout, as committed and without its splash, the
-# splash the checkout has.
-casts:
+# splash the checkout has. Arguments are the tapes to record (all by default):
+# `just casts docs/casts/hello.tape`.
+casts *tapes:
     #!/usr/bin/env bash
     set -euo pipefail
     # UMPIO_CAST_BIN=umpio records with an installed release (its images, `umpio-<env>` names).
@@ -170,7 +171,7 @@ casts:
     trap cleanup EXIT
     # Stopped, it still cleans up.
     trap 'exit 130' INT TERM
-    for tape in docs/casts/*.tape; do vhs "$tape"; done
+    for tape in {{ if tapes == "" { "docs/casts/*.tape" } else { tapes } }}; do vhs "$tape"; done
 
 # The docs' screenshots and the README's animation from a real env and `umpio ui` (needs the
 # runtime and ffmpeg; leaves nothing behind). Arguments go to Playwright: `just shots -g tool`.
