@@ -301,14 +301,22 @@ mod tests {
             std::fs::write(paths.global_config(), &text).unwrap();
             let at = file.display();
             let g = load_global(&paths).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            // The VM setup made, and its gVisor wrapper, had luoto's name until 0.9.0.
+            let released = version.file_name().to_string_lossy().into_owned();
+            let vm = if crate::upgrade::newer("0.9.0", &released) {
+                "luoto"
+            } else {
+                "umpio"
+            };
             assert_eq!(
                 (g.runtime.as_deref(), g.connection.as_deref()),
-                (Some("podman"), Some("luoto")),
+                (Some("podman"), Some(vm)),
                 "{at}"
             );
             assert_eq!(
                 g.gvisor.as_deref(),
-                Some("/usr/local/lib/gvisor/luoto-runsc")
+                Some(format!("/usr/local/lib/gvisor/{vm}-runsc").as_str()),
+                "{at}"
             );
             assert_eq!(g.cas.len(), 1, "{at}");
         }

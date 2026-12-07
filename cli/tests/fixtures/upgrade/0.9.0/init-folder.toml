@@ -1,0 +1,21 @@
+# umpio env `web`. Edit freely; apply with `umpio up -e web`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 3
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+    "npm",
+]
+agents = ["claude"]
+
+[workspace]
+dir = "/Users/me/dev/web"
+
+[install.tools]
+node = "lts"
+
+[credentials.anthropic]
+login_inside = true

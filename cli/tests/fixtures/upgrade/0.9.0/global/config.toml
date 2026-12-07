@@ -1,0 +1,25 @@
+version = 3
+runtime = "podman"
+connection = "umpio"
+gvisor = "/usr/local/lib/gvisor/umpio-runsc"
+sudo = false
+cas = ["/Users/me/.config/umpio/cas/mac.pem"]
+
+[install]
+packages = ["jq"]
+
+[install.tools]
+python = "3.12"
+
+[sources.op]
+
+[library.work.credentials.anthropic]
+api_key = "op://Work/anthropic/key"
+
+[[library.work.credentials.github]]
+token = "op://Work/github/token"
+repos = ["acme/*"]
+
+[library.work.credentials.ssh]
+key = "op://Work/github-ssh/private key?ssh-format=openssh"
+hosts = ["github.com"]

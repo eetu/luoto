@@ -1,0 +1,7 @@
+presets = ["npm"]
+agents = ["codex"]
+ports = [5173]
+sudo = false
+
+[install.tools]
+java = "21"
