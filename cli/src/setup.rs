@@ -1157,9 +1157,14 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
     }
     match crate::ctl::vault_status(&ctx.rt) {
         Ok(v) => {
+            use crate::credentials::{VaultState, any_needed, vault_state};
             out.say(format!(
                 "vault: running, {}",
-                if v.locked { "locked" } else { "unlocked" }
+                match vault_state(&v, || any_needed(ctx)) {
+                    VaultState::Unlocked => "unlocked",
+                    VaultState::Locked => "locked",
+                    VaultState::Unused => "no secrets in use",
+                }
             ));
             if let Some(line) = swap_line(&v) {
                 out.say(line);

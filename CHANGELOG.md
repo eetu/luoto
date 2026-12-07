@@ -31,6 +31,8 @@ release may break.
 
 - The UI's panel, opened just as the page loads, no longer starts a second shell beside the
   one the env holds.
+- `umpio status`, `vault status` and `doctor` no longer call an empty vault locked, or say to
+  unlock it, when nothing needs a secret from it.
 
 ## [0.8.6] - 2026-12-06
 

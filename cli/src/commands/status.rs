@@ -7,7 +7,7 @@ use shared::events::Verdict;
 use shared::policy::Mode;
 
 use super::states;
-use super::vault::{LOCKED, shown_refs};
+use super::vault::{said, shown_refs};
 use crate::config::{self, EnvConfig, EnvFile};
 use crate::env::{self, Ctx, Env};
 use crate::{ctl, disk, egress, events, names, ports, project};
@@ -307,7 +307,10 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     if gate == "running" {
         policy_row(&ctx, name, &ca_dir, &mut rows, &mut j)?;
     }
-    vault_rows(&ctx, name, &mut rows, &mut j);
+    let needed = plan
+        .as_ref()
+        .map_or(true, |p| !p.compiled.bindings.is_empty());
+    vault_rows(&ctx, name, needed, &mut rows, &mut j);
     // Last of the rows: the runtime walks every volume for it.
     if size && !states.vm_stopped {
         disk_row(&ctx, name, &mut rows, &mut j);
@@ -519,19 +522,26 @@ fn policy_row(
     Ok(())
 }
 
-/// The vault, and the env's credentials and missing secrets in it.
+/// The vault, and the env's credentials and missing secrets in it. A vault that holds no
+/// secrets is locked here only while `needed`: this env's config needs one.
 fn vault_rows(
     ctx: &Ctx,
     name: &str,
+    needed: bool,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     if let Ok(v) = ctl::vault_status(&ctx.rt) {
-        j.insert("vault_locked".into(), v.locked.into());
-        rows.push((
-            "vault",
-            if v.locked { LOCKED } else { "unlocked" }.to_string(),
-        ));
+        let state = crate::credentials::vault_state(&v, || needed);
+        j.insert(
+            "vault_locked".into(),
+            (state == crate::credentials::VaultState::Locked).into(),
+        );
+        let line = match state {
+            crate::credentials::VaultState::Unused => "this env uses no secrets",
+            s => said(s),
+        };
+        rows.push(("vault", line.to_string()));
         if let Some(e) = v.envs.iter().find(|e| e.env == name) {
             j.insert("credentials".into(), e.bindings.clone().into());
             j.insert(

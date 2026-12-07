@@ -117,6 +117,36 @@ pub fn unused(vault: &VaultStatus, credentials: &[Credential]) -> Vec<String> {
         .collect()
 }
 
+/// The vault as people see it. It holds no secrets after a restart or `umpio vault lock`, and
+/// before any config needs one: it is locked only while one does, so an unlock has something
+/// to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultState {
+    Unlocked,
+    Locked,
+    /// It holds no secrets, and none is needed.
+    Unused,
+}
+
+/// What `v` is to people; `needed`, asked only of a vault that holds no secrets, is whether the
+/// configs in question need one from it (`status`, `vault status` and `doctor` say it).
+pub fn vault_state(v: &VaultStatus, needed: impl FnOnce() -> bool) -> VaultState {
+    match v.locked {
+        false => VaultState::Unlocked,
+        true if needed() => VaultState::Locked,
+        true => VaultState::Unused,
+    }
+}
+
+/// Whether any env's config needs a secret from the vault; one whose config doesn't load
+/// counts as needing one.
+pub fn any_needed(ctx: &crate::env::Ctx) -> bool {
+    crate::config::list_envs(&ctx.paths).map_or(true, |envs| {
+        envs.iter()
+            .any(|e| crate::env::plan(ctx, e).map_or(true, |p| !p.compiled.bindings.is_empty()))
+    })
+}
+
 /// What a binding is for, and the command that changes it, from the config that made it.
 fn describe(
     env: &str,
@@ -310,6 +340,29 @@ secret = "op://Dev/billing/key"
         };
         assert!(all(Some(&locked), CredState::Locked));
         assert!(all(None, CredState::NotUp));
+    }
+
+    #[test]
+    fn a_vault_is_locked_only_while_a_config_needs_a_secret_from_it() {
+        let v = |locked| VaultStatus {
+            version: "x".into(),
+            started: chrono::Utc::now(),
+            locked,
+            loaded_refs: vec![],
+            envs: vec![],
+            swap_kib: 0,
+            swap_max: None,
+        };
+        assert_eq!(vault_state(&v(true), || true), VaultState::Locked);
+        // An env with no credentials, just up: nothing to unlock.
+        assert_eq!(vault_state(&v(true), || false), VaultState::Unused);
+        let asked = std::cell::Cell::new(false);
+        let unlocked = vault_state(&v(false), || {
+            asked.set(true);
+            true
+        });
+        assert_eq!(unlocked, VaultState::Unlocked);
+        assert!(!asked.get(), "an unlocked vault plans no env");
     }
 
     #[test]
