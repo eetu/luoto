@@ -37,9 +37,10 @@ pub fn read_host(dir: &Path) -> Result<Option<String>> {
 }
 
 /// Write `text` as the project folder's umpio.toml, replacing a regular file there: a new file
-/// renamed into place, so a failed write leaves the old one and no link is written through.
+/// renamed into place, so a failed write leaves the old one and no link is written through. A
+/// team's luoto.toml stays as it is, for those still on luoto.
 pub fn write_host(dir: &Path, text: &str) -> Result<()> {
-    let path = crate::from_luoto::project_file(dir);
+    let path = dir.join(FILE);
     if let Ok(meta) = std::fs::symlink_metadata(&path)
         && !meta.is_file()
     {
@@ -69,8 +70,7 @@ pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
     ctx.rt
         .run_stdin(
             exec(&dev).stdin().user(crate::env::UID).sh(&format!(
-                r#"{}t=$(mktemp /workspace/.{FILE}.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" "/workspace/$f" || {{ rm -f "$t"; exit 1; }}"#,
-                crate::from_luoto::PICK_IN_ENV
+                r#"t=$(mktemp /workspace/.{FILE}.XXXXXX) && cat >"$t" && chmod 644 "$t" && mv -f "$t" /workspace/{FILE} || {{ rm -f "$t"; exit 1; }}"#
             )),
             text.as_bytes(),
         )
@@ -81,17 +81,23 @@ pub fn write_env(ctx: &Ctx, env: &str, text: &str) -> Result<()> {
 /// The file as the env's workspace has it now (a `git pull` inside may have changed it):
 /// the whole text or an error, never a part of it.
 pub fn read_env(ctx: &Ctx, env: &str) -> Result<Option<String>> {
+    Ok(read_env_named(ctx, env)?.map(|(_, text)| text))
+}
+
+/// [`read_env`], with the name of the file read: umpio.toml, or a team's luoto.toml while the
+/// workspace has no umpio.toml.
+pub fn read_env_named(ctx: &Ctx, env: &str) -> Result<Option<(&'static str, String)>> {
     let rel = [FILE, crate::from_luoto::PROJECT_FILE].map(String::from);
     let mut files = workspace::read_files(ctx, env, &rel, MAX_BYTES, Oversize::Refuse)?;
-    match files
-        .remove(FILE)
-        .or_else(|| files.remove(crate::from_luoto::PROJECT_FILE))
-    {
-        Some(b) => Ok(Some(
-            String::from_utf8(b).with_context(|| format!("{FILE} is not UTF-8"))?,
-        )),
-        None => Ok(None),
-    }
+    let Some((name, b)) = files.remove(FILE).map(|b| (FILE, b)).or_else(|| {
+        files
+            .remove(crate::from_luoto::PROJECT_FILE)
+            .map(|b| (crate::from_luoto::PROJECT_FILE, b))
+    }) else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(b).with_context(|| format!("{name} is not UTF-8"))?;
+    Ok(Some((name, text)))
 }
 
 /// The accepted text.

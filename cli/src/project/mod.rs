@@ -21,7 +21,7 @@ use serde::Serialize;
 pub use self::model::{ProjectConfig, layer, parse, sha};
 pub use self::review::{
     CopyChoice, FolderCopy, Take, accept, accepted, apply, declined_path, folder_copy, forget,
-    ignore, read_env, read_host, review, set_taken, snapshot_path, status, status_of,
+    ignore, read_env_named, read_host, review, set_taken, snapshot_path, status, status_of,
     take_from_folder, taken_intact, write_env, write_host,
 };
 pub use self::show::{deny_line, diff, print_entries, rule_line, summary_under};

@@ -72,8 +72,8 @@ fn drop_json(path: &Path, key: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Remove the keys starting [`PREFIX`] from the tables at `keys` of the TOML file at `path`, and
-/// a top-level `profile` naming one.
+/// Remove the keys starting [`PREFIX`] from the tables at `keys` of the TOML file at `path`, a
+/// top-level `profile` naming one, and a `notify` (Codex's end of turn) running luoto's helper.
 fn drop_toml(path: &Path, keys: &[&str]) -> anyhow::Result<()> {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Ok(());
@@ -99,6 +99,16 @@ fn drop_toml(path: &Path, keys: &[&str]) -> anyhow::Result<()> {
         .is_some_and(|p| p.starts_with(PREFIX))
     {
         doc.remove("profile");
+        changed = true;
+    }
+    if doc
+        .get("notify")
+        .and_then(|n| n.as_array())
+        .and_then(|a| a.get(0))
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| STATE.starts_with(&format!("{c} ")))
+    {
+        doc.remove("notify");
         changed = true;
     }
     if changed {
@@ -132,7 +142,8 @@ mod tests {
         std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
         std::fs::write(
             &codex,
-            "profile = \"luoto-local\"\n# mine\nmodel = \"m\"\n\n[mcp_servers.luoto-sandbox]\n\
+            "profile = \"luoto-local\"\n# mine\nmodel = \"m\"\nnotify = [\"/opt/luoto/bin/sandbox\", \
+             \"state\", \"done\", \"--app\", \"codex\"]\n\n[mcp_servers.luoto-sandbox]\n\
              command = \"/usr/local/bin/sandbox\"\n\n[model_providers.luoto-local]\nname = \"local\"\n\n\
              [model_providers.mine]\nname = \"mine\"\n\n[profiles.luoto-local]\nmodel = \"m\"\n",
         )
@@ -162,6 +173,17 @@ mod tests {
             "{codex}"
         );
         assert!(std::fs::symlink_metadata(copilot).is_err());
+    }
+
+    #[test]
+    fn a_users_own_codex_notify_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = home.path().join(".codex/config.toml");
+        std::fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        let mine = "notify = [\"/opt/luoto/bin/sandboxed-notifier\"]\n";
+        std::fs::write(&codex, mine).unwrap();
+        forget(home.path());
+        assert_eq!(std::fs::read_to_string(codex).unwrap(), mine);
     }
 
     #[test]

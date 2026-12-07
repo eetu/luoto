@@ -281,10 +281,13 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   notifications (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as
   arguments, never inside a script.
 - `from_luoto.rs` is all umpio does for a machine luoto used, so it goes in one piece at 0.10
-  (with `tools/src/from_luoto.rs` and the blocks marked `luoto -> umpio` in install.sh and
-  init.sh); nothing else names luoto. `main` calls its `first` before a command, never `run`
-  (tests call `run`). Its move stops luoto's containers by name, not through `autopull::stop`:
-  the work moves whole and pulls on its next stop.
+  (with `tools/src/from_luoto.rs`, its tests in `cli/tests/from_luoto.rs` and
+  `cli/tests/install.rs`, and the blocks marked `luoto -> umpio` in install.sh and init.sh);
+  nothing else names luoto. `main` calls its `first` before every command, the watcher's
+  included, never `run` (tests call `run`); folders that don't move end the command. Its move
+  of what luoto made holds a lock, never replaces a volume it didn't make, and stops luoto's
+  containers by name, not through `autopull::stop`: the work moves whole and pulls on its next
+  stop. `up` refuses an env not yet moved, and `uninstall` removes what a move still owes.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
 - What umpio runs as root in a dev container goes through `Exec::root` (or `user("0")`), which

@@ -18,7 +18,7 @@ release may break.
 
 - **Breaking:** luoto is now umpio: `umpio`, `umpio.toml`, `UMPIO_*`, `~/.config/umpio`. Its
   first command moves what luoto kept: folders, keychain entries and envs (each stopped, its
-  volumes copied). A `luoto.toml` and the `luoto` command still work, for now.
+  volumes copied). A `luoto.toml`, and a script install's `luoto` command, still work for now.
 - luoto 0.8.5 or older, installed by script, can't `luoto upgrade` to umpio: install it as in
   [Install](https://github.com/umpio/umpio#install), and its first command moves the rest.
 - `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and

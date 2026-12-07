@@ -109,8 +109,7 @@ fn main() -> ExitCode {
         progress::set_verbose();
     }
     prompt::theme();
-    from_luoto::first(&cli.cmd);
-    let ran = run(cli.cmd);
+    let ran = from_luoto::first(&cli.cmd).and_then(|()| run(cli.cmd));
     format::say_pending();
     match ran {
         Ok(code) => code,

@@ -82,6 +82,8 @@ struct Inventory {
     networks: Vec<String>,
     volumes: Vec<String>,
     images: Vec<String>,
+    /// How many of `images` are luoto's.
+    luoto_images: usize,
     /// The other instance's containers and volumes, which stay.
     theirs: usize,
     vm: Vm,
@@ -97,6 +99,8 @@ enum Vm {
 }
 
 struct Key {
+    /// umpio's instance, or luoto's while a move still owes its entries.
+    service: &'static str,
     account: String,
     /// What a keychain search found; `None` for an account only a config names.
     found: Option<keyring_core::Entry>,
@@ -107,7 +111,16 @@ impl Plan {
         let inst = names::instance();
         let envs = config::list_envs(paths).unwrap_or_default();
         let runtime = inventory(paths, &envs);
-        let (keys, keys_note) = keychain(paths, inst);
+        let (mut keys, keys_note) = keychain(paths, inst);
+        keys.extend(
+            crate::from_luoto::keys_owed(paths)
+                .into_iter()
+                .map(|(service, account)| Key {
+                    service,
+                    account,
+                    found: None,
+                }),
+        );
         let dirs = [
             (
                 paths.config.clone(),
@@ -173,7 +186,11 @@ impl Plan {
                     }
                 }
                 if !i.images.is_empty() {
-                    line("images", format!("{} ({})", i.images.len(), image_family()));
+                    let luotos = if i.luoto_images > 0 { ", luoto's" } else { "" };
+                    line(
+                        "images",
+                        format!("{} ({}{luotos})", i.images.len(), image_family()),
+                    );
                 }
                 match &i.vm {
                     Vm::Remove => line(
@@ -196,7 +213,7 @@ impl Plan {
             let names: Vec<String> = self
                 .keys
                 .iter()
-                .map(|k| format!("{}/{}", self.inst, k.account))
+                .map(|k| format!("{}/{}", k.service, k.account))
                 .collect();
             line("keychain", names.join(", "));
         }
@@ -273,7 +290,7 @@ impl Plan {
             }
         }
         if !self.keys.is_empty() {
-            report("keychain", remove_keys(self.inst, &self.keys));
+            report("keychain", remove_keys(&self.keys));
         }
         if !self.dirs.is_empty() {
             crate::from_luoto::forget(paths);
@@ -330,18 +347,18 @@ fn remove_vm(rt: &Runtime) -> Result<String> {
     Ok(format!("umpio's VM `{}` removed", machine::name()))
 }
 
-fn remove_keys(inst: &str, keys: &[Key]) -> Result<String> {
+fn remove_keys(keys: &[Key]) -> Result<String> {
     let mut removed = 0;
     let mut failures = Vec::new();
     for k in keys {
         let r = match &k.found {
             Some(e) => e.delete_credential(),
-            None => keyring::Entry::new(inst, &k.account).and_then(|e| e.delete_credential()),
+            None => keyring::Entry::new(k.service, &k.account).and_then(|e| e.delete_credential()),
         };
         match r {
             Ok(()) => removed += 1,
             Err(keyring::Error::NoEntry) => {}
-            Err(e) => failures.push(format!("{inst}/{}: {e}", k.account)),
+            Err(e) => failures.push(format!("{}/{}: {e}", k.service, k.account)),
         }
     }
     if failures.is_empty() {
@@ -381,6 +398,7 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
             networks: Vec::new(),
             volumes: Vec::new(),
             images: Vec::new(),
+            luoto_images: 0,
             theirs: 0,
             vm: Vm::Absent,
         });
@@ -388,7 +406,11 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     if in_vm {
         machine::start(&rt.bin, false).map_err(|e| format!("umpio's VM didn't start ({e:#})"))?;
     }
-    let expected: BTreeSet<String> = envs.iter().flat_map(|e| own_names(e)).collect();
+    // What luoto made and a move still owes counts as this instance's.
+    let (luotos, luoto_images) =
+        crate::from_luoto::owed(paths, &rt).map_err(|e| format!("{e:#}"))?;
+    let mut expected: BTreeSet<String> = envs.iter().flat_map(|e| own_names(e)).collect();
+    expected.extend(luotos);
     let sorted = |kind| {
         objects(&rt, kind, LABELS)
             .map(|objs| sort(&objs, names::instance(), names::other_instance(), &expected))
@@ -397,7 +419,9 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     let containers = sorted(Kind::Container)?;
     let networks = sorted(Kind::Network)?;
     let volumes = sorted(Kind::Volume)?;
-    let images = image_refs_in(&rt, &repos()).map_err(|e| format!("{e:#}"))?;
+    let mut images = image_refs_in(&rt, &repos()).map_err(|e| format!("{e:#}"))?;
+    let luotos = luoto_images.len();
+    images.extend(luoto_images);
     let theirs = containers.theirs + volumes.theirs;
     let vm = if in_vm {
         vm_verdict(
@@ -415,6 +439,7 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
         networks: networks.mine,
         volumes: volumes.mine,
         images,
+        luoto_images: luotos,
         theirs,
         vm,
     })
@@ -685,7 +710,7 @@ fn image_refs(listing: &str, repos: &[String]) -> Vec<String> {
 
 /// This instance's keychain entries: those its configs name, and those a search of the
 /// keychain finds under its service (macOS and Linux; Windows' store can't be searched).
-fn keychain(paths: &Paths, inst: &str) -> (Vec<Key>, Option<String>) {
+fn keychain(paths: &Paths, inst: &'static str) -> (Vec<Key>, Option<String>) {
     let mut keys: BTreeMap<String, Option<keyring_core::Entry>> = BTreeMap::new();
     for text in config_texts(paths) {
         for account in keyring_accounts(&text, inst) {
@@ -703,7 +728,11 @@ fn keychain(paths: &Paths, inst: &str) -> (Vec<Key>, Option<String>) {
     };
     let keys = keys
         .into_iter()
-        .map(|(account, found)| Key { account, found })
+        .map(|(account, found)| Key {
+            service: inst,
+            account,
+            found,
+        })
         .collect();
     (keys, note)
 }
@@ -979,12 +1008,14 @@ service_account_token = 'keyring:umpio/op-sa'"#;
                 networks: vec!["umpio-web".into(), "umpio-web-out".into()],
                 volumes: vec!["umpio-web-work".into(), "umpio-web-home".into()],
                 images: vec!["ghcr.io/umpio/umpio-gate@sha256:aa".into()],
+                luoto_images: 0,
                 theirs: 4,
                 vm: Vm::Keep(
                     "umpio-dev's envs or vault are in it (4 containers and volumes)".into(),
                 ),
             }),
             keys: vec![Key {
+                service: "umpio",
                 account: "anthropic.oauth_token".into(),
                 found: None,
             }],

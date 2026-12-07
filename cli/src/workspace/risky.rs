@@ -280,6 +280,8 @@ mod tests {
             "AGENTS.md",
             "CLAUDE.md",
             "agents.MD",
+            PROJECT_FILE,
+            "luoto.toml",
             ".github/workflows/ci.yml",
             ".github/workflows/sub/deploy.yaml",
         ] {
@@ -291,6 +293,7 @@ mod tests {
             "packages/app/AGENTS.md",
             "docs/CLAUDE.md",
             "tools/.mcp.json",
+            "api/luoto.toml",
             "sub/.github/workflows/ci.yml",
         ] {
             assert!(risky_nested(p).is_some(), "{p}");

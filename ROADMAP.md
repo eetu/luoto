@@ -14,7 +14,8 @@ the same field.
   repo is ever made again at an old name, which would end its redirect.
 - **umpio.dev** for the landing page and the docs.
 - **luoto's bridge goes** once machines have moved (0.10): `cli/src/from_luoto.rs`,
-  `tools/src/from_luoto.rs` and the blocks marked `luoto -> umpio` (install.sh, init.sh).
+  `tools/src/from_luoto.rs`, `cli/tests/from_luoto.rs`, luoto's installer test in
+  `cli/tests/install.rs` and the blocks marked `luoto -> umpio` (install.sh, init.sh).
 
 ## Security
 

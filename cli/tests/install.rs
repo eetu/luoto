@@ -92,8 +92,13 @@ exit 1"#,
 
     /// install.sh for `version`, with `gh` vouching for builds of `vouches` alone.
     fn install(&self, version: &str, vouches: &str) -> Output {
+        self.install_by(INSTALLER, shared::env_var!(""), version, vouches)
+    }
+
+    /// The installer `script`, whose variables start `prefix`, for `version`.
+    fn install_by(&self, script: &str, prefix: &str, version: &str, vouches: &str) -> Output {
         Command::new("sh")
-            .arg(INSTALLER)
+            .arg(script)
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
@@ -101,10 +106,10 @@ exit 1"#,
             .env("HOME", self.path("work"))
             .env("GH_LOG", self.path("gh.log"))
             .env("GH_VOUCHES", vouches)
-            .env(shared::env_var!("VERSION"), version)
-            .env(shared::env_var!("INSTALL_DIR"), self.path("install"))
+            .env(format!("{prefix}VERSION"), version)
+            .env(format!("{prefix}INSTALL_DIR"), self.path("install"))
             .env(
-                shared::env_var!("GITHUB_URL"),
+                format!("{prefix}GITHUB_URL"),
                 format!("file://{}", self.path("github").display()),
             )
             .output()
@@ -159,6 +164,29 @@ fn a_release_installs_and_a_luoto_binary_becomes_a_link_to_it() {
         said(&again)
     );
     assert_eq!(stub.run(LUOTO), format!("{NAME} 0.9.0"));
+}
+
+/// What `luoto upgrade` runs on a machine at luoto 0.8.6: its own installer, as released.
+const LUOTO_INSTALLER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/install/luoto-0.8.6.sh"
+);
+
+#[test]
+fn luoto_0_8_6s_upgrade_installs_this_release_and_links_luoto_to_it() {
+    let stub = Stub::new();
+    script(
+        &stub.path(&format!("install/{LUOTO}")),
+        &format!("echo '{LUOTO} 0.8.6'"),
+    );
+    stub.release("0.9.0", None);
+
+    let out = stub.install_by(LUOTO_INSTALLER, "LUOTO_", "0.9.0", REPO);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(stub.run(NAME), format!("{NAME} 0.9.0"));
+    let link = std::fs::read_link(stub.path(&format!("install/{LUOTO}"))).unwrap();
+    assert_eq!(link, Path::new(NAME));
+    assert_eq!(stub.asked(), format!("--repo {REPO}\n"));
 }
 
 #[test]

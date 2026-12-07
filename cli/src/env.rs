@@ -822,6 +822,7 @@ fn ask_credentials(ctx: &Ctx, env: &str) -> Result<()> {
 }
 
 pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
+    crate::from_luoto::moved(&ctx.paths, env)?;
     let (image, ids) = preflight(ctx, env, opts)?;
     // A pull of the stopped env reads its volume, and `umpio prune --envs` removes it: the
     // env starts once that has ended, if it is still there.

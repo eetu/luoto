@@ -640,11 +640,17 @@ pub struct Recovered {
     pub temps: usize,
 }
 
-/// A temporary file's name as `workspace::temp_name` makes them: nothing else is removed.
+/// A temporary file's name as `workspace::temp_name` makes them, or luoto made them: nothing
+/// else is removed.
 fn temp_named(name: &str) -> bool {
-    name.strip_prefix(shared::identity::TEMP_PREFIX)
-        .and_then(|n| n.strip_suffix(".tmp"))
-        .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    [
+        shared::identity::TEMP_PREFIX,
+        crate::from_luoto::TEMP_PREFIX,
+    ]
+    .iter()
+    .find_map(|p| name.strip_prefix(p))
+    .and_then(|n| n.strip_suffix(".tmp"))
+    .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Clean up after a pull that never marked its journal complete: remove the temporary files
@@ -2285,6 +2291,8 @@ mod tests {
         std::fs::write(d.join(".umpio-00112233aabbccdd.tmp"), "ne").unwrap();
         std::fs::write(d.join("edited.txt"), "mine").unwrap();
         std::fs::write(d.join("keep.tmp"), "mine").unwrap();
+        // One luoto left.
+        std::fs::write(d.join(".luoto-0000000000000005.tmp"), "ne").unwrap();
         let journal = Journal {
             complete: false,
             folders: vec![PlannedFolder {
@@ -2310,6 +2318,7 @@ mod tests {
                     ),
                     plan("fresh.txt", ".umpio-0000000000000003.tmp", "new", None),
                     plan("x.txt", "keep.tmp", "new", None),
+                    plan("luoto.txt", ".luoto-0000000000000005.tmp", "new", None),
                     plan("../outside.txt", ".umpio-0000000000000004.tmp", "new", None),
                 ],
             }],
@@ -2320,12 +2329,13 @@ mod tests {
             recover_journal(&p, "web"),
             Some(Recovered {
                 done: 1,
-                not_done: 3,
+                not_done: 4,
                 changed: 2,
-                temps: 1
+                temps: 2
             })
         );
         assert!(!d.join(".umpio-00112233aabbccdd.tmp").exists());
+        assert!(!d.join(".luoto-0000000000000005.tmp").exists());
         assert!(
             d.join("keep.tmp").exists(),
             "only umpio's own temp names go"

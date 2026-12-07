@@ -174,31 +174,40 @@ pub fn project_suggest(name: &str, write: bool, overwrite: bool) -> Result<ExitC
             )
         }
     };
+    // A team's luoto.toml is read while there is no umpio.toml, and a write leaves it as it is.
     let old = match &dir {
-        Some(d) => project::read_host(d)?,
-        None => project::read_env(&ctx, name)?,
+        Some(d) => project::read_host(d)?.map(|text| {
+            let read = crate::from_luoto::project_file(d);
+            (read.display().to_string(), text)
+        }),
+        None => project::read_env_named(&ctx, name)?
+            .map(|(file, text)| (format!("/workspace/{file} in env `{name}`"), text)),
     };
-    if let Some(old) = old {
+    if let Some((read, old)) = old {
         match project::parse(&old) {
             Ok(p) if p == s.config => {
-                println!("{path} already has these settings");
+                println!("{read} already has these settings");
                 return Ok(ExitCode::SUCCESS);
             }
             Ok(p) => {
-                println!("against {path}:");
+                println!("against {read}:");
                 for l in project::diff(&p, &s.config) {
                     println!("  {l}");
                 }
             }
             Err(e) => println!(
-                "{path} doesn't parse: {}",
+                "{read} doesn't parse: {}",
                 crate::text::lines(&format!("{e:#}"))
             ),
         }
         if !overwrite {
+            let what = if read == path {
+                "replaces it (its comments too)".to_string()
+            } else {
+                format!("writes it, read in place of {read}, which stays")
+            };
             bail!(
-                "{path} not written: `umpio project suggest -e {name} --write --overwrite` \
-                 replaces it (its comments too)"
+                "{path} not written: `umpio project suggest -e {name} --write --overwrite` {what}"
             );
         }
     }
