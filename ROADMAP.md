@@ -112,6 +112,9 @@ Each change is a format migration (`cli/src/format.rs`), which `umpio doctor --f
 
 ## Internals
 
+- The dev container's memory capped below its VM's: a build that runs out is killed in the env,
+  not the VM's sessions (today the VM's own out-of-memory kill takes `podman exec` and the
+  terminal freezes).
 - Windows verified end to end, on podman's Hyper-V and WSL2 VMs and Docker Desktop.
 - `umpio ui` says on the page when the background watcher isn't running (new egress doesn't
   show), not only on its own terminal.

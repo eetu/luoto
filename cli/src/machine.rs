@@ -300,7 +300,7 @@ fn apple_service_running(status: &str) -> bool {
 /// small for this Rust workspace. `just images` computes the same.
 pub fn apple_builder() -> [String; 4] {
     let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
-    let gib = host_memory_mib().map_or(8, |m| (m / 1024 / 2).clamp(4, 16));
+    let gib = host_memory_mib().map_or(8, |m| half_memory_mib(m) / 1024);
     [
         "--cpus".into(),
         cpus.to_string(),
@@ -386,6 +386,11 @@ pub fn host_memory_mib() -> Option<u64> {
     };
     let bytes: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     Some(bytes / (1024 * 1024))
+}
+
+/// What umpio's VM and Apple's image builder get of a host's `mib`: half, 4 to 16 GiB.
+pub fn half_memory_mib(mib: u64) -> u64 {
+    (mib / 2).clamp(4096, 16_384)
 }
 
 pub fn exists(bin: &str) -> bool {
@@ -682,6 +687,16 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_vm_gets_half_the_hosts_memory_from_4_to_16_gib() {
+        let gib = |host: u64| super::half_memory_mib(host * 1024) / 1024;
+        assert_eq!(gib(6), 4);
+        assert_eq!(gib(8), 4);
+        assert_eq!(gib(16), 8);
+        assert_eq!(gib(24), 12);
+        assert_eq!(gib(64), 16);
+    }
+
     #[test]
     fn apple_needs_macos_26() {
         assert_eq!(super::macos_major("26.0"), Some(26));

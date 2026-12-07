@@ -615,7 +615,7 @@ fn podman_ready(
     if rt.flavor == Flavor::Podman && machine::supported() {
         // Envs run in umpio's own VM: none of your folders, an ID range per env, gVisor.
         if !machine::exists(&rt.bin) {
-            let memory = machine::host_memory_mib().map_or(4096, |m| (m / 4).clamp(4096, 16_384));
+            let memory = machine::host_memory_mib().map_or(4096, machine::half_memory_mib);
             let cpus = u32::try_from(d.cpus / 2).unwrap_or(2).max(2);
             machine::create(&rt.bin, cpus, memory)?;
         }

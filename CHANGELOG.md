@@ -20,6 +20,8 @@ release may break.
 - `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and
   an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
   they were; `umpio doctor --fix` rewrites them.
+- umpio's VM, which `umpio setup` makes on macOS and Windows, gets half this machine's memory
+  (4 to 16 GiB), not a quarter; `podman machine set --memory` resizes one made before.
 
 ### Fixed
 
