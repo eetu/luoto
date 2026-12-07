@@ -1,4 +1,4 @@
-//! Fetching credentials from luoto-vault and placing them on requests. The gate keeps only
+//! Fetching credentials from umpio-vault and placing them on requests. The gate keeps only
 //! short-lived values in memory; root secrets stay in the vault. Its own copies of a value
 //! (and of the forms it is placed in) are wiped as they go; the request's headers and URI
 //! hold theirs in hyper's buffers.
@@ -29,7 +29,7 @@ use crate::body::{Body, full};
 use crate::state::lock;
 
 /// How long a static value is reused before re-asking the vault (so revocation and
-/// `luoto vault lock` take effect quickly).
+/// `umpio vault lock` take effect quickly).
 const STATIC_TTL: Duration = Duration::from_secs(120);
 /// Refresh expiring values this long before they expire.
 const EXPIRY_MARGIN: chrono::TimeDelta = chrono::TimeDelta::seconds(120);

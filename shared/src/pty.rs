@@ -1,4 +1,4 @@
-//! A terminal session of `luoto ui`, as frames: a kind (one byte), a length (u32, big-endian)
+//! A terminal session of `umpio ui`, as frames: a kind (one byte), a length (u32, big-endian)
 //! and the payload, both ways over an `exec`'s stdin and stdout (`sandbox pty attach`) and
 //! between that and the session's holder in the env (`sandbox pty start`), which keeps the
 //! shell, its pty and its screen past any one viewer.

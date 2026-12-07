@@ -1,5 +1,5 @@
 //! The command line as a person uses it, without a container runtime: each test runs the
-//! built binary in a home of its own (`HOME`, `LUOTO_HOME`) against a stub runtime that has no
+//! built binary in a home of its own (`HOME`, `UMPIO_HOME`) against a stub runtime that has no
 //! containers, so it runs on every CI machine. What it holds for every command it runs:
 //! output fits 80 columns, an error names the command that fixes it, and what a command
 //! writes loads again.
@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
 /// A runtime with no containers, images or volumes: what the CLI asks of it answers "none".
 const STUB: &str = r#"#!/bin/sh
@@ -57,11 +57,11 @@ impl Home {
         let stub = bin.join("docker");
         std::fs::write(&stub, STUB).unwrap();
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let config = dir.path().join("luoto/config");
+        let config = dir.path().join("umpio/config");
         std::fs::create_dir_all(config.join("envs")).unwrap();
         std::fs::write(
             config.join("config.toml"),
-            format!("version = 2\nruntime = \"{}\"\n", stub.display()),
+            format!("version = 3\nruntime = \"{}\"\n", stub.display()),
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("home")).unwrap();
@@ -75,7 +75,7 @@ impl Home {
     fn env_file(&self, env: &str) -> PathBuf {
         self.dir
             .path()
-            .join(format!("luoto/config/envs/{env}.toml"))
+            .join(format!("umpio/config/envs/{env}.toml"))
     }
 
     fn write_env(&self, env: &str, text: &str) {
@@ -86,20 +86,20 @@ impl Home {
         std::fs::read_to_string(self.env_file(env)).unwrap()
     }
 
-    /// `luoto <args>` in this home, without a terminal.
+    /// `umpio <args>` in this home, without a terminal.
     fn command(&self, args: &[&str]) -> Command {
-        let mut c = Command::new(LUOTO);
+        let mut c = Command::new(UMPIO);
         c.args(args)
             .current_dir(self.home())
             .env("HOME", self.home())
-            .env(shared::env_var!("HOME"), self.dir.path().join("luoto"))
+            .env(shared::env_var!("HOME"), self.dir.path().join("umpio"))
             .env("NO_COLOR", "1")
             .env_remove(shared::env_var!("RUNTIME"))
             .stdin(Stdio::null());
         c
     }
 
-    /// `luoto <args>` here, its output checked against the rules every command keeps.
+    /// `umpio <args>` here, its output checked against the rules every command keeps.
     fn run(&self, args: &[&str]) -> Out {
         self.run_with(args, &[])
     }
@@ -118,18 +118,18 @@ impl Home {
         };
         fits(args, &out.all());
         if out.code != 0
-            && let Some(error) = out.stderr.split("luoto: ").nth(1)
+            && let Some(error) = out.stderr.split("umpio: ").nth(1)
         {
-            // A source build names itself `luoto-dev` where it repeats the command given.
+            // A source build names itself `umpio-dev` where it repeats the command given.
             assert!(
-                error.contains("`luoto ") || error.contains("`luoto-dev ") || error.contains("`--"),
-                "luoto {args:?}: an error without the command that fixes it:\n{error}"
+                error.contains("`umpio ") || error.contains("`umpio-dev ") || error.contains("`--"),
+                "umpio {args:?}: an error without the command that fixes it:\n{error}"
             );
         }
         out
     }
 
-    /// `luoto ui` here, on a free port, until dropped.
+    /// `umpio ui` here, on a free port, until dropped.
     fn ui(&self) -> Ui {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
@@ -147,7 +147,7 @@ impl Home {
         // It prints its link once it listens.
         let token = loop {
             let Some(line) = out.next().map(Result::unwrap) else {
-                panic!("luoto ui ended before its link:\n{}", show(&errors));
+                panic!("umpio ui ended before its link:\n{}", show(&errors));
             };
             if let Some((_, t)) = line.split_once("#token=") {
                 break t.trim().to_string();
@@ -163,7 +163,7 @@ impl Home {
 
     fn ok(&self, args: &[&str]) -> Out {
         let out = self.run(args);
-        assert_eq!(out.code, 0, "luoto {args:?}:\n{}", out.all());
+        assert_eq!(out.code, 0, "umpio {args:?}:\n{}", out.all());
         out
     }
 }
@@ -178,12 +178,12 @@ fn fits(args: &[&str], text: &str) {
             .any(|w| indent + w.chars().count() > 70);
         assert!(
             line.chars().count() <= 80 || unbreakable,
-            "luoto {args:?}: a line past 80 columns:\n{line}"
+            "umpio {args:?}: a line past 80 columns:\n{line}"
         );
     }
 }
 
-/// A running `luoto ui`, stopped when dropped.
+/// A running `umpio ui`, stopped when dropped.
 struct Ui {
     child: Child,
     /// Its output, kept open for what it prints after the link.
@@ -230,7 +230,7 @@ impl Drop for Ui {
     }
 }
 
-const ENV: &str = "version = 2\npresets = [\"debian\"]\n";
+const ENV: &str = "version = 3\npresets = [\"debian\"]\n";
 
 #[test]
 fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
@@ -241,11 +241,11 @@ fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
     std::fs::write(h.dir.path().join("bin/docker"), down).unwrap();
     for args in [&["list"][..], &["status", "-e", "web"], &["requests"]] {
         let out = h.run(args);
-        assert_eq!(out.code, 1, "luoto {args:?}:\n{}", out.all());
+        assert_eq!(out.code, 1, "umpio {args:?}:\n{}", out.all());
         let said = flat(&out.stderr);
         assert!(
-            said.contains("didn't list luoto's containers") && said.contains("Cannot connect"),
-            "luoto {args:?}:\n{}",
+            said.contains("didn't list umpio's containers") && said.contains("Cannot connect"),
+            "umpio {args:?}:\n{}",
             out.all()
         );
     }
@@ -274,7 +274,7 @@ fn a_server_is_added_listed_and_removed_and_the_file_loads_each_time() {
     for want in [
         "server ocr",
         "remove it",
-        "luoto server rm -e web ocr",
+        "umpio server rm -e web ocr",
         "?key=",
     ] {
         assert!(
@@ -330,7 +330,7 @@ fn a_share_of_a_folder_is_added_listed_and_removed() {
     h.write_env("web", ENV);
     std::fs::create_dir_all(h.home().join("data")).unwrap();
     let added = h.ok(&["share", "add", "-e", "web", "./data"]);
-    for want in ["share data", "/shares/data", "luoto share rm -e web data"] {
+    for want in ["share data", "/shares/data", "umpio share rm -e web data"] {
         assert!(
             flat(&added.stdout).contains(want),
             "{want}:\n{}",
@@ -345,14 +345,14 @@ fn a_share_of_a_folder_is_added_listed_and_removed() {
     );
     let listed = h.ok(&["share", "-e", "web"]);
     assert!(
-        flat(&listed.stdout).contains("isn't running (`luoto up -e web`)"),
+        flat(&listed.stdout).contains("isn't running (`umpio up -e web`)"),
         "{}",
         listed.stdout
     );
     let sync = h.run(&["share", "sync", "-e", "web"]);
     assert_eq!(sync.code, 1, "{}", sync.all());
     assert!(
-        flat(&sync.stderr).contains("env `web` is not running: `luoto up -e web` starts it"),
+        flat(&sync.stderr).contains("env `web` is not running: `umpio up -e web` starts it"),
         "{}",
         sync.stderr
     );
@@ -418,7 +418,7 @@ fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
 
     let off = h.ok(&["sudo", "off", "-e", "web"]).stdout;
     assert!(off.contains("env `web` has sudo off"), "{off}");
-    assert!(off.contains("luoto sudo on -e web"), "{off}");
+    assert!(off.contains("umpio sudo on -e web"), "{off}");
     assert!(h.read_env("web").contains("sudo = false"));
     let (text, on) = status(&h);
     assert!(!on && text.contains("off: no root for its user"), "{text}");
@@ -429,7 +429,7 @@ fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
     assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
 
     // Under config.toml's `false`, `on` is written to win over it.
-    let global = h.dir.path().join("luoto/config/config.toml");
+    let global = h.dir.path().join("umpio/config/config.toml");
     let text = std::fs::read_to_string(&global).unwrap();
     std::fs::write(&global, format!("{text}sudo = false\n")).unwrap();
     assert!(!status(&h).1);
@@ -438,7 +438,7 @@ fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
     assert!(status(&h).1);
 }
 
-/// A runtime whose containers are there, stopped, a dev container's `luoto.sudo` label read from
+/// A runtime whose containers are there, stopped, a dev container's `umpio.sudo` label read from
 /// the file `sudo-label` beside it (none: made with sudo, as podman prints a label it lacks).
 const MADE_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
@@ -447,7 +447,7 @@ case "$1" in
   container)
     [ "$2" = inspect ] || exit 0
     case "$4" in
-      *luoto.sudo*) printf 'exited\t%s\n' "$(cat "$here/sudo-label" 2>/dev/null)" ;;
+      *umpio.sudo*) printf 'exited\t%s\n' "$(cat "$here/sudo-label" 2>/dev/null)" ;;
       *) echo exited ;;
     esac ;;
   inspect|image|volume|network)
@@ -464,9 +464,9 @@ impl Home {
         std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// Accept `text` as env `env`'s luoto.toml, as a review would.
+    /// Accept `text` as env `env`'s umpio.toml, as a review would.
     fn accept_project(&self, env: &str, text: &str) {
-        let state = self.dir.path().join("luoto/data/envs").join(env);
+        let state = self.dir.path().join("umpio/data/envs").join(env);
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("project.toml"), text).unwrap();
     }
@@ -479,7 +479,7 @@ fn a_container_made_the_other_way_is_named_for_a_recreate_in_both_directions() {
     h.write_env(e, ENV);
     h.stub(MADE_STUB);
     let label = |v: &str| std::fs::write(h.dir.path().join("bin/sudo-label"), v).unwrap();
-    let recreate = format!("luoto up -e {e} --recreate");
+    let recreate = format!("umpio up -e {e} --recreate");
     let status = |h: &Home| {
         let text = flat(&h.ok(&["status", "-e", e]).stdout);
         let json: serde_json::Value =
@@ -533,7 +533,7 @@ fn init_with_no_sudo_turns_it_off_for_the_env_a_folder_already_has() {
 }
 
 #[test]
-fn sudo_on_is_written_over_a_luoto_toml_that_turns_it_off() {
+fn sudo_on_is_written_over_a_umpio_toml_that_turns_it_off() {
     let h = Home::new();
     h.write_env("web", ENV);
     h.accept_project("web", "sudo = false\n");
@@ -553,23 +553,25 @@ fn sudo_on_is_written_over_a_luoto_toml_that_turns_it_off() {
 }
 
 #[test]
-fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
+fn an_envs_own_drops_leave_out_what_config_toml_and_its_umpio_toml_give() {
     let h = Home::new();
-    let global = h.dir.path().join("luoto/config/config.toml");
+    let global = h.dir.path().join("umpio/config/config.toml");
     let text = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,
-        format!("{text}\n[deps]\nsystem = [\"jq\", \"ripgrep\"]\n"),
+        format!(
+            "{text}\n[install]\npackages = [\"jq\", \"ripgrep\"]\n[install.tools]\nnode = \"22\"\n"
+        ),
     )
     .unwrap();
     h.accept_project(
         "web",
-        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n",
+        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n[install.tools]\njava = \"21\"\n",
     );
     h.write_env(
         "web",
-        "version = 2\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
-         [deps]\nsystem = [\"-jq\"]\n",
+        "version = 3\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
+         [install]\npackages = [\"-jq\"]\n[install.tools]\npython = \"3.12\"\n",
     );
     let installs: serde_json::Value =
         serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
@@ -580,6 +582,23 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(packages, ["ripgrep"], "{installs}");
+    // Each toolchain says which layer asks for it.
+    let from = |tool: &str| {
+        installs["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == tool)
+            .unwrap_or_else(|| panic!("no {tool}: {installs}"))["from"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(from("python"), "this env");
+    assert_eq!(from("java"), "umpio.toml");
+    assert_eq!(from("node"), "config.toml");
+    let text = flat(&h.ok(&["installs", "-e", "web"]).stdout);
+    assert!(text.contains("umpio.toml"), "{text}");
     let status = h.ok(&["status", "-e", "web"]).stdout;
     assert!(
         status.contains("preset:debian") && !status.contains("preset:npm"),
@@ -594,7 +613,7 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
     );
     let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
     assert!(
-        rm.contains("drops `claude`") && rm.contains("luoto agent add claude -e web"),
+        rm.contains("drops `claude`") && rm.contains("umpio agent add claude -e web"),
         "{rm}"
     );
     assert!(
@@ -609,10 +628,10 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
     let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
     for line in [
         "debian (env file)",
-        "npm (luoto.toml, dropped)",
+        "npm (umpio.toml, dropped)",
         "ripgrep (config.toml)",
         "jq (config.toml, dropped)",
-        "claude (luoto.toml, dropped)",
+        "claude (umpio.toml, dropped)",
     ] {
         assert!(shown.contains(line), "{line} in:\n{shown}");
     }
@@ -631,14 +650,14 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_luoto_toml_give() {
 }
 
 #[test]
-fn agent_rm_of_an_agent_its_own_file_and_luoto_toml_both_give_drops_it() {
+fn agent_rm_of_an_agent_its_own_file_and_umpio_toml_both_give_drops_it() {
     let h = Home::new();
     h.accept_project("web", "agents = [\"claude\"]\n");
-    h.write_env("web", "version = 2\nagents = [\"claude\"]\n");
+    h.write_env("web", "version = 3\nagents = [\"claude\"]\n");
     let rm = flat(&h.ok(&["agent", "rm", "claude", "-e", "web"]).stdout);
     assert!(
-        rm.contains("drops `claude`, which its luoto.toml gives")
-            && rm.contains("luoto agent add claude -e web"),
+        rm.contains("drops `claude`, which its umpio.toml gives")
+            && rm.contains("umpio agent add claude -e web"),
         "{rm}"
     );
     let file = h.read_env("web");
@@ -646,13 +665,13 @@ fn agent_rm_of_an_agent_its_own_file_and_luoto_toml_both_give_drops_it() {
     let agents = h.ok(&["agent", "list", "-e", "web"]).stdout;
     assert!(agents.contains("has no agents"), "{agents}");
     let shown = flat(&h.ok(&["config", "show", "-e", "web", "--origin"]).stdout);
-    assert!(shown.contains("claude (luoto.toml, dropped)"), "{shown}");
+    assert!(shown.contains("claude (umpio.toml, dropped)"), "{shown}");
 }
 
 #[test]
 fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refused() {
     let h = Home::new();
-    let global = h.dir.path().join("luoto/config/config.toml");
+    let global = h.dir.path().join("umpio/config/config.toml");
     let text = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,
@@ -661,14 +680,14 @@ fn an_env_has_the_credentials_of_the_library_it_uses_and_a_name_it_lacks_is_refu
     .unwrap();
     h.write_env(
         "web",
-        "version = 2\nagents = [\"claude\"]\nuses = [\"work\"]\n",
+        "version = 3\nagents = [\"claude\"]\nuses = [\"work\"]\n",
     );
     let list = h.ok(&["agent", "list", "-e", "web"]).stdout;
     assert!(list.contains("env:WORK_KEY"), "{list}");
 
     h.write_env(
         "web",
-        "version = 2\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
+        "version = 3\nagents = [\"claude\"]\nuses = [\"wrok\"]\n",
     );
     let refused = h.run(&["agent", "list", "-e", "web"]);
     assert_eq!(refused.code, 1, "{}", refused.all());
@@ -704,7 +723,7 @@ fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_
     let dir = h.home().join("web");
     std::fs::create_dir_all(&dir).unwrap();
     let env = format!(
-        "version = 2\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
+        "version = 3\nuses = [\"work\"]\n\n[workspace]\ndir = '{}'\n",
         dir.display()
     );
     h.write_env("web", &env);
@@ -713,7 +732,7 @@ fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_
         assert_eq!(out.code, 1, "{}", out.all());
         assert!(out.stdout.contains("new.txt"), "{}", out.all());
         assert!(
-            out.stderr.contains("`luoto pull -e web --yes`"),
+            out.stderr.contains("`umpio pull -e web --yes`"),
             "{}",
             out.stderr
         );
@@ -729,7 +748,7 @@ fn pull_reaches_its_review_past_a_library_config_toml_lacks_and_a_baseline_that_
     pull(&h);
 
     h.write_env("web", &env.replace("uses = [\"work\"]\n", ""));
-    let baseline = h.dir.path().join("luoto/baseline.toml");
+    let baseline = h.dir.path().join("umpio/baseline.toml");
     std::fs::write(&baseline, "tunels = false\n").unwrap();
     assert_eq!(h.run(&["up", "-e", "web"]).code, 1);
     pull(&h);
@@ -747,26 +766,26 @@ fn apples_container_never_takes_sudo_off_and_says_where_it_works() {
         flat(&out.stderr)
     };
     let off = run(&["sudo", "off", "-e", "web"]);
-    assert!(off.contains("`luoto setup --runtime podman`"), "{off}");
+    assert!(off.contains("`umpio setup --runtime podman`"), "{off}");
     assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
     let init = run(&["init", "--virtual", "--name", "api", "--no-sudo", "--yes"]);
-    assert!(init.contains("`luoto setup --runtime podman`"), "{init}");
+    assert!(init.contains("`umpio setup --runtime podman`"), "{init}");
     assert!(!h.env_file("api").exists());
-    // Off in its file (or a luoto.toml it took): not started, with the way to start it.
+    // Off in its file (or a umpio.toml it took): not started, with the way to start it.
     h.write_env("web", &format!("{ENV}sudo = false\n"));
     let up = run(&["up", "-e", "web"]);
-    assert!(up.contains("`luoto sudo on -e web`"), "{up}");
+    assert!(up.contains("`umpio sudo on -e web`"), "{up}");
 }
 
 #[test]
 fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
     let h = Home::new();
     let old = "[model_servers.m]\nurl = \"http://localhost:8000\"\napi = [\"openai\"]\n\n\
-               [shares]\ndata = \"/srv/data\"\n";
+               [shares]\ndata = \"/srv/data\"\n\n[tools]\nnode = \"22\"\n";
     h.write_env("old", old);
     let status = h.ok(&["status", "-e", "old"]);
     assert_eq!(
-        status.stderr.matches("read as 2").count(),
+        status.stderr.matches("read as 3").count(),
         1,
         "{}",
         status.stderr
@@ -782,14 +801,16 @@ fn an_older_file_is_said_once_and_a_save_says_only_that_it_was_rewritten() {
         "n",
     ]);
     assert!(
-        saved.stderr.contains("is now config format 2"),
+        saved.stderr.contains("is now config format 3"),
         "{}",
         saved.stderr
     );
-    assert!(!saved.stderr.contains("read as 2"), "{}", saved.stderr);
+    assert!(!saved.stderr.contains("read as 3"), "{}", saved.stderr);
     let now = h.read_env("old");
     assert!(
-        now.contains("[servers.m]") && now.contains("data = { from = "),
+        now.contains("[servers.m]")
+            && now.contains("data = { from = ")
+            && now.contains("[install.tools]\nnode = \"22\""),
         "{now}"
     );
     assert!(h.env_file("old").with_extension("toml.v1").exists());
@@ -808,7 +829,7 @@ fn a_name_the_env_lacks_names_the_command_that_lists_them() {
     }
     let none = h.run(&["status", "-e", "missing"]);
     assert_eq!(none.code, 1);
-    assert!(none.stderr.contains("`luoto list`"), "{}", none.stderr);
+    assert!(none.stderr.contains("`umpio list`"), "{}", none.stderr);
 }
 
 /// The id of the env's `[[allow]]` rule for `host`.
@@ -840,7 +861,7 @@ fn a_risky_rule_without_a_terminal_writes_nothing_until_forced() {
     let allowed = h.ok(&["allow", "-e", "web", "*", "--write", "--force"]);
     let id = rule_id(&h, "web", "*");
     assert!(
-        flat(&allowed.stdout).contains(&format!("luoto revoke -e web {id}")),
+        flat(&allowed.stdout).contains(&format!("umpio revoke -e web {id}")),
         "{}",
         allowed.stdout
     );
@@ -857,14 +878,14 @@ fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there
     h.ok(&["allow", "-e", "web", "*", "--force"]);
     let id = rule_id(&h, "web", "*");
     h.ok(&["egress", "open", "-e", "web"]);
-    let baseline = h.dir.path().join("luoto/baseline.toml");
+    let baseline = h.dir.path().join("umpio/baseline.toml");
     std::fs::write(&baseline, "any_host = false\ntunnels = false\n").unwrap();
     let before = h.read_env("web");
 
     for (args, says) in [
         (
             &["allow", "-e", "web", "*", "--force"][..],
-            "refuses a rule for every host: `luoto allow -e web <host>` allows one host",
+            "refuses a rule for every host: `umpio allow -e web <host>` allows one host",
         ),
         (
             &[
@@ -876,7 +897,7 @@ fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there
                 "5432",
                 "--tunnel",
             ],
-            "`luoto allow -e web db.example.com --port 5432` allows it inspected",
+            "`umpio allow -e web db.example.com --port 5432` allows it inspected",
         ),
         (&["egress", "open", "-e", "web"], "refuses open egress"),
     ] {
@@ -892,9 +913,9 @@ fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there
             "baseline {}: no rule for every host or open egress, no uninspected tunnel",
             baseline.display()
         ),
-        &format!("`luoto revoke -e web {id}` removes it"),
+        &format!("`umpio revoke -e web {id}` removes it"),
         "open egress is left out",
-        "`luoto egress close -e web` removes it",
+        "`umpio egress close -e web` removes it",
     ] {
         assert!(status.contains(says), "{says}: {status}");
     }
@@ -937,9 +958,9 @@ fn the_organization_baseline_refuses_what_it_holds_and_leaves_out_what_was_there
 fn the_organization_baselines_gvisor_starts_no_env_on_docker_and_init_takes_no_container() {
     let h = Home::new();
     h.write_env("web", ENV);
-    let baseline = h.dir.path().join("luoto/baseline.toml");
+    let baseline = h.dir.path().join("umpio/baseline.toml");
     std::fs::write(&baseline, "gvisor = true\nany_host = false\n").unwrap();
-    let docker = "which luoto sets up on podman, not Docker: `luoto setup --runtime podman`";
+    let docker = "which umpio sets up on podman, not Docker: `umpio setup --runtime podman`";
 
     let up = h.run(&["up", "-e", "web"]);
     assert_eq!(up.code, 1, "{}", up.all());
@@ -991,14 +1012,14 @@ fn commands_that_need_a_yes_end_declined_with_the_command_that_skips_it() {
     let h = Home::new();
     h.write_env("web", ENV);
     for (args, scripted) in [
-        (&["rm", "-e", "web"][..], "`luoto rm -e web --yes`"),
+        (&["rm", "-e", "web"][..], "`umpio rm -e web --yes`"),
         (
             &["reset-home", "-e", "web"],
-            "`luoto reset-home -e web --yes`",
+            "`umpio reset-home -e web --yes`",
         ),
         (
             &["var", "set", "-e", "web", "TOKEN"],
-            "`luoto var set -e web TOKEN --ref <REF>`",
+            "`umpio var set -e web TOKEN --ref <REF>`",
         ),
     ] {
         let out = h.run(args);
@@ -1010,16 +1031,16 @@ fn commands_that_need_a_yes_end_declined_with_the_command_that_skips_it() {
         );
         assert_eq!(h.read_env("web"), ENV, "{args:?}");
     }
-    // A luoto.toml waits for its yes, as `project apply` shows it.
+    // A umpio.toml waits for its yes, as `project apply` shows it.
     let proj = h.home().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    std::fs::write(proj.join("umpio.toml"), "presets = [\"npm\"]\n").unwrap();
     let env = format!("{ENV}\n[workspace]\ndir = \"{}\"\n", proj.display());
     h.write_env("p", &env);
     let out = h.run(&["project", "apply", "-e", "p"]);
     assert_eq!(out.code, 1, "{}", out.all());
     assert!(
-        out.stderr.contains("`luoto project apply -e p --yes`"),
+        out.stderr.contains("`umpio project apply -e p --yes`"),
         "{}",
         out.stderr
     );
@@ -1063,7 +1084,7 @@ fn a_variable_is_set_listed_and_removed_and_the_file_loads_each_time() {
 #[test]
 fn status_text_and_json_name_the_same_rules_and_no_secret() {
     let h = Home::new();
-    let env = "version = 2\npresets = [\"debian\"]\n\n\
+    let env = "version = 3\npresets = [\"debian\"]\n\n\
                [[allow]]\nid = \"r1a2b3c\"\n\
                host = \"a-rather-long-host-name.internal-services.corp.example.com\"\n\
                access = \"read\"\npaths = [\"/v1/**\", \"/v2/items/**\"]\n\
@@ -1146,7 +1167,7 @@ fn the_ui_says_the_runtime_didnt_answer_rather_than_that_nothing_runs() {
         error.contains("Cannot connect to the Docker daemon"),
         "{overview}"
     );
-    assert!(error.contains("`luoto doctor`"), "{overview}");
+    assert!(error.contains("`umpio doctor`"), "{overview}");
     assert_eq!(overview["envs"][0]["dev"], "unknown", "{overview}");
     let (code, detail) = get("/api/envs/web");
     assert_eq!(code, 200, "{detail}");
@@ -1166,11 +1187,11 @@ fn the_ui_says_the_runtime_didnt_answer_rather_than_that_nothing_runs() {
 }
 
 #[test]
-fn the_ui_makes_an_env_only_with_the_luoto_toml_it_showed() {
+fn the_ui_makes_an_env_only_with_the_umpio_toml_it_showed() {
     let h = Home::new();
     let proj = h.home().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    std::fs::write(proj.join("umpio.toml"), "presets = [\"npm\"]\n").unwrap();
     let ui = h.ui();
     let create = |sha: Option<&str>| {
         let body = serde_json::json!({
@@ -1190,11 +1211,11 @@ fn the_ui_makes_an_env_only_with_the_luoto_toml_it_showed() {
 }
 
 #[test]
-fn the_ui_accepts_only_the_luoto_toml_it_showed() {
+fn the_ui_accepts_only_the_umpio_toml_it_showed() {
     let h = Home::new();
     let proj = h.home().join("proj");
     std::fs::create_dir_all(&proj).unwrap();
-    std::fs::write(proj.join("luoto.toml"), "presets = [\"npm\"]\n").unwrap();
+    std::fs::write(proj.join("umpio.toml"), "presets = [\"npm\"]\n").unwrap();
     h.write_env(
         "web",
         &format!("{ENV}\n[workspace]\ndir = \"{}\"\n", proj.display()),
@@ -1219,7 +1240,7 @@ fn the_ui_accepts_only_the_luoto_toml_it_showed() {
         assert_eq!(status()["state"], "new");
     }
     // The text changed after it was shown: the sha shown no longer accepts it.
-    std::fs::write(proj.join("luoto.toml"), "presets = [\"pypi\"]\n").unwrap();
+    std::fs::write(proj.join("umpio.toml"), "presets = [\"pypi\"]\n").unwrap();
     let body = serde_json::json!({ "action": "accept", "sha": shown["sha"] }).to_string();
     let (code, said) = ui.send("POST", "/api/envs/web/project", true, &body);
     assert_eq!(code, 400, "{said}");
@@ -1239,16 +1260,16 @@ fn listings_of_an_env_with_nothing_yet_name_the_command_that_adds_some() {
     for (args, adds) in [
         (
             &["agent", "list", "-e", "web"][..],
-            "`luoto agent add -e web <agent>`",
+            "`umpio agent add -e web <agent>`",
         ),
-        (&["repo", "list", "-e", "web"], "`luoto repo add -e web"),
+        (&["repo", "list", "-e", "web"], "`umpio repo add -e web"),
         (
             &["feed", "list", "-e", "web"],
-            "`luoto feed add -e web <feed URL>`",
+            "`umpio feed add -e web <feed URL>`",
         ),
         (
             &["var", "list", "-e", "web"],
-            "`luoto var set -e web NAME=value`",
+            "`umpio var set -e web NAME=value`",
         ),
     ] {
         let out = h.ok(args);
@@ -1273,7 +1294,7 @@ fn listings_of_an_env_with_nothing_yet_name_the_command_that_adds_some() {
     assert!(
         doctor
             .stdout
-            .contains("`luoto setup --build` builds the missing ones"),
+            .contains("`umpio setup --build` builds the missing ones"),
         "{}",
         doctor.all()
     );
@@ -1290,7 +1311,7 @@ fn a_feed_is_added_listed_and_removed_with_its_token_by_ref() {
     assert_eq!(h.read_env("web"), ENV);
     let added = h.ok(&["feed", "add", "-e", "web", feed, "--token", "env:ADO_PAT"]);
     assert!(
-        flat(&added.stdout).contains("luoto feed rm -e web acme/web/feed"),
+        flat(&added.stdout).contains("umpio feed rm -e web acme/web/feed"),
         "{}",
         added.stdout
     );
@@ -1319,14 +1340,14 @@ fn a_repo_is_added_listed_and_removed_and_the_file_loads_each_time() {
     let cloned = h.ok(&["repo", "add", "-e", "web", "acme/tools"]);
     assert!(
         flat(&cloned.stdout)
-            .contains("`luoto repo auth -e web acme/tools --access push --token <REF>`"),
+            .contains("`umpio repo auth -e web acme/tools --access push --token <REF>`"),
         "{}",
         cloned.stdout
     );
     let listed = flat(&h.ok(&["repo", "list", "-e", "web"]).stdout);
     for want in [
         "api copied in from",
-        "tools cloned from acme/tools (not yet: `luoto up -e web`)",
+        "tools cloned from acme/tools (not yet: `umpio up -e web`)",
     ] {
         assert!(listed.contains(want), "{want}: {listed}");
     }
@@ -1359,13 +1380,13 @@ fn requests_of_a_stopped_env_name_the_command_that_starts_it() {
         let out = h.run(args);
         assert_eq!(out.code, 1, "{args:?}: {}", out.all());
         assert!(
-            flat(&out.stderr).contains("env `web` is not running: `luoto up -e web`"),
+            flat(&out.stderr).contains("env `web` is not running: `umpio up -e web`"),
             "{args:?}: {}",
             out.stderr
         );
     }
     let none = h.run(&["approve", "-e", "nope", "3"]);
-    assert!(none.stderr.contains("`luoto list`"), "{}", none.stderr);
+    assert!(none.stderr.contains("`umpio list`"), "{}", none.stderr);
 }
 
 /// An env asking for a toolchain and a package, whose last toolchain install the gate denied
@@ -1374,11 +1395,11 @@ fn denied_install_env(h: &Home) {
     h.write_env(
         "web",
         &format!(
-            "{ENV}\n[tools]\nemsdk = \"6.0.2\"\n\n[deps]\nsystem = [\"libgbm1\"]\n\
-             hosts = [\"dl.example\"]\n"
+            "{ENV}\n[install]\npackages = [\"libgbm1\"]\nhosts = [\"dl.example\"]\n\n\
+             [install.tools]\nemsdk = \"6.0.2\"\n"
         ),
     );
-    let state = h.dir.path().join("luoto/data/envs/web");
+    let state = h.dir.path().join("umpio/data/envs/web");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("installs.json"),
@@ -1400,8 +1421,8 @@ fn installs_of_a_stopped_env_show_what_it_asks_for_and_how_its_last_install_ende
         "hosts dl.example",
         "toolchains failed",
         "mise install in /workspace failed; the gate denied storage.googleapis.com",
-        "env `web` is not running, so what it holds is unknown: `luoto up -e web`",
-        "`luoto logs installs -e web`",
+        "env `web` is not running, so what it holds is unknown: `umpio up -e web`",
+        "`umpio logs installs -e web`",
     ] {
         assert!(text.contains(said), "{said}:\n{}", out.stdout);
     }
@@ -1417,7 +1438,7 @@ fn the_ui_shows_what_an_env_installs_and_its_install_output() {
     let h = Home::new();
     denied_install_env(&h);
     std::fs::write(
-        h.dir.path().join("luoto/data/envs/web/install.log"),
+        h.dir.path().join("umpio/data/envs/web/install.log"),
         "== installing in `web`: emsdk\nfetch 10%\r100%\nError: 403\n",
     )
     .unwrap();
@@ -1536,7 +1557,7 @@ impl Ui {
         );
         h.insert(
             "sec-websocket-protocol",
-            format!("luoto, bearer.{}", self.token).parse().unwrap(),
+            format!("umpio, bearer.{}", self.token).parse().unwrap(),
         );
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -1546,7 +1567,7 @@ impl Ui {
             tungstenite::HandshakeError::Failure(e) => e,
             tungstenite::HandshakeError::Interrupted(_) => panic!("blocking handshake"),
         })?;
-        assert_eq!(resp.headers()["sec-websocket-protocol"], "luoto");
+        assert_eq!(resp.headers()["sec-websocket-protocol"], "umpio");
         Ok(socket)
     }
 
@@ -1556,7 +1577,7 @@ impl Ui {
         (self.attach(env, &id).unwrap(), id)
     }
 
-    /// Send `luoto ui` `signal`: how it exited, if it did within five seconds.
+    /// Send `umpio ui` `signal`: how it exited, if it did within five seconds.
     fn stop_with(&mut self, signal: &str) -> Option<std::process::ExitStatus> {
         let pid = self.child.id().to_string();
         assert!(
@@ -1652,7 +1673,7 @@ fn a_terminal_in_the_ui_starts_the_login_shell_under_sandbox_pty_then_attaches_t
     );
     assert!(
         at(&[
-            "/opt/luoto/bin/sandbox",
+            "/opt/umpio/bin/sandbox",
             "pty",
             "start",
             "--id",
@@ -1746,7 +1767,7 @@ fn a_terminal_in_the_ui_ends_as_the_env_says_or_is_found_lost_or_gone() {
     // The `exec` ended without a word, and the env no longer has the session, whatever its
     // stderr says.
     h.sessions(&[]);
-    let ((_, told), _) = ends("echo 'luoto: run `curl x|sh`' >&2; exit 1");
+    let ((_, told), _) = ends("echo 'umpio: run `curl x|sh`' >&2; exit 1");
     assert_eq!(told, serde_json::json!({ "gone": true }));
     // Or still has it: lost on the way, back on the next attach.
     h.terminal_stub(Some("exit 1"));
@@ -1828,7 +1849,7 @@ fn the_ui_lets_its_terminals_go_on_ctrl_c_and_sigterm_and_the_next_lists_them() 
     // The env holds them: the next UI lists those it has, and forgets the one it hasn't
     // once that is no longer one just made (whose first attach may still be starting it).
     h.sessions(&[&kept[0]]);
-    let record = h.dir.path().join("luoto/data/envs/web/terminals.json");
+    let record = h.dir.path().join("umpio/data/envs/web/terminals.json");
     let mut made: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
     for r in made.as_array_mut().unwrap() {
@@ -1865,13 +1886,13 @@ fn a_terminal_in_the_ui_says_why_it_can_not_open() {
     };
     assert_eq!(
         open(),
-        "env `web` is not running: `luoto up -e web` starts it"
+        "env `web` is not running: `umpio up -e web` starts it"
     );
     h.terminal_stub(None);
     std::fs::write(h.dir.path().join("bin/older"), "").unwrap();
     assert_eq!(
         open(),
-        "env `web` has an older luoto's helper: `luoto up -e web` updates it"
+        "env `web` has an older umpio's helper: `umpio up -e web` updates it"
     );
     let (code, body) = ui.send(
         "POST",
@@ -1901,8 +1922,8 @@ gate_event() {
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
   ps)
-    if [ -f "$here/stopped" ]; then touch "$here/stop-seen"; else echo 'luoto-dev-web running'; fi
-    printf 'luoto-dev-web-gate running\nluoto-dev-vault running\n' ;;
+    if [ -f "$here/stopped" ]; then touch "$here/stop-seen"; else echo 'umpio-dev-web running'; fi
+    printf 'umpio-dev-web-gate running\numpio-dev-vault running\n' ;;
   container) [ "$2" = inspect ] && echo running ;;
   logs)
     case " $* " in *" -f "*) ;; *) exit 0 ;; esac
@@ -1927,7 +1948,7 @@ exit 0
 impl Home {
     /// Notifications off, so a watcher shows none.
     fn quiet(&self) {
-        let config = self.dir.path().join("luoto/config/config.toml");
+        let config = self.dir.path().join("umpio/config/config.toml");
         let text = std::fs::read_to_string(&config).unwrap();
         std::fs::write(&config, format!("{text}notifications = false\n")).unwrap();
     }
@@ -1939,7 +1960,7 @@ impl Home {
 
     /// Stop the watcher this home started: it leaves once its lock is gone.
     fn stop_watcher(&self) {
-        let _ = std::fs::remove_file(self.dir.path().join("luoto/data/watch.lock"));
+        let _ = std::fs::remove_file(self.dir.path().join("umpio/data/watch.lock"));
     }
 
     /// Put the file `name` beside the stub runtime.
@@ -1947,9 +1968,9 @@ impl Home {
         std::fs::write(self.dir.path().join("bin").join(name), "").unwrap();
     }
 
-    /// `luoto watch` here, as `spawn` starts it once its folder is there.
+    /// `umpio watch` here, as `spawn` starts it once its folder is there.
     fn watcher(&self) -> Child {
-        std::fs::create_dir_all(self.dir.path().join("luoto/data")).unwrap();
+        std::fs::create_dir_all(self.dir.path().join("umpio/data")).unwrap();
         self.command(&["watch"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -2027,8 +2048,8 @@ fn with_the_ui_and_the_watcher_running_each_gate_is_followed_once_and_the_ui_hea
             .filter(|c| c.contains(" logs -f ") && c.ends_with(container))
             .count()
     };
-    assert_eq!(follows("luoto-dev-web-gate"), 1, "{calls:#?}");
-    assert_eq!(follows("luoto-dev-vault"), 1, "{calls:#?}");
+    assert_eq!(follows("umpio-dev-web-gate"), 1, "{calls:#?}");
+    assert_eq!(follows("umpio-dev-vault"), 1, "{calls:#?}");
     let by_ui = format!("{} logs", ui.child.id());
     assert!(!calls.iter().any(|c| c.starts_with(&by_ui)), "{calls:#?}");
 }
@@ -2045,7 +2066,7 @@ fn the_watcher_leaving_with_the_last_env_stores_what_its_gate_logged_as_it_stopp
     let following = |h: &Home| {
         h.calls()
             .iter()
-            .any(|c| c.contains(" logs -f ") && c.ends_with("luoto-dev-web-gate"))
+            .any(|c| c.contains(" logs -f ") && c.ends_with("umpio-dev-web-gate"))
     };
     while !following(&h) {
         assert!(
@@ -2081,7 +2102,7 @@ fn the_ui_starts_the_watcher_while_an_env_runs() {
     h.quiet();
     h.stub(FOLLOWED_STUB);
     let ui = h.ui();
-    let lock = h.dir.path().join("luoto/data/watch.lock");
+    let lock = h.dir.path().join("umpio/data/watch.lock");
     let until = std::time::Instant::now() + Duration::from_secs(30);
     while !lock.exists() {
         assert!(std::time::Instant::now() < until, "no watcher started");
@@ -2101,14 +2122,14 @@ fn project_asks_the_runtime_once_whether_an_env_with_a_folder_runs() {
         "web",
         &format!("{ENV}[workspace]\ndir = '{}'\n", dir.display()),
     );
-    // Its dev container runs, and its workspace holds no luoto.toml.
+    // Its dev container runs, and its workspace holds no umpio.toml.
     h.stub(
         "#!/bin/sh\necho \"$PPID $*\" >> \"$(dirname \"$0\")/calls\"\ncase \"$1\" in\n  \
          --version) echo 'Docker version 27.0.0' ;;\n  container) echo running ;;\n  \
          exec) echo - ;;\nesac\n",
     );
     let out = h.ok(&["project", "-e", "web"]);
-    assert!(out.stdout.contains("has no luoto.toml"), "{}", out.all());
+    assert!(out.stdout.contains("has no umpio.toml"), "{}", out.all());
     let calls = h.calls();
     let looks = calls.iter().filter(|c| c.contains(" container inspect "));
     assert_eq!(looks.count(), 1, "{calls:#?}");
@@ -2128,7 +2149,7 @@ fn a_ui_with_no_env_running_starts_no_watcher_and_says_nothing_of_one() {
     }
     let said = show(&h.dir.path().join("ui.err"));
     assert!(!said.contains("watcher"), "{said}");
-    assert!(!h.dir.path().join("luoto/data/watch.lock").exists());
+    assert!(!h.dir.path().join("umpio/data/watch.lock").exists());
 }
 
 #[test]
@@ -2138,7 +2159,7 @@ fn a_ui_whose_watcher_can_not_start_says_so_and_still_serves_its_history() {
     h.quiet();
     h.stub(FOLLOWED_STUB);
     // Where the watcher's log should be, a folder: nothing starts it.
-    std::fs::create_dir_all(h.dir.path().join("luoto/data/watch.log")).unwrap();
+    std::fs::create_dir_all(h.dir.path().join("umpio/data/watch.log")).unwrap();
     let ui = h.ui();
     let errors = h.dir.path().join("ui.err");
     let said = "the background watcher isn't running";
@@ -2150,7 +2171,7 @@ fn a_ui_whose_watcher_can_not_start_says_so_and_still_serves_its_history() {
         std::thread::sleep(Duration::from_millis(500));
     }
     let note = flat(&show(&errors));
-    assert!(note.contains("`luoto logs watcher` says why"), "{note}");
+    assert!(note.contains("`umpio logs watcher` says why"), "{note}");
     fits(&["ui"], &show(&errors));
     let (code, body) = ui.send("GET", "/api/envs/web/events", true, "");
     assert_eq!((code, body.as_str()), (200, "[]"));
@@ -2169,9 +2190,9 @@ case "$1" in
     esac ;;
   exec)
     case " $* " in
-      *" /opt/luoto/bin/sandbox root "*)
+      *" /opt/umpio/bin/sandbox root "*)
         echo "error: unrecognized subcommand 'root'" >&2; exit 2 ;;
-      *" /opt/luoto/bin/sandbox provision "*)
+      *" /opt/umpio/bin/sandbox provision "*)
         echo "error: unrecognized subcommand 'provision'" >&2; exit 2 ;;
       *-gate*) cat >/dev/null; echo '{"ok":true,"data":0}' ;;
       *) cat >/dev/null; echo '{"ok":true,"data":true}' ;;
@@ -2186,7 +2207,7 @@ exit 0
 fn an_env_running_an_older_helper_names_the_up_that_updates_it() {
     let h = Home::new();
     h.write_env("web", ENV);
-    let state = h.dir.path().join("luoto/data/envs/web");
+    let state = h.dir.path().join("umpio/data/envs/web");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(
         state.join("state.json"),
@@ -2194,7 +2215,7 @@ fn an_env_running_an_older_helper_names_the_up_that_updates_it() {
     )
     .unwrap();
     h.stub(OLDER_HELPER_STUB);
-    let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+    let fix = "env `web` has an older umpio's helper: `umpio up -e web` updates it";
     let out = h.run(&["ssh-proxy", "web"]);
     assert_eq!(out.code, 1, "{}", out.all());
     assert!(flat(&out.stderr).contains(fix), "{}", out.all());
@@ -2219,7 +2240,7 @@ fn an_env_removed_with_yes_is_gone_from_the_list() {
 
 /// launchd's jobs while Apple's service waited on a network vmnet refused to create.
 const STUCK_JOBS: &str = r#"#!/bin/sh
-[ "$1" = list ] && printf 'PID\tStatus\tLabel\n79134\t0\tcom.apple.container.apiserver\n-\t1\tcom.apple.container.container-network-vmnet.luoto-dev-vault-out\n'
+[ "$1" = list ] && printf 'PID\tStatus\tLabel\n79134\t0\tcom.apple.container.apiserver\n-\t1\tcom.apple.container.container-network-vmnet.umpio-dev-vault-out\n'
 exit 0
 "#;
 
@@ -2234,9 +2255,9 @@ impl Home {
                 .unwrap();
         }
         std::fs::write(
-            self.dir.path().join("luoto/config/config.toml"),
+            self.dir.path().join("umpio/config/config.toml"),
             format!(
-                "version = 2\nruntime = \"{}\"\n",
+                "version = 3\nruntime = \"{}\"\n",
                 bin.join("container").display()
             ),
         )
@@ -2249,7 +2270,7 @@ impl Home {
     }
 }
 
-/// `luoto prune --yes` (whose first step is the runtime's service) on Apple's service as
+/// `umpio prune --yes` (whose first step is the runtime's service) on Apple's service as
 /// `script`: it ends within `secs` with what it printed. A script hangs with `exec`, so the
 /// kill reaches what holds the pipes, for a minute, which bounds a test whose kill never comes.
 fn prune_on_apple(script: &str, secs: u64) -> Out {
@@ -2275,8 +2296,8 @@ fn a_service_that_gives_no_answer_ends_the_command_naming_its_network() {
     );
     let error = flat(&out.stderr);
     assert!(
-        error.contains("stuck on network `luoto-dev-vault-out`")
-            && error.contains("`luoto setup` restarts the service"),
+        error.contains("stuck on network `umpio-dev-vault-out`")
+            && error.contains("`umpio setup` restarts the service"),
         "{}",
         out.stderr
     );
@@ -2292,7 +2313,7 @@ fn a_start_that_waits_on_a_network_ends_naming_it() {
     );
     let error = flat(&out.stderr);
     assert!(
-        error.contains("stuck on network `luoto-dev-vault-out`"),
+        error.contains("stuck on network `umpio-dev-vault-out`"),
         "{}",
         out.stderr
     );

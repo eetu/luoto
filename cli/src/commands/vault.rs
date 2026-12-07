@@ -4,16 +4,24 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 
+use crate::credentials::{self, VaultState};
 use crate::env::{self, Ctx};
 use crate::{ctl, sync, workspace};
 
-/// What `status` and `vault status` say of a locked vault.
-pub(super) const LOCKED: &str = "locked: `luoto vault unlock` (or `luoto up`) loads the secrets";
+/// What `status` and `vault status` say of the vault.
+pub(super) fn said(state: VaultState) -> &'static str {
+    match state {
+        VaultState::Unlocked => "unlocked",
+        VaultState::Locked => "locked: `umpio vault unlock` (or `umpio up`) loads the secrets",
+        VaultState::Unused => "no secrets in use",
+    }
+}
 
 pub fn vault_status() -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let v = ctl::vault_status(&ctx.rt)?;
-    println!("vault {}", if v.locked { LOCKED } else { "unlocked" });
+    let state = credentials::vault_state(&v, || credentials::any_needed(&ctx));
+    println!("vault {}", said(state));
     for e in &v.envs {
         println!(
             "  {:<20} {}{}",
@@ -64,7 +72,7 @@ pub fn reload(env: Option<&str>) -> Result<ExitCode> {
         ),
     };
     if refs.is_empty() {
-        out!("the vault holds no secrets to read again (`luoto vault unlock` loads them)");
+        out!("the vault holds no secrets to read again (`umpio vault unlock` loads them)");
         return Ok(ExitCode::SUCCESS);
     }
     let r = crate::progress::step(
@@ -96,8 +104,8 @@ pub fn lock() -> Result<ExitCode> {
     }
     out!(
         "vault locked: credentials wiped from the vault and every gate; credentialed hosts \
-         return 403 until `luoto vault unlock` (sandbox secrets already in running envs stay until \
-         `luoto down`)"
+         return 403 until `umpio vault unlock` (sandbox secrets already in running envs stay until \
+         `umpio down`)"
     );
     Ok(ExitCode::SUCCESS)
 }

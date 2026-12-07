@@ -7,7 +7,7 @@
   // The env's folder (or the remote its workspace is cloned from, in the env) and its repos,
   // and a reviewed pull of what changed in the env's copies: the folder's, and each repo's
   // copied in from a folder of its own. An env without a folder pulls only in a terminal
-  // (`luoto pull --to`). The plan belongs to one env: the parent keys this section on it.
+  // (`umpio pull --to`). The plan belongs to one env: the parent keys this section on it.
   const d = $derived(app.detail);
   const row = $derived(app.overview?.envs.find((e) => e.name === app.env));
   const dir = $derived(row?.dir ?? null);
@@ -36,12 +36,12 @@
     if (!result) return;
     const skipped = result.skipped ? `, skipped ${result.skipped} risky` : "";
     const kept = result.conflicts ? `, kept ${result.conflicts} of yours` : "";
-    // Which ones and why: `luoto pull` in a terminal names them.
+    // Which ones and why: `umpio pull` in a terminal names them.
     const failed = result.failed.length ? `, ${result.failed.length} not written` : "";
     say(`wrote ${plural(result.written, "file")}${skipped}${kept}${failed}`);
   }
 
-  // A file changed here too is never written from the UI: `luoto pull --overwrite` does.
+  // A file changed here too is never written from the UI: `umpio pull --overwrite` does.
   const conflict = (e: { change: string }) => e.change === "conflict";
   const entries = $derived(pull?.plans.flatMap((p) => p.entries) ?? []);
   const anyRisky = $derived(entries.some((e) => e.risky && !conflict(e)));
@@ -61,7 +61,7 @@
       in the env, with nothing on this machine: its work leaves by git push, or a copy to a new
       folder:
     </p>
-    <CopyCommand cmd={`luoto pull -e ${app.env} --to <new folder>`} />
+    <CopyCommand cmd={`umpio pull -e ${app.env} --to <new folder>`} />
   {:else if !dir}
     <p class="label">workspace</p>
     <p class="small">virtual: no folder of its own</p>
@@ -82,7 +82,7 @@
         <span class="muted">{r.kind === "folder" ? "copied in from" : "cloned from"}</span>
         <span class="path">{r.source}</span>
         {#if r.branch}<span class="muted">({r.branch})</span>{/if}
-        {#if r.origin === "project"}<span class="muted">— luoto.toml</span>{/if}
+        {#if r.origin === "project"}<span class="muted">— umpio.toml</span>{/if}
         {#if !r.present}<span class="muted">— on the next up</span>{/if}
       </p>
     {/each}
@@ -93,7 +93,7 @@
       pulls when it stops: what the env changed is written into {dir ? "the folder" : "its folders"}
       with nobody reviewing it
     </p>
-    <CopyCommand cmd={`luoto pull --on-stop off -e ${app.env}`} />
+    <CopyCommand cmd={`umpio pull --on-stop off -e ${app.env}`} />
   {/if}
   {#if d?.last_pull}
     <p class="small" class:warn={d.last_pull.incomplete}>
@@ -147,7 +147,7 @@
             {/if}
             {#if conflicts.length > 0}
               <p class="warn">
-                changed in your folder too — yours are kept (<code>luoto pull --overwrite</code>
+                changed in your folder too — yours are kept (<code>umpio pull --overwrite</code>
                 takes the env's):
               </p>
               {#each conflicts.slice(0, 20) as e, n (n)}

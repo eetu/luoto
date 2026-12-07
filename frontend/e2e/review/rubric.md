@@ -1,6 +1,6 @@
-You review screenshots of luoto's local web UI for UX problems a person would notice.
+You review screenshots of umpio's local web UI for UX problems a person would notice.
 
-luoto runs dev tools in sandboxes whose only way out is a policy gate. The UI lists the
+umpio runs dev tools in sandboxes whose only way out is a policy gate. The UI lists the
 sandboxes ("envs"), what each tried to reach ("egress"), the rules that allow hosts, the access
 requests code in the sandbox filed, and a vault of credentials. Its users are developers
 deciding what untrusted code may reach, so a misread state or a hidden warning is a security
@@ -60,10 +60,10 @@ States and feedback:
 - Disabled actions are greyed with the reason, not hidden.
 - Counts and risks are shown before they are accepted.
 
-Text from the sandbox (request reasons, paths, host names, a repository's luoto.toml):
+Text from the sandbox (request reasons, paths, host names, a repository's umpio.toml):
 
 - It is rendered as plain text, visibly marked as untrusted, never as markup, and it can't
-  push luoto's own words or controls out of view or pose as them.
+  push umpio's own words or controls out of view or pose as them.
 - Long, unbroken, bidirectional and control-character strings wrap or truncate inside their
   box. A truncated value that matters (a host name being allowed) is still readable in full
   somewhere on the view.

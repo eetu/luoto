@@ -91,13 +91,13 @@ pub struct SandboxStatus {
     pub credentialed_hosts: Vec<String>,
     pub recent_denials: Vec<Event>,
     pub requests: Vec<AccessRequest>,
-    /// The env's egress is open (`luoto egress open`): any HTTP(S) host but the credentialed
+    /// The env's egress is open (`umpio egress open`): any HTTP(S) host but the credentialed
     /// ones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<OpenEgress>,
 }
 
-/// An env's open egress (`luoto egress open`).
+/// An env's open egress (`umpio egress open`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct OpenEgress {
     /// When it closes; none: when the user closes it (`open = true`).
@@ -170,12 +170,12 @@ impl std::fmt::Display for RequestStatus {
 }
 
 /// What the sandbox asks to have in the env besides a host: software, a preset's access, or a
-/// variable with a plain value. Approved, it joins the env's config (`[deps] system`,
-/// `[tools]`, `presets`, `[env]`), so it holds for every container the env gets. A secret is
-/// never asked for from inside: the user adds one (`luoto var set NAME`), so the sandbox never
-/// chooses which of theirs it gets. A push is the one that joins nothing: commits the env's
-/// credential may not push (a workflow change), which the user reviews and the CLI pushes from
-/// the host.
+/// variable with a plain value. Approved, it joins the env's config (`[install] packages`,
+/// `[install.tools]`, `presets`, `[env]`), so it holds for every container the env gets. A
+/// secret is never asked for from inside: the user adds one (`umpio var set NAME`), so the
+/// sandbox never chooses which of theirs it gets. A push is the one that joins nothing:
+/// commits the env's credential may not push (a workflow change), which the user reviews and
+/// the CLI pushes from the host.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Install {

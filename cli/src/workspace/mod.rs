@@ -97,7 +97,7 @@ mod tests {
             .unwrap()
             .flatten()
             .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|n| n.starts_with(".luoto-"))
+            .filter(|n| n.starts_with(".umpio-"))
             .collect()
     }
 

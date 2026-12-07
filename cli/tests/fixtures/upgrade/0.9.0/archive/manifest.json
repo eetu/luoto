@@ -1,0 +1,15 @@
+{
+  "kind": "umpio-env",
+  "format": 1,
+  "umpio": "0.9.0",
+  "instance": "umpio",
+  "env": "web",
+  "created": "2026-12-07T09:30:00Z",
+  "parts": [
+    "config",
+    "project",
+    "state",
+    "work",
+    "home"
+  ]
+}

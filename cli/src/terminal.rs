@@ -1,8 +1,8 @@
-//! Terminal sessions in an env for `luoto ui`: a login shell as the dev user that `sandbox pty`
+//! Terminal sessions in an env for `umpio ui`: a login shell as the dev user that `sandbox pty`
 //! holds in the env past any one viewer (`shared::pty`). The CLI records the sessions it
 //! started (`terminals.json` in the env's state) and attaches only to those, through an
 //! `exec … sandbox pty attach` per WebSocket, as often as the browser comes back. A reload, a
-//! dropped socket or a restart of `luoto ui` only detaches; closing the tab, the shell exiting,
+//! dropped socket or a restart of `umpio ui` only detaches; closing the tab, the shell exiting,
 //! a long while with nobody viewing and no job running, or the env stopping ends a session.
 
 use std::collections::HashMap;
@@ -167,7 +167,7 @@ struct Live {
     attached: HashMap<u64, (String, String, watch::Sender<bool>)>,
 }
 
-/// The terminals of one `luoto ui`.
+/// The terminals of one `umpio ui`.
 #[derive(Clone)]
 pub struct Terminals {
     paths: Arc<Paths>,
@@ -194,7 +194,7 @@ impl Terminals {
     }
 
     /// `change` applied to `env`'s record, read again under the lock so another writer's change
-    /// in between is kept (two `luoto ui`s can still interleave in that moment); what it holds
+    /// in between is kept (two `umpio ui`s can still interleave in that moment); what it holds
     /// after.
     fn update(&self, env: &str, change: impl FnOnce(&mut Vec<Record>)) -> Result<Vec<Record>> {
         let path = record_path(&self.paths, env);
@@ -583,7 +583,7 @@ fn told(out: &FromEnv) -> Option<serde_json::Value> {
         FromEnv::Frame(Frame::Exit(code)) => json!({ "exit": code }),
         FromEnv::Frame(Frame::Detached(Detached::Elsewhere)) => json!({ "detached": "elsewhere" }),
         FromEnv::Frame(Frame::Detached(Detached::Version)) => json!({
-            "error": "this shell was started by another luoto: close it to open another"
+            "error": "this shell was started by another umpio: close it to open another"
         }),
         FromEnv::Overrun => json!({ "error": "the env sent more than its terminal took" }),
         FromEnv::OutOfStep => json!({ "error": "the env's terminal fell out of step" }),
@@ -820,7 +820,7 @@ mod tests {
         let other = "0123456789abcdef0123456789abcdef";
         assert!(
             t.attach_argv("web", other, size).unwrap().is_none(),
-            "not luoto's"
+            "not umpio's"
         );
         let tiny = Size { cols: 0, rows: 30 };
         assert!(t.attach_argv("web", &id, tiny).is_err());
@@ -911,14 +911,14 @@ mod tests {
     }
 
     #[test]
-    fn how_an_attach_ended_is_luotos_words() {
+    fn how_an_attach_ended_is_umpios_words() {
         let said = |o: FromEnv| told(&o).unwrap().to_string();
         assert_eq!(said(FromEnv::Frame(Frame::Exit(7))), r#"{"exit":7}"#);
         assert_eq!(
             said(FromEnv::Frame(Frame::Detached(Detached::Elsewhere))),
             r#"{"detached":"elsewhere"}"#
         );
-        assert!(said(FromEnv::Frame(Frame::Detached(Detached::Version))).contains("another luoto"));
+        assert!(said(FromEnv::Frame(Frame::Detached(Detached::Version))).contains("another umpio"));
         assert!(told(&FromEnv::Frame(Frame::Reset)).is_none());
     }
 }

@@ -1,6 +1,6 @@
 name: Pages
 
-# The landing page at https://eetu.github.io/luoto/: site/ and the files it shows from the
+# The landing page at https://umpio.dev/: site/ and the files it shows from the
 # rest of the repo (site/build.sh names them).
 on:
   push:

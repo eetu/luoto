@@ -26,7 +26,7 @@ pub fn pull_targets(
     workspace::pull_targets(&ws, to, repo, &present)
 }
 
-/// What `luoto pull` was asked for.
+/// What `umpio pull` was asked for.
 #[derive(Default)]
 pub struct PullOpts<'a> {
     pub to: Option<&'a str>,
@@ -56,7 +56,7 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
         && to.is_none()
     {
         bail!(
-            "env `{name}` is cloned from {} and has no folder on this machine: `luoto pull --to \
+            "env `{name}` is cloned from {} and has no folder on this machine: `umpio pull --to \
              <new folder>` copies its files out (its work leaves by git push)",
             crate::text::display(url)
         );
@@ -98,7 +98,7 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
         .collect();
     if !left.is_empty() {
         out!(
-            "left out: {} (`luoto pull --repo <name>` brings one)",
+            "left out: {} (`umpio pull --repo <name>` brings one)",
             left.join(", ")
         );
     }
@@ -156,7 +156,7 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     {
         return Err(crate::prompt::declined(
             "written",
-            &format!("luoto pull -e {name} --yes"),
+            &format!("umpio pull -e {name} --yes"),
         ));
     }
     let (mut skipped, mut conflicts) = (0, 0);
@@ -182,11 +182,11 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
         written.iter().map(Vec::len).sum::<usize>()
     );
     if skipped > 0 {
-        out!("skipped {skipped} risky (review them, then `luoto pull -e {name} --include-risky`)");
+        out!("skipped {skipped} risky (review them, then `umpio pull -e {name} --include-risky`)");
     }
     if conflicts > 0 {
         out!(
-            "kept {conflicts} of yours changed here too (`luoto pull -e {name} --overwrite` \
+            "kept {conflicts} of yours changed here too (`umpio pull -e {name} --overwrite` \
              takes the env's)"
         );
     }
@@ -207,12 +207,12 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     Ok(ExitCode::FAILURE)
 }
 
-/// `luoto pull --on-stop on|off`: whether every stop of the env first pulls its files into
+/// `umpio pull --on-stop on|off`: whether every stop of the env first pulls its files into
 /// its folders, with nobody reviewing them. Then the summary.
 pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let mut f = EnvFile::load(&ctx.paths, name)?;
-    let pull = format!("luoto pull -e {name}");
+    let pull = format!("umpio pull -e {name}");
     if !on {
         let was = f.cfg.workspace.dangerously_pull_on_stop;
         if was {
@@ -229,7 +229,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
         );
         let rows = [
             ("pull", format!("{pull} (reviewed)")),
-            ("turn on", format!("luoto pull --on-stop on -e {name}")),
+            ("turn on", format!("umpio pull --on-stop on -e {name}")),
         ];
         block!("{}", crate::prompt::summary(&title, &rows));
         return Ok(ExitCode::SUCCESS);
@@ -238,7 +238,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
     if !ws.has_folder() {
         bail!(
             "env `{name}` has no folder on this machine to pull into ({}): its work leaves by \
-             git push, or `luoto pull --to <folder>`",
+             git push, or `umpio pull --to <folder>`",
             match &ws.url {
                 Some(url) => format!("it is cloned from {}", crate::text::display(url)),
                 None => "a virtual workspace whose repos are all clones".to_string(),
@@ -266,7 +266,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
         ("into", folders.join(", ")),
         (
             "when",
-            "`luoto down`, the idle stop, the UI's stop, a run's --down/--rm".to_string(),
+            "`umpio down`, the idle stop, the UI's stop, a run's --down/--rm".to_string(),
         ),
         (
             "writes",
@@ -277,7 +277,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
             "what tools here run by themselves, and files you changed too".to_string(),
         ),
         ("review", pull),
-        ("turn off", format!("luoto pull --on-stop off -e {name}")),
+        ("turn off", format!("umpio pull --on-stop off -e {name}")),
     ];
     if unbased {
         rows.insert(

@@ -146,7 +146,7 @@ test("open egress shows on the env and its hosts, kept until revoked", async ({ 
 
 test("a runtime that didn't answer is said beside the envs and on the env", async ({ page }) => {
   await mockApi(page);
-  const error = "the runtime didn't answer (`luoto doctor` checks it): cannot connect";
+  const error = "the runtime didn't answer (`umpio doctor` checks it): cannot connect";
   const overview = fixture("overview");
   await page.route(
     (url) => url.pathname === "/api/overview",
@@ -369,10 +369,10 @@ test("the env panel shows how to connect", async ({ page }) => {
   await mockApi(page);
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
-  await expect(page.getByText(command("luoto open -e web"), { exact: true })).toBeVisible();
+  await expect(page.getByText(command("umpio open -e web"), { exact: true })).toBeVisible();
 });
 
-test("a new env waits until its folder's luoto.toml is on screen", async ({ page }) => {
+test("a new env waits until its folder's umpio.toml is on screen", async ({ page }) => {
   const writes = await mockApi(page);
   const proposal = fixture("detect");
   let answer = () => {};
@@ -413,7 +413,7 @@ test("an env cloned from a remote shows where it comes from and pulls only in a 
     (route) =>
       route.fulfill({ json: { ...overview, envs: [...overview.envs, fixture("remote")] } }),
   );
-  const detail = { ...fixture("env"), name: "api", path: "/home/me/.config/luoto/envs/api.toml" };
+  const detail = { ...fixture("env"), name: "api", path: "/home/me/.config/umpio/envs/api.toml" };
   await page.route(
     (url) => url.pathname === "/api/envs/api",
     (route) => route.fulfill({ json: detail }),
@@ -441,7 +441,7 @@ test("an env cloned from a remote shows where it comes from and pulls only in a 
   await expect(page.getByText("cloned from", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("acme/api", { exact: true })).toBeVisible();
   await expect(page.getByText("(develop)")).toBeVisible();
-  await expect(page.getByText(command("luoto pull -e api --to <new folder>"))).toBeVisible();
+  await expect(page.getByText(command("umpio pull -e api --to <new folder>"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Pull changes…" })).toHaveCount(0);
   await expect(page.getByText(/in the env's clone, read when it starts/)).toBeVisible();
 });
@@ -465,12 +465,12 @@ test("a remote in the new-env dialog is made in a terminal", async ({ page }) =>
   await page.getByRole("button", { name: "New env" }).click();
   await page.getByPlaceholder("~/dev/my-project").fill("acme/web");
 
-  await expect(page.getByText(command("luoto init acme/web"))).toBeVisible();
+  await expect(page.getByText(command("umpio init acme/web"))).toBeVisible();
   await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
   expect(writes).toHaveLength(0);
 });
 
-test("applying luoto.toml names the text that was reviewed", async ({ page }) => {
+test("applying umpio.toml names the text that was reviewed", async ({ page }) => {
   await mockApi(page);
   const status = {
     state: "new",
@@ -539,7 +539,7 @@ test("a name the gate found private offers a private rule, off until chosen", as
   await expect(page.getByText(/without this, the rule doesn't reach it/)).toBeVisible();
   await private_.click();
   await page.getByRole("button", { name: "Allow", exact: true }).click();
-  // luoto reports the rule's risk; the one question, then it is saved with the yes.
+  // umpio reports the rule's risk; the one question, then it is saved with the yes.
   const ask = page.getByRole("alertdialog");
   await expect(ask).toContainText("reach private addresses");
   await expect(ask).not.toContainText("private/host addresses");
@@ -781,7 +781,7 @@ test("a wildcard request is granted for one host it tried, the command to match"
   );
   await page.getByText("as a command").click();
   await expect(
-    page.getByText(command("luoto approve -e web 13 --host docs.corp.example --for 1h")),
+    page.getByText(command("umpio approve -e web 13 --host docs.corp.example --for 1h")),
   ).toBeVisible();
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect.poll(() => sent.length).toBe(1);
@@ -1092,7 +1092,7 @@ test("an install the gate denied a host retries with the host allowed", async ({
   const sent = await deniedInstall(page);
   await page.getByText("as a command").click();
   await expect(
-    page.getByText(command("luoto approve -e web 7 --install-host storage.googleapis.com")),
+    page.getByText(command("umpio approve -e web 7 --install-host storage.googleapis.com")),
   ).toBeVisible();
   await page.getByRole("button", { name: "Allow and retry" }).click();
 
@@ -1177,7 +1177,7 @@ test("a push request shows what it pushes before it can be pushed", async ({ pag
   await expect(page.getByText("M .github/workflows/ci.yml")).toBeVisible();
   await expect(page.getByText("main on the remote (a new branch)")).toBeVisible();
   await page.getByText("as a command").click();
-  await expect(page.getByText(command("luoto approve -e web 8"), { exact: true })).toBeVisible();
+  await expect(page.getByText(command("umpio approve -e web 8"), { exact: true })).toBeVisible();
   await pushIt.click();
 
   await expect.poll(() => sent.length).toBe(1);
@@ -1198,7 +1198,7 @@ test("the env panel lists what the env installs and why an install failed", asyn
   await expect(
     page.getByText(/toolchains failed .*: mise install in \/workspace failed; the gate denied/),
   ).toBeVisible();
-  await expect(page.getByText(command("luoto up -e web"), { exact: true })).toBeVisible();
+  await expect(page.getByText(command("umpio up -e web"), { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Show what they printed" }).click();
   await expect(page.getByRole("tab", { name: "output" })).toHaveAttribute("aria-selected", "true");
   await expect(page.locator("pre.log")).toHaveText(printed.join("\n"));
@@ -1213,7 +1213,7 @@ test("the env panel lists its variables, a secret by where it is kept", async ({
   await expect(page.getByText("debug", { exact: true })).toBeVisible();
   await expect(page.getByText("op://Dev/local-db/url")).toBeVisible();
   await expect(page.getByText("Any code in the env can read them.")).toBeVisible();
-  await expect(page.getByText("set by luoto: GIT_TERMINAL_PROMPT")).toBeVisible();
+  await expect(page.getByText("set by umpio: GIT_TERMINAL_PROMPT")).toBeVisible();
 });
 
 test("the vault is a view of every env's credentials, each with how to change it", async ({
@@ -1228,14 +1228,14 @@ test("the vault is a view of every env's credentials, each with how to change it
   await expect(page.getByRole("heading", { name: "vault", exact: true })).toBeVisible();
   await expect(page.getByText("web egress")).toHaveCount(0);
   const github = page.getByRole("row", { name: /github/ });
-  await expect(github).toContainText("keyring:luoto/github-pat");
+  await expect(github).toContainText("keyring:umpio/github-pat");
   await expect(page.getByRole("row", { name: /custom\.billing/ })).toContainText("missing");
   await expect(page.getByRole("row", { name: /op:\/\/Old\/retired/ })).toContainText("unused");
 
   await github.click();
   await expect(page.getByText("web: github")).toBeVisible();
   await expect(
-    page.getByRole("button", { name: command("luoto repo auth -e web acme/web") }),
+    page.getByRole("button", { name: command("umpio repo auth -e web acme/web") }),
   ).toBeVisible();
   await page.getByRole("row", { name: /custom\.billing/ }).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: /Copy change command/ })).toBeDisabled();
@@ -1246,7 +1246,7 @@ test("the vault is a view of every env's credentials, each with how to change it
   // Picking the env brings its egress and panel back.
   await page.getByRole("button", { name: /^web/ }).click();
   await expect(page.getByRole("heading", { name: "vault", exact: true })).toHaveCount(0);
-  await expect(page.getByText("set by luoto: GIT_TERMINAL_PROMPT")).toBeVisible();
+  await expect(page.getByText("set by umpio: GIT_TERMINAL_PROMPT")).toBeVisible();
 });
 
 test("the env panel links the ports forwarded from the env", async ({ page }) => {
@@ -1259,7 +1259,7 @@ test("the env panel links the ports forwarded from the env", async ({ page }) =>
     "http://localhost:5173",
   );
   await expect(page.getByText("3000 is taken on this machine")).toBeVisible();
-  await expect(page.getByText(command("luoto forward -e web <port>:3000"))).toBeVisible();
+  await expect(page.getByText(command("umpio forward -e web <port>:3000"))).toBeVisible();
   // A port picked for a server (a login's callback) is forwarded, folded away.
   const picked = page.getByRole("link", { name: "http://localhost:54815" });
   await expect(picked).toBeHidden();
@@ -1312,7 +1312,7 @@ test("a new access request notifies once the user turned notifications on", asyn
     .poll(() => page.evaluate(() => (window as unknown as { shown: string[] }).shown), {
       timeout: 10_000,
     })
-    .toEqual(["luoto: web has a request"]);
+    .toEqual(["umpio: web has a request"]);
 });
 
 test("with desktop notifications on, the page shows none of its own", async ({ page }) => {
@@ -1330,10 +1330,10 @@ test("an env without shares shows the command that adds one", async ({ page }) =
   await mockApi(page);
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
-  await expect(page.getByText(command("luoto share add -e web <folder or env>"))).toBeVisible();
+  await expect(page.getByText(command("umpio share add -e web <folder or env>"))).toBeVisible();
 });
 
-test("an env's shares show as luoto status says them, with the sync command", async ({ page }) => {
+test("an env's shares show as umpio status says them, with the sync command", async ({ page }) => {
   await mockApi(page);
   await page.route(
     (url) => url.pathname === "/api/envs/web",
@@ -1350,7 +1350,7 @@ test("an env's shares show as luoto status says them, with the sync command", as
   await page.getByRole("button", { name: /^web/ }).click();
   await expect(page.getByText("/shares/code from pipeline: live, 3 written")).toBeVisible();
   await expect(page.getByText("docs to prod: this env's files reach it")).toBeVisible();
-  await expect(page.getByText(command("luoto share sync -e web"))).toBeVisible();
+  await expect(page.getByText(command("umpio share sync -e web"))).toBeVisible();
 });
 
 test("an env's disk use is measured when its panel shows and on refresh", async ({ page }) => {
@@ -1395,7 +1395,7 @@ test("a nearly full VM disk is flagged beside the envs, with what frees it", asy
   await expect(page.getByText("4.2 GB free of 106.8 GB")).toBeVisible();
   await expect(page.getByText(/nearly full, and a full disk stops every env/)).toBeVisible();
   await expect(page.getByText(/41 superseded images, up to 18\.3 GB/)).toBeVisible();
-  await expect(page.getByText(command("luoto prune"), { exact: true })).toBeVisible();
+  await expect(page.getByText(command("umpio prune"), { exact: true })).toBeVisible();
 });
 
 test("first setup lists every runtime, offers the ready ones and runs no install", async ({
@@ -1418,14 +1418,14 @@ test("first setup lists every runtime, offers the ready ones and runs no install
   await expect(docker).toBeDisabled();
   await expect(podman).toBeChecked();
   await expect(page.getByText("every container is a VM of its own")).toBeVisible();
-  await expect(page.getByText("luoto runs on 1.7.1 or later:")).toBeVisible();
+  await expect(page.getByText("umpio runs on 1.7.1 or later:")).toBeVisible();
   await expect(
     page.getByRole("link", { name: "https://github.com/apple/container/releases" }),
   ).toBeVisible();
   await expect(
     page.getByRole("link", { name: "https://docs.docker.com/engine/install/" }),
   ).toBeVisible();
-  await expect(page.getByText(command("luoto setup --runtime podman"))).toBeVisible();
+  await expect(page.getByText(command("umpio setup --runtime podman"))).toBeVisible();
 
   await expect(page.getByText("recommended")).toHaveCount(0);
   await expect(page.getByRole("button", { name: /Install/ })).toHaveCount(0);
@@ -1459,9 +1459,9 @@ test("setup with several runtimes ready starts at the first and follows the pick
   await open(page);
 
   await expect(page.getByRole("radio", { name: /Apple's container/ })).toBeChecked();
-  await expect(page.getByText(command("luoto setup --runtime container"))).toBeVisible();
+  await expect(page.getByText(command("umpio setup --runtime container"))).toBeVisible();
   await page.getByRole("radio", { name: /Docker/ }).check();
-  await expect(page.getByText(command("luoto setup --runtime docker"))).toBeVisible();
+  await expect(page.getByText(command("umpio setup --runtime docker"))).toBeVisible();
   await expect(page.getByRole("link")).toHaveCount(0);
 });
 
@@ -1509,7 +1509,7 @@ test("the env says when its user has no sudo, and says nothing while it has", as
   await page.reload();
   await page.getByRole("button", { name: /^web/ }).click();
   await expect(page.getByText("sudo: off, no root for its user", { exact: true })).toBeVisible();
-  const recreate = command("luoto up -e web --recreate");
+  const recreate = command("umpio up -e web --recreate");
   await expect(page.getByText(recreate, { exact: true })).toHaveCount(0);
 
   // Turned off after its container was made: it says what applies it.
@@ -1643,8 +1643,8 @@ test("an env that pulls when it stops says so, and its stop says what the pull d
   await mockApi(page);
   const last = "pulled 2 file(s) from `web` into ~/dev/web";
   const now =
-    "pulled 3 file(s) from `web` into ~/dev/web; 1 left for you: `luoto up -e web`, then " +
-    "`luoto pull -e web` reviews";
+    "pulled 3 file(s) from `web` into ~/dev/web; 1 left for you: `umpio up -e web`, then " +
+    "`umpio pull -e web` reviews";
   await page.route(
     (url) => url.pathname === "/api/envs/web",
     (route) =>
@@ -1669,7 +1669,7 @@ test("an env that pulls when it stops says so, and its stop says what the pull d
   await expect(
     page.getByText(/pulls when it stops: what the env changed is written/),
   ).toBeVisible();
-  await expect(page.getByText(command("luoto pull --on-stop off -e web"))).toBeVisible();
+  await expect(page.getByText(command("umpio pull --on-stop off -e web"))).toBeVisible();
   await expect(page.getByText(`last pull at a stop: ${last}`)).toBeVisible();
 
   // Something left to review is said as a problem, in the pull's own words.
@@ -1765,16 +1765,16 @@ test("a rule of yours is revoked by its button or its menu", async ({ page }) =>
   await page.keyboard.press("Escape");
   // Its row shows it in the panel, as it is.
   await preset.click();
-  await expect(page.getByText("From preset:debian: luoto's own data")).toBeVisible();
+  await expect(page.getByText("From preset:debian: umpio's own data")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toHaveCount(0);
   // Its egress, and back to it: by the button, and by Escape.
   await page.getByRole("button", { name: "Show its egress" }).click();
   await expect(page.getByRole("heading", { name: "deb.debian.org" })).toBeVisible();
   await page.getByRole("button", { name: "Back to the rule" }).click();
-  await expect(page.getByText("From preset:debian: luoto's own data")).toBeVisible();
+  await expect(page.getByText("From preset:debian: umpio's own data")).toBeVisible();
   await page.getByRole("button", { name: "Show its egress" }).click();
   await page.keyboard.press("Escape");
-  await expect(page.getByText("From preset:debian: luoto's own data")).toBeVisible();
+  await expect(page.getByText("From preset:debian: umpio's own data")).toBeVisible();
 });
 
 test("attempts alike are one row, newest first, wrapped and expandable", async ({ page }) => {
@@ -2033,7 +2033,7 @@ test("the env row's menu starts, stops and copies, a denied clipboard said", asy
 
   await row.click({ button: "right" });
   await page.getByRole("menuitem", { name: "Copy shell command" }).click();
-  await expect(page.getByRole("status")).toHaveText(/denied the clipboard.*luoto shell -e web/);
+  await expect(page.getByRole("status")).toHaveText(/denied the clipboard.*umpio shell -e web/);
 });
 
 test("a request card's menu approves for an hour, rejects, or opens it", async ({ page }) => {
@@ -2107,7 +2107,7 @@ const approvals = (writes: { path: string }[]) => writes.filter((w) => w.path.en
 /** The status bar, beside a request's own check. */
 const statusBar = (page: Page) => page.locator("span[role=status]");
 
-test("a request luoto refuses shows why and can't be approved", async ({ page }) => {
+test("a request umpio refuses shows why and can't be approved", async ({ page }) => {
   const refused =
     "api.example.com is refused by a [[deny]] rule (no uploads): approving request #20 would open nothing; reject it, or remove the deny first";
   const writes = await mockApi(page, [
@@ -2270,13 +2270,13 @@ test("a request approved from its menu that has risks opens for review", async (
   expect(sent[0].body.force).toBeFalsy();
 });
 
-test("the command beside a request is the choice made, as luoto approve takes it", async ({
+test("the command beside a request is the choice made, as umpio approve takes it", async ({
   page,
 }) => {
   await mockApi(page);
   await oneRequest(page, 9);
   await page.getByText("as a command").click();
-  await expect(page.getByText(command("luoto approve -e web 9 --for 1h"))).toBeVisible();
+  await expect(page.getByText(command("umpio approve -e web 9 --for 1h"))).toBeVisible();
   await page
     .getByRole("group", { name: "grant" })
     .getByRole("button", { name: "read-only" })
@@ -2286,15 +2286,15 @@ test("the command beside a request is the choice made, as luoto approve takes it
   await page.getByRole("combobox", { name: "for" }).selectOption({ label: "1 day" });
   await expect(
     page.getByText(
-      command("luoto approve -e web 9 --read --path '/v1/**' --path /v2/items --private --for 1d"),
+      command("umpio approve -e web 9 --read --path '/v1/**' --path /v2/items --private --for 1d"),
     ),
   ).toBeVisible();
 });
 
-test("every command the UI offers to copy is one luoto's tests parse", async ({ page }) => {
+test("every command the UI offers to copy is one umpio's tests parse", async ({ page }) => {
   const created = new Date().toISOString();
   await mockApi(page, [
-    // None of its own variables, and a luoto.toml with needs: the commands that add them.
+    // None of its own variables, and a umpio.toml with needs: the commands that add them.
     {
       method: "GET",
       path: /^\/api\/envs\/web$/,
@@ -2332,7 +2332,7 @@ test("every command the UI offers to copy is one luoto's tests parse", async ({ 
   };
   await open(page);
   await page.getByRole("button", { name: /^web/ }).click();
-  for (const shownFirst of ["luoto open -e web", "luoto project needs -e web"]) {
+  for (const shownFirst of ["umpio open -e web", "umpio project needs -e web"]) {
     await expect(page.getByText(command(shownFirst), { exact: true })).toBeVisible();
   }
   await collect();
@@ -2342,7 +2342,7 @@ test("every command the UI offers to copy is one luoto's tests parse", async ({ 
   await page.getByRole("button", { name: "no secrets in use" }).click();
   for (const row of [/github/, /claude/]) {
     await page.getByRole("row", { name: row }).first().click();
-    await expect(page.getByRole("button", { name: /^luoto / }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /^umpio / }).first()).toBeVisible();
     await collect();
   }
   expect(shown.size).toBeGreaterThan(10);
@@ -2584,7 +2584,7 @@ test("a paste goes in messages of at most 64 KiB, joined as it was", async ({ pa
   await terminalToggle(page).click();
   await expect.poll(() => s.routes.length).toBe(1);
   const ws = s.routes[0];
-  // luoto ends a socket that sends more than 1 MiB at once.
+  // umpio ends a socket that sends more than 1 MiB at once.
   const paste = "x".repeat(200 * 1024);
   await dockRegion(page)
     .locator(".xterm-helper-textarea")
@@ -2664,13 +2664,13 @@ test("an env that isn't running offers the command that starts it", async ({ pag
   await open(page);
   await terminalToggle(page).click();
   await expect(dockRegion(page)).toContainText("env web is not running");
-  await expect(dockRegion(page).getByRole("button", { name: /luoto up -e web/ })).toBeVisible();
+  await expect(dockRegion(page).getByRole("button", { name: /umpio up -e web/ })).toBeVisible();
   await expect(dockRegion(page).getByRole("button", { name: /new shell/i })).toHaveCount(0);
   expect(writes.filter((w) => w.path.endsWith("/terminals"))).toEqual([]);
 });
 
-test("a terminal luoto refuses says why in the status bar", async ({ page }) => {
-  const why = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+test("a terminal umpio refuses says why in the status bar", async ({ page }) => {
+  const why = "env `web` has an older umpio's helper: `umpio up -e web` updates it";
   await mockApi(page, [
     {
       method: "POST",
@@ -2707,6 +2707,27 @@ test("a dropped socket reconnects, and a reload shows the env's shells again", a
   await page.reload();
   await expect.poll(() => s.routes.length).toBe(3);
   await expect(tab(page, "shell")).toBeVisible();
+  expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
+});
+
+test("the panel opened before the env's shells are listed shows one, starting none", async ({
+  page,
+}) => {
+  const [s, terminal] = sockets();
+  const held = { id: "kept", n: 1, busy: false, viewed: false, exited: null };
+  let list = (): void => {};
+  const listed = new Promise<void>((done) => (list = done));
+  const writes = await mockApi(
+    page,
+    [{ method: "GET", path: /^\/api\/envs\/web\/terminals$/, body: () => [held], wait: listed }],
+    terminal,
+  );
+  await open(page);
+  await terminalToggle(page).click();
+  list();
+  await expect.poll(() => s.routes.length).toBe(1);
+  expect(new URL(s.routes[0].url()).pathname).toBe("/api/envs/web/terminals/kept");
+  await expect(tabs(page)).toHaveCount(1);
   expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
 });
 
@@ -3075,8 +3096,8 @@ test("a new shell from the palette shows the terminal, whatever the panel showed
   page,
 }) => {
   await page.addInitScript(() => {
-    localStorage.setItem("luoto:dock-open", "1");
-    localStorage.setItem("luoto:dock-view", "output");
+    localStorage.setItem("umpio:dock-open", "1");
+    localStorage.setItem("umpio:dock-view", "output");
   });
   const [s, terminal] = sockets();
   await mockApi(page, [], terminal);
@@ -3104,7 +3125,7 @@ test("a reload keeps each env's splits, an env whose shells come back late inclu
   const [s, terminal] = sockets();
   await page.addInitScript(() =>
     sessionStorage.setItem(
-      "luoto:terminal-groups",
+      "umpio:terminal-groups",
       JSON.stringify([
         [
           { id: "a1", w: 1 },

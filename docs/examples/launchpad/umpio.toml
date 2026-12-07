@@ -1,6 +1,6 @@
 # A launchpad: a repository that holds only this file (and mise.toml), committed so that
-# `luoto init` in a clone of it gives everyone the same env, its repos beside it at
-# /workspace/<name>. `luoto init --repo ~/dev/<name>` uses a local checkout of one instead.
+# `umpio init` in a clone of it gives everyone the same env, its repos beside it at
+# /workspace/<name>. `umpio init --repo ~/dev/<name>` uses a local checkout of one instead.
 # `up` asks each developer what their env may do with each repo, into their own env config.
 
 presets = ["npm", "terraform"]

@@ -15,14 +15,14 @@ pub struct GlobalConfig {
     /// `podman`, `docker` or `container` (Apple's), or a path to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
-    /// Podman connection / Docker context to use (e.g. the dedicated `luoto` machine).
+    /// Podman connection / Docker context to use (e.g. the dedicated `umpio` machine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
     /// Stop an env after this long with nothing running in it (`30m`, `2h`, `off`); default
     /// 30 minutes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop: Option<String>,
-    /// `luoto prune --envs` removes envs not used for this long (`30d`, `12h`); default 30
+    /// `umpio prune --envs` removes envs not used for this long (`30d`, `12h`); default 30
     /// days. Its `--older-than` takes precedence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune_after: Option<String>,
@@ -33,7 +33,7 @@ pub struct GlobalConfig {
     /// true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<bool>,
-    /// gVisor's `runsc` inside the runtime, which dev containers run on; set by `luoto setup`.
+    /// gVisor's `runsc` inside the runtime, which dev containers run on; set by `umpio setup`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gvisor: Option<String>,
     /// Run locally built images with this tag (`dev`) instead of the ones this release pins.
@@ -44,22 +44,18 @@ pub struct GlobalConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
     /// Whether the dev user may become root in every env (default true); an env's own `sudo`
-    /// and its luoto.toml's `false` take precedence.
+    /// and its umpio.toml's `false` take precedence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo: Option<bool>,
-    /// Editor `luoto open` launches (`zed`, `code`, `cursor`, `ssh`); default: the first one
+    /// Editor `umpio open` launches (`zed`, `code`, `cursor`, `ssh`); default: the first one
     /// installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor: Option<String>,
-    /// Default toolchains for every env (mise `[tools]` syntax); an env's `[tools]` and the
-    /// project's own version files take precedence.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, toml::Value>,
-    /// Installed in every env on `up`, before the env's own `[deps]`.
+    /// Installed in every env on `up`, under each env's umpio.toml's and its own `[install]`.
     #[serde(default, skip_serializing_if = "is_default")]
-    pub deps: Deps,
+    pub install: Install,
     /// Default options for agents (`[agents.claude] model = "opus"`), wherever an env has
-    /// the agent; its luoto.toml and its own config take precedence. Adds no agent to an env.
+    /// the agent; its umpio.toml and its own config take precedence. Adds no agent to an env.
     #[serde(default, skip_serializing_if = "Agents::is_empty")]
     pub agents: Agents,
     /// Denies for every env, under each env's own.
@@ -69,7 +65,7 @@ pub struct GlobalConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mute: Vec<Mute>,
     /// PEM files of CAs every env trusts for every host, besides the public roots: a company
-    /// network's that inspects TLS, roots this Mac trusts (`luoto setup` offers them).
+    /// network's that inspects TLS, roots this Mac trusts (`umpio setup` offers them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cas: Vec<String>,
     /// Refused, with where credentials go instead ([`env_only`]).
@@ -114,7 +110,7 @@ pub struct Library {
 /// `[workspace]` in config.toml: where an env's files come from and go is that env's own.
 fn workspace_per_env<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
-        "a workspace is one env's: `dangerously_pull_on_stop` is set per env (`luoto pull \
+        "a workspace is one env's: `dangerously_pull_on_stop` is set per env (`umpio pull \
          --on-stop on -e <env>`), not in config.toml",
     ))
 }
@@ -131,20 +127,20 @@ fn env_only<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
 /// `[egress]` in config.toml: open egress is one env's, for a while.
 fn open_per_env<'de, D: serde::Deserializer<'de>>(_: D) -> Result<(), D::Error> {
     Err(serde::de::Error::custom(
-        "egress opens for one env at a time (`luoto egress open -e <env>`), not in config.toml",
+        "egress opens for one env at a time (`umpio egress open -e <env>`), not in config.toml",
     ))
 }
 
 impl GlobalConfig {
-    /// The mutes an env with config `cfg` has: these and its own (a luoto.toml has none).
+    /// The mutes an env with config `cfg` has: these and its own (a umpio.toml has none).
     pub fn mutes_for(&self, cfg: &EnvConfig) -> Vec<Mute> {
         self.mute.iter().chain(&cfg.mute).cloned().collect()
     }
 
-    /// Put these denies, mutes, CAs and `[deps]` under an env's, each deny noting where it
+    /// Put these denies, mutes, CAs and `[install]` under an env's, each deny noting where it
     /// came from.
     pub fn layer_under(&self, cfg: &mut EnvConfig) {
-        cfg.deps = crate::deps::merged(&self.deps, &cfg.deps);
+        cfg.install = crate::deps::merged(&self.install, &cfg.install);
         let mut deny: Vec<Deny> = self
             .deny
             .iter()
@@ -178,7 +174,7 @@ pub struct OpSource {
     /// `desktop` (biometric unlock through the 1Password app) or `service-account`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
-    /// Ref to the service account token, e.g. `keyring:luoto/op-sa`.
+    /// Ref to the service account token, e.g. `keyring:umpio/op-sa`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_account_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,36 +185,41 @@ pub struct OpSource {
 #[serde(deny_unknown_fields)]
 pub struct VaultSource {
     pub addr: String,
-    /// Ref to a token, e.g. `keyring:luoto/vault` or `env:VAULT_TOKEN`.
+    /// Ref to a token, e.g. `keyring:umpio/vault` or `env:VAULT_TOKEN`.
     pub token: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
 }
 
-/// Extra software for the dev container, installed inside the sandbox on `up`.
+/// `[install]`: software for the dev container, installed inside the sandbox on `up`. The
+/// same table in config.toml, a umpio.toml and an env's file, layered in that order.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Deps {
+pub struct Install {
     /// Packages for the image's package manager (apt, apk or dnf).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub system: Vec<String>,
+    pub packages: Vec<String>,
     /// Shell commands run as the dev user in their home after packages and toolchains;
-    /// rerun when `[deps]` changes, so keep them safe to repeat.
+    /// rerun when `packages` or `run` change, so keep them safe to repeat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run: Vec<String>,
-    /// Extra hosts readable only while deps and toolchains install.
+    /// Extra hosts readable only while packages and toolchains install.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// Toolchains (mise `[tools]` syntax), by tool; the project's own version files
+    /// (`.tool-versions`, `.node-version`, `mise.toml`, …) take precedence.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, toml::Value>,
 }
 
-/// What an env's own file drops of what config.toml and its accepted luoto.toml give it:
-/// `-name` in its `presets`, `agents` and `[deps]` lists, taken out of them as it loads
+/// What an env's own file drops of what config.toml and its accepted umpio.toml give it:
+/// `-name` in its `presets`, `agents` and `[install]` lists, taken out of them as it loads
 /// (`EnvFile::parse`) and applied once the layers are merged (`env::layered`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drops {
     pub presets: Vec<String>,
     pub agents: Vec<String>,
-    pub system: Vec<String>,
+    pub packages: Vec<String>,
     pub run: Vec<String>,
     pub hosts: Vec<String>,
 }
@@ -255,23 +256,23 @@ impl Drops {
         let drops = Drops {
             presets: split("presets", &mut cfg.presets)?,
             agents: dropped_agents,
-            system: split("deps.system", &mut cfg.deps.system)?,
-            run: split("deps.run", &mut cfg.deps.run)?,
-            hosts: split("deps.hosts", &mut cfg.deps.hosts)?,
+            packages: split("install.packages", &mut cfg.install.packages)?,
+            run: split("install.run", &mut cfg.install.run)?,
+            hosts: split("install.hosts", &mut cfg.install.hosts)?,
         };
         if let Some(p) = drops
             .presets
             .iter()
             .find(|p| shared::presets::get(p).is_none())
         {
-            bail!("presets: `-{p}` drops no preset luoto has");
+            bail!("presets: `-{p}` drops no preset umpio has");
         }
         if let Some(a) = drops
             .agents
             .iter()
             .find(|a| shared::profiles::agent(a).is_none())
         {
-            bail!("agents: `-{a}` drops no agent luoto has");
+            bail!("agents: `-{a}` drops no agent umpio has");
         }
         Ok(drops)
     }
@@ -281,9 +282,9 @@ impl Drops {
         let keep = |list: &mut Vec<String>, drops: &[String]| list.retain(|n| !drops.contains(n));
         keep(&mut cfg.presets, &self.presets);
         cfg.agents.0.retain(|(n, _)| !self.agents.contains(n));
-        keep(&mut cfg.deps.system, &self.system);
-        keep(&mut cfg.deps.run, &self.run);
-        keep(&mut cfg.deps.hosts, &self.hosts);
+        keep(&mut cfg.install.packages, &self.packages);
+        keep(&mut cfg.install.run, &self.run);
+        keep(&mut cfg.install.hosts, &self.hosts);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -295,7 +296,7 @@ impl Drops {
         [
             &self.presets,
             &self.agents,
-            &self.system,
+            &self.packages,
             &self.run,
             &self.hosts,
         ]
@@ -328,7 +329,7 @@ pub fn no_drops<'a>(
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
     /// The project's host folder (absolute), copied into the env's workspace volume on the
-    /// first `up`; `luoto pull` writes back to it. An env has this or `url`.
+    /// first `up`; `umpio pull` writes back to it. An env has this or `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
     /// A remote cloned into `/workspace` inside the env, through the gate, on the first `up`
@@ -339,11 +340,11 @@ pub struct Workspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// Repositories beside the folder, each at `/workspace/<name>` (`repos.rs`), over the
-    /// accepted luoto.toml's of the same name.
+    /// accepted umpio.toml's of the same name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub repos: BTreeMap<String, Repo>,
     /// Every stop of the env first pulls its files into its folder (and its folder repos'),
-    /// with nobody reviewing them (`autopull.rs`). Only this file sets it (`luoto pull
+    /// with nobody reviewing them (`autopull.rs`). Only this file sets it (`umpio pull
     /// --on-stop`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dangerously_pull_on_stop: bool,
@@ -369,7 +370,7 @@ impl Workspace {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
-    /// A host folder (absolute), copied in on the env's next `up`; `luoto pull` writes back
+    /// A host folder (absolute), copied in on the env's next `up`; `umpio pull` writes back
     /// to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
@@ -401,7 +402,7 @@ pub struct GithubCred {
     pub app_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installation_id: Option<u64>,
-    /// Ref to the App private key (PEM), e.g. `op://Dev/luoto-gh-app/private key`.
+    /// Ref to the App private key (PEM), e.g. `op://Dev/umpio-gh-app/private key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_key: Option<String>,
     /// Ref to a fine-grained PAT, instead of an App.
@@ -719,7 +720,7 @@ pub struct EnvConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<Isolation>,
     /// Whether the dev user may become root (sudo, setuid programs); overrides `sudo` in
-    /// config.toml and a luoto.toml's `false`.
+    /// config.toml and a umpio.toml's `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo: Option<bool>,
     /// Overrides `idle_stop` in config.toml for this env.
@@ -730,13 +731,13 @@ pub struct EnvConfig {
     pub auto_forward: Option<bool>,
     #[serde(default, rename = "allow", skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<Rule>,
-    /// Open egress (`luoto egress open`); only this file sets it.
+    /// Open egress (`umpio egress open`); only this file sets it.
     #[serde(default, skip_serializing_if = "is_default")]
     pub egress: Egress,
     /// Requests refused whatever allows them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deny: Vec<Deny>,
-    /// Denials left out of `luoto egress` and the UI.
+    /// Denials left out of `umpio egress` and the UI.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mute: Vec<Mute>,
     #[serde(default, skip_serializing_if = "is_default")]
@@ -758,18 +759,14 @@ pub struct EnvConfig {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Folders kept live in this env at `/shares/<name>`, from another env or this machine
-    /// (`luoto share`, `shares.rs`). Only the env's own file names them.
+    /// (`umpio share`, `shares.rs`). Only the env's own file names them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shares: BTreeMap<String, crate::shares::Share>,
     /// Transparent catch-all for tools that ignore the proxy settings (default on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transparent: Option<bool>,
-    /// This env's toolchains (mise `[tools]` syntax), over config.toml's; the project's own
-    /// version files (`.tool-versions`, `.node-version`, `mise.toml`, …) take precedence.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tools: BTreeMap<String, toml::Value>,
     #[serde(default, skip_serializing_if = "is_default")]
-    pub deps: Deps,
+    pub install: Install,
     /// CAs trusted for the hosts each names, besides the public roots (`trust.rs`): an
     /// internal service's, often accepted from a project's `[needs.ca.<name>]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -791,7 +788,7 @@ pub struct EnvConfig {
 pub struct TrustedCa {
     /// Exact hosts and wildcards under a domain of one owner's (`*.corp.example`).
     pub hosts: Vec<String>,
-    /// The CA's certificate (PEM), as a project's luoto.toml gave it.
+    /// The CA's certificate (PEM), as a project's umpio.toml gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pem: Option<String>,
     /// A PEM file on this machine holding it.
@@ -803,10 +800,10 @@ pub struct TrustedCa {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Egress {
-    /// Any HTTP(S) host no rule allows, until `luoto egress close`: written by hand only.
+    /// Any HTTP(S) host no rule allows, until `umpio egress close`: written by hand only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open: bool,
-    /// The same until then (`luoto egress open --for 1h`).
+    /// The same until then (`umpio egress open --for 1h`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_until: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -820,7 +817,7 @@ impl Egress {
         match (self.open, self.open_until) {
             (true, Some(_)) => bail!(
                 "[egress]: `open = true` keeps it open with no end and `open_until` until a \
-                 time; keep one (`luoto egress open --for 1h` writes `open_until`)"
+                 time; keep one (`umpio egress open --for 1h` writes `open_until`)"
             ),
             (true, None) => Ok(Some(None)),
             (false, Some(t)) if t > now => Ok(Some(Some(t))),
@@ -839,13 +836,13 @@ pub struct AgentOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// The `[servers]` entry it starts on, `model` naming the model there; without it,
-    /// its provider. Each developer's own: a luoto.toml can't set it.
+    /// its provider. Each developer's own: a umpio.toml can't set it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_server: Option<String>,
-    /// Arguments for every start through the CLI (`agent run`, `luoto run`), after its own.
+    /// Arguments for every start through the CLI (`agent run`, `umpio run`), after its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
-    /// Arguments for `luoto run` only, after `args`.
+    /// Arguments for `umpio run` only, after `args`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headless_args: Vec<String>,
 }
@@ -964,7 +961,7 @@ impl Agents {
         }
     }
 
-    /// Lay `lower` (the accepted luoto.toml) under these: its agents join, and its options fill
+    /// Lay `lower` (the accepted umpio.toml) under these: its agents join, and its options fill
     /// what these leave unset.
     pub fn layer_under(&mut self, lower: &Agents) {
         for (name, opts) in &lower.0 {
@@ -1040,7 +1037,7 @@ pub enum Isolation {
 }
 
 impl EnvConfig {
-    /// The env's isolation: its own choice, else gVisor when `luoto setup` installed it; gVisor
+    /// The env's isolation: its own choice, else gVisor when `umpio setup` installed it; gVisor
     /// whatever it chose under a baseline that says so.
     pub fn isolation(&self, global: &GlobalConfig) -> Isolation {
         self.baseline
@@ -1051,7 +1048,7 @@ impl EnvConfig {
             }))
     }
 
-    /// Whether the dev user may become root: the env's own choice (with its luoto.toml's
+    /// Whether the dev user may become root: the env's own choice (with its umpio.toml's
     /// `false` layered in), else config.toml's, else yes.
     pub fn sudo(&self, global: &GlobalConfig) -> bool {
         self.sudo.or(global.sudo).unwrap_or(true)
@@ -1070,12 +1067,12 @@ mod tests {
     #[test]
     fn an_envs_drops_come_out_of_its_lists_and_leave_out_what_layers_under_it_give() {
         let text = "presets = [\"debian\", \"-npm\"]\nagents = [\"claude\", \"-codex\"]\n\n\
-                    [deps]\nsystem = [\"-jq\", \"git\"]\nrun = [\"-make setup\"]\n\
+                    [install]\npackages = [\"-jq\", \"git\"]\nrun = [\"-make setup\"]\n\
                     hosts = [\"-dl.example\"]\n";
         let f = EnvFile::parse("t.toml".into(), text).unwrap();
         assert_eq!(f.cfg.presets, ["debian"]);
         assert_eq!(f.cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
-        assert_eq!(f.cfg.deps.system, ["git"]);
+        assert_eq!(f.cfg.install.packages, ["git"]);
         assert_eq!(
             f.cfg.drops.names(),
             ["-npm", "-codex", "-jq", "-make setup", "-dl.example"]
@@ -1084,17 +1081,18 @@ mod tests {
         let mut cfg = f.cfg.clone();
         cfg.presets.push("npm".into());
         cfg.agents.push("codex");
-        cfg.deps = Deps {
-            system: vec!["jq".into(), "git".into(), "ripgrep".into()],
+        cfg.install = Install {
+            packages: vec!["jq".into(), "git".into(), "ripgrep".into()],
             run: vec!["make setup".into(), "make db".into()],
             hosts: vec!["dl.example".into()],
+            ..Install::default()
         };
         f.cfg.drops.apply(&mut cfg);
         assert_eq!(cfg.presets, ["debian"]);
         assert_eq!(cfg.agents.names().collect::<Vec<_>>(), ["claude"]);
-        assert_eq!(cfg.deps.system, ["git", "ripgrep"]);
-        assert_eq!(cfg.deps.run, ["make db"]);
-        assert!(cfg.deps.hosts.is_empty());
+        assert_eq!(cfg.install.packages, ["git", "ripgrep"]);
+        assert_eq!(cfg.install.run, ["make db"]);
+        assert!(cfg.install.hosts.is_empty());
 
         // Tables drop as lists do, and a drop takes no options.
         let tables = EnvFile::parse("t.toml".into(), "[agents.claude]\n[agents.-codex]\n").unwrap();
@@ -1102,8 +1100,8 @@ mod tests {
         for (text, says) in [
             ("presets = [\"-\"]", "names nothing"),
             ("presets = [\"npm\", \"-npm\"]", "both added and dropped"),
-            ("presets = [\"-nmp\"]", "drops no preset luoto has"),
-            ("agents = [\"-cladue\"]", "drops no agent luoto has"),
+            ("presets = [\"-nmp\"]", "drops no preset umpio has"),
+            ("agents = [\"-cladue\"]", "drops no agent umpio has"),
             ("[agents.-codex]\nmodel = \"x\"", "a drop takes no options"),
         ] {
             let Err(e) = EnvFile::parse("t.toml".into(), text) else {
@@ -1115,7 +1113,7 @@ mod tests {
 
     #[test]
     fn a_drop_is_refused_where_nothing_lies_under_it() {
-        let e = parse_global("[deps]\nsystem = [\"-jq\"]\n").unwrap_err();
+        let e = parse_global("[install]\npackages = [\"-jq\"]\n").unwrap_err();
         assert!(
             format!("{e:#}").contains("only an env's own file (envs/<env>.toml)"),
             "{e:#}"
@@ -1148,7 +1146,7 @@ host = "telemetry.example"
 
         let text = "[[deny]]\nhost = \"collector.example\"\n\n[[mute]]\nhost = \"stats.example\"\npaths = [\"/v1/**\"]\n";
         let global: GlobalConfig = toml::from_str(text).unwrap();
-        // `luoto setup` writes config.toml back whole: the entries survive it.
+        // `umpio setup` writes config.toml back whole: the entries survive it.
         let again: GlobalConfig =
             toml::from_str(&toml::to_string_pretty(&global).unwrap()).unwrap();
         assert_eq!(
@@ -1232,7 +1230,7 @@ host = "telemetry.example"
         );
         assert!(toml::from_str::<EnvConfig>("[agents.claude]\nmodle = \"x\"").is_err());
 
-        // luoto.toml's agents join; config.toml's give options, never agents.
+        // umpio.toml's agents join; config.toml's give options, never agents.
         let mut own = tables.agents;
         own.layer_under(&Agents(vec![(
             "claude".into(),

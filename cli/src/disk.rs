@@ -1,5 +1,5 @@
 //! Disk use: what each env's volumes and containers take, how full the disk holding them is
-//! (luoto's VM on macOS and Windows, the runtime's storage on Linux), and `luoto prune`, which
+//! (umpio's VM on macOS and Windows, the runtime's storage on Linux), and `umpio prune`, which
 //! removes this instance's superseded images and gives the VM's freed space back to the host.
 //! Podman and docker print sizes differently; the parsers here read both. Apple's volumes and
 //! containers are files on this machine, measured by their metadata. Sizes take a walk of
@@ -29,7 +29,7 @@ use crate::{config, machine, names, text};
 pub const LOW_FREE: u64 = 10_000_000_000;
 
 /// The label the Containerfile puts on its build stages: their images are build cache,
-/// which no name says is luoto's.
+/// which no name says is umpio's.
 const LABEL_BUILD: &str = shared::label!("build");
 
 /// An env's volumes, and what each holds.
@@ -264,7 +264,7 @@ fn fs_space(_: &std::path::Path) -> Option<Space> {
 /// Each env's disk use, from one walk of the runtime's storage.
 pub fn by_env(ctx: &Ctx) -> Result<BTreeMap<String, EnvDisk>> {
     if machine::stopped(&ctx.rt) {
-        bail!("luoto's VM is stopped; sizes are read while it runs");
+        bail!("umpio's VM is stopped; sizes are read while it runs");
     }
     let sizes = sizes(&ctx.rt)?;
     Ok(config::list_envs(&ctx.paths)?
@@ -278,8 +278,8 @@ pub fn by_env(ctx: &Ctx) -> Result<BTreeMap<String, EnvDisk>> {
 
 /// What holds envs' containers and volumes, for people.
 pub fn place(rt: &Runtime) -> &'static str {
-    if machine::is_luoto(rt.connection.as_deref()) {
-        "luoto's VM"
+    if machine::is_umpio(rt.connection.as_deref()) {
+        "umpio's VM"
     } else if rt.flavor == Flavor::Apple {
         "this Mac's disk"
     } else {
@@ -288,7 +288,7 @@ pub fn place(rt: &Runtime) -> &'static str {
 }
 
 /// The disk holding the runtime's storage: podman reports its graph root's filesystem (in
-/// luoto's VM, the VM's disk); docker only its folder, which is on this machine's disk on
+/// umpio's VM, the VM's disk); docker only its folder, which is on this machine's disk on
 /// Linux; Apple's is the filesystem of its app root. None where that folder is elsewhere
 /// (Docker Desktop's VM, a remote engine).
 pub fn space(rt: &Runtime) -> Result<Option<Space>> {
@@ -327,14 +327,14 @@ pub fn warn_if_low(ctx: &Ctx) {
 
 fn low_text(place: &str, s: &Space) -> String {
     format!(
-        "{place} has {} free of {}, and a full disk stops every env: `luoto prune` removes \
-         luoto's superseded images",
+        "{place} has {} free of {}, and a full disk stops every env: `umpio prune` removes \
+         umpio's superseded images",
         human(s.free),
         human(s.size)
     )
 }
 
-/// How much more of luoto's VM disk is used, at least, before a hint says so: a tenth of the
+/// How much more of umpio's VM disk is used, at least, before a hint says so: a tenth of the
 /// disk if that is more. Each repo's Rust `target/` alone can take gigabytes.
 const GROWTH_MIN: u64 = 10_000_000_000;
 
@@ -416,7 +416,7 @@ impl Seen {
     }
 
     /// The watcher's notifications of `s`, looked at `now` on the disk at `place`: free space
-    /// under a mark it wasn't under ([`Seen::crossed`]), and on luoto's VM (`vm`) a step of
+    /// under a mark it wasn't under ([`Seen::crossed`]), and on umpio's VM (`vm`) a step of
     /// growth ([`Seen::grew`]) when they are `shown`: else the step is left for [`hint_growth`]
     /// at the next `up` or `down`.
     fn notes(
@@ -432,8 +432,8 @@ impl Seen {
         if self.crossed(s).is_some() {
             out.push(Note {
                 title: format!("{me}: {} free in {place}", human(s.free)),
-                body: "A full disk stops every env. `luoto list --size` shows what each takes; \
-                       `luoto prune` removes superseded images."
+                body: "A full disk stops every env. `umpio list --size` shows what each takes; \
+                       `umpio prune` removes superseded images."
                     .into(),
             });
         }
@@ -448,7 +448,7 @@ impl Seen {
                     over(now - g.since)
                 ),
                 body: format!(
-                    "{} used, {} free. `luoto list --size` shows what each env takes; `luoto \
+                    "{} used, {} free. `umpio list --size` shows what each env takes; `umpio \
                      prune` removes superseded images.",
                     human(s.used),
                     human(s.free)
@@ -559,12 +559,12 @@ fn build_dirs(rt: &Runtime, env: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// After `up` or `down` of `env`: when luoto's VM disk has grown a step since the
+/// After `up` or `down` of `env`: when umpio's VM disk has grown a step since the
 /// last hint (or the least it held since), say by how much and where to look. One call to the
 /// runtime; the env's build folders are measured only when the hint is due and its dev
 /// container runs.
 pub fn hint_growth(ctx: &Ctx, env: &str) {
-    if !machine::is_luoto(ctx.rt.connection.as_deref()) {
+    if !machine::is_umpio(ctx.rt.connection.as_deref()) {
         return;
     }
     let Ok(Some(s)) = space(&ctx.rt) else {
@@ -594,21 +594,21 @@ pub fn hint_growth(ctx: &Ctx, env: &str) {
         }
     }
     note.push_str(&format!(
-        "\n  `luoto list --size` shows what each env takes, `luoto status --size -e {env}` \
-         where; `luoto prune` removes superseded images and returns freed space to this machine"
+        "\n  `umpio list --size` shows what each env takes, `umpio status --size -e {env}` \
+         where; `umpio prune` removes superseded images and returns freed space to this machine"
     ));
     crate::progress::note(&note);
 }
 
 /// For the watcher, from one call to the runtime: a notification when free space has fallen
-/// under one of [`FREE_MARKS`] since it last looked, once per crossing, and when luoto's VM
+/// under one of [`FREE_MARKS`] since it last looked, once per crossing, and when umpio's VM
 /// disk has grown a step since the last hint (sessions in an env leave it to this), if
 /// notifications are `shown`.
 pub fn notes(ctx: &Ctx, shown: bool) -> Vec<Note> {
     let Ok(Some(s)) = space(&ctx.rt) else {
         return Vec::new();
     };
-    let vm = machine::is_luoto(ctx.rt.connection.as_deref());
+    let vm = machine::is_umpio(ctx.rt.connection.as_deref());
     Seen::update(&ctx.paths, |seen| {
         seen.notes(&s, Utc::now(), vm, shown, place(&ctx.rt))
     })
@@ -621,7 +621,7 @@ pub fn note_superseded(ctx: &Ctx) {
     {
         crate::progress::say(|| {
             out!(
-                "note: {} superseded luoto image(s) take up to {}: `luoto prune` removes them",
+                "note: {} superseded umpio image(s) take up to {}: `umpio prune` removes them",
                 p.remove.len(),
                 human(p.bytes())
             )
@@ -632,13 +632,13 @@ pub fn note_superseded(ctx: &Ctx) {
 /// The disk holding envs, as the UI shows it.
 #[derive(Serialize)]
 pub struct VmDisk {
-    /// `luoto's VM`, or `the runtime's disk` (Linux).
+    /// `umpio's VM`, or `the runtime's disk` (Linux).
     pub place: String,
-    /// None while luoto's VM is stopped, or where the runtime doesn't tell (Docker Desktop).
+    /// None while umpio's VM is stopped, or where the runtime doesn't tell (Docker Desktop).
     pub space: Option<Space>,
     /// Under 10 GB is free (`LOW_FREE`).
     pub low: bool,
-    /// The images `luoto prune` removes, and up to how many bytes that frees.
+    /// The images `umpio prune` removes, and up to how many bytes that frees.
     pub prunable: usize,
     pub prunable_bytes: u64,
 }
@@ -665,14 +665,14 @@ pub fn vm(ctx: &Ctx) -> Result<VmDisk> {
     })
 }
 
-/// `doctor`'s lines: the disk, what is on it, and what `luoto prune` would free.
+/// `doctor`'s lines: the disk, what is on it, and what `umpio prune` would free.
 pub fn doctor_lines(ctx: &Ctx) -> Vec<String> {
     let rt = &ctx.rt;
     let place = place(rt);
     let mut out = Vec::new();
     match space(rt) {
         Ok(Some(s)) => {
-            let file = machine::is_luoto(rt.connection.as_deref())
+            let file = machine::is_umpio(rt.connection.as_deref())
                 .then(|| machine::disk_file(&rt.bin))
                 .flatten()
                 .map(|(_, n)| format!("; its file takes {} on this machine", human(n)))
@@ -705,11 +705,11 @@ pub fn doctor_lines(ctx: &Ctx) -> Vec<String> {
     match plan(ctx) {
         Ok(p) if p.remove.is_empty() => {}
         Ok(p) => out.push(format!(
-            "disk: `luoto prune` removes {} superseded luoto image(s), up to {}",
+            "disk: `umpio prune` removes {} superseded umpio image(s), up to {}",
             p.remove.len(),
             human(p.bytes())
         )),
-        Err(e) => out.push(format!("disk: could not list luoto's images: {e:#}")),
+        Err(e) => out.push(format!("disk: could not list umpio's images: {e:#}")),
     }
     out
 }
@@ -738,7 +738,7 @@ pub fn usage(rt: &Runtime) -> Result<Usage> {
     })
 }
 
-/// An image, as `luoto prune` judges it.
+/// An image, as `umpio prune` judges it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Image {
     /// Without `sha256:`.
@@ -756,7 +756,7 @@ pub struct Image {
     pub containers: u64,
 }
 
-/// What `luoto prune` would do.
+/// What `umpio prune` would do.
 #[derive(Debug, Default)]
 pub struct Plan {
     /// This instance's images that no container uses and that it doesn't run.
@@ -1004,15 +1004,15 @@ fn remove(rt: &Runtime, images: &[Image]) -> Vec<String> {
         .collect()
 }
 
-/// `luoto prune`: remove this instance's images that no container uses and that it doesn't
-/// run, after one question, then trim luoto's VM disk so the space returns to this machine.
+/// `umpio prune`: remove this instance's images that no container uses and that it doesn't
+/// run, after one question, then trim umpio's VM disk so the space returns to this machine.
 pub fn prune(yes: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     env::ensure_vm(&ctx)?;
     let rt = &ctx.rt;
     let inst = names::instance();
     let place = place(rt);
-    let in_vm = machine::is_luoto(rt.connection.as_deref());
+    let in_vm = machine::is_umpio(rt.connection.as_deref());
     let (before, file_before, p) = crate::progress::wait("looking for older images", || {
         let before = space(rt).ok().flatten();
         let file_before = in_vm.then(|| machine::disk_file(&rt.bin)).flatten();
@@ -1453,42 +1453,42 @@ mod tests {
     const PODMAN_DF: &str = "Images space usage:
 
 REPOSITORY                TAG         IMAGE ID      CREATED       SIZE        SHARED SIZE  UNIQUE SIZE  CONTAINERS
-localhost/luoto-base      dev         0b3f9c1e5a7d  3 days ago    1.07GB      0B           1.07GB       1
-localhost/luoto-gate      dev         9e1d2c3b4a5f  3 days ago    21.4MB      8.31MB       13.09MB      1
+localhost/umpio-base      dev         0b3f9c1e5a7d  3 days ago    1.07GB      0B           1.07GB       1
+localhost/umpio-gate      dev         9e1d2c3b4a5f  3 days ago    21.4MB      8.31MB       13.09MB      1
 
 Containers space usage:
 
 CONTAINER ID  IMAGE         COMMAND               LOCAL VOLUMES  SIZE        CREATED       STATUS      NAMES
-4f1e2d3c4b5a  9e1d2c3b4a5f  run                   1              12.29kB     3 days ago    running     luoto-dev-web-gate
-7a6b5c4d3e2f  0b3f9c1e5a7d  sh -c  exec sleep 1d  3              482.7MB     3 days ago    running     luoto-dev-web
+4f1e2d3c4b5a  9e1d2c3b4a5f  run                   1              12.29kB     3 days ago    running     umpio-dev-web-gate
+7a6b5c4d3e2f  0b3f9c1e5a7d  sh -c  exec sleep 1d  3              482.7MB     3 days ago    running     umpio-dev-web
 1c2d3e4f5a6b  5cb3aa00f899  sleep 100             0              5.52kB      20 hours ago  exited      zen_joliot
 
 Local Volumes space usage:
 
 VOLUME NAME          LINKS       SIZE
-luoto-dev-web-gate   1           1.94MB
-luoto-dev-web-home   1           2.104GB
-luoto-dev-web-tools  1           11.6MB
-luoto-dev-web-work   1           356.2MB
+umpio-dev-web-gate   1           1.94MB
+umpio-dev-web-home   1           2.104GB
+umpio-dev-web-tools  1           11.6MB
+umpio-dev-web-work   1           356.2MB
 pgdata               0           0B
 ";
 
     const DOCKER_DF: &str = "Images space usage:
 
 REPOSITORY                TAG       IMAGE ID       CREATED       SIZE      SHARED SIZE   UNIQUE SIZE   CONTAINERS
-ghcr.io/eetu/luoto-gate   <none>    1a2b3c4d5e6f   2 weeks ago   21.4MB    8.31MB        13.09MB       1
+ghcr.io/umpio/umpio-gate   <none>    1a2b3c4d5e6f   2 weeks ago   21.4MB    8.31MB        13.09MB       1
 
 Containers space usage:
 
 CONTAINER ID   IMAGE                                COMMAND                  LOCAL VOLUMES   SIZE                     CREATED       STATUS                     NAMES
-0d1e2f3a4b5c   ghcr.io/eetu/luoto-gate@sha256:aa    \"/usr/local/bin/luot…\"   1               8.19kB (virtual 21.4MB)  2 weeks ago   Up 3 hours                 luoto-web-gate
-6a7b8c9d0e1f   ghcr.io/eetu/luoto-base@sha256:dd    \"sh -c 'exec sleep 1…\"   3               1.2GB                    2 weeks ago   Exited (0) 2 minutes ago   luoto-web
+0d1e2f3a4b5c   ghcr.io/umpio/umpio-gate@sha256:aa    \"/usr/local/bin/umpi…\"   1               8.19kB (virtual 21.4MB)  2 weeks ago   Up 3 hours                 umpio-web-gate
+6a7b8c9d0e1f   ghcr.io/umpio/umpio-base@sha256:dd    \"sh -c 'exec sleep 1…\"   3               1.2GB                    2 weeks ago   Exited (0) 2 minutes ago   umpio-web
 
 Local Volumes space usage:
 
 VOLUME NAME      LINKS     SIZE
-luoto-web-home   1         3.5GB
-luoto-web-work   1         36 B
+umpio-web-home   1         3.5GB
+umpio-web-work   1         36 B
 
 Build cache usage: 0B
 
@@ -1526,7 +1526,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
                 .into_iter()
                 .map(|(k, v)| {
                     (
-                        k.replace("luoto-dev-", &format!("{}-", names::instance())),
+                        k.replace("umpio-dev-", &format!("{}-", names::instance())),
                         v,
                     )
                 })
@@ -1536,7 +1536,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
                 .into_iter()
                 .map(|(k, v)| {
                     (
-                        k.replace("luoto-dev-", &format!("{}-", names::instance())),
+                        k.replace("umpio-dev-", &format!("{}-", names::instance())),
                         v,
                     )
                 })
@@ -1569,10 +1569,10 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
     #[test]
     fn docker_df_gives_sizes_too() {
         let s = parse_df(DOCKER_DF);
-        assert_eq!(s.volumes["luoto-web-home"], 3_500_000_000);
-        assert_eq!(s.volumes["luoto-web-work"], 36);
-        assert_eq!(s.containers["luoto-web-gate"], 8_190);
-        assert_eq!(s.containers["luoto-web"], 1_200_000_000);
+        assert_eq!(s.volumes["umpio-web-home"], 3_500_000_000);
+        assert_eq!(s.volumes["umpio-web-work"], 36);
+        assert_eq!(s.containers["umpio-web-gate"], 8_190);
+        assert_eq!(s.containers["umpio-web"], 1_200_000_000);
         assert_eq!(s.containers.len(), 2);
     }
 
@@ -1685,7 +1685,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
     }
 
     #[test]
-    fn one_look_notes_free_space_under_a_mark_and_growth_on_luotos_vm() {
+    fn one_look_notes_free_space_under_a_mark_and_growth_on_umpios_vm() {
         let t0 = Utc::now();
         let mut seen = Seen::default();
         assert!(
@@ -1800,40 +1800,40 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
     fn podman_images_are_one_per_id_with_their_history() {
         // podman 5's `images --format json`: an entry per tag, RepoTags left out.
         let json = r#"[
-  {"Id": "9e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8a9f0e1d", "ParentId": "", "RepoDigests": ["localhost/luoto-gate@sha256:11"],
+  {"Id": "9e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8a9f0e1d", "ParentId": "", "RepoDigests": ["localhost/umpio-gate@sha256:11"],
    "Created": 1762000000, "Size": 21400000, "SharedSize": 0, "VirtualSize": 21400000, "Labels": null, "Containers": 1,
-   "Names": ["localhost/luoto-gate:dev", "localhost/luoto-gate:old"], "Digest": "sha256:11", "History": ["localhost/luoto-gate:dev"], "CreatedAt": "2026-11-01T12:00:00Z"},
+   "Names": ["localhost/umpio-gate:dev", "localhost/umpio-gate:old"], "Digest": "sha256:11", "History": ["localhost/umpio-gate:dev"], "CreatedAt": "2026-11-01T12:00:00Z"},
   {"Id": "9e1d2c3b4a5f6e7d8c9b0a1f2e3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b8a9f0e1d", "Size": 21400000, "Containers": 1,
-   "Names": ["localhost/luoto-gate:dev", "localhost/luoto-gate:old"], "History": ["localhost/luoto-gate:dev"]},
-  {"Id": "aa11", "Size": 20900000, "Containers": 0, "Dangling": true, "History": ["localhost/luoto-gate:dev"], "Labels": {}},
-  {"Id": "bb22", "Size": 2300000000, "Containers": 0, "Dangling": true, "Labels": {"luoto.build": "cache", "org.opencontainers.image.ref.name": "x"}}
+   "Names": ["localhost/umpio-gate:dev", "localhost/umpio-gate:old"], "History": ["localhost/umpio-gate:dev"]},
+  {"Id": "aa11", "Size": 20900000, "Containers": 0, "Dangling": true, "History": ["localhost/umpio-gate:dev"], "Labels": {}},
+  {"Id": "bb22", "Size": 2300000000, "Containers": 0, "Dangling": true, "Labels": {"umpio.build": "cache", "org.opencontainers.image.ref.name": "x"}}
 ]"#;
         let imgs = parse_podman_images(json).unwrap();
         assert_eq!(imgs.len(), 3);
         let gate = imgs.iter().find(|i| i.id.starts_with("9e1d")).unwrap();
         assert_eq!(
             gate.names,
-            ["localhost/luoto-gate:dev", "localhost/luoto-gate:old"]
+            ["localhost/umpio-gate:dev", "localhost/umpio-gate:old"]
         );
         assert_eq!((gate.containers, gate.size), (1, 21_400_000));
         let old = imgs.iter().find(|i| i.id == "aa11").unwrap();
-        assert!(old.names.is_empty() && old.history == ["localhost/luoto-gate:dev"]);
+        assert!(old.names.is_empty() && old.history == ["localhost/umpio-gate:dev"]);
         assert!(imgs.iter().find(|i| i.id == "bb22").unwrap().build_cache);
         assert!(parse_podman_images("[]\n").unwrap().is_empty());
     }
 
     #[test]
     fn docker_images_group_their_rows() {
-        let rows = "sha256:aa\tghcr.io/eetu/luoto-gate\t<none>\tsha256:d1\t21.4MB\n\
-                    sha256:bb\tlocalhost/luoto-gate\tdev\tsha256:d2\t21.4MB\n\
-                    sha256:bb\tlocalhost/luoto-gate\told\tsha256:d2\t21.4MB\n\
+        let rows = "sha256:aa\tghcr.io/umpio/umpio-gate\t<none>\tsha256:d1\t21.4MB\n\
+                    sha256:bb\tlocalhost/umpio-gate\tdev\tsha256:d2\t21.4MB\n\
+                    sha256:bb\tlocalhost/umpio-gate\told\tsha256:d2\t21.4MB\n\
                     sha256:cc\t<none>\t<none>\t<none>\t2.3GB\n";
         let imgs = parse_docker_images(rows, "sha256:cc\n");
         assert_eq!(imgs.len(), 3);
-        assert_eq!(imgs[0].names, ["ghcr.io/eetu/luoto-gate@sha256:d1"]);
+        assert_eq!(imgs[0].names, ["ghcr.io/umpio/umpio-gate@sha256:d1"]);
         assert_eq!(
             imgs[1].names,
-            ["localhost/luoto-gate:dev", "localhost/luoto-gate:old"]
+            ["localhost/umpio-gate:dev", "localhost/umpio-gate:old"]
         );
         assert!(imgs[2].names.is_empty() && imgs[2].build_cache);
         assert_eq!(imgs[2].size, 2_300_000_000);
@@ -1854,21 +1854,24 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
 
     #[test]
     fn prune_takes_only_this_instances_unused_superseded_images() {
-        let release = set(&["ghcr.io/eetu/luoto-gate", "ghcr.io/eetu/luoto-base"]);
+        let release = set(&["ghcr.io/umpio/umpio-gate", "ghcr.io/umpio/umpio-base"]);
         let images = vec![
             // The release's current pin, and the one a container still runs.
-            img("cur", &["ghcr.io/eetu/luoto-gate@sha256:new"]),
-            img("used", &["ghcr.io/eetu/luoto-gate@sha256:mid"]),
+            img("cur", &["ghcr.io/umpio/umpio-gate@sha256:new"]),
+            img("used", &["ghcr.io/umpio/umpio-gate@sha256:mid"]),
             // Superseded and unused.
-            img("old", &["ghcr.io/eetu/luoto-gate@sha256:old"]),
-            img("oldbase", &["ghcr.io/eetu/luoto-base@sha256:old"]),
+            img("old", &["ghcr.io/umpio/umpio-gate@sha256:old"]),
+            img("oldbase", &["ghcr.io/umpio/umpio-base@sha256:old"]),
             // The source build's, the user's own, and one also tagged as something else.
-            img("dev", &["localhost/luoto-gate:dev"]),
+            img("dev", &["localhost/umpio-gate:dev"]),
             img("pg", &["docker.io/library/postgres:16"]),
-            img("both", &["ghcr.io/eetu/luoto-base@sha256:x", "acme/base:1"]),
+            img(
+                "both",
+                &["ghcr.io/umpio/umpio-base@sha256:x", "acme/base:1"],
+            ),
             // Unnamed: the source build's superseded build, build cache, and anyone's.
             Image {
-                history: vec!["localhost/luoto-gate:dev".into()],
+                history: vec!["localhost/umpio-gate:dev".into()],
                 ..img("devold", &[])
             },
             Image {
@@ -1885,10 +1888,10 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
             // Counted as used by podman.
             Image {
                 containers: 2,
-                ..img("ext", &["ghcr.io/eetu/luoto-base@sha256:ext"])
+                ..img("ext", &["ghcr.io/umpio/umpio-base@sha256:ext"])
             },
         ];
-        let keep_refs = set(&["ghcr.io/eetu/luoto-gate@sha256:new"]);
+        let keep_refs = set(&["ghcr.io/umpio/umpio-gate@sha256:new"]);
         let keep_ids = set(&["used"]);
         let p = select(images.clone(), &release, false, &keep_refs, &keep_ids, 0);
         let ids: Vec<&str> = p.remove.iter().map(|i| i.id.as_str()).collect();
@@ -1897,12 +1900,12 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         assert_eq!(p.bytes(), 2_000);
 
         // The source build: local builds, their superseded ones and older build cache.
-        let local = set(&["localhost/luoto-gate", "localhost/luoto-base"]);
+        let local = set(&["localhost/umpio-gate", "localhost/umpio-base"]);
         let p = select(
             images,
             &local,
             true,
-            &set(&["localhost/luoto-gate:dev"]),
+            &set(&["localhost/umpio-gate:dev"]),
             &BTreeSet::new(),
             1_000,
         );
@@ -1912,7 +1915,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
 
         // An id kept by name alone (a pin inspected as missing) still stays by its name.
         let p = select(
-            vec![img("cur", &["ghcr.io/eetu/luoto-gate@sha256:new"])],
+            vec![img("cur", &["ghcr.io/umpio/umpio-gate@sha256:new"])],
             &release,
             false,
             &keep_refs,
@@ -1924,9 +1927,9 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
 
     #[test]
     fn superseded_history_with_another_name_is_not_ours() {
-        let local = set(&["localhost/luoto-gate"]);
+        let local = set(&["localhost/umpio-gate"]);
         let mixed = Image {
-            history: vec!["localhost/luoto-gate:dev".into(), "acme/gate:1".into()],
+            history: vec!["localhost/umpio-gate:dev".into(), "acme/gate:1".into()],
             ..img("x", &[])
         };
         let none = BTreeSet::new();
@@ -1944,22 +1947,22 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         // A source build (as tests are) runs local builds anyway.
         assert_eq!(local, !release::pinned());
         let (own, local) = own_repos(true);
-        assert!(local && own.contains("localhost/luoto-base"));
+        assert!(local && own.contains("localhost/umpio-base"));
     }
 
     #[test]
     fn groups_name_repositories_and_build_cache() {
         let g = groups(&[
-            img("a", &["ghcr.io/eetu/luoto-gate@sha256:a"]),
-            img("b", &["ghcr.io/eetu/luoto-gate@sha256:b"]),
+            img("a", &["ghcr.io/umpio/umpio-gate@sha256:a"]),
+            img("b", &["ghcr.io/umpio/umpio-gate@sha256:b"]),
             Image {
-                history: vec!["localhost/luoto-gate:dev".into()],
+                history: vec!["localhost/umpio-gate:dev".into()],
                 ..img("c", &[])
             },
             img("d", &[]),
         ]);
-        assert_eq!(g["ghcr.io/eetu/luoto-gate"], (2, 2_000));
-        assert_eq!(g["localhost/luoto-gate (superseded builds)"], (1, 1_000));
+        assert_eq!(g["ghcr.io/umpio/umpio-gate"], (2, 2_000));
+        assert_eq!(g["localhost/umpio-gate (superseded builds)"], (1, 1_000));
         assert_eq!(g["build cache"], (1, 1_000));
     }
 
@@ -1980,37 +1983,37 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         assert_eq!(u.containers.size, 4_336_214_016);
         assert_eq!(u.volumes.count, 4);
 
-        let vols = r#"[{"configuration":{"driver":"local","format":"ext4","labels":{"luoto.role":"work"},"name":"luoto-dev-ae-work","sizeInBytes":549755813888,"source":"/Users/u/Library/Application Support/com.apple.container/volumes/luoto-dev-ae-work/volume.img"},"id":"luoto-dev-ae-work"}]"#;
+        let vols = r#"[{"configuration":{"driver":"local","format":"ext4","labels":{"umpio.role":"work"},"name":"umpio-dev-ae-work","sizeInBytes":549755813888,"source":"/Users/u/Library/Application Support/com.apple.container/volumes/umpio-dev-ae-work/volume.img"},"id":"umpio-dev-ae-work"}]"#;
         assert_eq!(
             parse_apple_volumes(vols).unwrap(),
             [(
-                "luoto-dev-ae-work".to_string(),
-                "/Users/u/Library/Application Support/com.apple.container/volumes/luoto-dev-ae-work/volume.img".into()
+                "umpio-dev-ae-work".to_string(),
+                "/Users/u/Library/Application Support/com.apple.container/volumes/umpio-dev-ae-work/volume.img".into()
             )]
         );
 
-        let imgs = r#"[{"configuration":{"creationDate":"2026-11-11T21:34:59Z","name":"localhost/luoto-gate:apple"},"id":"f9a3","variants":[{"config":{"config":{"Labels":{"io.buildah.version":"1.45.2"}}},"platform":{"architecture":"arm64"},"size":8149647}]},
-            {"configuration":{"creationDate":"2026-11-11T21:34:59Z","name":"localhost/luoto-gate:dev"},"id":"f9a3","variants":[{"config":{"config":{}},"size":8149647}]},
-            {"configuration":{"creationDate":"2026-11-11T21:05:48Z","name":"localhost/luoto-gate:tun"},"id":"ea33","variants":[{"config":{"config":{"Labels":{"luoto.build":"gate"}}},"size":8172138},{"config":{},"size":100}]}]"#;
+        let imgs = r#"[{"configuration":{"creationDate":"2026-11-11T21:34:59Z","name":"localhost/umpio-gate:apple"},"id":"f9a3","variants":[{"config":{"config":{"Labels":{"io.buildah.version":"1.45.2"}}},"platform":{"architecture":"arm64"},"size":8149647}]},
+            {"configuration":{"creationDate":"2026-11-11T21:34:59Z","name":"localhost/umpio-gate:dev"},"id":"f9a3","variants":[{"config":{"config":{}},"size":8149647}]},
+            {"configuration":{"creationDate":"2026-11-11T21:05:48Z","name":"localhost/umpio-gate:tun"},"id":"ea33","variants":[{"config":{"config":{"Labels":{"umpio.build":"gate"}}},"size":8172138},{"config":{},"size":100}]}]"#;
         let images = parse_apple_images(imgs).unwrap();
         assert_eq!(images.len(), 2);
         let tun = images.iter().find(|i| i.id == "ea33").unwrap();
-        assert_eq!(tun.names, ["localhost/luoto-gate:tun"]);
+        assert_eq!(tun.names, ["localhost/umpio-gate:tun"]);
         assert!(tun.build_cache);
         assert_eq!(tun.size, 8_172_238);
         let dev = images.iter().find(|i| i.id == "f9a3").unwrap();
         assert_eq!(
             dev.names,
-            ["localhost/luoto-gate:apple", "localhost/luoto-gate:dev"]
+            ["localhost/umpio-gate:apple", "localhost/umpio-gate:dev"]
         );
         assert_eq!(dev.created, 1_794_432_899);
         assert!(!dev.build_cache);
 
-        let ls = r#"[{"configuration":{"id":"luoto-dev-ae-gate","image":{"descriptor":{"digest":"sha256:f9a3"},"reference":"localhost/luoto-gate:dev"}},"id":"luoto-dev-ae-gate"}]"#;
+        let ls = r#"[{"configuration":{"id":"umpio-dev-ae-gate","image":{"descriptor":{"digest":"sha256:f9a3"},"reference":"localhost/umpio-gate:dev"}},"id":"umpio-dev-ae-gate"}]"#;
         let used = parse_apple_in_use(ls).unwrap();
         assert_eq!(used, set(&["f9a3"]));
         // What a container uses stays; the superseded tag goes.
-        let own = set(&["localhost/luoto-gate"]);
+        let own = set(&["localhost/umpio-gate"]);
         let p = select(images, &own, true, &BTreeSet::new(), &used, i64::MAX);
         assert_eq!(p.remove.len(), 1);
         assert_eq!(p.remove[0].id, "ea33");

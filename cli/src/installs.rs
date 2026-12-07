@@ -1,6 +1,6 @@
 //! What an env's installs left: how each part's last install ended (`installs.json` in its
 //! state folder, written by `deps::ensure`), and what the env holds of what it installs
-//! (`luoto installs`, the UI's installs section), read from the running env only when asked.
+//! (`umpio installs`, the UI's installs section), read from the running env only when asked.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,11 +19,11 @@ use crate::paths::{Paths, write_private};
 /// A part of an install, each with a last result of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
-    /// `[deps] system`.
+    /// `[install] packages`.
     Packages,
     /// Toolchains, through mise.
     Tools,
-    /// `[deps] run`.
+    /// `[install] run`.
     Commands,
 }
 
@@ -156,7 +156,7 @@ pub struct Tool {
     pub name: String,
     /// The version asked for: `24`, `latest`.
     pub wanted: String,
-    /// Where it is asked for: `this env`, `luoto.toml`, `config.toml`, `agent <name>`, or a
+    /// Where it is asked for: `this env`, `umpio.toml`, `config.toml`, `agent <name>`, or a
     /// file mise reads (`.tool-versions`, `~/.config/mise/config.toml`).
     pub from: String,
     pub have: Have,
@@ -168,7 +168,7 @@ pub struct Tool {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Package {
     pub name: String,
-    /// `this env`, `luoto.toml` or `config.toml`.
+    /// `this env`, `umpio.toml` or `config.toml`.
     pub from: String,
     pub have: Have,
 }
@@ -181,12 +181,12 @@ pub struct Installs {
     pub read: bool,
     pub tools: Vec<Tool>,
     pub packages: Vec<Package>,
-    /// `[deps] run`: setup commands, run after the packages.
+    /// `[install] run`: setup commands, run after the packages.
     pub commands: Vec<String>,
-    /// The packages and setup commands installed are those `[deps]` asks for now; none when
-    /// not read or `[deps]` asks for none.
+    /// The packages and setup commands installed are those `[install]` asks for now; none
+    /// when not read or it asks for none.
     pub deps_current: Option<bool>,
-    /// `[deps] hosts`: what installs may reach besides the presets.
+    /// `[install] hosts`: what installs may reach besides the presets.
     pub hosts: Vec<String>,
     pub last: Last,
 }
@@ -204,12 +204,14 @@ impl Installs {
 pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
     let p = crate::env::plan(ctx, env)?;
     let own = EnvFile::load(&ctx.paths, env)?.cfg;
-    let d = &p.cfg.deps;
-    let wanted = tool_origins(ctx, &own, &p.cfg);
+    let d = &p.cfg.install;
+    let accepted = crate::project::accepted(ctx, env);
+    let team = accepted.as_ref().map(|(_, c)| &c.install);
+    let wanted = tool_origins(ctx, &own, team, &p.cfg);
     let pkg_from = |name: &str| -> String {
-        if own.deps.system.iter().any(|s| s == name) {
+        if own.install.packages.iter().any(|s| s == name) {
             "this env"
-        } else if ctx.global.deps.system.iter().any(|s| s == name) {
+        } else if team.is_none_or(|t| !t.packages.iter().any(|s| s == name)) {
             "config.toml"
         } else {
             PROJECT_FILE
@@ -229,7 +231,7 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
             })
             .collect(),
         packages: d
-            .system
+            .packages
             .iter()
             .map(|n| Package {
                 name: n.clone(),
@@ -250,28 +252,34 @@ pub fn status(ctx: &Ctx, env: &str) -> Result<Installs> {
         return Ok(out);
     }
     let home = p.state.as_ref().map_or("/home/dev", |s| s.home());
-    let held = deps::held(ctx, env, home, &d.system)?;
+    let held = deps::held(ctx, env, home, &d.packages)?;
     out.read = true;
     out.tools = tool_rows(&wanted, &held, home);
     for (p, have) in out.packages.iter_mut().zip(&held.packages) {
         p.have = *have;
     }
-    if !(d.system.is_empty() && d.run.is_empty()) {
+    if !(d.packages.is_empty() && d.run.is_empty()) {
         out.deps_current = Some(held.marker.as_deref() == Some(deps::digest(d).as_str()));
     }
     Ok(out)
 }
 
-/// The config's own `[tools]` ([`deps::tools_for`]): each tool's version and where it is asked for.
-fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String, (String, String)> {
+/// The config's toolchains ([`deps::tools_for`]): each tool's version and where it is asked
+/// for, of the env's own file, its umpio.toml's `team` and config.toml.
+fn tool_origins(
+    ctx: &Ctx,
+    own: &EnvConfig,
+    team: Option<&crate::config::Install>,
+    cfg: &EnvConfig,
+) -> BTreeMap<String, (String, String)> {
     deps::tools_for(ctx, cfg)
         .into_iter()
         .map(|(name, v)| {
-            let from = if own.tools.contains_key(&name) {
+            let from = if own.install.tools.contains_key(&name) {
                 "this env".to_string()
-            } else if cfg.tools.contains_key(&name) {
+            } else if team.is_some_and(|t| t.tools.contains_key(&name)) {
                 PROJECT_FILE.to_string()
-            } else if ctx.global.tools.contains_key(&name) {
+            } else if ctx.global.install.tools.contains_key(&name) {
                 "config.toml".to_string()
             } else {
                 cfg.agents
@@ -282,10 +290,7 @@ fn tool_origins(ctx: &Ctx, own: &EnvConfig, cfg: &EnvConfig) -> BTreeMap<String,
                         |a| format!("agent {a}"),
                     )
             };
-            let wanted = match v {
-                toml::Value::String(s) => s,
-                other => other.to_string(),
-            };
+            let wanted = deps::version_text(&v);
             (name, (wanted, from))
         })
         .collect()
@@ -377,7 +382,7 @@ fn source_shown(path: &str, home: &str) -> String {
     }
 }
 
-/// `luoto installs`: what the env installs and holds, and how its last installs ended, as
+/// `umpio installs`: what the env installs and holds, and how its last installs ended, as
 /// lines that fit `width`.
 pub fn lines(env: &str, i: &Installs, now: DateTime<Utc>, width: usize) -> Vec<String> {
     let mut out = Vec::new();
@@ -415,8 +420,8 @@ pub fn lines(env: &str, i: &Installs, now: DateTime<Utc>, width: usize) -> Vec<S
     if !i.commands.is_empty() {
         let n = i.commands.len();
         let ran = match i.deps_current {
-            Some(true) => ", ran for [deps] as it is",
-            Some(false) => ", not run for [deps] as it is",
+            Some(true) => ", ran for [install] as it is",
+            Some(false) => ", not run for [install] as it is",
             None => "",
         };
         deps.push((
@@ -428,7 +433,7 @@ pub fn lines(env: &str, i: &Installs, now: DateTime<Utc>, width: usize) -> Vec<S
         deps.push(("hosts".into(), i.hosts.join(", ")));
     }
     if !deps.is_empty() {
-        out.push(block("deps", &deps, width));
+        out.push(block("install", &deps, width));
     }
     let last: Vec<(String, String)> = i
         .last
@@ -481,7 +486,7 @@ mod tests {
               "node": [{"version": "24.11.1", "requested_version": "24", "installed": true,
                         "source": {"type": ".tool-versions", "path": "/workspace/.tool-versions"}}],
               "emsdk": [{"version": "6.0.2", "requested_version": "6.0.2", "installed": false,
-                         "source": {"type": "mise.toml", "path": "/etc/mise/conf.d/luoto.toml"}}],
+                         "source": {"type": "mise.toml", "path": "/etc/mise/conf.d/umpio.toml"}}],
               "go": [{"version": "1.23.4", "installed": true,
                       "source": {"type": "mise.toml", "path": "/home/dev/.config/mise/config.toml"}}]
             }"#,
@@ -514,7 +519,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_of_luotos_no_folder_uses_counts_any_version_installed() {
+    fn a_tool_of_umpios_no_folder_uses_counts_any_version_installed() {
         // Offline, mise can't resolve `latest` and lists nothing current for it.
         let held = held("{}", r#"{"rust": [{"version": "1.91.0"}]}"#);
         let rows = tool_rows(
@@ -531,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_pin_stands_for_luotos_own_version_of_the_tool() {
+    fn a_project_pin_stands_for_umpios_own_version_of_the_tool() {
         let held = held(
             r#"{"node": [{"version": "20.1.0", "requested_version": "20", "installed": true,
                           "source": {"path": "/workspace/.nvmrc"}}]}"#,

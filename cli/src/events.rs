@@ -23,7 +23,7 @@ pub fn parse_lines(text: &str) -> Vec<Event> {
 }
 
 /// Whether `container` writes its events to its event file rather than its log: a gate on
-/// Apple, whose logs nothing caps (`luoto-gate events` reads the file).
+/// Apple, whose logs nothing caps (`umpio-gate events` reads the file).
 pub fn in_file(rt: &Runtime, container: &str) -> bool {
     rt.flavor == Flavor::Apple && container != names::vault()
 }
@@ -89,7 +89,7 @@ fn in_window(rt: &Runtime, cut: Option<DateTime<Utc>>, e: &Event) -> bool {
 
 /// What a stopped gate whose events are in its file means for reading them.
 pub fn gate_down(env: &str) -> String {
-    format!("env `{env}`'s gate is not running: its events show once `luoto up -e {env}` starts it")
+    format!("env `{env}`'s gate is not running: its events show once `umpio up -e {env}` starts it")
 }
 
 pub fn gate_events(rt: &Runtime, env: &str, since: Option<&str>) -> Result<Vec<Event>> {
@@ -241,11 +241,11 @@ pub struct HostSummary {
     pub last_seen: Option<DateTime<Utc>>,
     pub wants_write: bool,
     pub tls_rejected: bool,
-    /// What its egress calls for, decided once for `luoto egress` and the UI (`judge`).
+    /// What its egress calls for, decided once for `umpio egress` and the UI (`judge`).
     pub fix: Fix,
 }
 
-/// What a host's egress calls for, as `luoto egress` and the UI show it.
+/// What a host's egress calls for, as `umpio egress` and the UI show it.
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Fix {
@@ -295,7 +295,7 @@ pub enum How {
 }
 
 impl HostSummary {
-    /// What its egress calls for, decided once for `luoto egress` and the UI: after
+    /// What its egress calls for, decided once for `umpio egress` and the UI: after
     /// [`mark_allowed_now`] has asked the policy about its last denial.
     pub fn fix(&self) -> Fix {
         let denied = self.denied > 0;
@@ -535,7 +535,7 @@ impl Mark {
     }
 }
 
-/// A host the gate denied, as the summary after `luoto run` shows it.
+/// A host the gate denied, as the summary after `umpio run` shows it.
 #[derive(Debug, PartialEq)]
 pub struct Denied {
     pub host: String,
@@ -634,7 +634,7 @@ pub fn fmt_denials(env: &str, during: &str, denied: &[Denied]) -> String {
         ));
     }
     out.push_str(&format!(
-        "`luoto egress -e {env} --denied` says how to allow each.\n"
+        "`umpio egress -e {env} --denied` says how to allow each.\n"
     ));
     out
 }
@@ -706,7 +706,7 @@ pub fn fmt_opened(env: &str, opened: &[Opened]) -> String {
     }
     format!(
         "{} host{} reached only because egress is open: {}\n\
-         `luoto egress keep -e {env}` keeps them.\n",
+         `umpio egress keep -e {env}` keeps them.\n",
         opened.len(),
         if opened.len() == 1 { "" } else { "s" },
         hosts.join(", ")
@@ -774,7 +774,7 @@ mod tests {
 
     #[test]
     fn summarizes_denials_first() {
-        let text = r#"luoto-gate: some stderr line
+        let text = r#"umpio-gate: some stderr line
 {"seq":1,"run":"r","env":"e","kind":"dns","host":"evil.example","ts":"2026-11-03T10:00:00Z"}
 {"seq":2,"run":"r","env":"e","kind":"http","verdict":"allow","method":"GET","host":"registry.npmjs.org","path":"/react","status":200,"bytes_down":100,"ts":"2026-11-03T10:00:01Z"}
 {"seq":3,"run":"r","env":"e","kind":"http","verdict":"deny","method":"PUT","host":"registry.npmjs.org","path":"/react","reason":"method_not_allowed","ts":"2026-11-03T10:00:02Z"}
@@ -831,7 +831,7 @@ mod tests {
         assert_eq!(
             fmt_opened("web", &o),
             "2 hosts reached only because egress is open: docs.example, upload.example\n\
-             `luoto egress keep -e web` keeps them.\n"
+             `umpio egress keep -e web` keeps them.\n"
         );
         assert_eq!(fmt_opened("web", &[]), "");
     }
@@ -972,7 +972,7 @@ mod tests {
 {"seq":4,"run":"r","env":"e","kind":"http","verdict":"deny","method":"GET","host":"docs.rs","path":"/tokio","message":"no rule allows docs.rs"}
 {"seq":5,"run":"r","env":"e","kind":"direct","verdict":"deny","host":"evil.example","port":22,"message":"no rule allows evil.example"}
 {"seq":6,"run":"r","env":"e","kind":"dns","host":"looked.up"}
-{"seq":7,"run":"r","env":"e","kind":"http","verdict":"deny","host":"selftest.luoto.invalid","path":"/"}"#;
+{"seq":7,"run":"r","env":"e","kind":"http","verdict":"deny","host":"selftest.umpio.invalid","path":"/"}"#;
         let d = denials(&parse_lines(text));
         assert_eq!(
             d,
@@ -996,7 +996,7 @@ mod tests {
             "the gate denied 4 attempts to reach 2 hosts during the run:\n\
              \x20 docs.rs          3  GET /serde (2), GET /tokio: no rule allows docs.rs\n\
              \x20 evil.example     1  port 22: no rule allows evil.example\n\
-             `luoto egress -e web --denied` says how to allow each.\n"
+             `umpio egress -e web --denied` says how to allow each.\n"
         );
         assert_eq!(fmt_denials("web", "run", &[]), "");
     }

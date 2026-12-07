@@ -8,7 +8,7 @@ use crate::config::EnvFile;
 use crate::env::{self, Ctx, Env};
 use crate::{egress, events};
 
-/// Which hosts `luoto egress` lists.
+/// Which hosts `umpio egress` lists.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Only {
     All,
@@ -18,7 +18,7 @@ pub enum Only {
     Opened,
 }
 
-/// A host's line under it in `luoto egress`: what happened, and after ` → ` the command its
+/// A host's line under it in `umpio egress`: what happened, and after ` → ` the command its
 /// [`events::Fix`] calls for.
 fn egress_hint(name: &str, s: &events::HostSummary) -> String {
     use events::{Fix, How};
@@ -28,21 +28,21 @@ fn egress_hint(name: &str, s: &events::HostSummary) -> String {
         Fix::LookedUp => "looked up, never connected".into(),
         Fix::Muted => format!("muted: {message}"),
         Fix::Pinned => format!(
-            "client rejected our CA → luoto allow -e {name} {} --tunnel",
+            "client rejected our CA → umpio allow -e {name} {} --tunnel",
             s.host
         ),
         Fix::AllowedNow { rule } => format!("blocked before rule {rule}, which allows it now"),
         Fix::NotPrivate { rule, target } => format!(
-            "rule {rule} doesn't allow its private address{PRIVATE} → luoto allow -e {name} \
+            "rule {rule} doesn't allow its private address{PRIVATE} → umpio allow -e {name} \
              {target} --private"
         ),
         Fix::Refused => message,
         Fix::Feed { service } => {
             let a = if service.starts_with('A') { "an" } else { "a" };
-            format!("{message} → {a} {service} feed: luoto feed add -e {name} <feed URL>")
+            format!("{message} → {a} {service} feed: umpio feed add -e {name} <feed URL>")
         }
         Fix::Path { glob, write } => format!(
-            "{message} → luoto allow -e {name} {} --path '{}'{}",
+            "{message} → umpio allow -e {name} {} --path '{}'{}",
             s.host,
             glob.as_deref().unwrap_or("<path glob>"),
             if *write { " --write" } else { "" },
@@ -63,9 +63,9 @@ fn egress_hint(name: &str, s: &events::HostSummary) -> String {
             } else {
                 ("", "")
             };
-            format!("{message}{note} → luoto allow -e {name} {target}{how}{flag}")
+            format!("{message}{note} → umpio allow -e {name} {target}{how}{flag}")
         }
-        Fix::Keep => format!("open egress → luoto egress keep -e {name}"),
+        Fix::Keep => format!("open egress → umpio egress keep -e {name}"),
         Fix::Rule { rule } => format!("rule {rule}"),
         Fix::Nothing => String::new(),
     }
@@ -118,13 +118,13 @@ pub fn egress(
                 via.join(",")
             );
         }
-        out!("`luoto egress keep -e {name}` keeps them");
+        out!("`umpio egress keep -e {name}` keeps them");
         return Ok(ExitCode::SUCCESS);
     }
     let footer = || {
         if hidden > 0 {
             out!(
-                "{hidden} muted denial{} left out (`luoto egress --all` shows them)",
+                "{hidden} muted denial{} left out (`umpio egress --all` shows them)",
                 if hidden == 1 { "" } else { "s" }
             );
         }
@@ -189,7 +189,7 @@ pub fn egress(
     Ok(ExitCode::SUCCESS)
 }
 
-/// A host's hint under it in `luoto egress`, within `width`: on one line where it fits, else
+/// A host's hint under it in `umpio egress`, within `width`: on one line where it fits, else
 /// what happened wrapped, and the command that allows it (after ` → `) on a line of its own.
 fn hint_lines(hint: &str, width: usize) -> Vec<String> {
     use unicode_width::UnicodeWidthStr;
@@ -212,7 +212,7 @@ fn hint_lines(hint: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// `luoto egress open`: for `window` (default an hour), then the summary.
+/// `umpio egress open`: for `window` (default an hour), then the summary.
 pub fn egress_open(name: &str, window: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let window = window.unwrap_or(egress::WINDOW);
@@ -223,11 +223,11 @@ pub fn egress_open(name: &str, window: Option<&str>) -> Result<ExitCode> {
             "reaches",
             "any HTTP(S) host but muted ones and those with your credentials".to_string(),
         ),
-        ("close it", format!("luoto egress close -e {name}")),
-        ("keep hosts", format!("luoto egress keep -e {name}")),
+        ("close it", format!("umpio egress close -e {name}")),
+        ("keep hosts", format!("umpio egress keep -e {name}")),
     ];
     if !running {
-        rows.push(("applies", format!("at `luoto up -e {name}`")));
+        rows.push(("applies", format!("at `umpio up -e {name}`")));
     }
     let title = format!(
         "egress of `{name}` is open {}",
@@ -237,7 +237,7 @@ pub fn egress_open(name: &str, window: Option<&str>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto egress close`.
+/// `umpio egress close`.
 pub fn egress_close(name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if !egress::close(&ctx, name)? {
@@ -245,15 +245,15 @@ pub fn egress_close(name: &str) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let rows = [
-        ("keep hosts", format!("luoto egress keep -e {name}")),
-        ("open again", format!("luoto egress open -e {name}")),
+        ("keep hosts", format!("umpio egress keep -e {name}")),
+        ("open again", format!("umpio egress open -e {name}")),
     ];
     let title = format!("egress of `{name}` is closed: only its rules allow");
     block!("{}", crate::prompt::summary(&title, &rows));
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto egress keep`: what open egress reached, offered as presets and rules; the presets
+/// `umpio egress keep`: what open egress reached, offered as presets and rules; the presets
 /// and read rules are checked, a write is kept only when picked. `yes` keeps what is checked.
 pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -309,7 +309,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
         for (label, what, _) in &rows {
             println!("  {label:<wide$}  {what}");
         }
-        out!("`luoto egress keep -e {name} --yes` keeps the presets");
+        out!("`umpio egress keep -e {name} --yes` keeps the presets");
         if !p.rules.is_empty() {
             println!("a host only as you allow it:");
             for r in &p.rules {
@@ -320,7 +320,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
                     ""
                 };
                 println!(
-                    "  luoto allow -e {name} {}{write}{port}",
+                    "  umpio allow -e {name} {}{write}{port}",
                     crate::text::display(&r.host)
                 );
             }
@@ -332,7 +332,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
             None => {
                 return Err(crate::prompt::declined(
                     "kept",
-                    &format!("luoto egress keep -e {name} --yes"),
+                    &format!("umpio egress keep -e {name} --yes"),
                 ));
             }
         }
@@ -373,7 +373,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
             })
             .collect();
         summary.push(("rules", kept.join(", ")));
-        summary.push(("remove one", format!("luoto revoke -e {name} <host>")));
+        summary.push(("remove one", format!("umpio revoke -e {name} <host>")));
     }
     if let Ok(Some(until)) = EnvFile::load(&ctx.paths, name)?
         .cfg
@@ -383,7 +383,7 @@ pub fn egress_keep(name: &str, since: Option<&str>, yes: bool) -> Result<ExitCod
         summary.push((
             "egress",
             format!(
-                "still open {}: luoto egress close -e {name}",
+                "still open {}: umpio egress close -e {name}",
                 egress::until_text(until)
             ),
         ));
@@ -442,7 +442,7 @@ mod tests {
         ] {
             let hint = denied(host, reason, port);
             assert!(
-                hint.ends_with(&format!("→ luoto allow -e web {fix}")),
+                hint.ends_with(&format!("→ umpio allow -e web {fix}")),
                 "{hint}"
             );
         }
@@ -474,13 +474,13 @@ mod tests {
         assert_eq!(hints[0], "blocked before rule r1, which allows it now");
         assert!(
             hints[1].starts_with("rule r2 doesn't allow its private address")
-                && hints[1].ends_with("→ luoto allow -e web kb.example --private"),
+                && hints[1].ends_with("→ umpio allow -e web kb.example --private"),
             "{}",
             hints[1]
         );
         assert_eq!(
             hints[2],
-            "no rule allows other.example → luoto allow -e web other.example"
+            "no rule allows other.example → umpio allow -e web other.example"
         );
     }
 
@@ -488,14 +488,14 @@ mod tests {
     fn a_long_hint_gives_its_command_a_line() {
         assert_eq!(
             hint_lines(
-                "no rule allows a.example → luoto allow -e web a.example",
+                "no rule allows a.example → umpio allow -e web a.example",
                 79
             ),
-            ["  no rule allows a.example → luoto allow -e web a.example"]
+            ["  no rule allows a.example → umpio allow -e web a.example"]
         );
         let long = hint_lines(
             "no rule allows db.internal (--private exposes a service on your machine or \
-             network) → luoto allow -e web db.internal --private",
+             network) → umpio allow -e web db.internal --private",
             79,
         );
         fits(&long);
@@ -504,7 +504,7 @@ mod tests {
             [
                 "  no rule allows db.internal (--private exposes a service on your machine or",
                 "  network)",
-                "  → luoto allow -e web db.internal --private",
+                "  → umpio allow -e web db.internal --private",
             ]
         );
         assert!(hint_lines("", 79).is_empty());

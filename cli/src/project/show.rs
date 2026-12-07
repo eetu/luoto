@@ -1,4 +1,4 @@
-//! A luoto.toml as the review shows it: its lines, a summary, a diff.
+//! A umpio.toml as the review shows it: its lines, a summary, a diff.
 
 use shared::policy::{Access, AccessLevel, Deny, Mode, Policy, Rule};
 
@@ -76,7 +76,7 @@ fn items(p: &ProjectConfig) -> Vec<(&'static str, String)> {
     add("deny", p.deny.iter().map(deny_line).collect());
     add(
         "install",
-        p.deps
+        p.install
             .hosts
             .iter()
             .map(|h| format!("{} (read)", display(h)))
@@ -113,10 +113,27 @@ fn items(p: &ProjectConfig) -> Vec<(&'static str, String)> {
             })
             .collect(),
     );
-    add("system", p.deps.system.iter().map(|s| display(s)).collect());
+    add(
+        "packages",
+        p.install.packages.iter().map(|s| display(s)).collect(),
+    );
+    add(
+        "tools",
+        p.install
+            .tools
+            .iter()
+            .map(|(name, v)| {
+                format!(
+                    "{} {}",
+                    display(name),
+                    display(&crate::deps::version_text(v))
+                )
+            })
+            .collect(),
+    );
     add(
         "run",
-        p.deps
+        p.install
             .run
             .iter()
             .map(|s| format!("`{}` (a command the env runs on `up`)", display(s)))
@@ -382,7 +399,8 @@ mod tests {
     #[test]
     fn the_review_says_what_reaches_past_the_gate() {
         let p = parse(
-            "image = \"ghcr.io/acme/dev:1\"\nports = [5173]\n[deps]\nrun = [\"make setup\"]\n\
+            "image = \"ghcr.io/acme/dev:1\"\nports = [5173]\n[install]\nrun = [\"make setup\"]\n\
+             [install.tools]\nnode = { version = \"22\", postinstall = \"make\" }\n\
              [repos.api]\nurl = \"acme/api\"\n",
         )
         .unwrap();
@@ -391,6 +409,11 @@ mod tests {
         assert!(line("image").contains("pulled outside the gate"));
         assert!(line("ports").contains("published on 127.0.0.1"));
         assert!(line("run").contains("`make setup` (a command the env runs"));
+        assert!(
+            line("tools").contains("postinstall = \"make\""),
+            "{}",
+            line("tools")
+        );
         assert_eq!(line("repos"), "api cloned from acme/api");
     }
 

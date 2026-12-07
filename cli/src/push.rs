@@ -90,7 +90,7 @@ pub fn remote_of(cfg: &EnvConfig, guard: Option<&GithubGuard>, dir: &str) -> Res
     };
     let Some(repo) = repos::github_repo(&url) else {
         bail!(
-            "{} is not on GitHub, the one forge whose workflows luoto pushes from here",
+            "{} is not on GitHub, the one forge whose workflows umpio pushes from here",
             display(&url)
         );
     };
@@ -516,7 +516,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
         Ok(heads) => heads,
         Err(why) => bail!(
             "{why}, never pushed from here: tell the env with \
-             `luoto reject -e {env} {} --note \"use another branch\"`",
+             `umpio reject -e {env} {} --note \"use another branch\"`",
             req.id
         ),
     };
@@ -568,7 +568,7 @@ fn prepared(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<(Review, Remote
             };
             bail!(
                 "{branch} {why}: tell the env with \
-                 `luoto reject -e {env} {} --note \"{note}\"`",
+                 `umpio reject -e {env} {} --note \"{note}\"`",
                 req.id
             );
         }
@@ -676,7 +676,7 @@ pub fn approve(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<String> {
         Ok(()) => format!("pushed {short} to {branch} of {}", review.repo),
         Err(Failed::Moved(why)) => format!("not pushed: {why}"),
         Err(Failed::Other(why)) => bail!(
-            "not pushed: {why}; `luoto approve -e {env} {}` tries again",
+            "not pushed: {why}; `umpio approve -e {env} {}` tries again",
             req.id
         ),
     };

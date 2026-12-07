@@ -1,4 +1,4 @@
-//! `luoto var`: an env's environment variables, in its own file only. `[env]` holds plain
+//! `umpio var`: an env's environment variables, in its own file only. `[env]` holds plain
 //! values; `[sandbox_secrets]` holds refs, resolved on this machine at `up` and readable by
 //! any code in the env. A name lives in one of the two.
 
@@ -23,7 +23,7 @@ pub enum Value {
 }
 
 /// One of the env's variables as the UI lists it: a plain one with its value, a secret with
-/// where it is kept (its ref as `luoto var` shows it), never its value.
+/// where it is kept (its ref as `umpio var` shows it), never its value.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum EnvVar {
@@ -66,7 +66,7 @@ pub fn check_name(name: &str) -> Result<()> {
 /// What the CLI sets in the env's shells besides its own variables: credentials' placeholders
 /// and agents' settings. A value of the env's own in their place would replace a placeholder,
 /// and could put the real secret where the gate keeps it out.
-pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTreeSet<String> {
+pub fn umpio_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTreeSet<String> {
     compiled
         .dev_env
         .keys()
@@ -79,8 +79,8 @@ pub fn luoto_names(compiled: &crate::compile::Compiled, cfg: &EnvConfig) -> BTre
 fn check_free(ctx: &Ctx, env: &str, name: &str) -> Result<()> {
     check_name(name)?;
     let p = crate::env::plan(ctx, env)?;
-    if luoto_names(&p.compiled, &p.cfg).contains(name) {
-        bail!("luoto sets `{name}` in `{env}` itself, for one of its credentials or agents");
+    if umpio_names(&p.compiled, &p.cfg).contains(name) {
+        bail!("umpio sets `{name}` in `{env}` itself, for one of its credentials or agents");
     }
     Ok(())
 }
@@ -163,12 +163,12 @@ fn summary(env: &str, name: &str, value: &Value, replaced: Option<String>) {
         Value::Plain(v) => (
             format!("variable {name}"),
             ("value", display(v)),
-            format!("luoto var set -e {env} {name}=<value>"),
+            format!("umpio var set -e {env} {name}=<value>"),
         ),
         Value::Secret(r) => (
             format!("sandbox secret {name}"),
             ("credential", crate::secrets::shown_ref(r)),
-            format!("luoto var set -e {env} {name}"),
+            format!("umpio var set -e {env} {name}"),
         ),
     };
     let mut rows = vec![row];
@@ -190,8 +190,8 @@ fn applied(ctx: &Ctx, env: &str, name: &str, removed: bool) -> String {
         Ok(Some(_)) => {
             format!("shells in `{env}` have it at their next prompt; running programs don't")
         }
-        Ok(None) => format!("applies on `luoto up -e {env}`"),
-        Err(e) => format!("applies on `luoto up -e {env}` ({e:#})"),
+        Ok(None) => format!("applies on `umpio up -e {env}`"),
+        Err(e) => format!("applies on `umpio up -e {env}` ({e:#})"),
     };
     if !removed {
         resolve_requests(ctx, env, name, &line);
@@ -225,8 +225,8 @@ fn resolve_requests(ctx: &Ctx, env: &str, name: &str, note: &str) {
 /// Why a request for variable `name` takes a value, and the commands that give it.
 pub fn needs_terminal(env: &str, id: u64, name: &str) -> String {
     format!(
-        "request #{id} asks for the variable `{}`, whose value you give: `luoto approve -e \
-         {env} {id}` on a terminal, `luoto ui`, or `luoto var set -e {env} {}=<value>`",
+        "request #{id} asks for the variable `{}`, whose value you give: `umpio approve -e \
+         {env} {id}` on a terminal, `umpio ui`, or `umpio var set -e {env} {}=<value>`",
         display(name),
         display(name)
     )
@@ -244,7 +244,7 @@ fn requested(req: &AccessRequest) -> Result<&str> {
     Ok(name)
 }
 
-/// `luoto approve` of the sandbox's request for a variable: the plain value it suggests,
+/// `umpio approve` of the sandbox's request for a variable: the plain value it suggests,
 /// confirmed, or one typed; whether it was set.
 pub fn approve(ctx: &Ctx, env: &str, req: &AccessRequest) -> Result<bool> {
     use crate::prompt::Ask;
@@ -293,13 +293,13 @@ pub fn approve_with(ctx: &Ctx, env: &str, req: &AccessRequest, value: String) ->
     Ok(format!("{name} set; {}", applied(ctx, env, name, false)))
 }
 
-/// `luoto var list`.
+/// `umpio var list`.
 pub fn list(env: &str) -> Result<ExitCode> {
     let cfg = EnvFile::load(&Paths::get()?, env)?.cfg;
     let vars = of(&cfg);
     if vars.is_empty() {
         let none = format!(
-            "env `{env}` has no variables (`luoto var set -e {env} NAME=value`, or `luoto var set \
+            "env `{env}` has no variables (`umpio var set -e {env} NAME=value`, or `umpio var set \
              -e {env} NAME` for a secret)"
         );
         out_text!("{}", crate::text::wrap(&none, "", crate::text::columns()));
@@ -316,7 +316,7 @@ pub fn list(env: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto var set`: `NAME=value` a plain value, `NAME --ref <ref>` a secret, and `NAME` alone
+/// `umpio var set`: `NAME=value` a plain value, `NAME --ref <ref>` a secret, and `NAME` alone
 /// asks where the secret is kept.
 pub fn set_cmd(env: &str, var: &str, reference: Option<&str>) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -330,8 +330,8 @@ pub fn set_cmd(env: &str, var: &str, reference: Option<&str>) -> Result<ExitCode
         (Some(v), None) => Value::Plain(v.to_string()),
         (None, Some(r)) => Value::Secret(r.to_string()),
         (None, None) if !crate::prompt::interactive() => bail!(
-            "no terminal to ask where `{name}` is kept: `luoto var set -e {env} {name} --ref \
-             <REF>` (op://, keyring:, vault://, env: or file:), or `luoto var set -e {env} \
+            "no terminal to ask where `{name}` is kept: `umpio var set -e {env} {name} --ref \
+             <REF>` (op://, keyring:, vault://, env: or file:), or `umpio var set -e {env} \
              {name}=<value>` for a plain value"
         ),
         (None, None) => {
@@ -349,12 +349,12 @@ pub fn set_cmd(env: &str, var: &str, reference: Option<&str>) -> Result<ExitCode
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto var rm`.
+/// `umpio var rm`.
 pub fn rm_cmd(env: &str, name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if !EnvFile::load(&ctx.paths, env)?.remove_var(name)? {
         bail!(
-            "env `{env}` has no variable `{}` (`luoto var list -e {env}` lists its variables)",
+            "env `{env}` has no variable `{}` (`umpio var list -e {env}` lists its variables)",
             display(name)
         );
     }
@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn names_a_shell_exports_and_luoto_leaves_to_the_env() {
+    fn names_a_shell_exports_and_umpio_leaves_to_the_env() {
         for ok in ["RUST_LOG", "_X", "database_url", "A1"] {
             check_name(ok).unwrap();
         }
@@ -389,7 +389,7 @@ mod tests {
             "A=B",
             "HTTPS_PROXY",
             "SSL_CERT_FILE",
-            "LUOTO_X",
+            "UMPIO_X",
         ] {
             assert!(check_name(bad).is_err(), "{bad}");
         }
@@ -420,7 +420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_variable_cant_take_a_name_luoto_sets_for_a_credential() {
+    fn a_variable_cant_take_a_name_umpio_sets_for_a_credential() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = Ctx::new(
             paths(&dir),
@@ -440,7 +440,7 @@ mod tests {
         )
         .unwrap();
         let e = format!("{:#}", check_free(&ctx, "web", "GH_TOKEN").unwrap_err());
-        assert!(e.contains("luoto sets `GH_TOKEN` in `web` itself"), "{e}");
+        assert!(e.contains("umpio sets `GH_TOKEN` in `web` itself"), "{e}");
         check_free(&ctx, "web", "RUST_LOG").unwrap();
         // The sandbox's request for it, answered in the UI.
         let req = AccessRequest {
@@ -466,7 +466,7 @@ mod tests {
             "{:#}",
             approve_with(&ctx, "web", &req, "ghp_mine".into()).unwrap_err()
         );
-        assert!(e.contains("luoto sets `GH_TOKEN`"), "{e}");
+        assert!(e.contains("umpio sets `GH_TOKEN`"), "{e}");
         assert!(of(&EnvFile::load(&ctx.paths, "web").unwrap().cfg).is_empty());
     }
 

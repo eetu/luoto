@@ -34,12 +34,14 @@ fn link_briefing(path: &Path) -> Result<()> {
             std::fs::remove_file(path)?;
         }
         Ok(_) => {
-            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let read = std::fs::read_to_string(path).unwrap_or_default();
+            let mut text = crate::from_luoto::without_note(&read);
             if !text.contains(BRIEFING) {
-                let mut text = text;
                 text.push_str(&format!(
-                    "\n\n<!-- luoto -->\nThis environment is a luoto sandbox: read {BRIEFING} before using the network.\n"
+                    "\n\n<!-- umpio -->\nThis environment is a umpio sandbox: read {BRIEFING} before using the network.\n"
                 ));
+            }
+            if text != read {
                 std::fs::write(path, text)?;
             }
             return Ok(());
@@ -52,7 +54,7 @@ fn link_briefing(path: &Path) -> Result<()> {
 
 /// Set `value` at `keys` in the JSON file at `path`, keeping the rest; `null` removes the key,
 /// and a file or table without it stays as it is.
-fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
+pub(crate) fn merge_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     let mut doc: Value = match std::fs::read_to_string(path) {
         Ok(t) if !t.trim().is_empty() => {
             serde_json::from_str(&t).with_context(|| format!("{} is not JSON", path.display()))?
@@ -135,7 +137,7 @@ fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
         return Ok(());
     }
     if let Some(cmd) = state_command(&value).map(str::to_string) {
-        list.retain(|e| state_command(e) != Some(&cmd));
+        list.retain(|e| state_command(e) != Some(&cmd) && !crate::from_luoto::is_hook(e));
     }
     list.push(value);
     if let Some(parent) = path.parent() {
@@ -146,7 +148,7 @@ fn append_json(path: &Path, keys: &[&str], value: Value) -> Result<()> {
 }
 
 /// [`merge_json`] for a TOML file (Codex's config), keeping its comments and layout.
-fn merge_toml(path: &Path, keys: &[&str], value: Value) -> Result<()> {
+pub(crate) fn merge_toml(path: &Path, keys: &[&str], value: Value) -> Result<()> {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let mut doc: toml_edit::DocumentMut = text
         .parse()
@@ -340,6 +342,9 @@ fn setup(
     briefing: &[String],
     set: &[String],
 ) -> Result<()> {
+    if let Some(h) = home {
+        crate::from_luoto::forget(h);
+    }
     for b in briefing {
         link_briefing(&expand(b, home)?)?;
     }
@@ -437,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_or_missing_briefing_becomes_the_link_to_luotos() {
+    fn a_linked_or_missing_briefing_becomes_the_link_to_umpios() {
         let home = tempfile::tempdir().unwrap();
         let mine = home.path().join("dotfiles/AGENTS.md");
         std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
@@ -476,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_hook_is_added_once_beside_the_users_own() {
-        let path = std::env::temp_dir().join(format!("luoto-test-{}.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umpio-test-{}.json", std::process::id()));
         std::fs::write(
             &path,
             r#"{"hooks": {"Stop": [{"hooks": [{"command": "mine"}]}]}}"#,
@@ -495,10 +500,10 @@ mod tests {
 
     #[test]
     fn toml_settings_keep_the_rest_of_the_file() {
-        let path = std::env::temp_dir().join(format!("luoto-test-{}.toml", std::process::id()));
+        let path = std::env::temp_dir().join(format!("umpio-test-{}.toml", std::process::id()));
         std::fs::write(
             &path,
-            "# mine\napproval_policy = \"never\"\n\n[mcp_servers.luoto-sandbox]\ncommand = \"x\"\n",
+            "# mine\napproval_policy = \"never\"\n\n[mcp_servers.umpio-sandbox]\ncommand = \"x\"\n",
         )
         .unwrap();
         merge_toml(&path, &["model"], json!("gpt-5.5")).unwrap();
@@ -508,7 +513,7 @@ mod tests {
         let doc: toml_edit::DocumentMut = text.parse().unwrap();
         assert_eq!(doc["model"].as_str(), Some("gpt-5.5"));
         assert_eq!(doc["model_reasoning_effort"].as_str(), Some("high"));
-        assert!(text.starts_with("# mine") && text.contains("[mcp_servers.luoto-sandbox]"));
+        assert!(text.starts_with("# mine") && text.contains("[mcp_servers.umpio-sandbox]"));
     }
 
     #[test]
@@ -572,13 +577,13 @@ mod tests {
 
     #[test]
     fn a_value_if_absent_leaves_the_users_own() {
-        let dir = std::env::temp_dir().join(format!("luoto-absent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("umpio-absent-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let notify = |file: &Path| {
             let set = json!({
                 "file": "~/x",
                 "path": ["notify"],
-                "value": ["/opt/luoto/bin/sandbox", "state", "done", "--app", "codex"],
+                "value": ["/opt/umpio/bin/sandbox", "state", "done", "--app", "codex"],
                 "if_absent": true,
             });
             let j: JsonSet = serde_json::from_value(set).unwrap();
@@ -598,7 +603,7 @@ mod tests {
             .collect();
         assert_eq!(
             args,
-            ["/opt/luoto/bin/sandbox", "state", "done", "--app", "codex"]
+            ["/opt/umpio/bin/sandbox", "state", "done", "--app", "codex"]
         );
         let mine = dir.join("mine.toml");
         std::fs::write(&mine, "notify = [\"my-notifier\"]\n").unwrap();
@@ -617,7 +622,7 @@ mod tests {
 
     #[test]
     fn null_removes_a_key_and_only_it() {
-        let dir = std::env::temp_dir().join(format!("luoto-null-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("umpio-null-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let toml = dir.join("config.toml");
         std::fs::write(

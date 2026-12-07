@@ -3,7 +3,7 @@
   import { errorText } from "$lib/stores/app.svelte";
   import { dock } from "$lib/terminals.svelte";
 
-  // The panel's output: what the env's installs printed, as `luoto logs installs` shows it
+  // The panel's output: what the env's installs printed, as `umpio logs installs` shows it
   // (the CLI's own `==` lines among them). Read again while shown, every second while an install
   // this page started runs; it stays when the install ends. Code in the sandbox wrote most of
   // it, so it is plain text that the backend escaped.

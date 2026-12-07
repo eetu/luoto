@@ -1,21 +1,21 @@
 //! `sudo = false` end to end, against the container runtime this build's instance uses
-//! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
+//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
 //! `e2e-sudo-<pid>`, and removes it again. On Apple's `container`, which can't keep a user from
 //! root yet, it checks that the CLI refuses instead.
 //!
 //! What only a real env shows: a dev container made with `no-new-privileges` passing its
 //! self-test, sudo leading nowhere, a system package the user approves installed all the
 //! same, programs the user plants first on its PATH never run by the CLI's root work, init.sh
-//! writing the user's files as the user, and `luoto sudo on` with a recreate giving sudo back.
+//! writing the user's files as the user, and `umpio sudo on` with a recreate giving sudo back.
 
 #![cfg(unix)]
 
 use std::process::{Command, Output, Stdio};
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -32,11 +32,11 @@ fn text(out: &Output) -> String {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     assert_eq!(
         out.status.code(),
         Some(code),
-        "luoto {args:?}:\n{}",
+        "umpio {args:?}:\n{}",
         text(&out)
     );
     text(&out)
@@ -44,7 +44,7 @@ fn said(args: &[&str], code: i32) -> String {
 
 /// What `script` prints in `env` as its user, however it exits.
 fn peek(env: &str, script: &str) -> String {
-    let out = luoto(&["shell", "-e", env, "--", "sh", "-c", script]);
+    let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
@@ -53,7 +53,7 @@ struct Cleanup(String);
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
@@ -74,7 +74,7 @@ cd ~/.local/bin && /usr/bin/xargs /bin/chmod +x <~/.planted && [ -s ~/.planted ]
 
 /// What `doctor` says of env `env`: its self-test, up to the next env's.
 fn doctor_of(env: &str) -> String {
-    let doctor = text(&luoto(&["doctor"]));
+    let doctor = text(&umpio(&["doctor"]));
     let start = doctor
         .find(&format!("env {env}: "))
         .unwrap_or_else(|| panic!("no self-test of `{env}`:\n{doctor}"));
@@ -84,11 +84,11 @@ fn doctor_of(env: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn with_sudo_off_the_envs_user_has_no_way_to_root() {
     let c = Cleanup(format!("e2e-sudo-{}", std::process::id()));
     let e = c.0.as_str();
-    let made = luoto(&["init", "--virtual", "--name", e, "--no-sudo", "--yes"]);
+    let made = umpio(&["init", "--virtual", "--name", e, "--no-sudo", "--yes"]);
     if text(&made).contains("Apple's `container`") {
         assert_eq!(made.status.code(), Some(1), "{}", text(&made));
         return;
@@ -154,19 +154,19 @@ fn with_sudo_off_the_envs_user_has_no_way_to_root() {
         "removed"
     );
 
-    // Back on, after the recreate `luoto sudo on` names; a link the user left at ~/.zshrc,
+    // Back on, after the recreate `umpio sudo on` names; a link the user left at ~/.zshrc,
     // which outlives the container in the home volume, is written through by no one.
     let on = said(&["sudo", "on", "-e", e], 0);
     assert!(on.contains("--recreate"), "{on}");
     let status = said(&["status", "-e", e], 0);
-    assert!(status.contains("on after `luoto up"), "{status}");
+    assert!(status.contains("on after `umpio up"), "{status}");
     let link = "cd ~ && rm -f .zshenv .zprofile .zshrc .zlogin && \
-                ln -s /etc/luoto-planted .zshrc && echo linked";
+                ln -s /etc/umpio-planted .zshrc && echo linked";
     assert_eq!(peek(e, link), "linked");
     said(&["up", "-e", e, "--recreate"], 0);
     assert_eq!(peek(e, "sudo -n id -u"), "0");
     assert_eq!(
-        peek(e, "[ -e /etc/luoto-planted ] && echo written || echo not"),
+        peek(e, "[ -e /etc/umpio-planted ] && echo written || echo not"),
         "not"
     );
 
@@ -176,7 +176,7 @@ fn with_sudo_off_the_envs_user_has_no_way_to_root() {
     let status = said(&["status", "-e", e], 0);
     let words = status.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        words.contains("off: no root for its user after `luoto up"),
+        words.contains("off: no root for its user after `umpio up"),
         "{status}"
     );
 }

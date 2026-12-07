@@ -17,7 +17,7 @@ Type "source docs/casts/setup.fish" Enter
 Wait+Screen@600s /demo ❯/
 Show
 
-Type "luoto init --virtual --name platform --repo ./api --repo ./app --agent claude --no-up"
+Type "umpio init --virtual --name platform --repo ./api --repo ./app --agent claude --no-up"
 Sleep 400ms
 Enter
 Wait+Screen@60s /Create it\?/
@@ -26,7 +26,7 @@ Enter
 Wait+Screen@60s /created env/
 Sleep 3s
 
-Type "luoto up -e platform"
+Type "umpio up -e platform"
 Sleep 400ms
 Enter
 # The minutes of a first `up` are skipped: the recording resumes at its summary.
@@ -36,7 +36,7 @@ Sleep 3s
 Show
 Sleep 4s
 
-Type "luoto open -e platform --with herdr"
+Type "umpio open -e platform --with herdr"
 Sleep 400ms
 Enter
 Wait+Screen@120s /spaces/

@@ -1,5 +1,5 @@
-//! `luoto config show`: an env's config as `up` applies it, one row per setting and list item,
-//! each with the layer it came from (`--origin`): the env's own file, its accepted luoto.toml,
+//! `umpio config show`: an env's config as `up` applies it, one row per setting and list item,
+//! each with the layer it came from (`--origin`): the env's own file, its accepted umpio.toml,
 //! config.toml, a `[library]` it uses, or the built-in default. What the env's file drops (`-name`)
 //! shows as dropped where a layer under it gives it; what the organization baseline refuses
 //! (`Baseline::refuses`), and a rule past its `expires`, as left out.
@@ -20,7 +20,7 @@ use crate::text::display;
 pub enum From {
     /// The env's own file.
     Env,
-    /// The accepted luoto.toml.
+    /// The accepted umpio.toml.
     Project,
     /// config.toml.
     Global,
@@ -201,7 +201,7 @@ fn rows(
         out.add("repo", format!("{} {}", display(name), display(at)), from);
     }
 
-    // A list item: the env's own, else the luoto.toml's, else config.toml's.
+    // A list item: the env's own, else the umpio.toml's, else config.toml's.
     let item = |own_has: bool, project_has: bool| match (own_has, project_has) {
         (true, _) => From::Env,
         (_, true) => From::Project,
@@ -228,37 +228,36 @@ fn rows(
             item(own.ports.contains(x), p.ports.contains(x)),
         );
     }
+    let (all, mine, team) = (&layered.install, &own.install, &p.install);
     let deps = [
         (
-            "deps.system",
-            &layered.deps.system,
-            &own.deps.system,
-            &p.deps.system,
+            "install.packages",
+            &all.packages,
+            &mine.packages,
+            &team.packages,
         ),
-        ("deps.run", &layered.deps.run, &own.deps.run, &p.deps.run),
-        (
-            "deps.hosts",
-            &layered.deps.hosts,
-            &own.deps.hosts,
-            &p.deps.hosts,
-        ),
+        ("install.run", &all.run, &mine.run, &team.run),
+        ("install.hosts", &all.hosts, &mine.hosts, &team.hosts),
     ];
     for (key, all, mine, team) in deps {
         for x in all {
             out.add(key, display(x), item(mine.contains(x), team.contains(x)));
         }
     }
-    let mut tools: Vec<(&String, &toml::Value, From)> = global
-        .tools
-        .iter()
-        .filter(|(k, _)| !own.tools.contains_key(*k))
-        .map(|(k, v)| (k, v, From::Global))
-        .collect();
-    tools.extend(own.tools.iter().map(|(k, v)| (k, v, From::Env)));
-    tools.sort_by(|a, b| a.0.cmp(b.0));
-    for (k, v, from) in tools {
-        let v = v.as_str().map_or_else(|| v.to_string(), str::to_string);
-        out.add("tools", format!("{} {}", display(k), display(&v)), from);
+    for (k, v) in &layered.install.tools {
+        let from = if own.install.tools.contains_key(k) {
+            From::Env
+        } else if p.install.tools.contains_key(k) {
+            From::Project
+        } else {
+            From::Global
+        };
+        let v = crate::deps::version_text(v);
+        out.add(
+            "install.tools",
+            format!("{} {}", display(k), display(&v)),
+            from,
+        );
     }
     let now = chrono::Utc::now();
     for r in &layered.allow {
@@ -336,22 +335,22 @@ fn rows(
             vec![],
         ),
         (
-            "deps.system",
-            &d.system,
-            p.deps.system.clone(),
-            global.deps.system.clone(),
+            "install.packages",
+            &d.packages,
+            p.install.packages.clone(),
+            global.install.packages.clone(),
         ),
         (
-            "deps.run",
+            "install.run",
             &d.run,
-            p.deps.run.clone(),
-            global.deps.run.clone(),
+            p.install.run.clone(),
+            global.install.run.clone(),
         ),
         (
-            "deps.hosts",
+            "install.hosts",
             &d.hosts,
-            p.deps.hosts.clone(),
-            global.deps.hosts.clone(),
+            p.install.hosts.clone(),
+            global.install.hosts.clone(),
         ),
     ];
     for (key, dropped, team, all) in drops {
@@ -445,7 +444,7 @@ fn credentials(creds: &Credentials, cfg: &EnvConfig, baseline: &Baseline, out: &
     }
 }
 
-/// The text `luoto config show` prints: a heading, then a row per value, with its layer when
+/// The text `umpio config show` prints: a heading, then a row per value, with its layer when
 /// `origin`, and what `up` leaves out of it.
 pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
     let lines: Vec<(&str, String)> = rows
@@ -468,7 +467,7 @@ pub fn text(env: &str, rows: &[Row], origin: bool, width: usize) -> String {
         })
         .collect();
     crate::prompt::rows(
-        &format!("env `{env}`, as `luoto up -e {env}` applies it"),
+        &format!("env `{env}`, as `umpio up -e {env}` applies it"),
         &lines,
         width,
     )
@@ -485,7 +484,7 @@ mod tests {
         global: &GlobalConfig,
         layered: &EnvConfig,
     ) -> Row {
-        rows(own, Some(team), global, layered, "luoto-base")
+        rows(own, Some(team), global, layered, "umpio-base")
             .into_iter()
             .find(|r| r.key == "isolation")
             .unwrap()
@@ -494,14 +493,19 @@ mod tests {
     #[test]
     fn each_value_says_the_layer_it_came_from_and_a_drop_where_it_was_given() {
         let global = crate::config::parse_global(
-            "idle_stop = \"2h\"\n[deps]\nsystem = [\"jq\", \"ripgrep\"]\n\
+            "idle_stop = \"2h\"\n[install]\npackages = [\"jq\", \"ripgrep\"]\n\
+             [install.tools]\nnode = \"22\"\njava = \"17\"\n\
              [library.work.credentials.anthropic]\napi_key = \"env:K\"\n",
         )
         .unwrap();
-        let team = project::parse("presets = [\"npm\"]\nsudo = false\n").unwrap();
+        let team = project::parse(
+            "presets = [\"npm\"]\nsudo = false\n[install.tools]\njava = \"21\"\npython = \"3\"\n",
+        )
+        .unwrap();
         let mut own = crate::config::EnvFile::parse(
             "web.toml".into(),
-            "presets = [\"debian\"]\nuses = [\"work\"]\n[deps]\nsystem = [\"-jq\"]\n",
+            "presets = [\"debian\"]\nuses = [\"work\"]\n[install]\npackages = [\"-jq\"]\n\
+             [install.tools]\npython = \"3.13\"\n",
         )
         .unwrap()
         .cfg;
@@ -511,7 +515,7 @@ mod tests {
         global.layer_under(&mut layered);
         own.drops.clone().apply(&mut layered);
 
-        let rows = rows(&own, Some(&team), &global, &layered, "luoto-base");
+        let rows = rows(&own, Some(&team), &global, &layered, "umpio-base");
         let find = |key: &str, value: &str| {
             rows.iter()
                 .find(|r| r.key == key && r.value.starts_with(value))
@@ -527,8 +531,13 @@ mod tests {
             (From::Project, From::Global)
         );
         assert_eq!(find("isolation", "").from, From::Default);
-        assert_eq!(find("deps.system", "ripgrep").from, From::Global);
-        let jq = find("deps.system", "jq");
+        assert_eq!(find("install.packages", "ripgrep").from, From::Global);
+        let tool = |v| find("install.tools", v).from.clone();
+        assert_eq!(
+            [tool("node 22"), tool("java 21"), tool("python 3.13")],
+            [From::Global, From::Project, From::Env]
+        );
+        let jq = find("install.packages", "jq");
         assert!(jq.dropped && jq.from == From::Global, "{jq:?}");
         assert_eq!(
             find("credentials", "anthropic").from,
@@ -565,7 +574,7 @@ mod tests {
         .cfg;
         let mut held = own.clone();
         held.baseline = crate::baseline::parse("tunnels = false\n").unwrap();
-        let rows = super::rows(&own, None, &global, &held, "luoto-base");
+        let rows = super::rows(&own, None, &global, &held, "umpio-base");
         let left = |key: &str, value: &str| {
             rows.iter()
                 .find(|r| r.key == key && r.value.starts_with(value))

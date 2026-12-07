@@ -185,7 +185,7 @@ mod tests {
                 ("dev", "running".into()),
                 (
                     "folder",
-                    "~/src/web (copied in; `luoto pull -e web` brings changes back)".into(),
+                    "~/src/web (copied in; `umpio pull -e web` brings changes back)".into(),
                 ),
             ],
             50,
@@ -193,7 +193,7 @@ mod tests {
         assert_eq!(
             out,
             "env web\n  dev      running\n  folder   ~/src/web (copied in;\n           \
-             `luoto pull -e web` brings changes\n           back)"
+             `umpio pull -e web` brings changes\n           back)"
         );
     }
 }

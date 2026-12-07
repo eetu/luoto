@@ -1,4 +1,4 @@
-//! `luoto prune --envs`: remove the envs nobody has used for a while (`used.rs`), as `luoto
+//! `umpio prune --envs`: remove the envs nobody has used for a while (`used.rs`), as `umpio
 //! rm` removes one. Never a running env, and never, unasked, one holding work that is
 //! nowhere else: what its repos held as it stopped (`used::work`), and what its volume holds
 //! that its folders lack (`autopull::unpulled_stopped`). An env that can't be checked holds
@@ -18,7 +18,7 @@ use crate::used::{self, Used, Work};
 use crate::workspace::Unpulled;
 use crate::{autopull, disk, machine, names, text};
 
-/// How long an env goes unused before `luoto prune --envs` takes it, unless `prune_after`
+/// How long an env goes unused before `umpio prune --envs` takes it, unless `prune_after`
 /// or `--older-than` says.
 pub const DEFAULT: &str = "30d";
 
@@ -34,7 +34,7 @@ pub struct Opts {
     pub yes: bool,
 }
 
-/// The age `luoto prune --envs` takes envs from, as written and as a duration:
+/// The age `umpio prune --envs` takes envs from, as written and as a duration:
 /// `--older-than`, else `prune_after` in config.toml, else [`DEFAULT`].
 pub fn limit(global: &GlobalConfig, older_than: Option<&str>) -> Result<(String, TimeDelta)> {
     let (text, from) = match (older_than, global.prune_after.as_deref()) {
@@ -130,7 +130,7 @@ fn matches(toks: &[Tok], name: &[char]) -> bool {
     fits && matches(rest, name)
 }
 
-/// What `luoto prune --envs` makes of an env before looking at its work.
+/// What `umpio prune --envs` makes of an env before looking at its work.
 #[derive(Debug, PartialEq, Eq)]
 enum Fate {
     /// `--match` names others.
@@ -176,7 +176,7 @@ fn held(
 ) -> Vec<String> {
     let Some(record) = record else {
         return vec![format!(
-            "not checked: no luoto saw it stop (`luoto up -e {env}`, then `luoto down -e {env}`, \
+            "not checked: no umpio saw it stop (`umpio up -e {env}`, then `umpio down -e {env}`, \
              looks at its work)"
         )];
     };
@@ -252,7 +252,7 @@ enum Changed {
 impl Changed {
     fn why(&self) -> &'static str {
         match self {
-            Changed::Busy => "another luoto is starting, stopping or pulling it",
+            Changed::Busy => "another umpio is starting, stopping or pulling it",
             Changed::Running => "it runs now",
             Changed::Used => "it was used since it was listed",
         }
@@ -472,8 +472,8 @@ pub fn envs(o: Opts) -> Result<ExitCode> {
     let unrecorded = |r: &Row| matches!(r.used, Used::Unrecorded(_));
     if remove.iter().chain(&keep).any(unrecorded) {
         say(
-            "unknown: last used before luoto kept a record, so its age is counted from when \
-             luoto last wrote its config or state"
+            "unknown: last used before umpio kept a record, so its age is counted from when \
+             umpio last wrote its config or state"
                 .into(),
         );
     }
@@ -516,7 +516,7 @@ pub fn envs(o: Opts) -> Result<ExitCode> {
     // The volumes are gone; only the VM's disk file on this machine keeps its size.
     if !gone.is_empty()
         && !vm_gone
-        && machine::is_luoto(ctx.rt.connection.as_deref())
+        && machine::is_umpio(ctx.rt.connection.as_deref())
         && let Err(e) =
             crate::progress::step("handing the freed space back to this machine", || {
                 machine::trim(&ctx.rt.bin)
@@ -684,7 +684,7 @@ mod tests {
         let ws = Workspace::default();
         let none = Ok(Vec::new());
         let unseen = held("web", &ws, None, &none);
-        assert!(unseen[0].starts_with("not checked") && unseen[0].contains("luoto down -e web"));
+        assert!(unseen[0].starts_with("not checked") && unseen[0].contains("umpio down -e web"));
         let failed = Work {
             unpushed: Vec::new(),
             error: Some("timed out".into()),
@@ -793,8 +793,8 @@ mod tests {
     #[test]
     fn the_lists_fit_80_columns_and_a_long_one_is_cut_with_its_total() {
         let now = Utc::now();
-        let long = "not checked: no luoto saw it stop (`luoto up -e a-long-env-name-12`, then \
-                    `luoto down -e a-long-env-name-12`, looks at its work)";
+        let long = "not checked: no umpio saw it stop (`umpio up -e a-long-env-name-12`, then \
+                    `umpio down -e a-long-env-name-12`, looks at its work)";
         let mut rows = vec![row("job-1", &[]), row("a-long-env-name-12", &[long])];
         rows[0].used = Used::Unrecorded(Some(now));
         rows[1].used = Used::At(now - TimeDelta::days(45));
@@ -803,7 +803,7 @@ mod tests {
         assert_eq!(lines[0], "  ENV                 LAST USED  SIZE");
         assert_eq!(lines[1], "  job-1               unknown    -");
         assert_eq!(lines[2], "  a-long-env-name-12  45d ago    1.2 GB");
-        assert!(lines[3].starts_with("      not checked: no luoto saw it stop"));
+        assert!(lines[3].starts_with("      not checked: no umpio saw it stop"));
         assert!(lines.len() > 4);
         for l in &lines {
             assert!(l.chars().count() <= 79, "{l}");

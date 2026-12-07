@@ -1,0 +1,18 @@
+# umpio env `api`. Edit freely; apply with `umpio up -e api`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 3
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+    "-npm",   # the umpio.toml's, not in this env
+]
+agents = ["-codex"]
+
+[workspace]
+dir = "/Users/me/dev/api"
+
+[install]
+packages = ["-jq"]            # config.toml's jq, but not in this env

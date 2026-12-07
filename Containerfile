@@ -1,15 +1,15 @@
 # Runtime images, built from one Rust build stage:
-#   luoto-gate   alpine + iptables (transparent redirects), static gate binary
-#   luoto-vault  scratch + static vault binary
-#   luoto-tools  alpine (to populate env tool volumes; tune2fs sets an Apple volume to
+#   umpio-gate   alpine + iptables (transparent redirects), static gate binary
+#   umpio-vault  scratch + static vault binary
+#   umpio-tools  alpine (to populate env tool volumes; tune2fs sets an Apple volume to
 #                discard): sandbox helper, init.sh, briefing, Mozilla CA bundle for images
 #                without a system store
-# Build one with: podman build --target gate -t localhost/luoto-gate:dev .
+# Build one with: podman build --target gate -t localhost/umpio-gate:dev .
 
-# libghostty-vt, the terminal emulator `sandbox pty` keeps a `luoto ui` session's screen in:
+# libghostty-vt, the terminal emulator `sandbox pty` keeps a `umpio ui` session's screen in:
 # from its release tarballs, their checksums and Zig's pinned in libghostty.sh, for musl.
 FROM docker.io/library/alpine:3.23 AS vt
-LABEL luoto.build=cache
+LABEL umpio.build=cache
 RUN apk add --no-cache curl xz
 COPY tools/libghostty.sh /libghostty.sh
 RUN sh /libghostty.sh /vt "$(uname -m)-linux-musl"
@@ -19,8 +19,8 @@ RUN sh /libghostty.sh /vt "$(uname -m)-linux-musl"
 # in GitHub's cache (ci.yaml); locally the runtime's layer cache does the same.
 FROM docker.io/library/rust:1-alpine AS chef
 # On the build stages (planner and build inherit it): their images are build cache, which
-# `luoto prune` tells by this label; a source build's older than its current images go.
-LABEL luoto.build=cache
+# `umpio prune` tells by this label; a source build's older than its current images go.
+LABEL umpio.build=cache
 RUN apk add --no-cache musl-dev gcc make perl
 RUN cargo install cargo-chef --locked --version 0.1.78
 WORKDIR /src
@@ -50,26 +50,26 @@ COPY cli/Cargo.toml cli/Cargo.toml
 COPY integration/Cargo.toml integration/Cargo.toml
 RUN mkdir -p cli/src integration/src && echo "fn main() {}" > cli/src/main.rs && touch integration/src/lib.rs
 RUN cargo build --release --locked -p gate -p vault -p tools && \
-    mkdir -p /out /vault-run/luoto-vault && \
-    cp target/release/luoto-gate target/release/luoto-vault target/release/sandbox /out/
+    mkdir -p /out /vault-run/umpio-vault && \
+    cp target/release/umpio-gate target/release/umpio-vault target/release/sandbox /out/
 
 FROM docker.io/library/alpine:3.23 AS certs
-LABEL luoto.build=cache
+LABEL umpio.build=cache
 RUN apk add --no-cache ca-certificates
 
 FROM docker.io/library/alpine:3.23 AS gate
 RUN apk add --no-cache iptables
-COPY --from=build /out/luoto-gate /usr/local/bin/luoto-gate
-ENV LUOTO_RUN_AS=65534
-ENTRYPOINT ["/usr/local/bin/luoto-gate"]
+COPY --from=build /out/umpio-gate /usr/local/bin/umpio-gate
+ENV UMPIO_RUN_AS=65534
+ENTRYPOINT ["/usr/local/bin/umpio-gate"]
 CMD ["run"]
 
 FROM scratch AS vault
-COPY --from=build /out/luoto-vault /luoto-vault
+COPY --from=build /out/umpio-vault /umpio-vault
 # The vault's sockets for gates: its user's, and so is a new volume mounted here.
 COPY --from=build --chown=65534:65534 /vault-run /run
 USER 65534:65534
-ENTRYPOINT ["/luoto-vault"]
+ENTRYPOINT ["/umpio-vault"]
 CMD ["run"]
 
 FROM docker.io/library/alpine:3.23 AS tools

@@ -373,7 +373,7 @@ where
         let (state, ctx, target) = (state.clone(), ctx.clone(), route(&req));
         async move {
             let Some(target) = target else {
-                let missing = "luoto gate: request without :authority\n";
+                let missing = "umpio gate: request without :authority\n";
                 return Ok(respond::plain(StatusCode::BAD_REQUEST, missing));
             };
             Ok::<_, Infallible>(stream(state, &ctx, req, target).await)
@@ -415,7 +415,7 @@ async fn stream(
             Err(never) => match never {},
         },
         () = ctx.activity.stalled(limits.idle, limits.response_head + HEAD_GRACE) => {
-            respond::plain(StatusCode::GATEWAY_TIMEOUT, "luoto gate: no response in time\n")
+            respond::plain(StatusCode::GATEWAY_TIMEOUT, "umpio gate: no response in time\n")
         }
     };
     drop(busy);
@@ -577,7 +577,7 @@ fn failed(
     ev.status = Some(status.as_u16());
     ev.message = Some(msg.clone());
     state.events.emit(ev);
-    let msg = format!("luoto gate: {msg}");
+    let msg = format!("umpio gate: {msg}");
     if grpc {
         let code = if status == StatusCode::GATEWAY_TIMEOUT {
             respond::GRPC_DEADLINE_EXCEEDED
@@ -1082,7 +1082,7 @@ async fn inject(
                 Err(CredentialError::NotBound) => {
                     let reason = DenyReason::Guard {
                         reason: format!(
-                            "credential `{}` is not registered with the vault; run `luoto up -e {}` on the host",
+                            "credential `{}` is not registered with the vault; run `umpio up -e {}` on the host",
                             inj.binding, state.cfg.env
                         ),
                     };

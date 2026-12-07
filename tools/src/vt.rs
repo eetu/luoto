@@ -1,4 +1,4 @@
-//! libghostty-vt, the terminal emulator a `luoto ui` terminal session keeps its screen in, over
+//! libghostty-vt, the terminal emulator a `umpio ui` terminal session keeps its screen in, over
 //! its stable C ABI (1.0), only as much as a session needs. An [`Emulator`] is fed what the
 //! pty prints and gives back the escape sequences that draw the same state in a new terminal
 //! (xterm.js, with its Unicode 11 widths): both screens and the primary's history, styles,

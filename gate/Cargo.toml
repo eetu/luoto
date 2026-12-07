@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [[bin]]
-name = "luoto-gate"
+name = "umpio-gate"
 path = "src/main.rs"
 
 [features]

@@ -40,7 +40,7 @@ pub fn deny(
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp.extensions_mut()
         .insert(hyper::ext::ReasonPhrase::from_static(
-            b"Forbidden by luoto sandbox policy",
+            b"Forbidden by umpio sandbox policy",
         ));
     resp
 }
@@ -126,7 +126,7 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
         false => format!("{host}:{p}"),
     };
     // A rule without a port covers 80 and 443 only; another is named after the host, as
-    // `luoto allow` takes it.
+    // `umpio allow` takes it.
     let other_port = port.filter(|p| *p != 80 && *p != 443);
     let target = other_port.map_or_else(|| host.to_string(), at);
     // `sandbox request` takes `host:port` as a tunnel: what the gate read on another port is
@@ -157,13 +157,13 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
             };
             format!(
                 "To allow this path, the user can run on the host:\n  \
-                 luoto allow -e {env} {host} --path '{glob}'{write}\n\
-                 or approve it in `luoto ui`. From inside the sandbox, request it with:\n  \
+                 umpio allow -e {env} {host} --path '{glob}'{write}\n\
+                 or approve it in `umpio ui`. From inside the sandbox, request it with:\n  \
                  sandbox request {host} --path '{glob}'{write} --reason \"<why this is needed>\""
             )
         }
         DenyReason::Locked => {
-            "The user must run `luoto vault unlock` on the host (or use `luoto ui`).".to_string()
+            "The user must run `umpio vault unlock` on the host (or use `umpio ui`).".to_string()
         }
         DenyReason::Explicit { .. } | DenyReason::Guard { .. } | DenyReason::InvalidHost => {
             "This is a fixed guard-rail of the sandbox; it cannot be lifted by a rule.".to_string()
@@ -178,14 +178,14 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
             };
             format!(
                 "A private address (the user's network, a VPN, this machine) needs a rule that \
-                 reaches it. The user can run on the host:\n  luoto allow -e {env} {allow}\n\
+                 reaches it. The user can run on the host:\n  umpio allow -e {env} {allow}\n\
                  From inside the sandbox, request it with private access:\n  \
                  sandbox request {asked} --private --reason \"<why; on your network or VPN>\""
             )
         }
         DenyReason::WebSocketNotAllowed => format!(
             "To allow websocket upgrades to it, the user can run on the host:\n  \
-             luoto allow -e {env} {target} --ws\n\
+             umpio allow -e {env} {target} --ws\n\
              From inside the sandbox, request them with:\n  \
              sandbox request {ask} --ws --reason \"<why this is needed>\""
         ),
@@ -195,8 +195,8 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
                 _ => ("it", format!("{ask}{write}")),
             };
             format!(
-                "To allow it, the user can run on the host:\n  luoto allow -e {env} {target}{write}\n\
-                 or approve it in `luoto ui`. From inside the sandbox, request {asked} with:\n  \
+                "To allow it, the user can run on the host:\n  umpio allow -e {env} {target}{write}\n\
+                 or approve it in `umpio ui`. From inside the sandbox, request {asked} with:\n  \
                  sandbox request {ask} --reason \"<why this is needed>\""
             )
         }
@@ -250,9 +250,9 @@ mod tests {
         assert_eq!(h["content-type"], "application/grpc");
         assert_eq!(h["grpc-status"], "7");
         let msg = h["grpc-message"].to_str().unwrap();
-        assert!(msg.starts_with("luoto: egress blocked"), "{msg}");
+        assert!(msg.starts_with("umpio: egress blocked"), "{msg}");
         assert!(
-            msg.contains("luoto allow -e web grpc.example --write"),
+            msg.contains("umpio allow -e web grpc.example --write"),
             "{msg}"
         );
         assert!(msg.contains("%0A") && !msg.ends_with("%0A"), "{msg}");
@@ -268,7 +268,7 @@ mod tests {
         let reason = DenyReason::PrivateAddress;
         let http = fix_for("web", "GET", "k8s.internal", "/version", &reason);
         assert!(
-            http.contains("luoto allow -e web k8s.internal --private\n"),
+            http.contains("umpio allow -e web k8s.internal --private\n"),
             "{http}"
         );
         assert!(
@@ -284,7 +284,7 @@ mod tests {
             &reason,
         );
         assert!(
-            tunnel.contains("luoto allow -e web k8s.internal --port 7443 --tunnel --private\n"),
+            tunnel.contains("umpio allow -e web k8s.internal --port 7443 --tunnel --private\n"),
             "{tunnel}"
         );
         assert!(
@@ -307,7 +307,7 @@ mod tests {
         // A gRPC call is a POST: the rule it needs writes too.
         let grpc = fix_for("web", "POST", "grpc.internal", "/pkg.Svc/Get", &reason);
         assert!(
-            grpc.contains("luoto allow -e web grpc.internal --write --private\n"),
+            grpc.contains("umpio allow -e web grpc.internal --write --private\n"),
             "{grpc}"
         );
         assert!(
@@ -327,7 +327,7 @@ mod tests {
         );
         assert!(
             f.contains(
-                "luoto allow -e web proxy.golang.org --path '/filippo.io/edwards25519/@v/**'\n"
+                "umpio allow -e web proxy.golang.org --path '/filippo.io/edwards25519/@v/**'\n"
             ),
             "{f}"
         );
@@ -342,7 +342,7 @@ mod tests {
             &DenyReason::PathNotAllowed,
         );
         assert!(
-            post.contains("luoto allow -e web api.example --path '/v1/items/**' --write\n"),
+            post.contains("umpio allow -e web api.example --path '/v1/items/**' --write\n"),
             "{post}"
         );
         let hostile = fix_for(
@@ -357,7 +357,7 @@ mod tests {
             "{hostile}"
         );
         let host = fix_for("web", "GET", "docs.rs", "/x", &DenyReason::NoRule);
-        assert!(host.contains("luoto allow -e web docs.rs\n"), "{host}");
+        assert!(host.contains("umpio allow -e web docs.rs\n"), "{host}");
     }
 
     #[test]
@@ -365,7 +365,7 @@ mod tests {
         let url = "https://nexus.corp:8443/repository/npm/";
         let port = fix("web", "GET", url, "nexus.corp", "/x", &DenyReason::NoRule);
         assert!(
-            port.contains("luoto allow -e web nexus.corp:8443\n"),
+            port.contains("umpio allow -e web nexus.corp:8443\n"),
             "{port}"
         );
         assert!(
@@ -394,10 +394,10 @@ mod tests {
             "/x",
             &DenyReason::NoRule,
         );
-        assert!(https.contains("luoto allow -e web docs.rs\n"), "{https}");
+        assert!(https.contains("umpio allow -e web docs.rs\n"), "{https}");
         let post = fix_for("web", "POST", "api.example", "/v1", &DenyReason::NoRule);
         assert!(
-            post.contains("luoto allow -e web api.example --write\n")
+            post.contains("umpio allow -e web api.example --write\n")
                 && post.contains("sandbox request api.example --write --reason"),
             "{post}"
         );
@@ -418,7 +418,7 @@ mod tests {
             &DenyReason::WebSocketNotAllowed,
         );
         assert!(
-            ws.contains("luoto allow -e web localhost.dev:5173 --ws\n")
+            ws.contains("umpio allow -e web localhost.dev:5173 --ws\n")
                 && ws.contains("sandbox request http://localhost.dev:5173/ --ws --reason"),
             "{ws}"
         );
@@ -431,7 +431,7 @@ mod tests {
             &DenyReason::PrivateAddress,
         );
         assert!(
-            private.contains("luoto allow -e web [fd00::5]:8080 --private\n")
+            private.contains("umpio allow -e web [fd00::5]:8080 --private\n")
                 && private.contains("sandbox request http://[fd00::5]:8080/ --private --reason"),
             "{private}"
         );

@@ -23,15 +23,15 @@ pub fn validate_name(name: &str) -> Result<()> {
     if name == "vault" {
         bail!("`vault` is reserved");
     }
-    // A source build names env x's containers `luoto-dev-x` in the same VM (names.rs).
+    // A source build names env x's containers `umpio-dev-x` in the same VM (names.rs).
     if name == "dev" || name.starts_with("dev-") {
         bail!(
-            "env names can't be `dev` or start with `dev-` (luoto's dev build names its envs so)"
+            "env names can't be `dev` or start with `dev-` (umpio's dev build names its envs so)"
         );
     }
-    // `luoto-x-gate` is env x's gate and `luoto-x-out` its egress network (see names.rs).
+    // `umpio-x-gate` is env x's gate and `umpio-x-out` its egress network (see names.rs).
     if let Some(suffix) = ["-gate", "-out"].iter().find(|s| name.ends_with(*s)) {
-        bail!("env names can't end in `{suffix}` (luoto names another env's containers so)");
+        bail!("env names can't end in `{suffix}` (umpio names another env's containers so)");
     }
     Ok(())
 }
@@ -78,16 +78,16 @@ pub fn parse_global(text: &str) -> Result<GlobalConfig> {
     no_drops(
         "config.toml",
         [
-            ("[deps] system", &cfg.deps.system),
-            ("[deps] run", &cfg.deps.run),
-            ("[deps] hosts", &cfg.deps.hosts),
+            ("[install] packages", &cfg.install.packages),
+            ("[install] run", &cfg.install.run),
+            ("[install] hosts", &cfg.install.hosts),
         ],
     )?;
     // Model servers are each env's own, and so is which one an agent starts on.
     if let Some((name, _)) = cfg.agents.0.iter().find(|(_, o)| o.model_server.is_some()) {
         bail!(
             "agents.{name}.model_server: an agent's model server is set in each env's file \
-             (`luoto agent auth`), not config.toml"
+             (`umpio agent auth`), not config.toml"
         );
     }
     Ok(cfg)
@@ -146,7 +146,7 @@ pub struct EnvFile {
 
 /// The error for an env name that names none.
 pub fn no_env(name: &str) -> anyhow::Error {
-    anyhow::anyhow!("no env `{name}` (`luoto list` lists them)")
+    anyhow::anyhow!("no env `{name}` (`umpio list` lists them)")
 }
 
 impl EnvConfig {
@@ -215,7 +215,7 @@ impl EnvFile {
             bail!("env `{name}` already exists ({})", path.display());
         }
         let header = format!(
-            "# luoto env `{name}`. Edit freely; apply with `luoto up -e {name}`.\n\
+            "# umpio env `{name}`. Edit freely; apply with `umpio up -e {name}`.\n\
              # Reference: presets {:?}\n\n",
             shared::presets::names().collect::<Vec<_>>()
         );
@@ -280,7 +280,7 @@ mod tests {
         assert!(EnvFile::parse(f.path, &newer).is_err());
     }
 
-    /// config.toml as `luoto setup` wrote it in each release
+    /// config.toml as `umpio setup` wrote it in each release
     /// (`cli/tests/fixtures/upgrade/<version>/global/`).
     #[test]
     fn config_toml_released_versions_wrote_loads() {
@@ -301,14 +301,22 @@ mod tests {
             std::fs::write(paths.global_config(), &text).unwrap();
             let at = file.display();
             let g = load_global(&paths).unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            // The VM setup made, and its gVisor wrapper, had luoto's name until 0.9.0.
+            let released = version.file_name().to_string_lossy().into_owned();
+            let vm = if crate::upgrade::newer("0.9.0", &released) {
+                "luoto"
+            } else {
+                "umpio"
+            };
             assert_eq!(
                 (g.runtime.as_deref(), g.connection.as_deref()),
-                (Some("podman"), Some("luoto")),
+                (Some("podman"), Some(vm)),
                 "{at}"
             );
             assert_eq!(
                 g.gvisor.as_deref(),
-                Some("/usr/local/lib/gvisor/luoto-runsc")
+                Some(format!("/usr/local/lib/gvisor/{vm}-runsc").as_str()),
+                "{at}"
             );
             assert_eq!(g.cas.len(), 1, "{at}");
         }

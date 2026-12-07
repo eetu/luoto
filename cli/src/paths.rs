@@ -1,7 +1,7 @@
 //! Where the CLI keeps things on the host. macOS and Linux use XDG-style dot directories
-//! (`~/.config/luoto`, `~/.local/share/luoto`) so they are easy to find and edit;
-//! Windows uses the platform's roaming/local app data. A source build uses `luoto-dev` for
-//! `luoto` (`names::instance`). `LUOTO_HOME` overrides both (tests).
+//! (`~/.config/umpio`, `~/.local/share/umpio`) so they are easy to find and edit;
+//! Windows uses the platform's roaming/local app data. A source build uses `umpio-dev` for
+//! `umpio` (`names::instance`). `UMPIO_HOME` overrides both (tests).
 
 use std::path::PathBuf;
 
@@ -11,6 +11,11 @@ use shared::identity::NAME;
 /// Where a home of its own for config and data is (tests, experiments).
 pub const HOME_VAR: &str = shared::env_var!("HOME");
 
+/// The home of its own [`HOME_VAR`] names, if one does.
+pub fn home() -> Option<std::ffi::OsString> {
+    crate::from_luoto::var("HOME")
+}
+
 pub struct Paths {
     pub config: PathBuf,
     pub data: PathBuf,
@@ -18,7 +23,7 @@ pub struct Paths {
 
 impl Paths {
     pub fn get() -> Result<Self> {
-        let paths = if let Ok(home) = std::env::var(HOME_VAR) {
+        let paths = if let Some(home) = home() {
             let base = PathBuf::from(home);
             Paths {
                 config: base.join("config"),
@@ -45,7 +50,7 @@ impl Paths {
         }
     }
 
-    /// Where instance `inst` keeps things, `LUOTO_HOME` aside.
+    /// Where instance `inst` keeps things, `UMPIO_HOME` aside.
     pub fn of(inst: &str) -> Result<Self> {
         #[cfg(windows)]
         {
@@ -111,9 +116,9 @@ impl Paths {
 }
 
 /// The organization baseline (`baseline.rs`): a file of the machine's, outside any user's
-/// folders, for whoever manages it to write; under `LUOTO_HOME`, there.
+/// folders, for whoever manages it to write; under `UMPIO_HOME`, there.
 pub fn baseline() -> PathBuf {
-    if let Some(home) = std::env::var_os(HOME_VAR) {
+    if let Some(home) = home() {
         return PathBuf::from(home).join("baseline.toml");
     }
     #[cfg(target_os = "macos")]

@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
-# The `luoto` a cast types: the binary under test ($LUOTO_CAST_BIN, default luoto-dev), with what
+# The `umpio` a cast types: the binary under test ($UMPIO_CAST_BIN, default umpio-dev), with what
 # a cast needs done out of sight, so the screen shows only commands a viewer would run:
 # - before an env with Claude first comes up (`init --agent`, `up -e <env>`, `agent run`), its
 #   Claude answers from canned.py, where a first run asks for Claude's credential instead;
-# - after `init --agent` brought the env up, $LUOTO_CAST_WARM runs in it: a first build,
-#   say, that the cast would otherwise wait for; and with $LUOTO_CAST_CLEAR the screen is
+# - after `init --agent` brought the env up, $UMPIO_CAST_WARM runs in it: a first build,
+#   say, that the cast would otherwise wait for; and with $UMPIO_CAST_CLEAR the screen is
 #   cleared then, for a tape that cuts to its next scene there;
-# - after `up -e <env>`, herdr starts as one that has seen its settings;
-# - `setup` is the build of the clone of luoto the hello cast changes, as a first setup
+# - after `up -e <env>`, herdr starts as one that has seen its settings, and `open` with herdr
+#   runs under relay.py, which keeps herdr's burst of terminal queries from stalling vhs;
+# - `setup` is the build of the clone of umpio the hello cast changes, as a first setup
 #   that asks nothing (first-setup.sh).
 set -u
-bin=${LUOTO_CAST_BIN:-luoto-dev}
+bin=${UMPIO_CAST_BIN:-umpio-dev}
 
 env=() prev="" agent="" no_up=""
 for a in "$@"; do
@@ -29,10 +30,16 @@ case "${1:-} ${2:-}" in
   "setup "*)
     home=$(bash "$(dirname "$0")/../first-setup.sh") || exit
     rt=podman
-    [ "${LUOTO_RUNTIME:-}" != container ] || rt=container
-    LUOTO_HOME=$home exec "$CARGO_TARGET_DIR/debug/luoto" setup --runtime "$rt" --yes
+    [ "${UMPIO_RUNTIME:-}" != container ] || rt=container
+    UMPIO_HOME=$home exec "$CARGO_TARGET_DIR/debug/umpio" setup --runtime "$rt" --yes
     ;;
   "agent run") ;;
+  "open "*)
+    case " $* " in
+      *" --with herdr "*) exec python3 -I "$(dirname "$0")/../relay.py" "$bin" "$@" ;;
+    esac
+    exec "$bin" "$@"
+    ;;
   *) exec "$bin" "$@" ;;
 esac
 
@@ -66,8 +73,8 @@ fi
 case "$1" in
   init)
     "$bin" up || exit
-    [ -z "${LUOTO_CAST_WARM:-}" ] || inside sh -c "$LUOTO_CAST_WARM"
-    [ -z "${LUOTO_CAST_CLEAR:-}" ] || clear
+    [ -z "${UMPIO_CAST_WARM:-}" ] || inside sh -c "$UMPIO_CAST_WARM"
+    [ -z "${UMPIO_CAST_CLEAR:-}" ] || clear
     exit 0
     ;;
   agent) exec "$bin" "$@" ;;

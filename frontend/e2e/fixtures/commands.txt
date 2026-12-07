@@ -1,28 +1,28 @@
-luoto open -e web
-luoto shell -e web
-luoto open -e web --with code
-luoto pull -e api --to <new folder>
-luoto pull --on-stop off -e web
-luoto init acme/web
-luoto approve -e web 13 --host docs.corp.example --for 1h
-luoto repo auth -e web acme/web
-luoto agent auth -e web claude
-luoto forward -e web <port>:3000
-luoto share add -e web <folder or env>
-luoto share sync -e web
-luoto prune
-luoto setup --runtime podman
-luoto setup --runtime container
-luoto setup --runtime docker
-luoto agent auth -e web <agent>
-luoto repo auth -e web <owner/repo>
-luoto var set -e web APP_MODE
-luoto approve -e web 9 --for 1h
-luoto approve -e web 9 --read --path '/v1/**' --path /v2/items --private --for 1d
-luoto var set -e web NAME=value
-luoto var set -e web NAME
-luoto project needs -e web
-luoto approve -e web 7 --install-host storage.googleapis.com
-luoto up -e web
-luoto approve -e web 8
-luoto up -e web --recreate
+umpio open -e web
+umpio shell -e web
+umpio open -e web --with code
+umpio pull -e api --to <new folder>
+umpio pull --on-stop off -e web
+umpio init acme/web
+umpio approve -e web 13 --host docs.corp.example --for 1h
+umpio repo auth -e web acme/web
+umpio agent auth -e web claude
+umpio forward -e web <port>:3000
+umpio share add -e web <folder or env>
+umpio share sync -e web
+umpio prune
+umpio setup --runtime podman
+umpio setup --runtime container
+umpio setup --runtime docker
+umpio agent auth -e web <agent>
+umpio repo auth -e web <owner/repo>
+umpio var set -e web APP_MODE
+umpio approve -e web 9 --for 1h
+umpio approve -e web 9 --read --path '/v1/**' --path /v2/items --private --for 1d
+umpio var set -e web NAME=value
+umpio var set -e web NAME
+umpio project needs -e web
+umpio approve -e web 7 --install-host storage.googleapis.com
+umpio up -e web
+umpio approve -e web 8
+umpio up -e web --recreate

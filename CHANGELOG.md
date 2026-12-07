@@ -1,11 +1,40 @@
 # Changelog
 
-Notable changes to luoto are listed here. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and luoto uses
+Notable changes to umpio (luoto until 0.9.0) are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and umpio uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html): while it is 0.y, a minor
 release may break.
 
 ## [Unreleased]
+
+## [0.9.0] - 2026-12-07
+
+### Added
+
+- An `umpio.toml` pins toolchains its repository's own files don't, in `[install.tools]` (Java
+  for a pyspark project, say); `umpio project suggest` carries an env's into it.
+
+### Changed
+
+- **Breaking:** luoto is now umpio: `umpio`, `umpio.toml`, `UMPIO_*`, `~/.config/umpio`. Its
+  first command moves what luoto kept: folders, keychain entries and envs (each stopped, its
+  volumes copied). A `luoto.toml`, and a script install's `luoto` command, still work for now.
+- luoto 0.8.5 or older, installed by script, can't `luoto upgrade` to umpio: install it as in
+  [Install](https://github.com/umpio/umpio#install), and its first command moves the rest.
+- Homebrew carries no trust across the tap's move: `brew trust --formula umpio/tap/umpio`, then
+  `brew upgrade` moves luoto to umpio.
+- `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and
+  an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
+  they were; `umpio doctor --fix` rewrites them.
+- umpio's VM, which `umpio setup` makes on macOS and Windows, gets half this machine's memory
+  (4 to 16 GiB), not a quarter; `podman machine set --memory` resizes one made before.
+
+### Fixed
+
+- The UI's panel, opened just as the page loads, no longer starts a second shell beside the
+  one the env holds.
+- `umpio status`, `vault status` and `doctor` no longer call an empty vault locked, or say to
+  unlock it, when nothing needs a secret from it; the UI no longer calls a restarted one unused.
 
 ## [0.8.6] - 2026-12-06
 
@@ -914,7 +943,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/eetu/luoto/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4

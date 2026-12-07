@@ -293,15 +293,15 @@ feeds = ["https://pkgs.dev.azure.com/acme/Web/_packaging/packages/pypi/simple/",
         assert_eq!(
             c.netrc.lines().collect::<Vec<_>>(),
             [
-                "machine pkgs.dev.azure.com login luoto password luoto-placeholder",
-                "machine acme.pkgs.visualstudio.com login luoto password luoto-placeholder",
-                "machine contoso.pkgs.visualstudio.com login luoto password luoto-placeholder",
+                "machine pkgs.dev.azure.com login umpio password umpio-placeholder",
+                "machine acme.pkgs.visualstudio.com login umpio password umpio-placeholder",
+                "machine contoso.pkgs.visualstudio.com login umpio password umpio-placeholder",
             ]
         );
         assert_eq!(c.dev_env["NETRC"], NETRC_PATH);
         assert_eq!(
             c.dev_env["CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS"],
-            "luoto cargo:token"
+            "umpio cargo:token"
         );
         let none = compile("t", &cfg(""), GATE, &alias()).unwrap();
         assert!(none.netrc.is_empty() && !none.dev_env.contains_key("NETRC"));

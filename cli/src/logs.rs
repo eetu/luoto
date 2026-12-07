@@ -1,4 +1,4 @@
-//! `luoto logs`: the gate's container log, the background watcher's log (`watch.rs`) and what
+//! `umpio logs`: the gate's container log, the background watcher's log (`watch.rs`) and what
 //! an env's installs printed ([`InstallLog`], written by `deps` and `agents`). The sandbox
 //! wrote much of each, so a terminal gets them escaped (`text::lines`); a pipe gets the bytes.
 
@@ -54,7 +54,7 @@ pub fn show(
             &[paths.watch_log()],
             follow,
             lines,
-            "the watcher has not run yet (`luoto up` starts it)",
+            "the watcher has not run yet (`umpio up` starts it)",
         ),
         Source::Gate => gate(&existing(env()?)?, follow, lines),
         Source::Installs => {
@@ -75,9 +75,9 @@ fn gate(name: &str, follow: bool, lines: Option<usize>) -> Result<ExitCode> {
     let gate = names::gate(name);
     let Some(state) = ctx.rt.container_state(&gate) else {
         if machine::stopped(&ctx.rt) {
-            bail!("luoto's VM is stopped, and the gate's log is in it (`luoto up -e {name}`)");
+            bail!("umpio's VM is stopped, and the gate's log is in it (`umpio up -e {name}`)");
         }
-        bail!("env `{name}` has no gate yet: `luoto up -e {name}` starts it");
+        bail!("env `{name}` has no gate yet: `umpio up -e {name}` starts it");
     };
     let in_file = crate::events::in_file(&ctx.rt, &gate);
     if in_file && state != "running" {
@@ -395,7 +395,7 @@ fn tail_lines(text: &str, partial: bool, n: usize) -> Vec<String> {
     lines
 }
 
-/// What an env's installs print, kept in its state dir for `luoto logs installs`; the terminal
+/// What an env's installs print, kept in its state dir for `umpio logs installs`; the terminal
 /// gets it with `--verbose`, or its last lines when an install fails ([`progress::tool`]). Newest last; at [`CAP`] the file becomes `install.log.1`,
 /// replacing the older one. Writing it never fails an install.
 pub struct InstallLog {
@@ -442,8 +442,8 @@ impl InstallLog {
     /// Where to look when an install in `env` failed.
     pub fn hint(env: &str) -> String {
         format!(
-            "`luoto logs installs -e {env}` has what it printed, \
-             `luoto egress -e {env} --denied --since 30m` what the gate blocked"
+            "`umpio logs installs -e {env}` has what it printed, \
+             `umpio egress -e {env} --denied --since 30m` what the gate blocked"
         )
     }
 

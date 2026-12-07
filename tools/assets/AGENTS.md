@@ -1,4 +1,4 @@
-# You are working inside a luoto sandbox
+# You are working inside a umpio sandbox
 
 This environment is an isolated container that contains supply-chain attacks. Nothing in it
 can read the user's host files or secrets, and every network connection goes through a
@@ -8,13 +8,13 @@ env's name and its current rules.
 ## What that means for you
 
 - **Network.** Allowed destinations work normally (the package registries and services the
-  user enabled). Anything else gets HTTP 403 with the header `x-proxy-error: blocked-by-luoto`
+  user enabled). Anything else gets HTTP 403 with the header `x-proxy-error: blocked-by-umpio`
   and a plain-text explanation. Other protocols are dropped without a message, and every name
   resolves to a placeholder address, so `ping` and `dig` prove nothing: use `sandbox check`.
   Built-in web search tools usually run on the model provider's side and keep working;
   fetching a page or calling an API from here only works for allowed hosts, and a model API
   request that has the provider fetch a URL or call an MCP server is refused unless the user
-  allowed server tools. A websocket needs the user's `luoto allow -e <env> <host> --ws`.
+  allowed server tools. A websocket needs the user's `umpio allow -e <env> <host> --ws`.
   gRPC, with TLS or without, goes through the gate like any HTTP: every call is a POST to
   `/<package.Service>/<Method>`, so request write access to those paths (`--write --path
   '/<package.Service>/*'`); a refused call comes back as `PERMISSION_DENIED` with the gate's
@@ -24,7 +24,7 @@ env's name and its current rules.
   The gate ends a request whose response hasn't started within 10 minutes (HTTP 504), a
   response silent for 5 minutes, and a tunnel, websocket or gRPC call silent for an hour; a
   long poll such as `kubectl logs -f` needs the user to give its host longer, on the host:
-  `luoto allow -e <env> <host> --idle 2h`.
+  `umpio allow -e <env> <host> --idle 2h`.
 - **Credentials.** The credentials the gate handles stay outside the sandbox. Their tokens in
   the environment (`GH_TOKEN`, `ANTHROPIC_*`, `OPENAI_API_KEY`, …) are placeholders; the gate
   swaps in the real credential only for the hosts the user granted. This is expected. Do not
@@ -60,7 +60,7 @@ env's name and its current rules.
 - **Files.** This container is yours alone. The project is in `/workspace`: a copy of the user's
   folder made when the env was created, without what git ignores (`.env`, local state,
   `node_modules`), or a clone of a remote that has no copy on their machine. A missing ignored
-  file is on the user's machine: ask for it (a secret through `luoto var set`, below), don't
+  file is on the user's machine: ask for it (a secret through `umpio var set`, below), don't
   invent one. The user's later edits to their folder don't arrive here. Related repositories
   the user added are folders in `/workspace`; where it only holds them, work belongs in a
   repository's folder, as what is written beside them may never reach the user. Shares are
@@ -74,16 +74,16 @@ env's name and its current rules.
   into the user's folder; a commit reaches them only by push. A pull never deletes, and holds
   back for the user's review what tools run by themselves: executable files, `.env*`, editor
   and agent settings, every agent's instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, …),
-  `.mcp.json`, CI files, folders laid out as a git repository and `luoto.toml`.
+  `.mcp.json`, CI files, folders laid out as a git repository and `umpio.toml`.
   A pull may run with nobody reviewing it when the env stops (after a run, or once it is
   idle); that one also holds back manifests (`package.json`, `Cargo.toml`, `pyproject.toml`,
   …), configs that run code and `.gitignore`. Name in your summary which of those you
   changed and what you deleted or renamed. What git ignores never leaves the env: write
   results the user should get to a path git doesn't ignore. A run may remove the env when it
   ends: what is neither pushed nor pulled is lost.
-- **Settings.** `luoto.toml` holds the team's sandbox settings: a change you make there does
+- **Settings.** `umpio.toml` holds the team's sandbox settings: a change you make there does
   nothing until the user accepts it on their machine, and it can't carry secrets. git's name
-  and email are the user's, set by luoto: leave them. Dotfiles the user keeps for every env
+  and email are the user's, set by umpio: leave them. Dotfiles the user keeps for every env
   are written over yours at each start.
 - **Services.** There is no Docker here: run a database or service the task needs as a
   process in this container (a system package, or mise). A server listening on a port from
@@ -99,11 +99,11 @@ the data's credential and runs the code, and this env's folder shared into it, o
 write and test the code here against fake data; the user runs it there. The user sets it up
 on their machine:
 
-    luoto init --virtual --name prod
-    luoto share add -e prod <this env> --name code
+    umpio init --virtual --name prod
+    umpio share add -e prod <this env> --name code
 
 Then the data's credential goes into `prod` as a credential the gate adds (so code there
-can't read it either) and its egress only to the data service (`luoto allow -e prod <host>`).
+can't read it either) and its egress only to the data service (`umpio allow -e prod <host>`).
 Code under `/shares/code` there changes as you save it here; nothing from `prod` comes back.
 Never ask the user to paste query results or rows into this chat: ask for schemas, column
 names or a small made-up sample instead.
@@ -136,7 +136,7 @@ the merge request.
   download is a host to request (below), never a reason to switch to an unofficial mirror or
   binary.
 - Files from GitHub releases (Python, Java, Bun, pnpm, many CLI tools) need the
-  `github-releases` preset; without it they come through only while luoto installs. For a
+  `github-releases` preset; without it they come through only while umpio installs. For a
   toolchain from there, keep the pin and ask for the install:
   `sandbox request --tool python@3.13 --reason "<why>" --wait`.
 - Go modules come through the proxy only from GitHub, GitLab, Bitbucket and well-known module
@@ -147,7 +147,7 @@ the merge request.
 - A private package feed that answers 401 or 403 (Azure DevOps, GitHub Packages such as
   `npm.pkg.github.com`, a company's Gitea, Forgejo or GitLab) needs the user's token, which
   the gate adds. Don't request its host, put a token in the project's settings or try a
-  keyring or login. Ask the user to run `luoto feed add -e $LUOTO_ENV <feed URL>` on their
+  keyring or login. Ask the user to run `umpio feed add -e $UMPIO_ENV <feed URL>` on their
   machine, with the URL from the project's settings (`pip.conf`, its uv index, `.npmrc`,
   `nuget.config`, a Maven or cargo registry); a running env takes it at once, and a new
   shell has its placeholder logins.
@@ -164,10 +164,10 @@ the merge request.
 - An environment variable the code needs and the env lacks is the user's to give. A plain
   one (a log level, a setting the user told you) you may request, suggesting its value (MCP:
   `sandbox_request_var`). Approved, shells have it from their next prompt; a command that
-  doesn't see it loads it with `. /run/luoto/env.sh` first (`source /run/luoto/env.fish` in
+  doesn't see it loads it with `. /run/umpio/env.sh` first (`source /run/umpio/env.fish` in
   fish). A secret (a password, a token, a connection string with credentials) you never
   request and never ask for in the chat: tell the user its name and that they add it on the
-  host with `luoto var set -e <env> NAME`. A token that only goes in a header to one HTTP API
+  host with `umpio var set -e <env> NAME`. A token that only goes in a header to one HTTP API
   is better as a credential the gate adds outside the sandbox: suggest that instead.
 
       sandbox request --var RUST_LOG=debug --reason "<why>" --wait
@@ -175,9 +175,9 @@ the merge request.
 ## When something is blocked
 
 1. Run `sandbox status` or `sandbox check <url>` (also available as tools of the
-   `luoto-sandbox` MCP server) to see the policy and recent denials, and read the 403's
+   `umpio-sandbox` MCP server) to see the policy and recent denials, and read the 403's
    text: a fixed guard rail no request lifts, a locked vault needs the user's
-   `luoto vault unlock`, and a host on a private address (the user's network, a VPN) needs a
+   `umpio vault unlock`, and a host on a private address (the user's network, a VPN) needs a
    rule that reaches it: the text names it. A service on the user's own machine is reached
    only as `host.docker.internal`, never by its address. A connection that times out to a
    host only the user's VPN reaches needs the same, even at a public address. An HTTPS service
@@ -205,10 +205,10 @@ the merge request.
    `sandbox request 10.0.0.8:6443 --private --reason "kubectl to the API, on your VPN" --wait`.
 
 3. Tell the user what you requested and why. They approve it on the host with
-   `luoto approve -e <env> <id>` or in `luoto ui`, possibly for less than you asked (read
+   `umpio approve -e <env> <id>` or in `umpio ui`, possibly for less than you asked (read
    instead of write, fewer paths, one host of a wildcard, a tunnel inspected, not on their
    network; the approval's note says), or grant it directly, optionally time-boxed:
-   `luoto allow -e <env> <host> [--write] [--for 1h]`.
+   `umpio allow -e <env> <host> [--write] [--for 1h]`.
 4. Ask for the narrowest access that works: read over write, one exact host over a wildcard,
    every path in one request (`--path` repeats). For one-off research such as reading API
    documentation, say so in the reason, so the user can time-box it.

@@ -7,7 +7,7 @@ command line, from a file the team commits, or both.
 ## From the command line
 
 ```console
-$ luoto init ~/dev/platform --repo ~/dev/api --repo acme/web
+$ umpio init ~/dev/platform --repo ~/dev/api --repo acme/web
 ```
 
 `--repo` takes a folder (it starts with `/`, `~` or `.`, or exists), copied in on the first
@@ -16,13 +16,13 @@ URL, or `user@host:path`), cloned in the env through the gate. The repo's name i
 part of its path or URL. For an env that exists:
 
 ```console
-$ luoto repo add ~/dev/lib
-$ luoto repo add https://dev.azure.com/fabrikam/Infra/_git/infra --name infra --branch main
-$ luoto repo list
-$ luoto repo rm lib
+$ umpio repo add ~/dev/lib
+$ umpio repo add https://dev.azure.com/fabrikam/Infra/_git/infra --name infra --branch main
+$ umpio repo list
+$ umpio repo rm lib
 ```
 
-They land in the env's config, which you can also edit (`luoto edit`):
+They land in the env's config, which you can also edit (`umpio edit`):
 
 ```toml
 [workspace]
@@ -42,12 +42,12 @@ An env needn't have a folder of its own. `--virtual` makes one whose `/workspace
 its repos, side by side, with nothing created on your machine:
 
 ```console
-$ luoto init --virtual --name platform --repo ~/dev/api --repo acme/web
-$ luoto repo add ~/dev/lib -e platform      # more, one at a time
+$ umpio init --virtual --name platform --repo ~/dev/api --repo acme/web
+$ umpio repo add ~/dev/lib -e platform      # more, one at a time
 ```
 
 Two folders become one env, and Claude Code changes the API in a terminal workspace there
-(`luoto open --with <name>`) while it runs:
+(`umpio open --with <name>`) while it runs:
 
 ![A virtual workspace of two repos, opened in a terminal workspace where Claude Code adds a route](../casts/virtual-workspace.gif)
 
@@ -59,38 +59,38 @@ dir = "/Users/me/dev/api"
 url = "acme/web"
 ```
 
-`/workspace` itself is never pulled, whatever is written there; `luoto pull` brings each repo
+`/workspace` itself is never pulled, whatever is written there; `umpio pull` brings each repo
 copied from a folder back to that folder. Commands in a repo's folder find the env, and the
-env's own file is its only config: there is no `luoto.toml` of the workspace. Without
+env's own file is its only config: there is no `umpio.toml` of the workspace. Without
 `--repo` it starts empty, a sandbox with nothing from your machine (an agent's scratch space).
 
-When the env's folder is a git repository itself, its first `luoto repo add` (and `luoto init`
+When the env's folder is a git repository itself, its first `umpio repo add` (and `umpio init`
 with `--repo` there) stops and gives the `--virtual` command instead, since the repo would
-otherwise sit inside it. `--inside` nests it anyway; a launchpad, whose `luoto.toml` lists
+otherwise sit inside it. `--inside` nests it anyway; a launchpad, whose `umpio.toml` lists
 repos, takes them without it. An env made that way can't be turned virtual in place: bring its
-work out (`git push`, `luoto pull`), `luoto rm` it, and `luoto init --virtual` under the same
+work out (`git push`, `umpio pull`), `umpio rm` it, and `umpio init --virtual` under the same
 name.
 
 ## From a launchpad
 
-A launchpad is a repository that holds a `luoto.toml` listing the remotes, and usually a
+A launchpad is a repository that holds a `umpio.toml` listing the remotes, and usually a
 `mise.toml` with the toolchains: [examples/launchpad](../examples/launchpad/). A clone of it and
-`luoto init` give every developer the same env:
+`umpio init` give every developer the same env:
 
 ```console
-$ git clone https://github.com/acme/platform && cd platform && luoto init
+$ git clone https://github.com/acme/platform && cd platform && umpio init
 ```
 
-Or with nothing on your machine: `luoto init acme/platform` clones the launchpad inside the
-env, and its repos once you accept its `luoto.toml` there
+Or with nothing on your machine: `umpio init acme/platform` clones the launchpad inside the
+env, and its repos once you accept its `umpio.toml` there
 ([untrusted-repo.md](untrusted-repo.md)).
 
-`luoto.toml` is reviewed before it applies, like any repository's, and names remotes only,
-never your folders. Presets, agents, ports, `[deps]`, `allow` rules and denies can go there
-too; `luoto project suggest` drafts one from an env that works.
+`umpio.toml` is reviewed before it applies, like any repository's, and names remotes only,
+never your folders. Presets, agents, ports, `[install]`, `allow` rules and denies can go there
+too; `umpio project suggest` drafts one from an env that works.
 `mise.toml` at the launchpad applies to every repo under it; a repo's own version files win.
 Once `up` has cloned the repos, it offers the presets and toolchains their files suggest (the
-`npm` preset for a `package.json`), as `luoto init` does for a folder.
+`npm` preset for a `package.json`), as `umpio init` does for a folder.
 
 ## Both
 
@@ -98,17 +98,17 @@ A local checkout replaces the launchpad's clone of the same name, as the env's o
 name always wins:
 
 ```console
-$ luoto init --repo ~/dev/api
+$ umpio init --repo ~/dev/api
 ```
 
 ## Credentials
 
-On a terminal, `luoto up` (and `luoto repo add`) asks what the env may do with each repo no
+On a terminal, `umpio up` (and `umpio repo add`) asks what the env may do with each repo no
 credential covers: fetch it if it is public, read it, or read and push, with a token kept in
 your keychain, 1Password or wherever a reference points; one credential per GitHub owner and
-per Azure DevOps organization. It writes them into the env's config, and `luoto repo auth
-<repo>` asks again for one; without a terminal it prints them for you to add, and `luoto repo
-add` and `luoto repo auth` take the answer as `--access fetch|read|push` with `--token <ref>`.
+per Azure DevOps organization. It writes them into the env's config, and `umpio repo auth
+<repo>` asks again for one; without a terminal it prints them for you to add, and `umpio repo
+add` and `umpio repo auth` take the answer as `--access fetch|read|push` with `--token <ref>`.
 Each lists the repos it may write (push, pull requests; the gate refuses protected branches)
 and those it may only read:
 
@@ -155,9 +155,9 @@ others open pull requests over REST (`gh api repos/<owner>/<repo>/pulls`).
 - **In:** from a git repository, `up` copies what git doesn't ignore, so ignored files
   (`.env`, `*.tfvars`, state, `.kube/`) stay on your machine. A repo added later is copied or
   cloned on the next `up`, or at once when the env runs.
-- **Out:** work leaves by `git push`. `luoto pull` writes the env's folder back, and each repo
+- **Out:** work leaves by `git push`. `umpio pull` writes the env's folder back, and each repo
   copied from a host folder back to that folder; a cloned repo comes back only with
-  `luoto pull --repo <name>`, into the env's folder. Files host tools act on (`.git`,
+  `umpio pull --repo <name>`, into the env's folder. Files host tools act on (`.git`,
   `.envrc`, `.vscode`, …) are held back in every folder.
 - In the env, the repos are listed in the folder's `.git/info/exclude`, so a launchpad's
   `git status` stays clean.

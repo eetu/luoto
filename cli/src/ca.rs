@@ -76,7 +76,7 @@ pub fn load(dir: &Path) -> Result<Option<EnvCa>> {
     };
     let not_after = not_after(&cert_pem).with_context(|| {
         format!(
-            "{}: remove it and the ca.key beside it, and `luoto up` makes a new CA",
+            "{}: remove it and the ca.key beside it, and `umpio up` makes a new CA",
             crt.display()
         )
     })?;
@@ -151,7 +151,7 @@ fn due_notice(not_after: OffsetDateTime, now: OffsetDateTime, env: &str) -> Opti
         return None;
     }
     let date = not_after.date();
-    let renew = format!("`luoto up -e {env}` renews it");
+    let renew = format!("`umpio up -e {env}` renews it");
     Some(if not_after <= now {
         format!("EXPIRED on {date}, so HTTPS in the env fails; {renew}")
     } else {
@@ -181,7 +181,7 @@ mod tests {
 
         assert_eq!(due_notice(now + RENEW_MARGIN, now, "web"), None);
         let soon = due_notice(now + Duration::days(20), now, "web").unwrap();
-        assert!(soon.contains("in 20 days") && soon.contains("luoto up -e web"));
+        assert!(soon.contains("in 20 days") && soon.contains("umpio up -e web"));
         let past = due_notice(now - Duration::days(1), now, "web").unwrap();
         assert!(past.starts_with("EXPIRED on"));
     }

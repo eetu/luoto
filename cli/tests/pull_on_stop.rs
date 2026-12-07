@@ -1,11 +1,11 @@
 //! Pull-on-stop end to end, against the container runtime this build's instance uses
-//! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
+//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
 //! named `e2e-pull-<pid>`, and removes it again.
 //!
 //! What only a real stop shows: the env's files read from its stopped volume by the tools
 //! image's own `tar` and `find` (what no pull takes left out at any depth, the files to
 //! write read again by name), written under the three-way rule with what is held back
-//! named, `luoto down`'s exit code, a reviewed pull of the rest, and `luoto prune --envs`
+//! named, `umpio down`'s exit code, a reviewed pull of the rest, and `umpio prune --envs`
 //! reading a stopped env's volume before it removes it.
 
 #![cfg(unix)]
@@ -13,10 +13,10 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -25,13 +25,13 @@ fn luoto(args: &[&str]) -> Output {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
     text
 }
 
@@ -53,12 +53,12 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
 #[test]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn an_envs_changes_land_when_it_stops_and_what_runs_by_itself_waits() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path().canonicalize().unwrap();
@@ -89,7 +89,7 @@ echo built > dist/app.js
 echo 1 > node_modules/x/index.js
 echo 1 > src/deep/node_modules/y/index.js
 echo 'dist/' > .gitignore
-echo 'presets = []' > luoto.toml
+echo 'presets = []' > umpio.toml
 printf '[package]\nname = "x"\n' > Cargo.toml
 printf '#!/bin/sh\n' > run.sh
 chmod +x run.sh
@@ -105,7 +105,7 @@ ln -s /etc/passwd leak
     assert_eq!(read("yours.txt"), "mine\n", "a conflict keeps yours");
     assert_eq!(read(".gitignore"), "dist/\n.env\n", "{report}");
     for held in [
-        "luoto.toml",
+        "umpio.toml",
         "Cargo.toml",
         "run.sh",
         "leak",
@@ -118,14 +118,14 @@ ln -s /etc/passwd leak
         "wrote:",
         "held back for your review:",
         ".gitignore — decides what later copies into an env leave out",
-        "luoto.toml — luoto applies its settings",
+        "umpio.toml — umpio applies its settings",
         "Cargo.toml — names build scripts",
         "run.sh — becomes executable",
         "changed here and in the env (yours kept):",
         "refused:",
         "never copied, so only in the env:",
         "1 file(s) your .gitignore ignores stay in the env",
-        "then `luoto pull -e",
+        "then `umpio pull -e",
     ] {
         assert!(report.contains(line), "no `{line}` in:\n{report}");
     }
@@ -154,7 +154,7 @@ ln -s /etc/passwd leak
     );
     assert!(listed.contains("refused  leak"), "{listed}");
     assert_eq!(read("yours.txt"), "2\n");
-    assert_eq!(read("luoto.toml"), "presets = []\n");
+    assert_eq!(read("umpio.toml"), "presets = []\n");
     assert_eq!(read(".gitignore"), "dist/\n");
     // With every file in the folder, the stop leaves nothing out but what no pull takes.
     let clean = said(&["down", "-e", name], 75);

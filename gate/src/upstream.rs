@@ -139,8 +139,8 @@ pub async fn dial_tcp_to(
                 Err(HostDialError::Refused(_)) => {}
                 Err(HostDialError::NoLink) => {
                     return Err(DialError::Failed(format!(
-                        "no link to this Mac for {addr}: luoto's background watcher isn't \
-                         running; `luoto up -e {}` starts it",
+                        "no link to this Mac for {addr}: umpio's background watcher isn't \
+                         running; `umpio up -e {}` starts it",
                         state.cfg.env
                     )));
                 }
@@ -230,7 +230,7 @@ fn on_this_machine(host: &str) -> DialError {
 }
 
 /// The addresses that are this machine, from the gate: the host gateway the CLI names
-/// (`LUOTO_HOST_GATEWAY`), the one the runtime writes in the hosts file, and the default
+/// (`UMPIO_HOST_GATEWAY`), the one the runtime writes in the hosts file, and the default
 /// gateway, which is the runtime's host.
 fn this_machine_addrs(state: &State) -> Vec<IpAddr> {
     let mut out: Vec<IpAddr> = Vec::new();
@@ -268,13 +268,13 @@ fn gateway_in_hosts(hosts: &str) -> Vec<IpAddr> {
 }
 
 /// Whether `ip` is refused before a dial. The gateway is this machine, even in 10.212.0.0/16,
-/// luoto's own never-dialed range that Apple's NAT networks take.
+/// umpio's own never-dialed range that Apple's NAT networks take.
 fn refused(ip: IpAddr, gateway: bool, allow_private: bool) -> bool {
     let nat = matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == [10, 212]);
     (is_never_dialed(ip) && !(gateway && nat)) || (!allow_private && is_private(ip))
 }
 
-/// [`shared::THIS_MACHINE`]'s address from `LUOTO_HOST_GATEWAY`: an address, or `route`,
+/// [`shared::THIS_MACHINE`]'s address from `UMPIO_HOST_GATEWAY`: an address, or `route`,
 /// the gate's default gateway.
 fn this_machine(at: &str) -> Result<IpAddr, DialError> {
     if let Ok(ip) = at.parse() {
@@ -387,7 +387,7 @@ fn tls_failed(env: &str, host: &str, e: &std::io::Error) -> String {
     if unknown_ca {
         msg.push_str(&format!(
             "; if {host} has a CA of its own (an internal service), the user can trust it for \
-             this host: luoto allow -e {env} {host} --ca <file>"
+             this host: umpio allow -e {env} {host} --ca <file>"
         ));
     }
     msg
@@ -448,7 +448,7 @@ mod this_machine_tests {
     use super::{default_gateway, refused, this_machine};
 
     #[test]
-    fn only_this_machine_is_dialed_in_luotos_own_range() {
+    fn only_this_machine_is_dialed_in_umpios_own_range() {
         let gw: std::net::IpAddr = "10.212.3.1".parse().unwrap();
         assert!(!refused(gw, true, true));
         assert!(refused(gw, false, true));
@@ -507,7 +507,7 @@ mod connect_tests {
             rustls::CertificateError::UnknownIssuer,
         ));
         assert!(
-            unknown.ends_with("luoto allow -e web api.internal --ca <file>"),
+            unknown.ends_with("umpio allow -e web api.internal --ca <file>"),
             "{unknown}"
         );
         let expired = failed(rustls::Error::InvalidCertificate(
@@ -566,7 +566,7 @@ mod vet_props {
         "::1",
         "169.254.169.254",
         "fd00:ec2::254",
-        // luoto's own range, where Apple's NAT networks are.
+        // umpio's own range, where Apple's NAT networks are.
         "10.212.0.2",
         "10.212.3.1",
         // A v4 address written as v6.
@@ -585,7 +585,7 @@ mod vet_props {
         s.parse().unwrap()
     }
 
-    fn in_luotos_range(ip: IpAddr) -> bool {
+    fn in_umpios_range(ip: IpAddr) -> bool {
         matches!(ip, IpAddr::V4(v4) if v4.octets()[..2] == [10, 212])
     }
 
@@ -622,7 +622,7 @@ mod vet_props {
             });
 
             let ips = || addrs.iter().map(SocketAddr::ip);
-            let never = ips().any(|a| is_never_dialed(a) && !(gateway && in_luotos_range(a)));
+            let never = ips().any(|a| is_never_dialed(a) && !(gateway && in_umpios_range(a)));
             let private = !reach.private && ips().any(is_private);
             let elsewhere = reach.private_only && ips().any(|a| !is_private(a));
             let here = !this_name && reach.private && ips().any(|a| machine.contains(&a));

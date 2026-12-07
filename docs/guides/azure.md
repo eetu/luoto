@@ -9,8 +9,8 @@ DigitalOcean, Cloudflare): [Cloud APIs](cloud-apis.md).
 
 ## Set it up
 
-In the env's own config (`luoto edit`), so each env names what it reaches. Neither
-`config.toml` nor a repository's `luoto.toml` can carry it.
+In the env's own config (`umpio edit`), so each env names what it reaches. Neither
+`config.toml` nor a repository's `umpio.toml` can carry it.
 
 ### With your own `az` login
 
@@ -23,7 +23,7 @@ access = "read"                       # the default
 # tenant = "contoso.onmicrosoft.com"  # another tenant than az's current one
 ```
 
-Run `az login` on your machine first (`az login --tenant <tenant>` for another tenant). `luoto
+Run `az login` on your machine first (`az login --tenant <tenant>` for another tenant). `umpio
 up` reads a token for each audience the env needs with `az account get-access-token`, and the
 background watcher reads it again before it expires (az tokens last 60 to 90 minutes), so the
 env keeps working as long as your `az` login does.
@@ -34,7 +34,7 @@ For an env that writes, or one that should not act as you. Create one with only 
 needs, on your machine:
 
 ```console
-$ az ad sp create-for-rbac --name luoto-web --role Contributor \
+$ az ad sp create-for-rbac --name umpio-web --role Contributor \
     --scopes /subscriptions/<id>/resourceGroups/web-dev
 ```
 
@@ -46,12 +46,12 @@ subscriptions = ["0b1c2d3e-4f50-6172-8394-a5b6c7d8e9f0"]
 access = "write"
 tenant = "<tenant from the output>"
 client_id = "<appId from the output>"
-client_secret = "op://Dev/azure-luoto-web/password"
+client_secret = "op://Dev/azure-umpio-web/password"
 ```
 
 The vault keeps the secret and mints tokens with it at `login.microsoftonline.com` (the only
 host it reaches for this), each reused until ten minutes before it expires. A changed secret
-(`luoto vault reload`) retires the tokens minted with the old one.
+(`umpio vault reload`) retires the tokens minted with the old one.
 
 ### Data planes
 
@@ -79,7 +79,7 @@ smuggled in.
 | Microsoft Graph | read | read |
 
 The token goes only with the methods in this table. A rule you add for one of these hosts, or
-an access request you approve, may let more through (`luoto allow` and `luoto approve` say
+an access request you approve, may let more through (`umpio allow` and `umpio approve` say
 whose credential the host gets and ask first), but those requests go without the token, and
 without whatever token the client sent.
 
@@ -161,21 +161,21 @@ What it reads does reach the sandbox: Key Vault secret values, blobs, and with w
 ## Troubleshooting
 
 - **`the Azure CLI on this machine is not logged in`** at `up`: run `az login` (with
-  `--tenant` if you set one) on your machine, then `luoto vault reload -e <env>` or `luoto up`.
+  `--tenant` if you set one) on your machine, then `umpio vault reload -e <env>` or `umpio up`.
 - **`gave no answer within 30 s`**: `az account get-access-token` hung on your machine and was
   stopped; run it yourself to see why.
 - **401 from Azure after the laptop slept**: the token expired while the background watcher
-  wasn't running (`luoto logs watcher`). It is read again within a minute; `luoto vault
+  wasn't running (`umpio logs watcher`). It is read again within a minute; `umpio vault
   reload` does it at once.
 - **403 with `AuthorizationFailed`** in the body (JSON from Azure): Azure's RBAC refused the
   identity, not the gate. Give it a role on that scope, or use an identity that has one. A 403
-  from the gate has the header `x-proxy-error: blocked-by-luoto` and says why in plain text.
+  from the gate has the header `x-proxy-error: blocked-by-umpio` and says why in plain text.
 - **A denied host such as `kv-other.vault.azure.net`**: add the vault to `key_vaults` (or the
-  account to `storage_accounts`). `luoto allow` alone opens the host without a token.
+  account to `storage_accounts`). `umpio allow` alone opens the host without a token.
 - **`has no Azure credential for resource …`** from IMDS: the tool asked for an audience the
   env isn't granted; name the data plane, or `graph = true`.
-- **`luoto vault unlock`** in an IMDS error: the vault was locked or restarted.
-- **`az login --identity` failed** at `up`: `luoto egress -e <env> --denied --since 10m`
-  shows what it was refused; `luoto up` tries again.
+- **`umpio vault unlock`** in an IMDS error: the vault was locked or restarted.
+- **`az login --identity` failed** at `up`: `umpio egress -e <env> --denied --since 10m`
+  shows what it was refused; `umpio up` tries again.
 - Only Azure's public cloud: sovereign clouds (Azure Government, Azure China) aren't
   supported.

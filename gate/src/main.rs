@@ -1,8 +1,8 @@
-//! luoto-gate: the only way out of a sandbox.
+//! umpio-gate: the only way out of a sandbox.
 //!
-//! `luoto-gate run` (default) serves the explicit proxy, the in-sandbox API, DNS, the
-//! transparent catch-all and dev-port relays. `luoto-gate ctl` forwards one control request
-//! from stdin to the running gate (used by the host via `exec -i`). `luoto-gate events` prints
+//! `umpio-gate run` (default) serves the explicit proxy, the in-sandbox API, DNS, the
+//! transparent catch-all and dev-port relays. `umpio-gate ctl` forwards one control request
+//! from stdin to the running gate (used by the host via `exec -i`). `umpio-gate events` prints
 //! the event file the gate writes on a runtime without bounded logs (`eventlog.rs`).
 
 mod api;

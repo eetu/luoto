@@ -15,7 +15,7 @@ pub fn lend(global: &GlobalConfig, env: &str, cfg: &mut EnvConfig) -> Result<()>
     for name in &cfg.uses {
         let Some(lib) = global.library.get(name) else {
             bail!(
-                "env `{env}` uses `{name}`, which config.toml's [library] doesn't have (`luoto \
+                "env `{env}` uses `{name}`, which config.toml's [library] doesn't have (`umpio \
                  edit -e {env}` takes it out of `uses`)"
             );
         };
@@ -119,7 +119,7 @@ token = "op://Work/git/token"
 repos = ["team/app"]
 
 [library.home.credentials.anthropic]
-oauth_token = "keyring:luoto/claude"
+oauth_token = "keyring:umpio/claude"
 "#;
 
     #[test]
@@ -128,11 +128,11 @@ oauth_token = "keyring:luoto/claude"
         let mut cfg = env(r#"
 uses = ["work", "home"]
 [[credentials.github]]
-token = "keyring:luoto/gh"
+token = "keyring:umpio/gh"
 repos = ["ACME/api"]
 [credentials.custom.billing]
 host = "api.billing.example"
-secret = "keyring:luoto/billing"
+secret = "keyring:umpio/billing"
 "#);
         lend(&g, "web", &mut cfg).unwrap();
         let c = &cfg.credentials;
@@ -140,11 +140,11 @@ secret = "keyring:luoto/billing"
         assert!(c.providers["anthropic"].contains_key("api_key"));
         assert!(!c.providers["anthropic"].contains_key("oauth_token"));
         // The env's own custom credential and GitHub owner win.
-        assert_eq!(c.custom["billing"].secret, "keyring:luoto/billing");
+        assert_eq!(c.custom["billing"].secret, "keyring:umpio/billing");
         let tokens: Vec<_> = c.github.0.iter().map(|g| g.token.as_deref()).collect();
         assert_eq!(
             tokens,
-            [Some("keyring:luoto/gh"), Some("op://Work/gh-other/token")]
+            [Some("keyring:umpio/gh"), Some("op://Work/gh-other/token")]
         );
         assert_eq!(c.git.len(), 1);
         let lent: Vec<(&str, &str)> = cfg
@@ -172,7 +172,7 @@ secret = "keyring:luoto/billing"
         assert_eq!(none.credentials, Credentials::default());
         let mut typo = env("uses = [\"wrok\"]");
         let e = lend(&g, "web", &mut typo).unwrap_err();
-        assert!(format!("{e:#}").contains("luoto edit -e web"), "{e:#}");
+        assert!(format!("{e:#}").contains("umpio edit -e web"), "{e:#}");
         // An Azure identity is only ever an env's own.
         let azure = "[library.work.credentials.azure]\nsubscriptions = [\"x\"]\n";
         let e = crate::config::parse_global(azure).unwrap_err();

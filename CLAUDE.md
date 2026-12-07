@@ -1,4 +1,4 @@
-# luoto — repo overview
+# umpio — repo overview
 
 Dev sandboxes that contain supply-chain attacks: tools run in a container whose only egress is
 a per-env policy gate; a per-VM vault holds secrets outside the sandbox. CLI + local web UI.
@@ -14,14 +14,14 @@ and merges, tags and releases a release pull request once it is ready and green.
 ```text
 shared/      types + policy engine + zeroizing `ctl` framing/client (`tun`, Linux-only, behind its
              feature; `frame` frames its packets); presets/, agents/, providers/, editors/ are TOML data
-gate/        luoto-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
-vault/       luoto-vault: in-memory secrets, per-env bindings, GitHub App token minting
+gate/        umpio-gate: explicit proxy, TLS interception, DNS, transparent catch-all, ctl socket
+vault/       umpio-vault: in-memory secrets, per-env bindings, GitHub App token minting
 tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal ssh-agent,
              agent-setup, state, net, pty, live-watch and live-apply, provision) + init.sh +
              AGENTS.md
-cli/         `luoto` host binary: runtime driver, env lifecycle, commands, `luoto ui` (axum)
-frontend/    SvelteKit SPA embedded into `luoto` (rust-embed of frontend/dist)
-image/       luoto-base dev image
+cli/         `umpio` host binary: runtime driver, env lifecycle, commands, `umpio ui` (axum)
+frontend/    SvelteKit SPA embedded into `umpio` (rust-embed of frontend/dist)
+image/       umpio-base dev image
 docs/        first-session.md, configuration.md, projects.md, how-it-works.md, install.md
              (the reference), agents.md (per-agent facts), guides/ (task by task), examples/,
              screenshots/,
@@ -35,14 +35,14 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 
 ## Conventions
 
-- luoto enforces where the sandbox meets this machine, its secrets and the gate. Between
+- umpio enforces where the sandbox meets this machine, its secrets and the gate. Between
   sandboxes the user links, and in other deliberate choices, it shows what flows (one line at
   setup, then status) and leaves opinions to the guides: no refusal, no question.
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
-  container's resolver and default route are the gate, set by luoto.
+  container's resolver and default route are the gate, set by umpio.
 - The product's names in code (the project file, folders in containers, images, binaries, the
-  instance, `LUOTO_` variables, labels, headers) come from `shared/src/identity.rs`, the UI's
+  instance, `UMPIO_` variables, labels, headers) come from `shared/src/identity.rs`, the UI's
   from `frontend/src/lib/identity.ts`; shell, Containerfile, justfile and CI files keep theirs.
 - Adding an ecosystem, agent, model provider, editor or server API is a TOML file in
   `shared/{presets,agents,providers,editors,apis}`, not code. Presets use exact hosts; the preset test rejects
@@ -54,15 +54,15 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   A `[[mute]]` only hides: every view of denials (egress, UI, notifications, run summary)
   filters through `events::Mutes`.
 - An env has a folder (`[workspace] dir`), copied into its workspace volume on the first
-  `up` (`luoto init` creates a missing one), or a remote (`[workspace] url`), cloned into
+  `up` (`umpio init` creates a missing one), or a remote (`[workspace] url`), cloned into
   `/workspace` inside the env on the first `up` (`repos::clone_workspace`), never both; or
-  neither, a virtual workspace (`luoto init --virtual`), whose `/workspace` holds only its
-  repos (maybe none), is never pulled and has no luoto.toml (`project::source`). A first repo
+  neither, a virtual workspace (`umpio init --virtual`), whose `/workspace` holds only its
+  repos (maybe none), is never pulled and has no umpio.toml (`project::source`). A first repo
   for a workspace that is itself a git repository (not a launchpad) is refused with the
   `--virtual` way (`repos::nested_in_repo`), unless `--inside`. Of a
-  clone, nothing reaches the host but `read_files` text, luoto.toml and the bundle of a push
+  clone, nothing reaches the host but `read_files` text, umpio.toml and the bundle of a push
   request (`push.rs`), and nothing it wrote
-  runs, installs or is granted before the user's yes to its luoto.toml (`project::review`)
+  runs, installs or is granted before the user's yes to its umpio.toml (`project::review`)
   and to its installs (`env::ask_installs`). `workspace/` owns env-from-cwd resolution and
   push/pull (tar over exec, so no VM file sharing needed). Anything that brings
   sandbox-written files to the host goes through its `risky_nested()` and path/symlink checks;
@@ -71,42 +71,43 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   bytes sent, brought up to date by every pull, in the env's state); every pull judges a file
   by it (`base::judge`: the env's change is written, yours is kept, both is a conflict,
   nothing is deleted). `autopull.rs` owns the pull nobody reviews
-  (`[workspace] dangerously_pull_on_stop`, only the env's own file; `luoto run
+  (`[workspace] dangerously_pull_on_stop`, only the env's own file; `umpio run
   --dangerously-pull`) and `autopull::stop`, the one way an env stops (CLI, UI, watcher): it
   reads the stopped env's volume through a tools container, never the running env, holds back
   `risky` and `autopull::unattended`, journals before it writes, and keeps its records in
   `<data>/pulls/<env>` (outside the env's state). The watcher stops such an env through a
-  child luoto, and `autopull::recover` (every command's first step) finishes a pull cut short;
+  child umpio, and `autopull::recover` (every command's first step) finishes a pull cut short;
   a removal is never resumed.
 - `repos.rs` owns an env's repos at `/workspace/<name>`: a host folder copied in, or a remote
   cloned in the env (through the gate, as the dev user) on `up`; seeded names live in the env's
-  state. A `luoto.toml` names remotes only, never host folders.
+  state. A `umpio.toml` names remotes only, never host folders.
 - Toolchains are mise's job, driven by the project's own version files (`deps.rs` writes
-  mise's system config; `detect.rs` previews the files at `luoto init`). Installs inside an env
+  mise's system config; `detect.rs` previews the files at `umpio init`). Installs inside an env
   (`deps.rs`, agents) get egress only via `sync::with_grants`: expiring rules from preset data
   (`tools`) or hosts the user confirmed. Never install from the host side, and never grant a
-  host just because sandbox output named it. `luoto init` again on a running env reads the
+  host just because sandbox output named it. `umpio init` again on a running env reads the
   same files inside it (`deps::detect_in_env`: size-capped, printed through
   `text::display`) and adds presets only after the user confirms; `up` offers the same after
   it clones repos.
-- An install runs by part (`deps::Scope`: an approved package runs `[deps]`, a tool the
-  toolchains), and a host the gate denies it is the user's to answer (`deps::Answer`: allow
-  into `[deps] hosts` and retry, stop, or later, which leaves a request pending); the terminal,
-  `luoto approve --install-host` and the UI answer alike. `installs.rs` keeps how each part
-  last ended (`installs.json` in the env's state) and reads what the env holds only when asked.
+- An install runs by part (`deps::Scope`: an approved package runs the packages and setup
+  commands, a tool the toolchains), and a host the gate denies it is the user's to answer
+  (`deps::Answer`: allow into `[install] hosts` and retry, stop, or later, which leaves a
+  request pending); the terminal, `umpio approve --install-host` and the UI answer alike.
+  `installs.rs` keeps how each part last ended (`installs.json` in the env's state) and reads
+  what the env holds only when asked.
 - `push.rs` owns a push the gate's guard refuses (a workflow change): the sandbox asks
-  (`sandbox request --push`), luoto streams a bundle of the commits from the env, size-capped,
+  (`sandbox request --push`), umpio streams a bundle of the commits from the env, size-capped,
   into `<data>/pushes/<env>` (gone with the env), takes no ref but the branch asked for,
   fetches it fsck'd with no tags or hooks, shows the review computed here, and on a yes pushes
   with the user's git to the remote in the env's config: never forced, never tags, never to a
   branch the guard protects or the remote's default.
 - Git hosts read repo paths in any case and a remote keeps the case it was cloned with, so
   their rules and injections set `ignore_case`. Remote rewrites are one file,
-  `Compiled::git_config`, written to `/run/luoto/gitconfig` at `up`.
+  `Compiled::git_config`, written to `/run/umpio/gitconfig` at `up`.
 - The SSH key is a vault binding (`SshAgent`) that never leaves the vault, not even to the
   gate. The agent signs only logins to sessions a pinned host key bound
   (`shared/src/forges.rs`, plus `host_keys`; `vault/src/agent.rs`).
-- Package feeds (`luoto feed` in `feeds.rs`; `packages.rs` tells the service from a URL, by
+- Package feeds (`umpio feed` in `feeds.rs`; `packages.rs` tells the service from a URL, by
   host for hosted ones and by path for self-hosted): `feeds` on the service's credential,
   `[credentials.azure_devops]` (`azure::parse_feed`; the PAT on the organizations' packaging
   paths, as a feed's links name its files by ID), `[[credentials.github]]` (owners, a
@@ -120,7 +121,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`compile`) or a preset (`[[redirect]]`, whose targets the preset test checks) adds a
   redirect, never a rule, a project or the sandbox.
   Clients that send nothing without a login get placeholders the gate replaces: a netrc
-  (`Compiled::netrc`, `/run/luoto/netrc`) and a cargo credential provider.
+  (`Compiled::netrc`, `/run/umpio/netrc`) and a cargo credential provider.
 - Azure (`[credentials.azure]`, not Azure DevOps' `azure.rs`): audiences, their hosts and
   name rules in `shared/src/azure_identity.rs`; one binding per audience. The gate answers IMDS
   itself (`gate/src/imds.rs`) with placeholders (real header, the claims tools read, unusable
@@ -130,7 +131,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`cli/src/azure_identity.rs`) and are only the Azure bindings' (`compile` refuses them
   elsewhere), and the watcher renews them before they expire, into a vault that holds them.
   An env's own file is the only place for it.
-- `project/`: a repo's `luoto.toml` is untrusted. It layers in (`env::plan`) only as the
+- `project/`: a repo's `umpio.toml` is untrusted. It layers in (`env::plan`) only as the
   exact text the user accepted (kept in the env's state); changes need a fresh accept. Never
   let it carry secret refs or mutes or skip `RuleOrigin::Sandbox` validation, and print its
   strings through `text::display`.
@@ -138,7 +139,7 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   env whose own file names them in `uses`, under its own (`library::lend`, in `env::own` and
   `env::layered`, which a command reads once through an `env::Env`, never across a question).
   A check whether the env has a credential reads `env::own`; a change writes its file alone.
-  An env's own `-name` in `presets`, `agents` and `[deps]` drops what layers under it give
+  An env's own `-name` in `presets`, `agents` and `[install]` drops what layers under it give
   (`Drops` in `config/types.rs`, applied in `env::layered`); nowhere else takes one.
 - `baseline.rs` owns the organization baseline (`paths::baseline`, a file of the machine's):
   `env::layered` puts it on the config, `compile` leaves out what it refuses (`left_out`,
@@ -149,27 +150,27 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   names (never a public suffix or a host the gate adds a credential on) and config.toml's `cas`
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies
   with the most specific match, which holds every key covering it) and the dev container's
-  store (`env/cas`, which init.sh installs). A `luoto.toml` only asks (`[needs.ca]`).
+  store (`env/cas`, which init.sh installs). A `umpio.toml` only asks (`[needs.ca]`).
 - `needs.rs` owns its `[needs]`: one `Need` variant per kind, with its check, review line,
   snippet and question in one `impl`. What the team knows of a need is a table named as it
   (`[needs.azure]`, `[needs.custom.<name>]`), offered first; the answer goes in the
   developer's own env file.
-- `vars.rs` owns `[env]` and `[sandbox_secrets]` (`luoto var`): a name lives in one of the
-  two, never one `shared::luoto_sets`; a project's `needs.sandbox_secrets` and the
+- `vars.rs` owns `[env]` and `[sandbox_secrets]` (`umpio var`): a name lives in one of the
+  two, never one `shared::umpio_sets`; a project's `needs.sandbox_secrets` and the
   sandbox's variable requests (`Install::Var`, a plain value it may suggest; never a secret)
-  ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names luoto
-  sets in the env (`vars::luoto_names`) and the shell's own (`shared::variable_refused`).
+  ask through it, on a terminal or in the UI (`vars::approve_with`). It refuses the names umpio
+  sets in the env (`vars::umpio_names`) and the shell's own (`shared::variable_refused`).
 - Config files carry their format (`version`, 1 when missing); `format.rs` upgrades every
   file in memory before it is parsed, its notes said once a file as the command ends (with
-  `luoto doctor --fix`) unless the command wrote the file, and saving an env file writes the
+  `umpio doctor --fix`) unless the command wrote the file, and saving an env file writes the
   current format, keeping the old file beside it when the upgrade changed more than
   `version`. A config change that would break an existing file is a step in `MIGRATIONS`
   instead: its notes name each key it drops or renames, and a test loads a file in the old
-  format. `luoto doctor` reports config.toml and env files an upgrade changes and `--fix`
-  rewrites them (a copy kept). A `luoto.toml` is upgraded without a word while no step changes
+  format. `umpio doctor` reports config.toml and env files an upgrade changes and `--fix`
+  rewrites them (a copy kept). A `umpio.toml` is upgraded without a word while no step changes
   what it may hold; a step that does must show the team the diff to commit. Unknown keys stay
   errors.
-- `servers.rs` owns `[servers]` (`luoto server`): an API code in the env calls, on its exact
+- `servers.rs` owns `[servers]` (`umpio server`): an API code in the env calls, on its exact
   host and port; the gate opens only the endpoints of the APIs it names (`api`, data in
   `shared/apis`) and its `paths` (neither: every path), websockets only with `ws`, and adds its
   token on that port only, in a header or `param` (over plain HTTP only to this machine,
@@ -184,9 +185,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   an API agents start on is a model server: how an agent uses one is data (`[model_server]`
   in `shared/agents`); `agents::configure` writes it, and removes what a gone server had.
 - `personal.rs` data only flows host → sandbox, on every `up`.
-- `shares.rs` owns `[shares.<name>]` (`luoto share`): a folder of this machine or another
+- `shares.rs` owns `[shares.<name>]` (`umpio share`): a folder of this machine or another
   env's `/workspace` (or a folder under it), kept live at `/shares/<name>` in a volume of the
-  receiving env's own, mounted only while it has a share; luoto's VM mounts none of your
+  receiving env's own, mounted only while it has a share; umpio's VM mounts none of your
   folders. Only the env's own file names one (`import` drops an archive's); a folder of this
   machine passes `shares::checked` (inside home but not home or app data, or on a disk; never
   a key folder) whenever its relay starts. `liverelay.rs` runs in the watcher: `sandbox
@@ -210,9 +211,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
   (`liverelay::prune_step`).
-  `/run/luoto/live.json` (`shared::live::View`) tells `sandbox status` what an env
+  `/run/umpio/live.json` (`shared::live::View`) tells `sandbox status` what an env
   receives and sends.
-- `archive.rs` is the file `luoto export` writes and `luoto import` reads (`transfer.rs`):
+- `archive.rs` is the file `umpio export` writes and `umpio import` reads (`transfer.rs`):
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the
   host; secrets, the CA and the vault token never go in.
@@ -224,16 +225,16 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`secrets::ResolvedBatch`) and pipes them over `exec -i` stdin to the vault as
   `ctl::to_json` (sized exactly: a growing buffer leaves unwiped copies when it moves);
   `shared::ctl` reads requests into one `Zeroizing` buffer that wipes the old as it
-  grows. The vault runs undumpable (`PR_SET_DUMPABLE`) and wipes on `SIGTERM`/`SIGINT`; `luoto`
+  grows. The vault runs undumpable (`PR_SET_DUMPABLE`) and wipes on `SIGTERM`/`SIGINT`; `umpio`
   sets no signal handler for this (the kernel clears an ended process's memory, and a handler
-  would outlive the step that set it). Per-run env for the sandbox goes to its `/run/luoto`
+  would outlive the step that set it). Per-run env for the sandbox goes to its `/run/umpio`
   tmpfs.
-- `machine.rs` owns luoto's podman VM on macOS/Windows: no host mounts (a VM made by luoto
+- `machine.rs` owns umpio's podman VM on macOS/Windows: no host mounts (a VM made by umpio
   0.7 or older may keep its read-only shares folder, which `doctor` accepts and nothing uses),
-  a subordinate ID range per env, gVisor plus the `luoto-runsc` wrapper (podman keeps a
+  a subordinate ID range per env, gVisor plus the `umpio-runsc` wrapper (podman keeps a
   container's runtime path but not its flags). The remote podman client can't choose a runtime, so gVisor containers are
   created by podman inside the VM (`podman machine ssh`); every later call uses the connection.
-- On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no luoto VM. The
+- On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no umpio VM. The
   dev container has no NIC: its only path is the tun link to the gate (`shared/src/tun.rs`;
   `sandbox net` at the dev end, `gate/src/system.rs` `tun_link` at the gate's), whose two
   published sockets the watcher joins (`tunlink.rs`). Never give it a vmnet network: Apple's
@@ -249,39 +250,47 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   (`gate/src/hostdial.rs`); the watcher checks the address again and connects from the Mac
   (`cli/src/hostdial.rs`), refusing its own addresses and the runtime's networks, which the
   gate then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
-  (`LUOTO_EVENTS_FILE`), which luoto reads through `luoto-gate events` (`events::in_file`),
-  and init.sh closes the dev container's output once ready (`LUOTO_OUTPUT=startup`).
+  (`UMPIO_EVENTS_FILE`), which umpio reads through `umpio-gate events` (`events::in_file`),
+  and init.sh closes the dev container's output once ready (`UMPIO_OUTPUT=startup`).
   A volume is a sparse disk image that keeps what deleted files used unless its filesystem
   discards: `up` sets that once per volume, while the env is stopped (`env::discard_volumes`,
   a tools container with `SYS_ADMIN` and no network).
   A VM's vsock device (its published sockets, `exec` streams, its agent) stalls whole, with a
   vCPU, while one write waits for a reader on the Mac, and only killing the VM ends that.
-  Between two VMs luoto never waits on one to take what the other sent (`tunlink.rs`: past a
+  Between two VMs umpio never waits on one to take what the other sent (`tunlink.rs`: past a
   bound a packet is dropped, an uplink ended); a host dial reads ahead of its server by that
   bound, then waits for it (`hostdial.rs`), so a server that stops reading but stays
   connected holds the gate's VM up. Read every `exec`'s output as it comes.
 - `disk.rs` reads sizes and free space (podman and docker print them differently; its parsers
-  read both) and picks what `luoto prune` removes: this instance's images by repository (an
-  unnamed one by podman's names history, or the build stages' `luoto.build` label), never one
+  read both) and picks what `umpio prune` removes: this instance's images by repository (an
+  unnamed one by podman's names history, or the build stages' `umpio.build` label), never one
   a container uses or either instance runs, never a volume. Sizes walk every volume: never on
   the UI's polls.
 - `used.rs` keeps, in an env's state folder, when it was last used (`up`, the watcher's
   idle look finding something running, a stop) and what its repos held as it stopped
   (`env::down` asks `repos::unpushed` while the dev container still runs). `prune.rs`
-  (`luoto prune --envs`) removes stopped envs by that age through `commands::remove_env`;
+  (`umpio prune --envs`) removes stopped envs by that age through `commands::remove_env`;
   it never starts an env to look, so one with no record of its stop holds work, and a
   folder's files are compared from the stopped volume (`autopull::unpulled_stopped`).
 - `watch.rs` is the one background process per config dir; port forwarding (`ports.rs`) goes
   through `exec … sandbox relay`, never a network path; on Apple it keeps the tun links and
   the gates' vault links. It alone follows each running gate and the vault, once each
   (`history::Followers`), into the event store (`history.rs`, `<data>/events.db`) and its
-  notifications; `luoto ui` follows nothing: it reads the store, hears of new rows by looking
+  notifications; `umpio ui` follows nothing: it reads the store, hears of new rows by looking
   every 250 ms (`ui/live.rs`), and starts a watcher while an env runs. Its desktop
   notifications (`notify.rs`) pass sandbox text to the OS notifier cleaned, capped and as
   arguments, never inside a script.
+- `from_luoto.rs` is all umpio does for a machine luoto used, so it goes in one piece at 0.10
+  (with `tools/src/from_luoto.rs`, its tests in `cli/tests/from_luoto.rs` and
+  `cli/tests/install.rs`, and the blocks marked `luoto -> umpio` in install.sh and init.sh);
+  nothing else names luoto. `main` calls its `first` before every command, the watcher's
+  included, never `run` (tests call `run`); folders that don't move end the command. Its move
+  of what luoto made holds a lock, never replaces a volume it didn't make, and stops luoto's
+  containers by name, not through `autopull::stop`: the work moves whole and pulls on its next
+  stop. `up` refuses an env not yet moved, and `uninstall` removes what a move still owes.
 - `report.rs` (`doctor --report`) writes nothing that hasn't passed its `Redactor`;
   `uninstall.rs` removes only what this instance (`names::instance`) made.
-- What luoto runs as root in a dev container goes through `Exec::root` (or `user("0")`), which
+- What umpio runs as root in a dev container goes through `Exec::root` (or `user("0")`), which
   starts it through `sandbox root` (`tools/src/root.rs`, init.sh too) in root's own environment,
   never the image's, in `/`; it takes no path or name the env wrote (a package is one
   from the image's sources, `api::package_file`), and writes nothing where the env's user
@@ -303,9 +312,9 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   volume (`names::vault_sockets`), made by the vault's `Bind` (so `start_gate` binds before
   the gate starts), and the gate mounts only that folder, read-only.
 - The UI API requires the per-run token; keep Host/Origin checks on any new route.
-- `terminal.rs` owns `luoto ui`'s terminal: a login shell that `sandbox pty` holds in the env
+- `terminal.rs` owns `umpio ui`'s terminal: a login shell that `sandbox pty` holds in the env
   past any one viewer (`tools/src/pty.rs`: a holder per session, forked from the `exec` that
-  starts it, keeping its screen in libghostty-vt, `tools/src/vt.rs`). luoto attaches only to
+  starts it, keeping its screen in libghostty-vt, `tools/src/vt.rs`). umpio attaches only to
   the sessions it recorded (`terminals.json` in the env's state), through `exec -i … sandbox
   pty attach` per WebSocket, never `-t`; an attach ends after
   `shared::pty::HANGUP_AFTER` without a frame from this side, the session doesn't. A
@@ -340,8 +349,8 @@ What the CLI asks and prints follows one grammar, whatever the feature:
 - **Nothing is stored before what it is for is confirmed:** a pasted secret reaches the
   keychain or 1Password only for an env that exists or is being changed.
 - **A step that writes config ends with one summary:** the thing, what it is set to (a ref
-  through `secrets::shown_ref`, never a value) and the command that changes it (`luoto agent
-  auth`, `luoto repo auth`), never `luoto edit` or hand-edited TOML.
+  through `secrets::shown_ref`, never a value) and the command that changes it (`umpio agent
+  auth`, `umpio repo auth`), never `umpio edit` or hand-edited TOML.
 - **Say a thing once.** A warning repeated on every `up` is one the user can act on. "Ready"
   means it works; an agent without a credential is "installed". A command asks only about what
   it names.
@@ -365,13 +374,13 @@ What the CLI asks and prints follows one grammar, whatever the feature:
   `heading!` and `block!` prints) and `prompt::theme`: what a step made or a block is about
   bold; keys, column headings and asides dim; what a line names in backticks bold, the
   backticks kept (`out!` / `err!` read only the backticks of their format string, never an
-  argument's; `out_text!` is for text luoto composed before the print); the answer Enter
+  argument's; `out_text!` is for text umpio composed before the print); the answer Enter
   picks bold in `[Y/n]`; markers (`●`, `?`, `→`) in the UI's
-  accent, luoto's only color of its own, never text; `luoto:` of an error in the terminal's
+  accent, umpio's only color of its own, never text; `umpio:` of an error in the terminal's
   red and `warning:` in its yellow, the message in the terminal's color. Format plain, style
   as it is printed (escapes take no columns), and style around sandbox text, never inside
   it. Plain when the stream is no terminal and under `NO_COLOR`. Times are local.
-- **The splash** (`splash.rs`, the logo's island) opens `luoto setup` on a terminal: animated
+- **The splash** (`splash.rs`, the logo's jar and its firefly) opens `umpio setup` on a terminal: animated
   while setup detects the host, still under `NO_COLOR` and where the terminal lacks the
   columns or rows for it (`splash::plan`), ASCII without UTF-8, absent without a terminal.
   While it animates, a frame and a line printed under it are each one write through its
@@ -387,48 +396,48 @@ to one of these changes the test named for it, on purpose, and this list with it
   another port asks for that port inspected, `host:port` a tunnel on any port, `--ws`
   websockets, wildcards and ranges; and a push the guard refuses, reviewed as commits, never
   as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
-  `luoto.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
+  `umpio.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
 - **Risk is decided once:** `validate_rule`, the organization baseline and
-  `Policy::credentials_reached`, through `rules::risks`. `luoto approve`, the UI
+  `Policy::credentials_reached`, through `rules::risks`. `umpio approve`, the UI
   (`rules::approval_risks`) and the sandbox's own output (`risks_said`) show that list and add
   none of their own; a baseline refusal names the narrowing it allows (`--host`, `--inspect`).
 - **Less, never more:** an approval may narrow to read, methods, paths, one host of a
   wildcard or range, or a tunnel inspected (`Narrowing`, `AccessRequest::grant`), and nothing
-  wider. The UI offers each, with the hosts the env tried, and shows the `luoto approve`
+  wider. The UI offers each, with the hosts the env tried, and shows the `umpio approve`
   command its choice equals; a rejection's note goes to the sandbox.
 - **Shown before the decision:** the UI checks as the choice changes, keeps the last answer
   until the next, and has one approve button, relabelled "Approve anyway" in place; refused
-  or unchecked, nothing approves. `luoto approve` prints them, then asks once.
+  or unchecked, nothing approves. `umpio approve` prints them, then asks once.
 - **One vocabulary:** "on your network or VPN" for private access, "uninspected tunnel",
   "websockets too", a target as `host:port` with an IPv6 address bracketed
   (`AccessRequest::target`, `requestTarget`).
 
 ## Working on this repo
 
-- A source build is the `luoto-dev` instance (`names::instance`): its own config dirs, vault,
-  env subnets and ID ranges (`names::env_octets`), `luoto-dev-<env>` names,
+- A source build is the `umpio-dev` instance (`names::instance`): its own config dirs, vault,
+  env subnets and ID ranges (`names::env_octets`), `umpio-dev-<env>` names,
   keychain service and UI port, in the same VM as an installed release, whose envs it never
   touches. `just link-dev` links
-  `~/.local/bin/luoto-dev` to the debug build.
+  `~/.local/bin/umpio-dev` to the debug build.
 - The sandbox helper links libghostty-vt on Linux (`tools/libghostty.sh`: its release tarballs
   and Zig, pinned and checked): `just libghostty` builds it into `target/libghostty-vt` (or set
   `LIBGHOSTTY_VT_DIR`); the images build their own, and a macOS build needs none.
-- `just images` builds images (tag `dev`); `luoto-dev setup --build` does the same. On Apple's
-  `container`, `LUOTO_RUNTIME=container just images`: both size its builder VM (every CPU, half
+- `just images` builds images (tag `dev`); `umpio-dev setup --build` does the same. On Apple's
+  `container`, `UMPIO_RUNTIME=container just images`: both size its builder VM (every CPU, half
   the RAM; its default 2 GB is too small for the workspace).
-- `LUOTO_HOME=<dir>` isolates config/state for experiments (copy `config.toml` in: it names
-  luoto's VM and gVisor). `LUOTO_TRACE=1` prints every runtime call with start time and
+- `UMPIO_HOME=<dir>` isolates config/state for experiments (copy `config.toml` in: it names
+  umpio's VM and gVisor). `UMPIO_TRACE=1` prints every runtime call with start time and
   duration; each call is a round trip into the VM, so `up` is as fast as its call count.
-- `just dev`: `luoto ui` API on :7878 + Vite on :5173 (proxying /api). Open the token link
+- `just dev`: `umpio ui` API on :7878 + Vite on :5173 (proxying /api). Open the token link
   printed by the backend on :5173 instead of :7878.
 - `just types` regenerates the UI's API types (`frontend/src/lib/generated/api.ts`) from the
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
   on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
-  envs made and removed in the `luoto-dev` instance), `just test-ui`
-  (Playwright), `just test-ui-live` (the page against the built `luoto ui` on a stub runtime:
+  envs made and removed in the `umpio-dev` instance), `just test-ui`
+  (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
   screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and ffmpeg).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
@@ -443,13 +452,13 @@ to one of these changes the test named for it, on purpose, and this list with it
     and the data files, never from `compile`'s output: a new credential kind, provider or API
     joins its generators and the model. `relay_sim.rs` runs a share in one thread (the real
     `Source`, the relay's `Check` and credit, a model of `live-apply`) and a hostile
-    watching side (`LUOTO_SIM_CASES`, `LUOTO_SIM_SEED` search further). The gate has no
+    watching side (`UMPIO_SIM_CASES`, `UMPIO_SIM_SEED` search further). The gate has no
     proptest: its properties (`screen_props.rs`) use a seeded generator;
   - a command as people run it: `cli/tests/cli.rs`, the built binary in a home of its own on
-    a stub runtime, `luoto ui` included; every run checks 80 columns and that an error names
+    a stub runtime, `umpio ui` included; every run checks 80 columns and that an error names
     its fix;
   - what people read: `doc_tests.rs` loads every TOML block in the docs as the file it shows
-    and parses every `luoto` command in them, the agents briefing and the UI
+    and parses every `umpio` command in them, the agents briefing and the UI
     (`frontend/e2e/fixtures/commands.txt`);
   - what a released version wrote: `cli/tests/fixtures/upgrade/<version>/` (env files,
     config.toml, an archive's head, an env's state), added at each release; every later
@@ -463,12 +472,12 @@ to one of these changes the test named for it, on purpose, and this list with it
 - CI runs the `cli` and `shared` tests on Windows too, where a temp path is
   `C:\Users\…`: formatted into a TOML basic string (`"…"`) its backslashes are escapes, so use a
   literal string (`'…'`) or serialize it; a path in a shell line needs `#[cfg(unix)]`.
-- After changing gate/vault/tools code, rebuild images and `luoto up <env>` to pick them up;
-  dev containers keep running (`luoto up --recreate` recreates them, volumes kept).
+- After changing gate/vault/tools code, rebuild images and `umpio up <env>` to pick them up;
+  dev containers keep running (`umpio up --recreate` recreates them, volumes kept).
 
 ## Changelog
 
-CHANGELOG.md is the release notes for people who use luoto, in Keep a Changelog 1.1.0 (the
+CHANGELOG.md is the release notes for people who use umpio, in Keep a Changelog 1.1.0 (the
 `coding-style:changelog` skill has the full rules):
 
 - An entry is a change someone outside could notice: a command, flag, setting, default,

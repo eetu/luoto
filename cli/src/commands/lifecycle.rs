@@ -10,8 +10,8 @@ use crate::env::{self, Ctx, Env, UpOptions};
 use crate::prompt::confirm;
 use crate::{disk, machine, names, sync};
 
-/// `luoto sudo on|off`: whether env `name`'s user may become root. `on` is written only over
-/// a `false` below the env's own file (config.toml's or its luoto.toml's); its dev container
+/// `umpio sudo on|off`: whether env `name`'s user may become root. `on` is written only over
+/// a `false` below the env's own file (config.toml's or its umpio.toml's); its dev container
 /// keeps what it was made with until `up --recreate`.
 pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
@@ -32,7 +32,7 @@ pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     }
     // A container made the other way takes it only when made anew.
     if env::made_without_sudo(&ctx.rt, name) == Some(on) {
-        rows.push(("applies", format!("luoto up -e {name} --recreate")));
+        rows.push(("applies", format!("umpio up -e {name} --recreate")));
     }
     let (other, title) = if on {
         ("off", format!("env `{name}` has sudo"))
@@ -44,7 +44,7 @@ pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     };
     rows.push((
         if on { "turn off" } else { "turn on" },
-        format!("luoto sudo {other} -e {name}"),
+        format!("umpio sudo {other} -e {name}"),
     ));
     block!("{}", crate::prompt::summary(&title, &rows));
     Ok(ExitCode::SUCCESS)
@@ -101,12 +101,12 @@ fn each_env_result(verb: &str, total: usize, failed: &[String]) -> ExitCode {
 }
 
 /// Every env up, asking nothing: what an env needs from you is printed instead, for
-/// `luoto up -e <env>` to ask.
+/// `umpio up -e <env>` to ask.
 pub fn up_all(selftest: bool, recreate: bool, quiet: bool) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let envs = config::list_envs(&ctx.paths)?;
     if envs.is_empty() {
-        out!("no envs yet: `luoto init` in a project folder, or `luoto init <new-folder>`");
+        out!("no envs yet: `umpio init` in a project folder, or `umpio init <new-folder>`");
         return Ok(ExitCode::SUCCESS);
     }
     crate::prompt::never_ask();
@@ -123,7 +123,7 @@ pub fn up_all(selftest: bool, recreate: bool, quiet: bool) -> Result<ExitCode> {
 pub fn down_all() -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if machine::stopped(&ctx.rt) {
-        println!("no env is running (luoto's VM is stopped)");
+        println!("no env is running (umpio's VM is stopped)");
         return Ok(ExitCode::SUCCESS);
     }
     let states = ctx.rt.states()?;
@@ -152,7 +152,7 @@ pub fn down_all() -> Result<ExitCode> {
     Ok(each_env_result("down", running.len(), &failed))
 }
 
-/// `luoto down`'s exit code: [`autopull::INCOMPLETE`] when the stop pulled and something the
+/// `umpio down`'s exit code: [`autopull::INCOMPLETE`] when the stop pulled and something the
 /// env holds didn't land, so a job doesn't take the folder for done.
 fn down_code(stopped: &crate::autopull::Stopped) -> ExitCode {
     match &stopped.report {
@@ -161,7 +161,7 @@ fn down_code(stopped: &crate::autopull::Stopped) -> ExitCode {
     }
 }
 
-/// `luoto down`: stop the env, its files pulled into its folder first when its own file
+/// `umpio down`: stop the env, its files pulled into its folder first when its own file
 /// says so (`autopull::stop`). `idle` is the watcher's stop, whose output is its log.
 pub fn down(name: &str, idle: bool) -> Result<ExitCode> {
     use crate::autopull::{self, Why};
@@ -169,7 +169,7 @@ pub fn down(name: &str, idle: bool) -> Result<ExitCode> {
     // A pull still owed to its folder is done from its volume, VM started for it.
     let owed = autopull::on(&ctx.paths, name) && autopull::Pending::load(&ctx.paths, name).owed();
     if machine::stopped(&ctx.rt) && !owed {
-        out!("env `{name}` is not running (luoto's VM is stopped)");
+        out!("env `{name}` is not running (umpio's VM is stopped)");
         return Ok(ExitCode::SUCCESS);
     }
     if idle {
@@ -236,19 +236,19 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
         }
     } else if url.is_some() || !repos.is_empty() {
         say(format!(
-            "env `{name}` is not running: after `luoto up -e {name}`, `luoto rm` names the repos \
+            "env `{name}` is not running: after `umpio up -e {name}`, `umpio rm` names the repos \
              with work no remote has"
         ));
     }
     if !yes
         && !confirm(&format!(
             "Delete env `{name}` with its workspace, home and config? \
-             Work not pushed or pulled (`luoto pull`) is lost"
+             Work not pushed or pulled (`umpio pull`) is lost"
         ))
     {
         return Err(crate::prompt::declined(
             "removed",
-            &format!("luoto rm -e {name} --yes"),
+            &format!("umpio rm -e {name} --yes"),
         ));
     }
     let sent = crate::shares::sent_from(&ctx.paths, name);
@@ -269,13 +269,13 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
     for (env, share) in sent {
         say(format!(
             "env `{env}` had share `{share}` from it, which has no source now \
-             (`luoto share rm -e {env} {share}` removes it)"
+             (`umpio share rm -e {env} {share}` removes it)"
         ));
     }
     Ok(ExitCode::SUCCESS)
 }
 
-/// The work in running env `name` that no remote has, as `luoto rm` names it: `/workspace`
+/// The work in running env `name` that no remote has, as `umpio rm` names it: `/workspace`
 /// and each of its repos.
 pub fn unpushed(ctx: &Ctx, name: &str) -> Result<Vec<crate::repos::Unpushed>> {
     crate::repos::unpushed(ctx, name, &seeded_repos(ctx, name))
@@ -331,7 +331,7 @@ pub fn reset_home(name: &str, yes: bool) -> Result<ExitCode> {
     {
         return Err(crate::prompt::declined(
             "discarded",
-            &format!("luoto reset-home -e {name} --yes"),
+            &format!("umpio reset-home -e {name} --yes"),
         ));
     }
     let running = ctx.rt.is_running(&names::dev(name));
@@ -344,7 +344,7 @@ pub fn reset_home(name: &str, yes: bool) -> Result<ExitCode> {
         // Back as it was, with its agents and toolchains installed anew.
         env::up(&ctx, name, &UpOptions::default())?;
     } else {
-        out!("`luoto up -e {name}` starts it with a fresh home");
+        out!("`umpio up -e {name}` starts it with a fresh home");
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -383,7 +383,7 @@ pub fn edit(name: &str) -> Result<ExitCode> {
             if before.is_none_or(|b| needs_recreate(&b, &p)) {
                 out!(
                     "the dev container keeps its image, ports, isolation, sudo and resources \
-                     until `luoto up -e {name} --recreate`"
+                     until `umpio up -e {name} --recreate`"
                 );
             }
             p

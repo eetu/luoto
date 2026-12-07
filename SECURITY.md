@@ -1,13 +1,13 @@
 # Security model
 
-luoto keeps dependencies, editor extensions and coding agents from reading your files, stealing
+umpio keeps dependencies, editor extensions and coding agents from reading your files, stealing
 your secrets or sending data anywhere you did not allow.
 
 ## Trust boundaries
 
 | trusted (TCB) | untrusted |
 | --- | --- |
-| the host OS and user, the `luoto` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content |
+| the host OS and user, the `umpio` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content |
 | the container runtime and its VM | anything the sandbox prints or writes (it has root inside via sudo, unless the env sets `sudo = false`; the host UI is the only source of policy truth) |
 | the gate and vault containers | text in access requests (shown as untrusted in the UI and CLI) |
 | secret sources (1Password, keyring, OpenBao) | |
@@ -23,7 +23,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   checked against a default-deny policy of host, port, method, path, body size and expiry,
   unless the env's egress is open (below); explicit denies, built-in and the user's `[[deny]]`,
   beat every allow. Non-HTTP TCP goes nowhere except through tunnel rules
-  you grant (`luoto allow --tunnel`, a host and port, or an approved port request, after you
+  you grant (`umpio allow --tunnel`, a host and port, or an approved port request, after you
   confirm it goes uninspected) and SSH to the hosts an SSH credential
   names, on port 22 (GitHub's on `ssh.github.com:443` with `github_port = 443`); both pass
   through uninspected. UDP goes nowhere. DNS is answered locally
@@ -46,42 +46,42 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   stay in the gate. A `--private` rule therefore reaches whatever your Mac's VPN and network
   let your Mac reach at that name's address.
 - **CAs of your own.** Whoever holds a trusted CA's key can read what the gate sends where it
-  is trusted, so each is trusted only where named. A rule's `ca` (`luoto allow <host> --ca
+  is trusted, so each is trusted only where named. A rule's `ca` (`umpio allow <host> --ca
   <file>`) covers that one exact host, never a wildcard, range or tunnel. An env's `[cas.<name>]`
   covers its hosts: exact, or a wildcard under a domain of one owner's (never `*`, a range or a
-  public suffix), and never a host the gate adds a credential on. A project's `luoto.toml`
+  public suffix), and never a host the gate adds a credential on. A project's `umpio.toml`
   can only ask for one (`[needs.ca]`), shown with its fingerprint and hosts; a sandbox request
   can't. `cas` in `config.toml` (a company's TLS inspection, or the roots your Mac trusts, which
-  `luoto setup` offers) covers every host, credentialed ones too: that is your call alone. The
+  `umpio setup` offers) covers every host, credentialed ones too: that is your call alone. The
   dev container trusts all of these for any host, for what reaches it unread (a tunnel), as it
   trusts the env's own CA. An archive's `[cas]` naming a file is dropped on import.
-- **Open egress.** `luoto egress open` (an hour unless told otherwise; `open = true` until
+- **Open egress.** `umpio egress open` (an hour unless told otherwise; `open = true` until
   removed) lets out over HTTP(S), as rule `open`, what no rule allows, to any host and port.
   It never widens a host that gets a credential (its rules stay its only access), a muted
   host, or the self-test's name; explicit denies, private-address vetting, credential
   stripping, HTTPS-only injection and the forge and body guards still apply, and TLS stays
   intercepted, so every request is logged with its method and path. Only the env's own file
-  opens it: config.toml and a repository's `luoto.toml` can't, nor can a request from the
-  sandbox, and `luoto import` lists it.
+  opens it: config.toml and a repository's `umpio.toml` can't, nor can a request from the
+  sandbox, and `umpio import` lists it.
 - **Organization baseline.** Your own config can loosen an env: a `*` rule, open egress,
   tunnels, `isolation = "container"`. A machine's baseline file, outside your folders
-  (`/Library/Application Support/luoto/baseline.toml`, `/etc/luoto/baseline.toml`), takes
-  each away for every env: no env file, `luoto.toml`, request or approval brings it back, and
+  (`/Library/Application Support/umpio/baseline.toml`, `/etc/umpio/baseline.toml`), takes
+  each away for every env: no env file, `umpio.toml`, request or approval brings it back, and
   what a config has of it is left out when it applies. A file that doesn't load stops any
-  config from applying. It holds luoto, not the user, who stays trusted: under
-  `LUOTO_HOME` the baseline is read there, and another build need not read one
+  config from applying. It holds umpio, not the user, who stays trusted: under
+  `UMPIO_HOME` the baseline is read there, and another build need not read one
   ([baseline](docs/configuration.md#organization-baseline)).
 - **Path matching.** A path is matched and forwarded in one canonical form; dot segments, empty
   segments and backslashes are refused.
 - **Secrets.** Root secrets live only in the vault's memory (`PR_SET_DUMPABLE` off from
-  start), loaded from the host's secret store at unlock and wiped by `luoto vault lock`,
+  start), loaded from the host's secret store at unlock and wiped by `umpio vault lock`,
   `SIGTERM`/`SIGINT` or a VM restart. The vault, the host and the `ctl` path keep them and the
   tokens minted from them in buffers wiped on drop and sized so none leaves a copy as it
   grows; copies inside the HTTP and JSON libraries are not wiped. The vault and gates never
-  swap: luoto's VM and Apple's VMs have no swap, and on podman and Docker elsewhere (Docker
+  swap: umpio's VM and Apple's VMs have no swap, and on podman and Docker elsewhere (Docker
   Desktop, WSL2, a Linux host) their swap is limited to none. `[sandbox_secrets]` in an env's
-  shells can be paged to such swap; `luoto doctor` reports it, and a vault the runtime can't
-  keep out of it (cgroup v1). `luoto vault reload` reads
+  shells can be paged to such swap; `umpio doctor` reports it, and a vault the runtime can't
+  keep out of it (cgroup v1). `umpio vault reload` reads
   them again; one an upstream refuses (401) is read again on its own, at most every 10
   minutes, when its source needs no one (the keychain, a 1Password service account, `file:`,
   Vault, `az`). Those background reads only replace what the vault holds, so a locked vault
@@ -90,7 +90,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   mounts; on Apple's `container`, links the background watcher opens to the gate and joins
   to the vault under the env's name), and the vault takes only that env's token there. An env
   has only the credentials its own file names, itself or through a `config.toml` library it
-  `uses` (never an Azure identity, never from a `luoto.toml`). A gate
+  `uses` (never an Azure identity, never from a `umpio.toml`). A gate
   receives only its env's bindings, as short-lived values
   (GitHub installation tokens restricted to the env's repositories and permissions). On a
   credentialed host the gate removes any credential the client sent before injecting its own
@@ -121,7 +121,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   sandbox: keep CI secrets in environments and protected branches, and give a token no
   `workflow` scope, which would let a push change the workflows (that can be checked only
   for an App; an App's `actions` permission only as `read`). A workflow change leaves only
-  through the user: `sandbox request --push` asks, luoto brings the commits to the host (what
+  through the user: `sandbox request --push` asks, umpio brings the commits to the host (what
   they build on fetched from GitHub, the bundle's objects checked), shows them and everything
   they change under `.github/`, computed there, and on approval pushes exactly that commit with
   the user's own git, to an unprotected branch, never forced. The env never holds a credential
@@ -173,10 +173,10 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   (plus reading the subscription and tenant lists and the resource providers), the key vaults
   and storage accounts named exactly, and Graph, and only with the methods `access` allows
   there (Graph and those lists: read); IMDS serves no other audience. Only the env's own config
-  grants it: not `config.toml`, not a `luoto.toml`, and an `azcli:` ref (your `az` login's
+  grants it: not `config.toml`, not a `umpio.toml`, and an `azcli:` ref (your `az` login's
   token) works nowhere else. A rule you add or an access request you approve may open more of
   those hosts, but adds no token: the gate strips the client's and adds its own only within the
-  above, and `luoto allow` and `luoto approve` say whose credential a rule's host gets before
+  above, and `umpio allow` and `umpio approve` say whose credential a rule's host gets before
   adding it.
 - **Credentials coming back.** On a credentialed host the gate looks for the credential it
   placed in the response's headers and the start of its body (all of a JSON body, from which
@@ -192,7 +192,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   read. An SSH credential opens that channel out of the env. Prefer a deploy key, and HTTPS
   credentials where repo scoping or that channel matters.
 - **Filesystem.** The sandbox sees only its env's folder, the folders of the repos you add
-  to it (a repository's `luoto.toml` names remotes only), and what you share into it. It gets a copy, without what git
+  to it (a repository's `umpio.toml` names remotes only), and what you share into it. It gets a copy, without what git
   ignores in a repository, and never writes to the host; work leaves through git pushes or a
   `pull`, reviewed unless you say otherwise (Unattended pulls, below). A fingerprint
   of each file copied in is kept, so a pull offers what the env changed: a file you
@@ -210,19 +210,19 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   managers' and build tools' own config and wrappers (`.npmrc`, `.yarnrc.yml`, `bunfig.toml`,
   `.cargo/config.toml`, mise, `gradlew`, `mvnw`), CI definitions (`.github/workflows`,
   `.gitlab-ci.yml`, `azure-pipelines.yml`, `.forgejo/workflows`, `.gitea/workflows`),
-  `luoto.toml` (an env made from the folder with `luoto init --yes` takes its settings), files
+  `umpio.toml` (an env made from the folder with `umpio init --yes` takes its settings), files
   that become executable and symlinks. The rest is still code the sandbox wrote,
   and building or running it on your machine runs it outside the sandbox: read the diff
   first. A pulled `.gitignore` decides what later copies leave out, so review its changes. A
   file that can't be written is named and the rest are written, each through a temporary
   file of the pull's own beside it, keeping the permissions of the file it replaces. `pull`
   never writes into your home folder or a folder that holds it. With podman on macOS and
-  Windows, envs run only in a dedicated VM, which mounts none of your folders (`luoto doctor`
+  Windows, envs run only in a dedicated VM, which mounts none of your folders (`umpio doctor`
   checks; one made by release 0.7 or older may still mount that version's shares folder,
   read-only), so an escape into it doesn't reach your home directory.
-- **Unattended pulls** (`luoto pull --on-stop on`, `luoto run --dangerously-pull`). Off unless
+- **Unattended pulls** (`umpio pull --on-stop on`, `umpio run --dangerously-pull`). Off unless
   you turn it on, per env: only the env's own file sets `dangerously_pull_on_stop` (not
-  `config.toml`, not a `luoto.toml`, and `luoto import` leaves an archive's out). The env's
+  `config.toml`, not a `umpio.toml`, and `umpio import` leaves an archive's out). The env's
   files are then written into its folder with nobody reviewing them, when it stops. They are
   read from the stopped env's volume by a container with no network and a read-only mount, so
   code in the env can neither stall the read nor change a file after it was judged. The read
@@ -249,26 +249,26 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   the background; a removal that was to follow (`--rm`) is never resumed. After a run cut
   short (Ctrl-C, `--timeout`, a kill, a stop under the agent) nothing is pulled until you
   have reviewed a pull.
-- **Repositories cloned inside** (`luoto init <remote>`). The env's workspace is cloned in the
+- **Repositories cloned inside** (`umpio init <remote>`). The env's workspace is cloned in the
   env, through the gate, as the unprivileged user, with nothing on the host: git brings no
   hooks, submodules aren't fetched and LFS files stay pointers, and `.gitattributes` filters
   need git config the repository can't set. Of the clone, only what detection reads (as the
-  dev user, never through a symlink, size-capped, escaped) and its `luoto.toml` reach the host
+  dev user, never through a symlink, size-capped, escaped) and its `umpio.toml` reach the host
   before a reviewed `pull --to`, which goes into a new or empty folder unless you confirm.
   Nothing in it runs, installs or is granted before your yes, at two steps of the first `up`:
-  its `luoto.toml` (Enter answers no; `--yes` leaves it pending), then what installing would
+  its `umpio.toml` (Enter answers no; `--yes` leaves it pending), then what installing would
   do, where mise reads its version files and `mise.toml` (which can run commands in the env).
   Both questions stay open until answered: an `up` cut short or without a terminal (the UI,
   `up --all`) installs nothing. Until then the env has its default presets and the access you
   gave the remote. A shell or editor you open in it starts mise there, and an agent you start
   there reads the clone's files and can run the hooks and MCP servers the clone configures
   for it. git's output on the way, the remote's messages included, is shown escaped.
-- **Shares** (`luoto share`). A folder of this machine, or of another env, is kept up to date
-  at `/shares/<name>` in the env whose own file names it (never a `luoto.toml`; `import` drops
+- **Shares** (`umpio share`). A folder of this machine, or of another env, is kept up to date
+  at `/shares/<name>` in the env whose own file names it (never a `umpio.toml`; `import` drops
   an archive's), readable by any code there. The background watcher joins `sandbox live-watch`
   in a source env (or, for a folder of this machine, its own watching of it here) to `sandbox
   live-apply` in the receiver, each over `exec`; no network, credential or vault channel joins
-  the envs, and luoto's VM mounts none of your folders. Every frame is checked on this machine
+  the envs, and umpio's VM mounts none of your folders. Every frame is checked on this machine
   before it crosses: plain relative paths, files, folders and links only (no FIFOs or
   sockets), permission bits only, the share's caps (200,000 files, 10 GiB), a file's bytes no
   more than listed and matching its hash; the bytes stay in memory, never on this machine's
@@ -282,7 +282,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   relay starts: inside your home folder but not home itself, a dot-folder or `~/Library`, or on
   a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), never a key folder (`.ssh`, `.aws`, …) or one
   inside it, and the key folders inside it never cross.
-- **Moving an env** (`luoto export`, `luoto import`). An archive holds no secret value, CA
+- **Moving an env** (`umpio export`, `umpio import`). An archive holds no secret value, CA
   key or vault token: the config's refs stay refs, read where the env is imported, and import
   makes a new CA, vault token and subnet. The archive is untrusted input (the sandbox wrote
   its volumes, and it may come from elsewhere): each entry is decoded with capped names,
@@ -292,12 +292,12 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   env's user namespace. Nothing of a volume is unpacked on the host. Before it asks, import
   lists what the config opens: the secret refs it reads on this machine, the hosts each
   credential goes to, secrets put in the sandbox, `isolation`, `image`, `ports`, presets,
-  `[[allow]]` rules, mutes, the CAs it trusts (one naming a file is dropped), `[deps]`, private
-  git hosts and the storage hosts their feeds may redirect to. Until your yes, the folders it
+  `[[allow]]` rules, mutes, the CAs it trusts (one naming a file is dropped), `[install]`,
+  private git hosts and the storage hosts their feeds may redirect to. Until your yes, the folders it
   names are only text, never looked up; it refuses your home folder or one that holds it.
   They are where `pull` writes, which the list says; the workspace came in the archive, and
   is copied in from them only if the env's workspace volume is made anew (a new VM, a removed
-  volume) and you say yes when `up` asks. The `luoto.toml` accepted where it was exported is not
+  volume) and you say yes when `up` asks. The `umpio.toml` accepted where it was exported is not
   accepted here: the next `up` reviews it as a new one. Folders, CA files and `file:` refs on
   another machine (`\\server\share`, `/net/<host>`) are refused in any config, since looking
   one up sends your Windows credentials there or mounts it.
@@ -314,13 +314,13 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   config adds (no raw sockets or device nodes), plus on Docker the one sudo writes its audit
   record with, and on Apple the one its tun device needs. With `sudo = false` (podman and
   Docker) its user has no way to that root: no sudo rule, and the container runs with
-  `no-new-privileges`, so no setuid program or file capability raises it. What luoto runs as
+  `no-new-privileges`, so no setuid program or file capability raises it. What umpio runs as
   root in it starts through a static helper in root's own environment, never the image's (a
   system PATH, with the image's folders only where the user can't write, `HOME=/root`, no
   loader or interpreter variables), in `/`, and writes nothing in the user's folders; the
   self-test fails an env where the user can change a program on that PATH, a folder it lies
   in, or root's home. An install you approve still runs its package's scripts as root; what
-  the sandbox or a `luoto.toml` asks for names a package from the image's sources, never a
+  the sandbox or a `umpio.toml` asks for names a package from the image's sources, never a
   package file or URL.
   On Apple's `container` every container is a VM of its own: the dev VM has no network card,
   only a tun link to its gate that the background watcher carries on your Mac, so it reaches
@@ -334,23 +334,23 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   nothing from off this machine, its fonts included. The token
   also opens a shell in any running env, as its dev user (the UI's terminal): that WebSocket
   carries the token in a header, never the URL, and needs the UI's own Origin.
-- **Project settings.** A repository's `luoto.toml` is untrusted input: it applies only in the
+- **Project settings.** A repository's `umpio.toml` is untrusted input: it applies only in the
   exact version the user accepted, never carries credentials or secret refs, and its rules
   pass the sandbox's own request checks. Its denies only tighten; it can't mute denials,
   which would hide what code from the repository tries. It is read as the unprivileged user,
   with symlinks refused and its size capped. The review spells out what reaches past the gate:
   an `image` is pulled by the runtime outside the gate and becomes the dev container, `ports`
-  are published on your machine's 127.0.0.1, `[deps] run` commands run in the env, and its
+  are published on your machine's 127.0.0.1, `[install] run` commands run in the env, and its
   repositories are cloned.
-- **Self-test.** `luoto up` verifies from inside, whenever a container restarts (skip with
+- **Self-test.** `umpio up` verifies from inside, whenever a container restarts (skip with
   `--no-selftest`), that raw-IP TCP, UDP and DNS cannot leave before any secret, dotfile or
   the editor's public SSH key enters the env; an env that fails is stopped. On podman and
-  Docker, `luoto doctor` also checks that host services are unreachable (Apple's dev VM has
+  Docker, `umpio doctor` also checks that host services are unreachable (Apple's dev VM has
   no network card). The test runs inside the
   container it checks, so it confirms the configuration rather than proving isolation.
 - **Sandbox output.** Values read back from the sandbox are checked against a strict format
   before the host uses them (the login name in the generated ssh config), and text from it
-  that luoto prints — file names, request paths, event messages, what installers and git
+  that umpio prints — file names, request paths, event messages, what installers and git
   print — is shown with control and bidi characters escaped. A terminal session's output
   isn't (Terminal sessions, below).
 
@@ -364,7 +364,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   HTTP(S) host and download what it likes. What still holds: secrets stay in the vault and go
   only where their rules allow, private addresses and services on your machine stay
   unreachable, raw TCP and SSH still need tunnel rules, and UDP still goes nowhere.
-  `luoto egress --unruled` shows where requests went; keep the window short.
+  `umpio egress --unruled` shows where requests went; keep the window short.
 - **Model APIs.** Prompts to an allowed model API can carry data, and the API key can be
   spent by anything in the sandbox. Anthropic's, OpenAI's and Gemini's file and batch
   endpoints are denied, as are Anthropic's managed agents, sessions and environments (code
@@ -417,7 +417,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   (and no MKNOD to make one), and its kernel writes there only what stops it; the runtime
   adds a few lines for each exec into the container.
 - **Container or VM escape.** An exploit that escapes gVisor (or a plain container) lands in
-  luoto's VM as the env's own unprivileged IDs; one more kernel exploit there reaches the other
+  umpio's VM as the env's own unprivileged IDs; one more kernel exploit there reaches the other
   envs and the vault, which share the VM, and through podman's network helper also the
   services on your machine's loopback, and the helper's API, which can publish a port on your
   machine. On Linux there is no VM: gVisor is the boundary to
@@ -427,7 +427,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   from the dev VM's kernel has to break out through Apple's virtualization, onto your Mac.
 - **Forwarded ports.** A server in the sandbox on a port from 1024 up is reachable at
   localhost on your machine while it listens (at most 256 an env, 64 of them above 32767;
-  never `luoto ui`'s own ports, which no env's `ports` may publish either). Code in the
+  never `umpio ui`'s own ports, which no env's `ports` may publish either). Code in the
   sandbox can hold a port a host tool expects first (a local OAuth callback with a fixed
   port, say), and the tool's browser redirect then reaches the sandbox; a tool that asks for
   any free port is never given a forwarded one. Ports already taken on the host are never
@@ -435,17 +435,17 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   ports (47878, 47879) are never forwarded, so no env can serve a page on a UI's origin.
   Any page in your browser and any local user can reach a forwarded port, as with any dev
   server on localhost. `auto_forward = false` turns this off.
-- **Terminal sessions.** In `luoto shell` and `luoto agent run` the sandbox writes to your
+- **Terminal sessions.** In `umpio shell` and `umpio agent run` the sandbox writes to your
   terminal directly, escape sequences included: it can set the title or the clipboard where
-  your terminal allows it. Only what luoto itself prints is escaped. In `luoto ui`'s terminal
+  your terminal allows it. Only what umpio itself prints is escaped. In `umpio ui`'s terminal
   it writes into a terminal emulator in the UI's own page, which sets neither the clipboard
   nor the title and opens none of its links; a flaw in that emulator would sit beside the
   UI's approval controls. Its shell lives on in the env past a reload, a dropped connection
-  or a restart of `luoto ui`, running with what the env is granted while no tab shows it,
+  or a restart of `umpio ui`, running with what the env is granted while no tab shows it,
   until you close its tab, it exits, the env stops, or nobody has viewed it for 30 minutes
   and nothing runs in it. The env keeps its screen (libghostty-vt) to show a tab that comes
   back, so the sandbox's output is parsed there, and what a tab gets back is as much the
-  sandbox's as the output. luoto attaches only to sessions it started; code in the env, as
+  sandbox's as the output. umpio attaches only to sessions it started; code in the env, as
   the dev user, can reach a session there, as it could reach its terminal anyway. An attach
   ends within 30 seconds of hearing nothing from this machine.
 - **Agents.** An agent's first-run and workspace-trust prompts are accepted for it, and
@@ -456,7 +456,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   denied host, as the sandbox wrote them: control and format characters become spaces, the
   text is capped, and it reaches the notifier as an argument, never as script. Denials notify
   at most twice a minute per env. Code in the sandbox can report an agent's state as any
-  agent: luoto's own text around a plain word for its name, at most once in ten seconds per
+  agent: umpio's own text around a plain word for its name, at most once in ten seconds per
   env. An unattended pull's notification carries counts and your folder's path, never a
   file's name. The UI's browser notifications carry no sandbox text.
 - **IDE attachment.** VS Code's host-side client talks to the server in the container; UI
@@ -475,7 +475,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   three-way rule keeps your own edits, but a file only the env changed is replaced without
   your having read it. Use it for folders nothing watches, and read the diff before you run
   or commit what landed.
-- **Risky pulls.** `luoto pull --include-risky` writes the sandbox's symlinks. Each target is
+- **Risky pulls.** `umpio pull --include-risky` writes the sandbox's symlinks. Each target is
   checked to stay in the folder as written, but it can lead through another link (one on the
   host, or one the same pull writes) that points elsewhere.
 - **Shares between envs.** Code from the source env reaches the receiver as it is saved, and
@@ -487,20 +487,20 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   receiver's reaches the agent's env some other way (a pull into a folder the agent's env
   reads, what you paste into its chat).
 - **Social engineering.** Access requests are written by code in the sandbox. Read the host
-  and access, not the reason; grant less than asked where that will do (`luoto approve --read`,
+  and access, not the reason; grant less than asked where that will do (`umpio approve --read`,
   `--path`, `--host`, `--inspect`). A request may ask for what a rule of yours may be (a wildcard, an address range,
   another port, a tunnel, websocket upgrades), and approving it shows the same risks
-  `luoto allow` confirms, in the terminal and in the UI; it never names a CA file, nor a
+  `umpio allow` confirms, in the terminal and in the UI; it never names a CA file, nor a
   private address unless it asks for private access. A host on your network or VPN is reached only if you approve it so: a request may ask
-  for that (`sandbox request --private`), and `luoto approve` asks you separately, or the UI's
-  private switch starts on, which you may turn off. Without that ask, `luoto approve --private`
-  or the switch grants it; `luoto approve` looks the name up to ask only once you approved,
-  since a lookup carries whatever the sandbox put in the name, and `luoto ui` looks up only a
+  for that (`sandbox request --private`), and `umpio approve` asks you separately, or the UI's
+  private switch starts on, which you may turn off. Without that ask, `umpio approve --private`
+  or the switch grants it; `umpio approve` looks the name up to ask only once you approved,
+  since a lookup carries whatever the sandbox put in the name, and `umpio ui` looks up only a
   host you type. Private access never reaches this machine: a name or address resolving to it
   (the runtime's host gateway, the Mac's own addresses) is refused unless the rule names
   `host.docker.internal`. A preset request names one
   of the built-in presets; approving it opens all of that preset's hosts and keeps it in the
-  env's config (`luoto status` lists them). An install request names a
+  env's config (`umpio status` lists them). An install request names a
   package or toolchain the gate has checked to be a plain name; approving it runs that
   package's install scripts as root inside the env (still the sandbox), and its downloads take
   the env's usual presets and install windows. A toolchain may name a backend that installs
@@ -508,17 +508,17 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   a variable and may suggest a plain value, which you confirm or change; it can't ask for a
   secret, or name one the env sets itself (a credential's placeholder, an agent's
   settings) or the shell's own.
-  Secrets you add yourself (`luoto var set`), so the sandbox never chooses which of yours it
+  Secrets you add yourself (`umpio var set`), so the sandbox never chooses which of yours it
   gets, nor when.
-- **Env archives.** A `luoto export` file holds the env's whole workspace and home: work not
+- **Env archives.** A `umpio export` file holds the env's whole workspace and home: work not
   pushed, files the sandbox wrote, shell history and agents' logins, which work from it. It is
   written readable only by you; keep it as a secret and delete it once imported. Importing
   someone else's adopts their config, which decides which of your secrets `up` reads and which
   hosts get them, and their home and workspace, which run in the env: read what import lists.
 - **Images.** Release images are pinned by digest in the binary; images from
-  `luoto setup --build` are as trustworthy as your source tree.
+  `umpio setup --build` are as trustworthy as your source tree.
 - **Install windows.** The project's version files, which the sandbox controls, decide which
-  toolchains `luoto up` installs, and so which presets it grants for the install (only from
+  toolchains `umpio up` installs, and so which presets it grants for the install (only from
   the built-in preset data; other hosts need your yes). While a grant is open, any code in the
   env can use it. The default `toolchains` preset keeps vendor download servers readable
   permanently; downloading more code is not a new risk inside the sandbox. GitHub release
@@ -532,7 +532,7 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **`sandbox_secrets`** and `login_inside` provider logins put credentials inside the sandbox
   by design. On a terminal, an agent logs in inside only when you pick it; one added without a
   terminal or a credential logs in inside where its provider allows it, so its session is in
-  the sandbox until `luoto agent auth` gives it a credential outside.
+  the sandbox until `umpio agent auth` gives it a credential outside.
 
 ## Reporting
 

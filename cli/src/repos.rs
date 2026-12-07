@@ -1,6 +1,6 @@
 //! Repositories beside an env's folder in its workspace, each at `/workspace/<name>`: from the
 //! env's config (`[workspace.repos.<name>]`, a host folder or a remote) and from the accepted
-//! luoto.toml (`[repos.<name>]`, remotes only: a repository can't name your folders). On the
+//! umpio.toml (`[repos.<name>]`, remotes only: a repository can't name your folders). On the
 //! first `up` that has one, a host folder is copied in and a remote is cloned inside the env,
 //! through the gate and with the env's credentials.
 
@@ -92,7 +92,7 @@ fn azure_org_user(user: &str, host: &str, path: &str) -> bool {
 /// The host a remote names, if it is one that is cloned: GitHub's `owner/repo`, an `https://` or
 /// `ssh://` URL, or scp-like `user@host:path`. No local paths, `file://` or git's command
 /// transports (`ext::`), and no password in the URL ([`check_url`] also refuses an
-/// `https://` user name for what is typed or a `luoto.toml` names).
+/// `https://` user name for what is typed or a `umpio.toml` names).
 fn remote_host(url: &str) -> Option<&str> {
     if let Some(rest) = url
         .strip_prefix("https://")
@@ -143,14 +143,14 @@ pub fn check_url(url: &str) -> Result<()> {
     {
         bail!(
             "`https://…@{}/…`: give the remote's URL without a user name or token, which would \
-             be kept in the env's config, its export and the env's git config; `luoto up` asks \
+             be kept in the env's config, its export and the env's git config; `umpio up` asks \
              for a credential, which the gate adds",
             display(host)
         );
     }
     let Some(host) = remote_host(url) else {
         bail!(
-            "`{}` is not a remote luoto clones: `owner/repo` (GitHub), an https:// or ssh:// \
+            "`{}` is not a remote umpio clones: `owner/repo` (GitHub), an https:// or ssh:// \
              URL, or user@host:path",
             display(url)
         );
@@ -167,7 +167,7 @@ pub fn check_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-/// A remote a repository's `luoto.toml` may name: also a host by its name, not an address or
+/// A remote a repository's `umpio.toml` may name: also a host by its name, not an address or
 /// `localhost`, which would point the env's git at your machine or network.
 pub fn check_project_url(url: &str) -> Result<()> {
     check_url(url)?;
@@ -249,10 +249,10 @@ pub fn github_repo(url: &str) -> Option<String> {
 }
 
 /// Why a first repo for this workspace isn't added: the workspace is itself a git repository
-/// (a folder with `.git`, or a remote's clone) and not a launchpad (whose `luoto.toml` lists
+/// (a folder with `.git`, or a remote's clone) and not a launchpad (whose `umpio.toml` lists
 /// repos: holding them is what it is for), so the repo would sit inside another, which confuses
 /// git and the tools on it. A workspace that has repos already keeps getting them. `launchpad`:
-/// the env's accepted luoto.toml lists repos. Never read from the env: the sandbox writes there.
+/// the env's accepted umpio.toml lists repos. Never read from the env: the sandbox writes there.
 pub fn nested_in_repo(ws: &Workspace, launchpad: bool, env: &str, spec: &str) -> Option<String> {
     if launchpad || !ws.repos.is_empty() {
         return None;
@@ -280,15 +280,15 @@ pub fn nested_in_repo(ws: &Workspace, launchpad: bool, env: &str, spec: &str) ->
     };
     let (out, rm) = if ws.dir.is_some() {
         (
-            format!("git push, or `luoto pull -e {env}`"),
-            format!("`luoto rm {env}`"),
+            format!("git push, or `umpio pull -e {env}`"),
+            format!("`umpio rm {env}`"),
         )
     } else {
-        ("git push".to_string(), format!("`luoto rm {env}`"))
+        ("git push".to_string(), format!("`umpio rm {env}`"))
     };
     Some(format!(
         "{what}, so this repo would sit inside it. For repos side by side, make a virtual \
-         workspace: bring the env's work out ({out}), then {rm} and `luoto init --virtual --name \
+         workspace: bring the env's work out ({out}), then {rm} and `umpio init --virtual --name \
          {env} --repo {from} --repo {}`. `--inside` nests it anyway",
         sh_quote(spec)
     ))
@@ -575,7 +575,7 @@ pub struct Listed {
     pub present: bool,
 }
 
-/// The env's repos as `up` applies them: its own, then the accepted luoto.toml's it doesn't
+/// The env's repos as `up` applies them: its own, then the accepted umpio.toml's it doesn't
 /// name.
 pub fn listed(e: &env::Env) -> Result<Vec<Listed>> {
     let own = &e.file()?.workspace.repos;
@@ -687,7 +687,7 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
         Ok(f) => f,
         Err(e) => {
             failed.push(format!(
-                "{}: not set up ({e:#}); `luoto up -e {env}` tries again",
+                "{}: not set up ({e:#}); `umpio up -e {env}` tries again",
                 names.join(", ")
             ));
             return Seeded { done: now, failed };
@@ -711,7 +711,7 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
             SeedStep::NotCopied => {
                 failed.push(format!(
                     "{name}: not copied in, as /workspace/{name} was there before this repo, and \
-                     `luoto pull` would bring it to {}; delete it in the env and `luoto up -e \
+                     `umpio pull` would bring it to {}; delete it in the env and `umpio up -e \
                      {env}`, or add the repo under another --name",
                     display(r.dir.as_deref().unwrap_or_default())
                 ));
@@ -721,7 +721,7 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
                 out!(
                     "repo {name}: /workspace/{name} is there already (from the env's folder or \
                      an earlier repo of that name) and is left as it is; to start it over, \
-                     delete it in the env and `luoto up`"
+                     delete it in the env and `umpio up`"
                 );
                 now.insert(name.clone());
                 continue;
@@ -856,9 +856,9 @@ pub fn clone_workspace(
     if status.code() == Some(3) {
         bail!(
             "/workspace in the env has files, but no clone into it finished (an `up` cut short, \
-             or files written in the env since): see them with `luoto shell -e {env}`; to clone \
+             or files written in the env since): see them with `umpio shell -e {env}`; to clone \
              it again, empty /workspace there (`find /workspace -mindepth 1 -delete`) and \
-             `luoto up -e {env}`"
+             `umpio up -e {env}`"
         );
     }
     clone_failed(env, url, status.success(), locked, cfg)
@@ -874,20 +874,20 @@ fn clone_failed(env: &str, url: &str, ok: bool, locked: bool, cfg: &EnvConfig) -
     if locked {
         bail!(
             "git clone failed: some of the env's credentials are locked (see the warning about \
-             secrets above); once `luoto vault unlock` loads them, `luoto up -e {env}` clones it"
+             secrets above); once `umpio vault unlock` loads them, `umpio up -e {env}` clones it"
         );
     }
     let repo = forge_repo(url).map_or_else(|| display(url), |(_, r)| display(&r));
     if uncovered(&[url.to_string()], &cfg.credentials).is_empty() && !is_ssh(url) {
         bail!(
             "the remote refused the env's credential for {repo}: a token for another forge or \
-             account, or one that expired\n`luoto repo auth -e {env} {repo}` gives it another, \
-             then `luoto up -e {env}`"
+             account, or one that expired\n`umpio repo auth -e {env} {repo}` gives it another, \
+             then `umpio up -e {env}`"
         );
     }
     bail!(
-        "git clone failed\n  if private, a token: `luoto repo auth -e {env} {repo}`\n  what the \
-         gate blocked: `luoto egress -e {env} --denied --since 10m`\n  `luoto up -e {env}` tries \
+        "git clone failed\n  if private, a token: `umpio repo auth -e {env} {repo}`\n  what the \
+         gate blocked: `umpio egress -e {env} --denied --since 10m`\n  `umpio up -e {env}` tries \
          again"
     )
 }
@@ -1269,21 +1269,21 @@ fn hint(
         new_host |= matches!(forge, Forge::Git(_)) && !token.is_empty();
         for r in repos {
             lines.push(format!(
-                "  `luoto repo auth -e {env} {} --access push{token}`",
+                "  `umpio repo auth -e {env} {} --access push{token}`",
                 display(r)
             ));
         }
     }
     let git_note = if new_host {
         "\n\nA forge on a private network, or one whose token needs a user name or an internal \
-         CA, is asked about on a terminal (`luoto repo auth`)."
+         CA, is asked about on a terminal (`umpio repo auth`)."
     } else {
         ""
     };
     let ssh_note = if ssh {
         "\n\nSSH remotes work with these as they are: the env sends them over HTTPS. \
          [credentials.ssh] keeps them on SSH, with a key that reaches every repo it can and \
-         that luoto can't limit."
+         that umpio can't limit."
     } else {
         ""
     };
@@ -1326,7 +1326,7 @@ pub(crate) fn private_host(host: &str) -> bool {
 /// The user name a new git host credential sends with its token, and, for a host on a private
 /// network, the CA its certificate may be signed by.
 /// Whether the env may reach `host` on a private network: asked when it resolves only to
-/// private addresses here. The host comes from a remote, maybe one a team's luoto.toml named,
+/// private addresses here. The host comes from a remote, maybe one a team's umpio.toml named,
 /// so the address alone never decides it.
 fn ask_private(host: &str) -> bool {
     private_host(host)
@@ -1387,7 +1387,7 @@ pub fn waits(env: &str, url: &str) -> bool {
     let repo = display(&repo);
     let line = crate::prompt::with_command(
         &format!("not cloned yet: {repo} needs a token or to be public"),
-        &format!("luoto repo auth -e {env} {repo}"),
+        &format!("umpio repo auth -e {env} {repo}"),
         text::columns(),
     );
     out_text!("{line}");
@@ -1617,7 +1617,7 @@ fn access_summary(
     if let Some(r) = replaced {
         rows.push(("replaces", format!("token {}", crate::wizard::shown_ref(r))));
     }
-    rows.push(("change it", format!("luoto repo auth -e {env} {repo}")));
+    rows.push(("change it", format!("umpio repo auth -e {env} {repo}")));
     crate::prompt::summary(&repo, &rows)
 }
 
@@ -2056,7 +2056,7 @@ pub fn ask_missing(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<bool> {
         }
         return Ok(false);
     }
-    // Repos a repository's luoto.toml named, not the env's own config: whoever writes that
+    // Repos a repository's umpio.toml named, not the env's own config: whoever writes that
     // repository chose them.
     let own_ws = EnvFile::load(&ctx.paths, env)?.cfg.workspace;
     let own = uncovered(&remotes(&own_ws), &cfg.credentials);
@@ -2102,7 +2102,7 @@ pub fn ask_missing(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<bool> {
     Ok(changed)
 }
 
-/// `luoto repo add`: add a host folder or a remote to the env, and copy or clone it now when
+/// `umpio repo add`: add a host folder or a remote to the env, and copy or clone it now when
 /// the env runs.
 pub fn add(
     env_name: &str,
@@ -2126,7 +2126,7 @@ pub fn add(
     check_name(&name)?;
     if f.cfg.workspace.repos.contains_key(&name) {
         bail!(
-            "env `{env_name}` has a repo `{name}` already (`luoto repo rm -e {env_name} {name}` \
+            "env `{env_name}` has a repo `{name}` already (`umpio repo rm -e {env_name} {name}` \
              first, or pick another `--name`)"
         );
     }
@@ -2195,7 +2195,7 @@ pub fn add(
         EnvState::update(&ctx.paths, env_name, |s| s.repos = now.done)?;
     } else {
         out!(
-            "`luoto up -e {env_name}` {} it",
+            "`umpio up -e {env_name}` {} it",
             if repo.dir.is_some() {
                 "copies in"
             } else {
@@ -2220,7 +2220,7 @@ pub fn add(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto repo rm`: drop a repo from the env's config; its copy in the env stays.
+/// `umpio repo rm`: drop a repo from the env's config; its copy in the env stays.
 pub fn rm(env_name: &str, name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let mut f = EnvFile::load(&ctx.paths, env_name)?;
@@ -2229,13 +2229,13 @@ pub fn rm(env_name: &str, name: &str) -> Result<ExitCode> {
     if !f.cfg.workspace.repos.contains_key(name) {
         if in_project {
             bail!(
-                "`{}` comes from the team's {PROJECT_FILE}; `luoto project ignore -e {env_name}` \
+                "`{}` comes from the team's {PROJECT_FILE}; `umpio project ignore -e {env_name}` \
                  stops applying that file",
                 display(name)
             );
         }
         bail!(
-            "env `{env_name}` has no repo `{}` (`luoto repo list -e {env_name}` lists its repos)",
+            "env `{env_name}` has no repo `{}` (`umpio repo list -e {env_name}` lists its repos)",
             display(name)
         );
     }
@@ -2330,7 +2330,7 @@ fn check_access(
             bail!("`--access fetch` takes no `--token`: a public repo is fetched without one")
         }
         (Access::Read | Access::Push, None) if have.is_none() && !app => bail!(
-            "{} has no {} credential with a token yet: `luoto repo auth -e {env} {} --access \
+            "{} has no {} credential with a token yet: `umpio repo auth -e {env} {} --access \
              {} --token <REF>`",
             display(repo),
             forge.name(),
@@ -2347,7 +2347,7 @@ fn check_access(
     Ok(())
 }
 
-/// `luoto repo auth`: the access question again for one of the env's repos, opening on what
+/// `umpio repo auth`: the access question again for one of the env's repos, opening on what
 /// the env has, or the access `given`. A running env takes it at once, and clones a repo that
 /// waited for it.
 pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode> {
@@ -2356,7 +2356,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
     let Some((forge, repo, url)) = find(&cfg.workspace, which) else {
         let which = display(which);
         bail!(
-            "env `{env_name}` has no repo `{which}`; `luoto repo add -e {env_name} {which}` adds it"
+            "env `{env_name}` has no repo `{which}`; `umpio repo add -e {env_name} {which}` adds it"
         );
     };
     let ssh_host = match &forge {
@@ -2389,7 +2389,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
             given.token.as_deref(),
         )?,
         None if !crate::prompt::interactive() => bail!(
-            "`luoto repo auth` asks on a terminal; without one: `luoto repo auth -e {env_name} \
+            "`umpio repo auth` asks on a terminal; without one: `umpio repo auth -e {env_name} \
              {} --access fetch|read|push [--token <REF>]`",
             display(&repo)
         ),
@@ -2402,7 +2402,7 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
     // The env's own remote is cloned by `up` alone, which this one waits for.
     let own = cfg.workspace.url.as_deref().map(clone_url) == Some(url);
     if own && !state.as_ref().is_some_and(|s| s.seeded) {
-        out!("`luoto up -e {env_name}` clones it");
+        out!("`umpio up -e {env_name}` clones it");
     }
     if !ctx.rt.is_running(&names::dev(env_name)) {
         return Ok(ExitCode::SUCCESS);
@@ -2418,13 +2418,13 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto repo list`.
+/// `umpio repo list`.
 pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let repos = listed(&env::Env::new(&ctx, env_name))?;
     if repos.is_empty() {
         let none = format!(
-            "env `{env_name}` has no repos besides its folder (`luoto repo add -e {env_name} \
+            "env `{env_name}` has no repos besides its folder (`umpio repo add -e {env_name} \
              <folder|owner/repo|url>`)"
         );
         out_text!("{}", text::wrap(&none, "", text::columns()));
@@ -2450,7 +2450,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
         let state = if r.present {
             String::new()
         } else {
-            format!(" (not yet: `luoto up -e {env_name}`)")
+            format!(" (not yet: `umpio up -e {env_name}`)")
         };
         println!(
             "{}",
@@ -2502,7 +2502,7 @@ repos = ["other/app"]
     }
 
     #[test]
-    fn remotes_luoto_clones() {
+    fn remotes_umpio_clones() {
         for u in [
             "acme/api",
             "acme/.github",
@@ -2616,14 +2616,14 @@ repos = ["other/app"]
             ws("/", None),
             ws(".", None),
             ws(&format!("{h}/proj/.."), None),
-            ws("/nonexistent/luoto-p", Some(&parent)),
-            ws("/nonexistent/luoto-p", Some("~")),
-            ws("/nonexistent/luoto-p", Some("/nonexistent/luoto-p/api")),
-            ws("/nonexistent/luoto-p/web", Some("/nonexistent/luoto-p")),
+            ws("/nonexistent/umpio-p", Some(&parent)),
+            ws("/nonexistent/umpio-p", Some("~")),
+            ws("/nonexistent/umpio-p", Some("/nonexistent/umpio-p/api")),
+            ws("/nonexistent/umpio-p/web", Some("/nonexistent/umpio-p")),
         ] {
             assert!(check_folders_text(&bad).is_err(), "{bad:?}");
         }
-        assert!(check_folders_text(&ws("/nonexistent/luoto-p", Some("/nonexistent/x"))).is_ok());
+        assert!(check_folders_text(&ws("/nonexistent/umpio-p", Some("/nonexistent/x"))).is_ok());
         // A folder in your home is a folder like any: the import lists it.
         assert!(check_folders_text(&ws("~/dev/proj", Some("~/.ssh"))).is_ok());
     }
@@ -2682,7 +2682,7 @@ repos = ["other/app"]
         for n in ["api", "web-app", "lib_2", "x.y"] {
             assert!(check_name(n).is_ok(), "{n}");
         }
-        for n in [".git", "-x", "a/b", "..", "", "luoto.toml", "a b"] {
+        for n in [".git", "-x", "a/b", "..", "", "umpio.toml", "a b"] {
             assert!(check_name(n).is_err(), "{n}");
         }
         assert!(check_branch("feature/x-1").is_ok());
@@ -2880,7 +2880,7 @@ repos = ["other/app"]
 [ "$GIT_LFS_SKIP_SMUDGE" = 1 ] || exit 9
 for last; do :; done
 [ -n "$FAIL" ] && { mkdir -p "$last"; echo half > "$last/a"; exit 128; }
-mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/main.rs" && echo y > "$last/.envrc"
+mkdir -p "$last/.git" "$last/src" "$last/.umpio-clone" && echo x > "$last/src/main.rs" && echo y > "$last/.envrc"
 "#;
         std::fs::write(bin.join("git"), fake).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -2908,12 +2908,12 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
         assert_eq!(run(true), Some(1));
         assert!(names().is_empty(), "a failed clone leaves nothing");
         // What a clone cut short by more than an error left is cleared.
-        std::fs::create_dir_all(ws.join(".luoto-clone-0123456789abcdef/.git")).unwrap();
-        // The repository's own `.luoto-clone` moves in like any entry.
+        std::fs::create_dir_all(ws.join(".umpio-clone-0123456789abcdef/.git")).unwrap();
+        // The repository's own `.umpio-clone` moves in like any entry.
         assert_eq!(run(false), Some(0));
-        assert_eq!(names(), [".envrc", ".git", ".luoto-clone", "src"]);
+        assert_eq!(names(), [".envrc", ".git", ".umpio-clone", "src"]);
         assert_eq!(run(false), Some(3), "a workspace with files is left alone");
-        assert_eq!(names(), [".envrc", ".git", ".luoto-clone", "src"]);
+        assert_eq!(names(), [".envrc", ".git", ".umpio-clone", "src"]);
         assert_ne!(
             workspace_clone_script("x/y", None, false),
             workspace_clone_script("x/y", None, false),
@@ -3019,7 +3019,7 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
             "fabrikam/Infra/agent",
             "o/r",
         ] {
-            let cmd = format!("`luoto repo auth -e e {repo} --access push --token <REF>`");
+            let cmd = format!("`umpio repo auth -e e {repo} --access push --token <REF>`");
             assert!(hint.contains(&cmd), "{hint}");
         }
         assert!(hint.contains("SSH remotes work") && hint.contains("on a terminal"));
@@ -3039,14 +3039,14 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
         assert!(
             credential_hint("e", &remotes, &have)
                 .unwrap()
-                .contains("`luoto repo auth -e e o/r --access push --token <REF>`")
+                .contains("`umpio repo auth -e e o/r --access push --token <REF>`")
         );
         // Another repo of an account whose credential has its token: no token to give.
         let other = ["https://github.com/initech/x".to_string()];
         assert!(
             credential_hint("e", &other, &have)
                 .unwrap()
-                .contains("`luoto repo auth -e e initech/x --access push`")
+                .contains("`umpio repo auth -e e initech/x --access push`")
         );
     }
 
@@ -3200,7 +3200,7 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
     #[test]
     fn a_repo_step_ends_with_its_summary() {
         let gh = Forge::Github("acme".into());
-        let token = Some("keyring:luoto/github.acme".to_string());
+        let token = Some("keyring:umpio/github.acme".to_string());
         assert_eq!(
             access_summary(
                 "web",
@@ -3209,13 +3209,13 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
                 Some(&(Access::Read, token.clone())),
                 None
             ),
-            "acme/api\n  access       read, token keyring:luoto/github.acme\n  \
-             change it    luoto repo auth -e web acme/api"
+            "acme/api\n  access       read, token keyring:umpio/github.acme\n  \
+             change it    umpio repo auth -e web acme/api"
         );
         assert_eq!(
             access_summary("web", &gh, "acme/api", Some(&(Access::Push, token)), None),
-            "acme/api\n  access       read and push, token keyring:luoto/github.acme\n  \
-             change it    luoto repo auth -e web acme/api"
+            "acme/api\n  access       read and push, token keyring:umpio/github.acme\n  \
+             change it    umpio repo auth -e web acme/api"
         );
         assert!(
             access_summary("web", &gh, "acme/api", Some(&(Access::Public, None)), None)
@@ -3237,7 +3237,7 @@ mkdir -p "$last/.git" "$last/src" "$last/.luoto-clone" && echo x > "$last/src/ma
             access_summary("web", &gh, "acme/api", Some(&new), was),
             "acme/api\n  access       read and push, token env:NEW\n  \
              replaces     token env:OLD\n  \
-             change it    luoto repo auth -e web acme/api"
+             change it    umpio repo auth -e web acme/api"
         );
         // Kept, added or dropped: nothing replaced.
         assert_eq!(replaced(Some(&old), Some(&old)), None);

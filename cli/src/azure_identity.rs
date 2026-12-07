@@ -190,7 +190,7 @@ fn login_needed(err: &str) -> Option<&'static str> {
     }
 }
 
-/// Forget an earlier command's failed login: the user may have logged in since (`luoto ui`
+/// Forget an earlier command's failed login: the user may have logged in since (`umpio ui`
 /// lives on).
 pub fn forget_login_needed() {
     LOGIN_NEEDED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -341,8 +341,8 @@ pub fn login_in_env(ctx: &Ctx, env: &str, c: &AzureCred) {
     if let Err(e) = run {
         crate::progress::note(&format!(
             "`az login --identity` failed in `{env}`, so az there is not logged in ({}); \
-             `luoto up -e {env}` tries again, \
-             https://github.com/eetu/luoto/blob/main/docs/guides/azure.md has the causes",
+             `umpio up -e {env}` tries again, \
+             https://github.com/umpio/umpio/blob/main/docs/guides/azure.md has the causes",
             crate::text::display(&format!("{e:#}").replace('\n', " "))
         ));
     }

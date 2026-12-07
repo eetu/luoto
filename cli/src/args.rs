@@ -11,10 +11,10 @@ use crate::{complete, init, logs, names, repos, rules, setup};
     version,
     max_term_width = 80,
     about = "Supply-chain-safe dev sandboxes: egress only through your policy",
-    after_help = "Start with `luoto setup`, then run `luoto init` in a project folder.\n\
-                  `luoto ui` opens the web UI.\n\
+    after_help = "Start with `umpio setup`, then run `umpio init` in a project folder.\n\
+                  `umpio ui` opens the web UI.\n\
                   Commands act on the env of the current folder; `-e NAME` picks another.\n\
-                  Options go anywhere after the command: `luoto repo add ./api -e web`."
+                  Options go anywhere after the command: `umpio repo add ./api -e web`."
 )]
 pub(super) struct Cli {
     /// Show what tools print as they run, instead of a spinner.
@@ -48,7 +48,7 @@ pub(super) enum Cmd {
     Setup(setup::SetupOpts),
     /// Check the runtime, images, vault and every env's isolation.
     Doctor {
-        /// Also write what a bug report needs to FILE (default: luoto-report-<time>.txt here),
+        /// Also write what a bug report needs to FILE (default: umpio-report-<time>.txt here),
         /// with secrets and what identifies you taken out.
         #[arg(long, value_name = "FILE", num_args = 0..=1, add = ArgValueCompleter::new(PathCompleter::any()))]
         report: Option<Option<String>>,
@@ -60,13 +60,13 @@ pub(super) enum Cmd {
         #[arg(long)]
         fix: bool,
     },
-    /// Update luoto to the latest release (asks GitHub which one that is).
+    /// Update umpio to the latest release (asks GitHub which one that is).
     Upgrade {
         /// Only say whether a newer release is out.
         #[arg(long)]
         check: bool,
     },
-    /// Remove everything luoto made, after listing it; the binary stays.
+    /// Remove everything umpio made, after listing it; the binary stays.
     ///
     /// Its envs, vault, images, keychain entries, config and data, and its VM when nothing
     /// else uses it.
@@ -75,12 +75,12 @@ pub(super) enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Remove luoto's superseded images and return the freed space.
+    /// Remove umpio's superseded images and return the freed space.
     ///
-    /// None a container uses or this luoto runs, after listing them; the freed space goes back
+    /// None a container uses or this umpio runs, after listing them; the freed space goes back
     /// to this machine, and volumes stay.
     ///
-    /// With `--envs`, instead: the stopped envs nobody has used for a while, as `luoto rm`
+    /// With `--envs`, instead: the stopped envs nobody has used for a while, as `umpio rm`
     /// removes one, after listing them. One holding work that is nowhere else stays.
     Prune {
         /// Don't ask first.
@@ -112,7 +112,7 @@ pub(super) enum Cmd {
     },
     /// Create an env for a folder, a remote or neither, and start it.
     ///
-    /// A folder (default: the current one) is copied into the env; a remote (`luoto init
+    /// A folder (default: the current one) is copied into the env; a remote (`umpio init
     /// acme/web`) is cloned inside it; `--virtual` makes one with no folder of its own.
     Init(init::InitOpts),
     /// Create or update the env's containers from its config and start it.
@@ -129,13 +129,13 @@ pub(super) enum Cmd {
         /// Recreate the dev container (the workspace and home volumes are kept).
         #[arg(long)]
         recreate: bool,
-        /// Leave out the summary of how to reach the env (`luoto run` starts it so).
+        /// Leave out the summary of how to reach the env (`umpio run` starts it so).
         #[arg(long, hide = true)]
         quiet: bool,
     },
     /// Stop the env (volumes and config are kept).
     ///
-    /// An env set to pull when it stops (`luoto pull --on-stop on`) has its files pulled into
+    /// An env set to pull when it stops (`umpio pull --on-stop on`) has its files pulled into
     /// its folder first; exits with 75 when that pull left something out.
     Down {
         #[command(flatten)]
@@ -170,14 +170,14 @@ pub(super) enum Cmd {
     },
     /// Write the env (config, workspace, home) to one file.
     ///
-    /// To import into another luoto (a source build's into the release, say) or on another
+    /// To import into another umpio (a source build's into the release, say) or on another
     /// machine; secrets stay refs. A running env is stopped first, after asking; one set to
     /// pull when it stops pulls then, and the export exits with 75 when that pull left
     /// something out.
     Export {
         #[command(flatten)]
         e: EnvArg,
-        /// The archive (default: <env>.luoto.tar here; in a folder, that name there).
+        /// The archive (default: <env>.umpio.tar here; in a folder, that name there).
         #[arg(add = ArgValueCompleter::new(PathCompleter::any()))]
         file: Option<String>,
         /// Leave the home out: the imported env starts with a new one.
@@ -187,11 +187,11 @@ pub(super) enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Make an env from a file `luoto export` wrote.
+    /// Make an env from a file `umpio export` wrote.
     ///
-    /// It gets its own subnet, CA and vault token; `luoto up` starts it.
+    /// It gets its own subnet, CA and vault token; `umpio up` starts it.
     Import {
-        /// The file `luoto export` wrote.
+        /// The file `umpio export` wrote.
         #[arg(add = ArgValueCompleter::new(PathCompleter::file()))]
         file: String,
         /// Its name here (default: the one it had).
@@ -241,14 +241,14 @@ pub(super) enum Cmd {
         #[command(flatten)]
         e: EnvArg,
     },
-    /// Show the env's config as `luoto up` applies it.
+    /// Show the env's config as `umpio up` applies it.
     Config {
         #[command(subcommand)]
         action: ConfigCmd,
     },
-    /// Show, apply or ignore the project's luoto.toml, or draft one.
+    /// Show, apply or ignore the project's umpio.toml, or draft one.
     ///
-    /// luoto.toml holds the team's settings in the repository; `suggest` drafts one from the
+    /// umpio.toml holds the team's settings in the repository; `suggest` drafts one from the
     /// env.
     Project {
         #[command(flatten)]
@@ -281,7 +281,7 @@ pub(super) enum Cmd {
     },
     /// Reach a port in the env on another local port.
     ///
-    /// `luoto forward 8080:5173`. Ports an env listens on are forwarded to the same port here
+    /// `umpio forward 8080:5173`. Ports an env listens on are forwarded to the same port here
     /// on their own.
     Forward {
         #[command(flatten)]
@@ -300,7 +300,7 @@ pub(super) enum Cmd {
     Run {
         #[command(flatten)]
         e: EnvArg,
-        /// The agent (`luoto agent list --available` lists them).
+        /// The agent (`umpio agent list --available` lists them).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
         /// The prompt (else `--prompt-file`, else stdin).
@@ -318,14 +318,14 @@ pub(super) enum Cmd {
         /// Stop the env when the run ends.
         #[arg(long)]
         down: bool,
-        /// Remove the env when the run ends, as `luoto rm` does, its config included. An env
+        /// Remove the env when the run ends, as `umpio rm` does, its config included. An env
         /// holding work no remote has is kept unless you say yes, or `--yes` is given.
         #[arg(long)]
         rm: bool,
         /// With `--rm`: remove the env also with work no remote has.
         #[arg(long, short, requires = "rm")]
         yes: bool,
-        /// When the agent has ended, `luoto pull`: its files listed, written into your folder
+        /// When the agent has ended, `umpio pull`: its files listed, written into your folder
         /// after your yes. Without a terminal nothing is written.
         #[arg(long)]
         pull: bool,
@@ -338,7 +338,7 @@ pub(super) enum Cmd {
         #[arg(long, value_name = "FILE", add = ArgValueCompleter::new(PathCompleter::any()))]
         pull_report: Option<String>,
         /// Arguments for the agent, after the env's `args` and `headless_args`
-        /// (`luoto run claude --prompt … -- --bare`).
+        /// (`umpio run claude --prompt … -- --bare`).
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -402,7 +402,7 @@ pub(super) enum Cmd {
     /// Turn sudo in the env on or off: `off` leaves its user no way to root.
     ///
     /// System packages then come only through installs you approve; toolchains and user
-    /// installs work as before. The dev container takes it when made anew (`luoto up
+    /// installs work as before. The dev container takes it when made anew (`umpio up
     /// --recreate`). Not on Apple's `container` yet.
     Sudo {
         #[command(flatten)]
@@ -459,7 +459,7 @@ pub(super) enum Cmd {
     Revoke {
         #[command(flatten)]
         e: EnvArg,
-        /// A rule's id (`luoto status` lists them), or its host.
+        /// A rule's id (`umpio status` lists them), or its host.
         rule: String,
     },
     /// List requests filed from inside envs: every env's, or the `-e` env's.
@@ -479,7 +479,7 @@ pub(super) enum Cmd {
     Approve {
         #[command(flatten)]
         e: EnvArg,
-        /// The request's number (`luoto requests` lists them).
+        /// The request's number (`umpio requests` lists them).
         id: u64,
         /// Expire the rule after this long (30m, 2h, 1d).
         #[arg(long = "for", value_name = "DURATION")]
@@ -512,7 +512,7 @@ pub(super) enum Cmd {
         #[arg(long)]
         force: bool,
         /// An install request: let the env's installs reach this host too (repeatable; saved to
-        /// `[deps] hosts`), as when the gate denied the install it.
+        /// `[install] hosts`), as when the gate denied the install it.
         #[arg(long = "install-host", value_name = "HOST")]
         install_hosts: Vec<String>,
     },
@@ -520,7 +520,7 @@ pub(super) enum Cmd {
     Reject {
         #[command(flatten)]
         e: EnvArg,
-        /// The request's number (`luoto requests` lists them).
+        /// The request's number (`umpio requests` lists them).
         id: u64,
         /// Why, for the sandbox to read.
         #[arg(long)]
@@ -577,7 +577,7 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         action: Option<VaultCmd>,
     },
-    /// Internal: stdio transport for SSH (`ProxyCommand luoto ssh-proxy <env>`).
+    /// Internal: stdio transport for SSH (`ProxyCommand umpio ssh-proxy <env>`).
     #[command(hide = true)]
     SshProxy {
         #[arg(value_name = "ENV")]
@@ -596,13 +596,13 @@ pub(super) enum AgentCmd {
     /// List the env's agents and how each authenticates.
     #[command(visible_alias = "ls")]
     List {
-        /// Every agent and model provider luoto knows instead.
+        /// Every agent and model provider umpio knows instead.
         #[arg(long)]
         available: bool,
     },
     /// Install an agent in the env and add it to the config.
     Add {
-        /// The agent (`luoto agent list --available` lists them).
+        /// The agent (`umpio agent list --available` lists them).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
         /// Its credential without the prompt: `KIND=REF` (`oauth_token=op://…`),
@@ -612,7 +612,7 @@ pub(super) enum AgentCmd {
     },
     /// Run an agent in the env's workspace (installs it on first use).
     Run {
-        /// The agent (`luoto agent list --available` lists them).
+        /// The agent (`umpio agent list --available` lists them).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
         /// Skip the agent's own permission prompts (the sandbox is the boundary).
@@ -624,7 +624,7 @@ pub(super) enum AgentCmd {
     },
     /// Change how an agent authenticates: a credential or a login inside.
     Auth {
-        /// The agent (`luoto agent list` lists the env's).
+        /// The agent (`umpio agent list` lists the env's).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
         /// The credential without the prompt: `KIND=REF` (`oauth_token=op://…`),
@@ -634,7 +634,7 @@ pub(super) enum AgentCmd {
     },
     /// Remove an agent from the env's config; its files stay in the env's home.
     Rm {
-        /// The agent (`luoto agent list` lists the env's).
+        /// The agent (`umpio agent list` lists the env's).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
     },
@@ -737,7 +737,7 @@ pub(super) enum FeedCmd {
     },
     /// Stop installing from a feed.
     Rm {
-        /// The feed as `luoto feed list` lists it, or its URL.
+        /// The feed as `umpio feed list` lists it, or its URL.
         #[arg(value_name = "FEED")]
         feed: String,
     },
@@ -750,8 +750,8 @@ pub(super) enum ServerCmd {
     List,
     /// Let code in the env call a server.
     ///
-    /// `luoto server add http://localhost:9000` opens every path of it; `--path` names the ones
-    /// code may call, `--api` an API luoto knows: anthropic, openai or ollama, its inference
+    /// `umpio server add http://localhost:9000` opens every path of it; `--path` names the ones
+    /// code may call, `--api` an API umpio knows: anthropic, openai or ollama, its inference
     /// endpoints only (agents can start on the first two).
     Add {
         /// As this machine reaches it: `http://localhost:9000`, `https://api.example.com`.
@@ -859,31 +859,31 @@ pub(super) enum VarCmd {
 
 #[derive(Subcommand)]
 pub(super) enum ProjectCmd {
-    /// Apply the current luoto.toml after reviewing it.
+    /// Apply the current umpio.toml after reviewing it.
     Apply {
         /// Don't ask first.
         #[arg(long, short)]
         yes: bool,
-        /// Take your folder's luoto.toml into the env first, also over a copy the env
+        /// Take your folder's umpio.toml into the env first, also over a copy the env
         /// changed.
         #[arg(long)]
         from_folder: bool,
     },
     /// Stop applying it (this version is not offered again).
     Ignore,
-    /// Ask again for what luoto.toml needs only you add.
+    /// Ask again for what umpio.toml needs only you add.
     ///
-    /// What the accepted luoto.toml's `[needs]` names: credentials and sandbox secrets, each
+    /// What the accepted umpio.toml's `[needs]` names: credentials and sandbox secrets, each
     /// question opening on what the env has. Without a terminal, the commands that add each.
     Needs,
-    /// Print a luoto.toml for the team from the env's settings.
+    /// Print a umpio.toml for the team from the env's settings.
     ///
     /// It leaves out your credentials, secrets, folders and temporary grants.
     Suggest {
         /// Write it to the env's folder.
         #[arg(long)]
         write: bool,
-        /// Replace the folder's luoto.toml.
+        /// Replace the folder's umpio.toml.
         #[arg(long, requires = "write")]
         overwrite: bool,
     },
@@ -891,7 +891,7 @@ pub(super) enum ProjectCmd {
 
 #[derive(Subcommand)]
 pub(super) enum ConfigCmd {
-    /// Each setting the env applies, from its own file, its luoto.toml, config.toml and the
+    /// Each setting the env applies, from its own file, its umpio.toml, config.toml and the
     /// libraries it uses, and what its file drops.
     Show {
         #[command(flatten)]
@@ -940,7 +940,7 @@ mod tests {
     use clap::{CommandFactory, Parser};
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from([&["luoto"], args].concat())
+        Cli::try_parse_from([&["umpio"], args].concat())
     }
 
     #[test]
@@ -1252,7 +1252,7 @@ mod tests {
             for sub in cmd.get_subcommands() {
                 let path = format!("{path} {}", sub.get_name());
                 for a in sub.get_arguments().filter(|a| a.get_id() == "env") {
-                    assert_eq!(a.get_short(), Some('e'), "`luoto{path}`'s `env`");
+                    assert_eq!(a.get_short(), Some('e'), "`umpio{path}`'s `env`");
                 }
                 walk(sub, &path);
             }
@@ -1262,7 +1262,7 @@ mod tests {
 
     /// The command lines this binary runs of itself parse and reach their command with their env.
     #[test]
-    fn what_luoto_runs_of_itself_parses() {
+    fn what_umpio_runs_of_itself_parses() {
         // ssh_configs already written run exactly this.
         assert_eq!(ssh::proxy_args("web"), ["ssh-proxy", "web"]);
         let proxy = parse(&ssh::proxy_args("web")).unwrap();
@@ -1291,7 +1291,7 @@ mod tests {
             &["uninstall", "-e", "web"],
             &["prune", "-e", "web", "--yes"],
             &["setup", "-e", "web"],
-            &["import", "web.luoto.tar", "-e", "web"],
+            &["import", "web.umpio.tar", "-e", "web"],
             &["init", "-e", "web"],
             &["-e", "web", "status"],
         ] {
@@ -1357,7 +1357,7 @@ mod tests {
     #[test]
     fn import_names_its_env_with_name_and_export_takes_a_file() {
         assert!(matches!(
-            parse(&["import", "web.luoto.tar", "--name", "api", "-y"]).unwrap().cmd,
+            parse(&["import", "web.umpio.tar", "--name", "api", "-y"]).unwrap().cmd,
             Cmd::Import { name: Some(n), yes: true, .. } if n == "api"
         ));
         assert!(matches!(

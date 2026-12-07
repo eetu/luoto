@@ -1,5 +1,5 @@
 //! Event history: the watcher follows every running gate's (and the vault's) event stream into
-//! SQLite, so egress history survives restarts and covers time the UI was closed; `luoto ui`
+//! SQLite, so egress history survives restarts and covers time the UI was closed; `umpio ui`
 //! reads it, and hears of new events by the rows added since it last looked (`ui::live`).
 
 use std::collections::HashSet;
@@ -59,7 +59,7 @@ pub struct AgentNow {
 }
 
 impl Store {
-    /// The store at `path`, made if missing. The watcher writes it and `luoto ui` reads it,
+    /// The store at `path`, made if missing. The watcher writes it and `umpio ui` reads it,
     /// each through a connection of its own.
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(p) = path.parent() {
@@ -636,10 +636,10 @@ mod tests {
         for e in [
             ev(1, Some("evil.example"), Verdict::Deny, 1),
             ev(2, None, Verdict::Deny, 1),
-            ev(3, Some("notselftest.luoto.invalid"), Verdict::Deny, 1),
+            ev(3, Some("notselftest.umpio.invalid"), Verdict::Deny, 1),
             ev(4, Some("ok.example"), Verdict::Allow, 1),
-            ev(5, Some("probe.selftest.luoto.invalid"), Verdict::Deny, 1),
-            ev(6, Some("selftest.luoto.invalid"), Verdict::Deny, 1),
+            ev(5, Some("probe.selftest.umpio.invalid"), Verdict::Deny, 1),
+            ev(6, Some("selftest.umpio.invalid"), Verdict::Deny, 1),
             ev(7, Some("old.example"), Verdict::Deny, 60),
             ev(8, Some("telemetry.example"), Verdict::Deny, 1),
         ] {

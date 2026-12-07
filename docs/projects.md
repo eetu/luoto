@@ -2,13 +2,13 @@
 
 The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
 
-## Team settings: `luoto.toml`
+## Team settings: `umpio.toml`
 
-A team commits what the project needs from a sandbox, so `luoto init` in a fresh clone gets it
+A team commits what the project needs from a sandbox, so `umpio init` in a fresh clone gets it
 right:
 
 ```toml
-# luoto.toml
+# umpio.toml
 presets = ["npm", "maven"]
 ports = [5173]
 sudo = false                     # no root for the env's user, unless a developer's own env says
@@ -17,8 +17,11 @@ sudo = false                     # no root for the env's user, unless a develope
 host = "api.stripe.com"
 note = "payments test API"
 
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
+
+[install.tools]                  # a runtime the repo's own files don't pin
+java = "21"
 
 [needs]                          # what each developer gives their own env
 github = ["acme/web"]            # repos to push to
@@ -47,33 +50,34 @@ team's offered first, read through their `az` login), where a sandbox secret is 
 each repo's access. A CA is shown with its subject, fingerprint and the hosts it would cover,
 and trusted only once accepted, for those hosts alone ([CAs](configuration.md)); a new
 certificate under the name is asked again. The answers go in the developer's own env file.
-"Later" leaves one for the next `up`; `luoto project needs` asks them all again, opening on
+"Later" leaves one for the next `up`; `umpio project needs` asks them all again, opening on
 what the env has. Without a terminal it prints what to add instead.
 
 It also takes `image`, `agents`, `[[deny]]`, `sudo = false` (no root for the env's user,
 [sudo](configuration.md#sudo)) and the team's repositories (`[repos.<name>]`,
-[below](#several-repositories)); toolchains belong in `mise.toml`. Layering: `config.toml` <
-the accepted `luoto.toml` < the env's own config.
+[below](#several-repositories)). Toolchains the repo pins in `mise.toml` or `.tool-versions`
+win over its `[install.tools]`. Layering: `config.toml` < the accepted `umpio.toml` < the env's
+own config.
 
-`luoto project suggest` drafts one from an env that works: the accepted `luoto.toml` with the
-env's own presets, agents, ports, `[deps]`, remote repos, allow rules (notes kept, such as
+`umpio project suggest` drafts one from an env that works: the accepted `umpio.toml` with the
+env's own presets, agents, ports, `[install]`, remote repos, allow rules (notes kept, such as
 `approved request #3`) and denies on top. It lists on stderr what it leaves out as yours or not
-a `luoto.toml`'s to carry: credentials and secrets, mutes, your folders, toolchain defaults,
-your own `image` and `sudo = false`, expiring grants, and rules the sandbox couldn't ask for
-(`*`, multi-tenant wildcards, address ranges, private addresses). `--write` puts it in the
+a `umpio.toml`'s to carry: credentials and secrets, mutes, your folders, your own `image` and
+`sudo = false`, expiring grants, and rules the sandbox couldn't ask for (`*`, multi-tenant
+wildcards, address ranges, private addresses). `--write` puts it in the
 env's folder; one already there is replaced only with `--overwrite`, after the changes are
 listed.
 
 Anyone who can write the repository writes this file, code in the sandbox included, so it
 only proposes:
 
-- `luoto init` shows its settings and asks about them separately (default: no); accepting
+- `umpio init` shows its settings and asks about them separately (default: no); accepting
   records that exact text. `--yes` accepts it, `--no-project` leaves it out. An env cloned
   from a remote reads it in the env, so its first `up` asks, after the clone, and `--yes`
-  leaves it for `luoto project apply`.
+  leaves it for `umpio project apply`.
 - A changed file (from a `git pull` in the env, or the sandbox itself) applies only after you
   accept the difference: `up` lists it and asks; where it can't ask (no terminal, the UI,
-  `up --all`) it waits for `luoto project apply`. `luoto project ignore` stops applying it.
+  `up --all`) it waits for `umpio project apply`. `umpio project ignore` stops applying it.
 - It can't hold credentials, secret refs, model servers, `[egress]` or `[[mute]]` (which would
   hide denials from you), nor turn sudo on (its `sudo = true` is the default), nor pick an
   agent's model server or pass the flags that loosen its permission prompts, and its rules pass
@@ -91,21 +95,21 @@ on your machine; its `.git/config` goes in, and the copy warns when that holds a
 remote's URL, an `extraheader`). Development happens inside, in Zed or VS Code attached to the
 env, and work leaves as git pushes (with a `[credentials.github]`, `[credentials.azure_devops]` or
 `[[credentials.git]]` for the repo, which SSH remotes to those hosts use over HTTPS, or
-`[credentials.ssh]`; `up` asks for the ones the env's remotes need, `luoto repo auth` changes
-one). `luoto pull` brings files back when you need them on the host: it lists the files the
+`[credentials.ssh]`; `up` asks for the ones the env's remotes need, `umpio repo auth` changes
+one). `umpio pull` brings files back when you need them on the host: it lists the files the
 env changed since its copy (one you changed too is kept as yours unless `--overwrite`; one
 the env deleted stays),
 skips risky ones (in the folder or any folder within it: a repository's own `.git` and a
 folder laid out as one, `.envrc` and `.env` files, editor settings, agents' settings and
 instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`), CI definitions (GitHub,
-GitLab, Azure Pipelines, Forgejo, Gitea), `luoto.toml`; the
+GitLab, Azure Pipelines, Forgejo, Gitea), `umpio.toml`; the
 [security model](../SECURITY.md) has more) unless you pass `--include-risky`, refuses paths
 or symlinks that leave the folder, and never writes through host symlinks. `.git` and heavy
 directories (`node_modules`, `target`, …) are skipped.
 
-Or it belongs to a remote, with nothing on your machine: `luoto init acme/web` clones it into
+Or it belongs to a remote, with nothing on your machine: `umpio init acme/web` clones it into
 `/workspace` inside the env, through the gate, on the first `up`, and nothing of it applies
-or installs before your yes. The UI lists these envs and reviews their `luoto.toml`; they are
+or installs before your yes. The UI lists these envs and reviews their `umpio.toml`; they are
 created in a terminal. [A repository you don't trust](guides/untrusted-repo.md) walks through
 one.
 
@@ -113,8 +117,8 @@ one.
 
 An env can hold related repositories beside its folder, each at `/workspace/<name>`, so an
 agent sees them together: a folder of yours, copied in and pulled back to it (commands run
-in that folder act on this env), or a remote cloned in the env. `luoto init --repo`,
-`luoto repo add|rm|list` or a launchpad's `luoto.toml` (`[repos.<name>]`, remotes only) sets
-them up, and `luoto repo auth` what the env may do with each.
+in that folder act on this env), or a remote cloned in the env. `umpio init --repo`,
+`umpio repo add|rm|list` or a launchpad's `umpio.toml` (`[repos.<name>]`, remotes only) sets
+them up, and `umpio repo auth` what the env may do with each.
 [Several repositories](guides/multi-repo.md) has the three ways, their credentials and a
 [launchpad example](examples/launchpad/).

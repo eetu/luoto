@@ -15,16 +15,16 @@ use crate::{
     request_access, request_install,
 };
 
-const INSTRUCTIONS: &str = "You are inside a luoto sandbox: network egress is filtered by a \
+const INSTRUCTIONS: &str = "You are inside a umpio sandbox: network egress is filtered by a \
 policy only the user controls from the host, and the credentials its gate adds to requests \
 stay outside the sandbox. \
 Use sandbox_status to see what is allowed, sandbox_check before relying on a URL, and \
 sandbox_request_access when access is genuinely needed, sandbox_request_install for a \
 system package or toolchain the env should keep, and sandbox_request_var for an environment \
 variable with a plain value the code needs — then tell the user what you requested and why. \
-A secret the code needs, the user adds on the host (`luoto var set`): tell them its name, \
+A secret the code needs, the user adds on the host (`umpio var set`): tell them its name, \
 never ask for its value. For sensitive or production data, suggest a second env with no agent \
-that runs the code, this env's folder shared into it (`luoto share add -e <data env> \
+that runs the code, this env's folder shared into it (`umpio share add -e <data env> \
 <this env>`), and never ask for the data in chat. sandbox_status names the env's shares \
 (`/shares/<name>`). A 403's text names what lifts it: a request, or a command only the \
 user runs. Never try to work around a block.";
@@ -56,14 +56,14 @@ fn tools() -> Value {
         },
         {
             "name": "sandbox_request_access",
-            "description": "Ask the user to allow egress to a host, or to add one of luoto's presets (a registry's hosts, e.g. npm). Only the user can approve, on the host, seeing the risks of what you ask. Ask for what the work needs and no more: read unless writes are required, one exact host rather than a wildcard. An HTTP(S) service on another port than 80 or 443 is its URL with that port (https://nexus.corp:8443/), which the gate inspects there. For a protocol other than HTTP(S), such as a database, or a TLS service whose client checks the server against its own CA (a Kubernetes API from a kubeconfig), give `port` and no URL: approved, that host and port get an uninspected tunnel, and clients connect to them as they are. A host only the user's network or VPN reaches (a private address, an internal name, a public address their VPN routes) needs `private`; a service on the user's own machine is `host.docker.internal`, never its address. An internal HTTPS service the gate can't verify (its error names `--ca`) is the user's to set up: tell them the command the error names.",
+            "description": "Ask the user to allow egress to a host, or to add one of umpio's presets (a registry's hosts, e.g. npm). Only the user can approve, on the host, seeing the risks of what you ask. Ask for what the work needs and no more: read unless writes are required, one exact host rather than a wildcard. An HTTP(S) service on another port than 80 or 443 is its URL with that port (https://nexus.corp:8443/), which the gate inspects there. For a protocol other than HTTP(S), such as a database, or a TLS service whose client checks the server against its own CA (a Kubernetes API from a kubeconfig), give `port` and no URL: approved, that host and port get an uninspected tunnel, and clients connect to them as they are. A host only the user's network or VPN reaches (a private address, an internal name, a public address their VPN routes) needs `private`; a service on the user's own machine is `host.docker.internal`, never its address. An internal HTTPS service the gate can't verify (its error names `--ca`) is the user's to set up: tell them the command the error names.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "host": {"type": "string", "description": "Exact host or a URL of it, e.g. docs.rs or https://nexus.corp:8443/; a wildcard (*.example.com) only when one host won't do; with `private`, also an address or range on the user's network, e.g. 10.0.0.8"},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "With a host, not a URL: the port of a service the gate tunnels uninspected (a database)"},
                     "ws": {"type": "boolean", "default": false, "description": "Websocket upgrades too: a two-way channel the gate passes unread once it opens"},
-                    "preset": {"type": "string", "description": "Instead of a host, one of luoto's presets for a registry or service: npm, pypi, crates, go, maven, …"},
+                    "preset": {"type": "string", "description": "Instead of a host, one of umpio's presets for a registry or service: npm, pypi, crates, go, maven, …"},
                     "access": {"type": "string", "enum": ["read", "write"], "default": "read"},
                     "private": {"type": "boolean", "default": false, "description": "The host is on the user's network or VPN (a private address, or one only a VPN reaches): ask for a rule that reaches it there"},
                     "paths": {"type": "array", "items": {"type": "string"}, "description": "Optional path globs, e.g. /serde/**"},
@@ -91,7 +91,7 @@ fn tools() -> Value {
         },
         {
             "name": "sandbox_request_var",
-            "description": concat!("Ask the user to give this env an environment variable with a plain value the code needs, such as a log level or a setting the user told you. Approved, shells here have it from their next prompt; a command that doesn't see it loads it with `. ", shared::dir!(run, "env.sh"), "`. Never for a secret (a password, a token, a connection string with credentials), and never ask for one in the chat: tell the user to add it on the host with `luoto var set -e <env> NAME`, which asks where it is kept. A token that only goes in a header to one HTTP API is better set up as a luoto credential, which the gate adds outside the sandbox: suggest that instead."),
+            "description": concat!("Ask the user to give this env an environment variable with a plain value the code needs, such as a log level or a setting the user told you. Approved, shells here have it from their next prompt; a command that doesn't see it loads it with `. ", shared::dir!(run, "env.sh"), "`. Never for a secret (a password, a token, a connection string with credentials), and never ask for one in the chat: tell the user to add it on the host with `umpio var set -e <env> NAME`, which asks where it is kept. A token that only goes in a header to one HTTP API is better set up as a umpio credential, which the gate adds outside the sandbox: suggest that instead."),
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -363,7 +363,7 @@ mod tests {
 
     #[test]
     fn dns_queries_and_stand_in_answers() {
-        let q = dns_query("ab.luoto.invalid");
+        let q = dns_query("ab.umpio.invalid");
         assert_eq!(&q[2..6], &[0x01, 0x00, 0, 1]);
         assert_eq!(&q[12..16], &[2, b'a', b'b', 5]);
         assert_eq!(&q[q.len() - 5..], &[0, 0, 1, 0, 1]);

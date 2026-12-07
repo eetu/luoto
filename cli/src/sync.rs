@@ -25,7 +25,7 @@ use crate::{ctl, names, provision, secrets};
 /// What [`reapply`] last had the vault and the dev container hold, each with the start of the
 /// container holding it: one started since holds none of it. What else binds or writes there
 /// clears it ([`bind_vault`], [`write_runtime_env`], [`forget_runtime_env`]). Which secrets the
-/// vault holds is never recorded: a wipe (`luoto lock`, from any `LUOTO_HOME`) keeps the
+/// vault holds is never recorded: a wipe (`umpio lock`, from any `UMPIO_HOME`) keeps the
 /// bindings and drops them, so the vault is asked. Kept in `<state>/applied.json`, read and
 /// written only under [`Hold`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -56,7 +56,7 @@ impl Hold {
         let lock = std::fs::File::create(dir.join("applied.lock"))?;
         if lock.try_lock().is_err() {
             let _waiting = crate::progress::waiting(&format!(
-                "waiting for another luoto to be done with `{env}`"
+                "waiting for another umpio to be done with `{env}`"
             ));
             lock.lock().context("lock what the env's containers hold")?;
         }
@@ -303,7 +303,7 @@ fn flush_gates(ctx: &Ctx) -> Result<Vec<String>> {
             && let Err(err) = ctl::gate::<bool>(&ctx.rt, &e, &GateCtl::FlushCredentials)
         {
             failed.push(format!(
-                "gate of `{e}`: {err:#} (stop it: luoto down -e {e})"
+                "gate of `{e}`: {err:#} (stop it: umpio down -e {e})"
             ));
         }
     }
@@ -410,7 +410,7 @@ pub fn rebind_running(ctx: &Ctx, except: Option<&str>, held: &VaultStatus) {
     if let Err(e) = rebind(ctx, &unbound) {
         crate::progress::warn(&format!(
             "{e:#}; the vault started anew, so the credentialed hosts of running envs return \
-             403 until `luoto vault unlock` succeeds"
+             403 until `umpio vault unlock` succeeds"
         ));
     }
 }
@@ -556,7 +556,7 @@ fn fish_quote(v: &str) -> String {
 }
 
 /// env.sh and env.fish for `vars`, last the names they export and `sum`: an open shell's prompt
-/// hook (init.sh) reloads them when vars.sum differs from its `LUOTO_ENV_SUM`, and unsets the
+/// hook (init.sh) reloads them when vars.sum differs from its `UMPIO_ENV_SUM`, and unsets the
 /// names its last load exported that these don't. A file read half-written lacks the last
 /// line, so the shell loads it again at its next prompt.
 fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
@@ -564,7 +564,7 @@ fn env_scripts(vars: &BTreeMap<String, String>, sum: &str) -> (String, String) {
         shared::identity::vars::ENV_NAMES,
         shared::identity::vars::ENV_SUM,
     );
-    let mut script = String::from("# written by luoto (memory only)\n");
+    let mut script = String::from("# written by umpio (memory only)\n");
     let mut fish = script.clone();
     let mut names = Vec::new();
     for (k, v) in vars {
@@ -609,7 +609,7 @@ fn runtime_env_writing(ctx: &Ctx, env: &str) -> Result<Writing> {
 /// Clear env `env`'s record of its runtime env, before and again after a write of it that
 /// runs among the env's own steps (`up`'s batch): what a [`reapply`] beside it recorded may be
 /// gone, and nothing is held across what the env runs as its user, which could keep every
-/// reapply of the env (and `luoto lock`) waiting.
+/// reapply of the env (and `umpio lock`) waiting.
 pub fn forget_runtime_env(ctx: &Ctx, env: &str) -> Result<()> {
     Hold::take(&ctx.paths, env)?.change(|a| a.runtime_env = None)
 }
@@ -905,8 +905,8 @@ pub(crate) mod tests {
         assert!(asked.len() > 3, "not written: {asked:?}");
     }
 
-    /// The vault was wiped where this home didn't see it (`luoto lock` of another
-    /// `LUOTO_HOME`): the next reapply loads the secrets again.
+    /// The vault was wiped where this home didn't see it (`umpio lock` of another
+    /// `UMPIO_HOME`): the next reapply loads the secrets again.
     #[cfg(unix)]
     #[test]
     fn a_wipe_reapply_didnt_see_is_loaded_again() {
@@ -932,7 +932,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// `luoto lock` wipes whatever an env's record is doing: held by another process (an `up`
+    /// `umpio lock` wipes whatever an env's record is doing: held by another process (an `up`
     /// the sandbox keeps waiting), or not writable.
     #[cfg(unix)]
     #[test]
@@ -1038,13 +1038,13 @@ pub(crate) mod tests {
         let lines: Vec<&str> = script.lines().collect();
         assert_eq!(
             lines[lines.len() - 2..],
-            ["export LUOTO_ENV_NAMES='A'", "export LUOTO_ENV_SUM=s1"]
+            ["export UMPIO_ENV_NAMES='A'", "export UMPIO_ENV_SUM=s1"]
         );
         let (next, _) = env_scripts(&BTreeMap::from([("C".into(), "2".into())]), "s2");
 
         let init = include_str!("../../tools/assets/init.sh");
         let (_, rest) = init
-            .split_once("cat >/etc/luoto-shell.sh <<'EOF'\n")
+            .split_once("cat >/etc/umpio-shell.sh <<'EOF'\n")
             .unwrap();
         let (shell, _) = rest.split_once("\nEOF\n").unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1063,7 +1063,7 @@ printf 'A=%s\n' "$A"
 mv "$1/next.sh" "$1/env.sh"
 mv "$1/next.sum" "$1/vars.sum"
 false
-__luoto_env
+__umpio_env
 printf 'rc=%s\n' "$?"
 printf 'A=%s C=%s\n' "${A-unset}" "${C-unset}""#,
                 "sh",

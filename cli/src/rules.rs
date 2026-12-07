@@ -1,4 +1,4 @@
-//! Egress rules and access requests: the core behind `luoto allow`, `revoke`, `approve` and
+//! Egress rules and access requests: the core behind `umpio allow`, `revoke`, `approve` and
 //! `reject` and the UI's rule and request routes.
 
 use anyhow::{Context, Result, bail};
@@ -178,7 +178,7 @@ pub fn rule_target(typed: &str, port: Option<u16>) -> Result<(String, Option<u16
     Ok((pattern, port))
 }
 
-/// Whether `typed` names rule `r`: its id, or its host as `luoto allow` takes one
+/// Whether `typed` names rule `r`: its id, or its host as `umpio allow` takes one
 /// (`k8s.example.com:7443`, a URL, any case); with a port, only that port's rules.
 pub fn named_by(r: &Rule, typed: &str) -> bool {
     let typed = typed.trim();
@@ -198,7 +198,7 @@ fn normalize(rule: &mut Rule) -> Result<()> {
     Ok(())
 }
 
-/// How a rule comes to be added: `luoto allow` (or the UI's rule) in env `env`, or approving
+/// How a rule comes to be added: `umpio allow` (or the UI's rule) in env `env`, or approving
 /// request `id` there.
 #[derive(Clone, Copy)]
 enum Asked<'a> {
@@ -219,7 +219,7 @@ impl Asked<'_> {
     fn instead(self, refusal: Refusal, rule: &Rule) -> String {
         match (self, refusal) {
             (Asked::Allow(env), Refusal::EveryHost) => {
-                format!("`luoto allow -e {env} <host>` allows one host")
+                format!("`umpio allow -e {env} <host>` allows one host")
             }
             (Asked::Allow(env), Refusal::Tunnel) => {
                 let inspected = Rule {
@@ -227,15 +227,15 @@ impl Asked<'_> {
                     ..rule.clone()
                 };
                 format!(
-                    "`luoto allow -e {env} {}` allows it inspected",
+                    "`umpio allow -e {env} {}` allows it inspected",
                     allow_args(&inspected)
                 )
             }
             (Asked::Approve(env, id), Refusal::EveryHost) => {
-                format!("`luoto approve -e {env} {id} --host <host>` grants one host")
+                format!("`umpio approve -e {env} {id} --host <host>` grants one host")
             }
             (Asked::Approve(env, id), Refusal::Tunnel) => {
-                format!("`luoto approve -e {env} {id} --inspect` grants it inspected")
+                format!("`umpio approve -e {env} {id} --inspect` grants it inspected")
             }
         }
     }
@@ -366,7 +366,7 @@ pub fn replace(e: &mut Env, id: &str, mut rule: Rule, force: bool) -> Result<Rul
     let name = e.name;
     if !e.file()?.allow.iter().any(|r| r.id.as_deref() == Some(id)) {
         bail!(
-            "`{name}` has no rule of yours with id `{}` (`luoto status -e {name}` lists them)",
+            "`{name}` has no rule of yours with id `{}` (`umpio status -e {name}` lists them)",
             crate::text::display(id)
         );
     }
@@ -421,7 +421,7 @@ pub fn remove(e: &mut Env, id_or_host: &str) -> Result<usize> {
     let n = e.edit(|f| f.remove_rules(id_or_host))?;
     if n == 0 {
         bail!(
-            "`{name}` has no rule of yours with id or host `{}` (`luoto status -e {name}` lists \
+            "`{name}` has no rule of yours with id or host `{}` (`umpio status -e {name}` lists \
              them)",
             crate::text::display(id_or_host)
         );
@@ -511,7 +511,7 @@ pub fn describe(rule: &Rule) -> String {
     crate::text::display(&format!("{at} {}{paths}{ws}", rule.access.describe()))
 }
 
-/// What `luoto allow` takes to make `rule` again, without its access: the host, its port and
+/// What `umpio allow` takes to make `rule` again, without its access: the host, its port and
 /// whether it tunnels (`k8s.example.com --port 7443 --tunnel`). Its host may come from the
 /// sandbox.
 pub fn allow_args(rule: &Rule) -> String {
@@ -556,7 +556,7 @@ pub enum Approved {
 
 /// How an install request's approval treats the hosts the gate denies its install.
 pub struct Installing<'a> {
-    /// Allowed for the env's installs before it runs (saved to `[deps] hosts`).
+    /// Allowed for the env's installs before it runs (saved to `[install] hosts`).
     pub allow: Vec<String>,
     /// End it without installing: the user allows none of the hosts its install was denied.
     pub stop: bool,
@@ -704,7 +704,7 @@ pub fn approve_install(e: &mut Env, req: &AccessRequest, how: Installing) -> Res
         })?;
         let note = match sync::reapply_with(e) {
             Ok(_) => "its hosts are open; the env's config keeps it".to_string(),
-            Err(e) => format!("added to the env's config; applies on `luoto up` ({e:#})"),
+            Err(e) => format!("added to the env's config; applies on `umpio up` ({e:#})"),
         };
         ctl::gate::<AccessRequest>(
             &ctx.rt,
@@ -817,7 +817,7 @@ fn install_checked<'r>(
     Ok((install, part))
 }
 
-/// Why `luoto approve --install-host` can't go with `req` in env `name`, before anything is
+/// Why `umpio approve --install-host` can't go with `req` in env `name`, before anything is
 /// asked: only a package or a toolchain request installs (a push says so with its own).
 pub fn install_hosts_refused(name: &str, req: &AccessRequest) -> Option<String> {
     let asks = match &req.install {
@@ -827,7 +827,7 @@ pub fn install_hosts_refused(name: &str, req: &AccessRequest) -> Option<String> 
         Some(Install::Package { .. } | Install::Tool { .. } | Install::Push { .. }) => return None,
     };
     Some(format!(
-        "request #{id} asks for {asks}, not an install: `luoto approve -e {name} {id}` approves \
+        "request #{id} asks for {asks}, not an install: `umpio approve -e {name} {id}` approves \
          it without `--install-host`",
         id = req.id
     ))
@@ -845,13 +845,13 @@ enum Written {
 fn write_install(f: &mut EnvFile, install: &Install) -> Result<Option<Written>> {
     Ok(match install {
         Install::Package { name } => {
-            let new = !f.cfg.deps.system.contains(name);
-            f.add_system_package(name)?;
+            let new = !f.cfg.install.packages.contains(name);
+            f.add_package(name)?;
             new.then(|| Written::Package(name.clone()))
         }
         Install::Tool { name, version } => {
-            let before = f.doc.get("tools").and_then(|t| t.get(name)).cloned();
-            f.set_in_table("tools", name, version)?;
+            let before = f.tool(name);
+            f.set_tool(name, version)?;
             Some(Written::Tool(name.clone(), before))
         }
         Install::Preset { .. } | Install::Var { .. } | Install::Push { .. } => None,
@@ -863,28 +863,8 @@ fn write_install(f: &mut EnvFile, install: &Install) -> Result<Option<Written>> 
 fn take_back(paths: &crate::paths::Paths, env: &str, w: &Written) -> Result<()> {
     let mut f = EnvFile::load(paths, env)?;
     match w {
-        Written::Package(p) => {
-            let Some(deps) = f.doc.get_mut("deps").and_then(|d| d.as_table_like_mut()) else {
-                return Ok(());
-            };
-            if let Some(system) = deps.get_mut("system").and_then(|s| s.as_array_mut()) {
-                system.retain(|v| v.as_str() != Some(p.as_str()));
-                if system.is_empty() {
-                    deps.remove("system");
-                }
-            }
-            if deps.is_empty() {
-                f.doc.remove("deps");
-            }
-            f.save()
-        }
-        Written::Tool(t, Some(before)) => {
-            if let Some(tools) = f.doc.get_mut("tools").and_then(|d| d.as_table_like_mut()) {
-                tools.insert(t, before.clone());
-            }
-            f.save()
-        }
-        Written::Tool(t, None) => f.remove_from_table("tools", t).map(drop),
+        Written::Package(p) => f.remove_from_install("packages", p),
+        Written::Tool(t, before) => f.restore_tool(t, before.clone()),
     }
 }
 
@@ -1035,7 +1015,7 @@ mod tests {
         assert!(!asked(d).contains(&"apply_policy".to_string()));
 
         let e = replace(&mut Env::new(&ctx, "e"), "nope", old, false).unwrap_err();
-        assert!(format!("{e:#}").contains("`luoto status -e e`"), "{e:#}");
+        assert!(format!("{e:#}").contains("`umpio status -e e`"), "{e:#}");
     }
 
     /// An env left running across an upgrade keeps the helper it started with, which can't run
@@ -1087,7 +1067,7 @@ mod tests {
         // Its requests go unanswered, and the inspect after that doesn't find it running.
         let ctx = crate::sync::tests::running_env(dir.path(), "*) exit 1 ;;");
         let e = format!("{:#}", request(&ctx, "e", 1).unwrap_err());
-        assert_eq!(e, "env `e` is not running: `luoto up -e e` starts it");
+        assert_eq!(e, "env `e` is not running: `umpio up -e e` starts it");
         let e = format!("{:#}", reject(&ctx, "nope", 1, None).unwrap_err());
         assert!(e.contains("no env `nope`"), "{e}");
     }
@@ -1172,7 +1152,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rule_is_named_again_as_luoto_allow_takes_it() {
+    fn a_rule_is_named_again_as_umpio_allow_takes_it() {
         let tunnel = allowed(&["k8s.example.com:7443", "--tunnel"]).unwrap();
         assert_eq!(allow_args(&tunnel), "k8s.example.com --port 7443 --tunnel");
         assert_eq!(allow_args(&allowed(&["docs.rs"]).unwrap()), "docs.rs");
@@ -1281,7 +1261,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("organization baseline"), "{e}");
-        assert!(e.contains("`luoto allow -e t <host>`"), "{e}");
+        assert!(e.contains("`umpio allow -e t <host>`"), "{e}");
         assert!(risks(&policy, &Baseline::default(), &every, Asked::Allow("t")).is_ok());
 
         let db = pending("db.example.com", false);
@@ -1290,12 +1270,12 @@ mod tests {
         let e = risks(&policy, &held, &tunnel, Asked::Approve("t", db.id))
             .unwrap_err()
             .to_string();
-        assert!(e.contains("`luoto approve -e t 3 --inspect`"), "{e}");
+        assert!(e.contains("`umpio approve -e t 3 --inspect`"), "{e}");
         let e = risks(&policy, &held, &tunnel, Asked::Allow("t"))
             .unwrap_err()
             .to_string();
         assert!(
-            e.contains("`luoto allow -e t db.example.com --port 6443` allows it inspected"),
+            e.contains("`umpio allow -e t db.example.com --port 6443` allows it inspected"),
             "{e}"
         );
         let inspect = Narrowing {
@@ -1451,7 +1431,7 @@ mod tests {
             check(&asking(tool("node", "24")), &[], true),
             Ok(Some(Part::Tools))
         );
-        // What a project's `[deps] hosts` couldn't name never reaches the env's.
+        // What a project's `[install] hosts` couldn't name never reaches the env's.
         let e = check(&libgbm1, &host("*.com"), false).unwrap_err();
         assert!(e.contains("*.com"), "{e}");
         let preset = asking(Install::Preset { name: "npm".into() });
@@ -1472,18 +1452,18 @@ mod tests {
             value: None,
         });
         let e = check(&var, &[], false).unwrap_err();
-        assert!(e.contains("`luoto approve -e web 3`"), "{e}");
+        assert!(e.contains("`umpio approve -e web 3`"), "{e}");
         let done = AccessRequest {
             status: RequestStatus::Approved,
             ..libgbm1
         };
         assert!(check(&done, &[], false).is_err());
 
-        // `luoto approve --install-host` says so before it asks anything.
+        // `umpio approve --install-host` says so before it asks anything.
         for req in [pending("api.example", false), preset, var] {
             let why = install_hosts_refused("web", &req).unwrap();
             assert!(
-                why.contains("`luoto approve -e web 3` approves it without `--install-host`"),
+                why.contains("`umpio approve -e web 3` approves it without `--install-host`"),
                 "{why}"
             );
         }
@@ -1502,10 +1482,15 @@ mod tests {
         let file = paths.config.join("envs/web.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let read = || std::fs::read_to_string(&file).unwrap();
+        let v = crate::format::CURRENT;
         for text in [
-            "version = 2\n\n[deps]\nsystem = [\"git\"]\n\n[tools]\nnode = \"22\"\n",
-            "version = 2\n",
+            format!(
+                "version = {v}\n\n[install]\npackages = [\"git\"]\n\n[install.tools]\nnode = \"22\"\n"
+            ),
+            format!("version = {v}\n\n[install.tools]\nnode = \"22\"\n"),
+            format!("version = {v}\n"),
         ] {
+            let text = text.as_str();
             std::fs::write(&file, text).unwrap();
             for install in [package("libgbm1"), tool("node", "24"), tool("go", "1.23")] {
                 let mut f = EnvFile::load(&paths, "web").unwrap();
@@ -1516,14 +1501,18 @@ mod tests {
             }
         }
         // Hosts allowed while it ran stay; a package the config had before stays too.
-        std::fs::write(&file, "version = 2\n\n[deps]\nsystem = [\"git\"]\n").unwrap();
+        std::fs::write(
+            &file,
+            format!("version = {v}\n\n[install]\npackages = [\"git\"]\n"),
+        )
+        .unwrap();
         let mut f = EnvFile::load(&paths, "web").unwrap();
         assert!(write_install(&mut f, &package("git")).unwrap().is_none());
         let w = write_install(&mut f, &package("libgbm1")).unwrap().unwrap();
         f.add_install_hosts(&["dl.example".into()]).unwrap();
         take_back(&paths, "web", &w).unwrap();
         let cfg = EnvFile::load(&paths, "web").unwrap().cfg;
-        assert_eq!(cfg.deps.system, ["git"]);
-        assert_eq!(cfg.deps.hosts, ["dl.example"]);
+        assert_eq!(cfg.install.packages, ["git"]);
+        assert_eq!(cfg.install.hosts, ["dl.example"]);
     }
 }

@@ -2,9 +2,9 @@
 
 The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
 
-`~/.config/luoto/envs/<name>.toml` (on Windows, `~/.config/luoto` is `%APPDATA%\luoto\config`
-throughout). `luoto edit -e <name>` opens it in `$EDITOR` and applies it when you save; edited
-any other way, it applies at the next `luoto up`. The UI adds and removes rules. `version` in
+`~/.config/umpio/envs/<name>.toml` (on Windows, `~/.config/umpio` is `%APPDATA%\umpio\config`
+throughout). `umpio edit -e <name>` opens it in `$EDITOR` and applies it when you save; edited
+any other way, it applies at the next `umpio up`. The UI adds and removes rules. `version` in
 a config file is its format (1 when missing): older formats are read, and a file from a newer
 release is refused.
 
@@ -12,14 +12,14 @@ release is refused.
 presets = ["debian", "github", "github-releases", "toolchains", "npm"]   # see ../shared/presets/
 agents = ["claude"]           # with options: [agents.claude] tables (guides/agent-settings.md)
 ports = [5173]                # published by the gate itself (servers listening on all interfaces);
-                              # never luoto ui's own, 47878 and 47879
+                              # never umpio ui's own, 47878 and 47879
 # isolation = "container"     # default gVisor; this shares the VM's kernel, builds ~1.6× faster
-# sudo = false                # no way to root for the env's user (`luoto sudo off`)
+# sudo = false                # no way to root for the env's user (`umpio sudo off`)
 # idle_stop = "2h"            # default 30m; "off" disables
 # auto_forward = false        # don't forward listening ports to localhost here
 # transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
 
-[tools]                       # default toolchains; the project's own version files win
+[install.tools]               # default toolchains; the project's own version files win
 node = "lts"
 
 [workspace]
@@ -36,10 +36,10 @@ expires = "2026-12-01T00:00:00Z"
 # access = "write"            # every method, or a list (`["POST"]`); default: GET, HEAD, OPTIONS
 # port = 8443                 # that port only; default 80 and 443
 # mode = "tunnel"             # uninspected, for what isn't HTTP; `ws = true`: websockets
-# allow_private = true        # a host on your network or VPN (`luoto allow --private`)
-# note = "docs"               # why it is there; `luoto allow` writes all of these
+# allow_private = true        # a host on your network or VPN (`umpio allow --private`)
+# note = "docs"               # why it is there; `umpio allow` writes all of these
 
-[egress]                      # open: any HTTP(S) host no rule allows (`luoto egress open`)
+[egress]                      # open: any HTTP(S) host no rule allows (`umpio egress open`)
 open_until = "2026-12-01T15:00:00Z"   # or `open = true`: until you remove it
 
 [[deny]]                      # refused whatever allows it, a preset included
@@ -47,13 +47,13 @@ host = "registry.npmjs.org"
 paths = ["/-/npm/v1/security/**"]   # matched in any case; none: the whole host
 methods = ["POST"]            # none: every method
 
-[[mute]]                      # still denied, but left out of `luoto egress` and the UI
+[[mute]]                      # still denied, but left out of `umpio egress` and the UI
 host = "telemetry.example.com"   # `paths` mutes only those
 
 [credentials.github]          # a GitHub App: tokens minted per env, scoped to these repos
 app_id = "123456"             # (or `token = "<ref>"` for a fine-grained token)
 installation_id = 7890123
-private_key = "op://Dev/luoto-github-app/private key"
+private_key = "op://Dev/umpio-github-app/private key"
 repos = ["owner/repo"]        # read and write: pushes, pull requests
 read_repos = ["owner/lib"]    # fetched and read only (an App mints a read-only token for them)
 permissions = { contents = "write", pull_requests = "write" }
@@ -64,7 +64,7 @@ protected_branches = ["main"]
 token = "op://Dev/ado/pat"    # a PAT with Code (Read & write), Packaging (Read) for feeds
 repos = ["fabrikam/Apps/web"]    # `org/project/repo`, or the clone URL
 # read_repos = ["fabrikam/Apps/lib"]   # fetched only
-# feeds = ["fabrikam/Apps/packages"]   # installed from; `luoto feed add` writes these
+# feeds = ["fabrikam/Apps/packages"]   # installed from; `umpio feed add` writes these
 protected_branches = ["main"]
 
 [credentials.azure]           # Azure: az, terraform and the SDKs see a managed identity
@@ -108,14 +108,14 @@ token = "op://Dev/hcloud-web/token"
 [credentials.custom.stripe]   # any API: inject a header on one host
 host = "api.stripe.com"
 secret = "op://Dev/stripe-test/key"
-placeholder_env = { STRIPE_API_KEY = "sk_test_luoto_placeholder" }   # what the code reads
+placeholder_env = { STRIPE_API_KEY = "sk_test_umpio_placeholder" }   # what the code reads
 # header = "authorization", format = "Bearer {secret}" are the defaults
 write = true
 
-[servers.ocr]                 # a server code in the env calls: `luoto server add`
+[servers.ocr]                 # a server code in the env calls: `umpio server add`
 url = "http://localhost:9000" # as this machine reaches it; the env calls host.docker.internal
 paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
-token = "keyring:luoto/ocr"   # added by the gate; none for a keyless server
+token = "keyring:umpio/ocr"   # added by the gate; none for a keyless server
 # api = ["openai"]            # a known API's inference endpoints: anthropic, openai, ollama
 # param = "key"               # the token in the query instead of `authorization: Bearer`
 # ws = true                   # websockets too
@@ -127,7 +127,7 @@ DATABASE_URL = "op://Dev/local-db/url"
 [env]                         # plain environment variables in the env's shells
 RUST_LOG = "debug"
 
-[shares.code]                 # a folder kept live at /shares/<name>: `luoto share add`
+[shares.code]                 # a folder kept live at /shares/<name>: `umpio share add`
 from = "pipeline"             # an env, `pipeline:/workspace/jobs`, or a folder of this machine
 exclude = [".envrc"]          # left out besides what .gitignore leaves out
 include = ["dist/client/**"]  # taken back from what .gitignore leaves out
@@ -140,29 +140,29 @@ file = "~/certs/corp-ca.pem"  # or `pem = """…"""`, as accepting a project's [
 cpus = 4
 memory = "8g"
 
-[deps]                        # installed in the env on `up`
-system = ["postgresql-client"]                  # apt / apk / dnf, whichever the image has
+[install]                     # installed in the env on `up`
+packages = ["postgresql-client"]                # apt / apk / dnf, whichever the image has
 run = ["git config --global pull.rebase true"]  # as you, in your home; keep them repeatable
 hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 ```
 
-`config.toml` takes `[tools]`, `[deps]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
+`config.toml` takes `[install]`, `[[deny]]`, `[[mute]]`, `idle_stop`, `auto_forward`
 and `sudo` too, for every env, and `[agents.<name>]` options (`model`, `effort`, `args`, `headless_args`)
-for every env that has that agent; an env's own, and its `luoto.toml`'s, come on top.
+for every env that has that agent; an env's own, and its `umpio.toml`'s, come on top.
 An env's own file drops what those give it with `-name` in `presets`, `agents` and its
-`[deps]` lists; adding the thing again takes the drop out, `luoto agent rm` writes an agent's,
-and `luoto project suggest` keeps your drops out of the team's file. `config.toml` and a
-`luoto.toml` refuse a drop, having nothing under them. `luoto config show -e <env>` lists
-each setting the env applies and marks what `luoto up` leaves out: what its file drops, what
+`[install]` lists; adding the thing again takes the drop out, `umpio agent rm` writes an agent's,
+and `umpio project suggest` keeps your drops out of the team's file. `config.toml` and a
+`umpio.toml` refuse a drop, having nothing under them. `umpio config show -e <env>` lists
+each setting the env applies and marks what `umpio up` leaves out: what its file drops, what
 the baseline refuses, a rule past its `expires`; `--origin` adds where each came from (its
-file, its `luoto.toml`, `config.toml`, a library, the organization baseline, the default).
+file, its `umpio.toml`, `config.toml`, a library, the organization baseline, the default).
 
 ```toml
-presets = ["debian", "-npm"]  # all but the npm the project's luoto.toml gives
+presets = ["debian", "-npm"]  # all but the npm the project's umpio.toml gives
 agents = ["-codex"]
 
-[deps]
-system = ["-jq"]              # config.toml's jq, but not in this env
+[install]
+packages = ["-jq"]            # config.toml's jq, but not in this env
 ```
 
 Credentials go in each env's own file, so none reaches an env that doesn't name it. Ones that
@@ -190,34 +190,34 @@ oauth_token = "op://Private/claude/token"
 ```
 
 So does `dangerously_pull_on_stop` go only in each env's own file
-(`luoto pull --on-stop on|off` writes it;
+(`umpio pull --on-stop on|off` writes it;
 [headless runs](guides/headless.md#its-changes-in-your-folder) say what it writes and holds
-back, a project's manifests among the latter): `config.toml` and a `luoto.toml` refuse it,
+back, a project's manifests among the latter): `config.toml` and a `umpio.toml` refuse it,
 and an env without a folder on this machine can't have it. `notifications = false` there turns
-desktop [notifications](#notifications) off. `runtime = "container"` there (`luoto setup`
+desktop [notifications](#notifications) off. `runtime = "container"` there (`umpio setup`
 offers it) runs envs on Apple's `container` ([install.md](install.md)). `prune_after = "7d"`
-there (default `30d`) is how long a stopped env goes unused before `luoto prune --envs`
+there (default `30d`) is how long a stopped env goes unused before `umpio prune --envs`
 removes it ([leftover envs](guides/headless.md#leftover-envs)).
 
 A `[[deny]]` beats every allow: a preset's, a rule's, an approved request's. It applies to the
 HTTP(S) the gate reads: a tunnel rule can't cover a denied host, and SSH to
 `[credentials.ssh] hosts` doesn't pass through it. A `[[mute]]` is for telemetry you keep
-denied: its denials are still recorded, but stay out of `luoto egress`, the UI and the offers
-to allow them; `luoto egress --all` shows them.
+denied: its denials are still recorded, but stay out of `umpio egress`, the UI and the offers
+to allow them; `umpio egress --all` shows them.
 
 The gate checks every server's certificate against the public roots. A CA of your own is
 trusted where you name it: `[cas.<name>]` for its hosts (exact, or a wildcard under a domain of
 one owner's, never a public suffix nor a host the gate adds a credential on), a rule's `ca` for
 one host, and `cas = ["~/certs/company-root.pem"]` in `config.toml` for every host of every
-env, as a company network that inspects TLS needs; on macOS `luoto setup` offers the root CAs
+env, as a company network that inspects TLS needs; on macOS `umpio setup` offers the root CAs
 your Mac trusts beyond the public ones and keeps that file up to date. The dev container
 trusts them too, for what reaches it unread (a tunnel); a change restarts it on the next `up`.
-A project's CA comes as `[needs.ca.<name>]` in its `luoto.toml`, trusted once you accept it
-([projects](projects.md#team-settings-luototoml)).
+A project's CA comes as `[needs.ca.<name>]` in its `umpio.toml`, trusted once you accept it
+([projects](projects.md#team-settings-umpiotoml)).
 
 Secret refs: `op://…` (1Password CLI, desktop or service account), `vault://mount/path#field`
 (OpenBao / HashiCorp Vault), `keyring:service/account` (OS keychain), `env:NAME`, `file:path`.
-Sources are configured in `~/.config/luoto/config.toml`; with several 1Password accounts,
+Sources are configured in `~/.config/umpio/config.toml`; with several 1Password accounts,
 `?account=<account ID>` on a ref (or `[sources.op] account`) picks one. `[credentials.azure]`
 reads your `az` login itself, with no ref.
 
@@ -228,32 +228,32 @@ unlocks with Touch ID in any terminal: [how the questions go](agents.md#credenti
 
 `[servers.<name>]` is a server code in the env calls: an API on this machine, your network or
 the internet, at its exact host and port, its token added by the gate on that port only
-([servers](guides/servers.md)). `luoto server add <url> [--name] [--api] [--path] [--method]
-[--token <REF>]` adds one, `luoto server` lists them, `luoto server rm` removes one. With a
+([servers](guides/servers.md)). `umpio server add <url> [--name] [--api] [--path] [--method]
+[--token <REF>]` adds one, `umpio server` lists them, `umpio server rm` removes one. With a
 model API (`api = ["anthropic"]`, `["openai"]`) agents can start on it
 ([model servers](guides/model-servers.md)).
 
 `[sandbox_secrets]` are resolved on your machine at `up` and written to a memory-only file in
 the dev container that every shell loads; they leave with the container. Anything that only
 needs a token in an HTTP header belongs under `[credentials.custom.<name>]` instead, where the
-sandbox never sees it. `luoto var` sets and removes both `[env]` and `[sandbox_secrets]`
+sandbox never sees it. `umpio var` sets and removes both `[env]` and `[sandbox_secrets]`
 ([guide](guides/env-vars.md)).
 
 `[shares.<name>]` keeps a folder live at `/shares/<name>`: a folder of this machine or another
 env's `/workspace` (or a folder under it), relayed by the background watcher as each change
 settles, so the env's file watchers see it ([shares](guides/shares.md)).
-`luoto share add <folder or env> [--name <name>] [--include <glob>] [--exclude <glob>]` adds
-one, `luoto share` lists them, `luoto share sync` lists their sources again, `luoto share rm`
+`umpio share add <folder or env> [--name <name>] [--include <glob>] [--exclude <glob>]` adds
+one, `umpio share` lists them, `umpio share sync` lists their sources again, `umpio share rm`
 removes one and its folder. Nothing written at `/shares` goes back. A folder of this machine
 is inside your home folder, never home itself, a dot-folder or `~/Library`, or on a disk
 (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder (`.ssh`, `.aws`, …) or one
-inside it. Only the env's own file names one; `luoto import` leaves an archive's out.
+inside it. Only the env's own file names one; `umpio import` leaves an archive's out.
 
 A GitHub App needs only repository permissions such as Contents and Pull requests;
 Workflows, Actions, Secrets and Administration are refused
 ([why](../SECURITY.md#what-holds-the-line)). A branch whose commits change a workflow reaches
 GitHub only through you: in the env `sandbox request --push <branch>` asks,
-`luoto approve <id>` (or the request in `luoto ui`) shows its commits and what they change
+`umpio approve <id>` (or the request in `umpio ui`) shows its commits and what they change
 under `.github/`, and then pushes exactly that commit with your own git. Of those permissions
 only `actions = "read"` in `permissions` is taken, which lets the env read runs, their logs and
 artifacts (`gh run view --log`); a token reads them as it is. A token or App installation reaches one owner's
@@ -269,7 +269,7 @@ working as they are: SSH ones (`git@ssh.dev.azure.com:v3/…`, or a host alias f
 API by the repository's name (`…/_apis/git/repositories/<repo>/pullrequests`): opened,
 commented on, their title, description, draft state and target changed; completing them, and
 votes, stay with you. `az repos pr` addresses repos by ID, which the gate doesn't match.
-Its `feeds` (`luoto feed add`) are installed from with the same token, on every feed of their
+Its `feeds` (`umpio feed add`) are installed from with the same token, on every feed of their
 organizations, for reads ([guide](guides/package-feeds.md)).
 
 An Azure credential gives the env a managed identity: the gate answers the instance metadata
@@ -305,35 +305,35 @@ SSH sessions are unscoped by repository, so use a deploy key where that matters
 ## sudo
 
 The env's user has passwordless sudo, so tools and agents can install what they need, as on
-any machine. `sudo = false` (`luoto sudo off -e <env>`, or `luoto init --no-sudo`) leaves it no
+any machine. `sudo = false` (`umpio sudo off -e <env>`, or `umpio init --no-sudo`) leaves it no
 way to root: no sudo rule, and the dev container runs with `no-new-privileges`, so `sudo`, `su`
 and every other setuid program gain nothing. System packages then come only through installs
-you approve (`[deps] system`, a package the sandbox requests); toolchains and user installs
-(`npm i -g`, `pipx`) work as before. What luoto runs as root in the env (those installs, its
+you approve (`[install] packages`, a package the sandbox requests); toolchains and user installs
+(`npm i -g`, `pipx`) work as before. What umpio runs as root in the env (those installs, its
 own setup) runs in root's own environment, never the image's: a system PATH (with the image's
 own folders only where the user can't write), `HOME=/root`, and no loader or interpreter
-variables. It applies when the dev container is made anew (`luoto up --recreate`, which
-`luoto status` names until then), and the self-test checks it at every start. `config.toml`
-sets it for every env, a `luoto.toml` may turn it off but never on, and the env's own setting
-wins over both (`luoto sudo on` writes `sudo = true` over a `false` below it). Not on Apple's
+variables. It applies when the dev container is made anew (`umpio up --recreate`, which
+`umpio status` names until then), and the self-test checks it at every start. `config.toml`
+sets it for every env, a `umpio.toml` may turn it off but never on, and the env's own setting
+wins over both (`umpio sudo on` writes `sudo = true` over a `false` below it). Not on Apple's
 `container` yet, which sets no `no-new-privileges` on a container
-([apple/container#2162](https://github.com/apple/container/pull/2162)): `luoto up` refuses an
+([apple/container#2162](https://github.com/apple/container/pull/2162)): `umpio up` refuses an
 env with sudo off there.
 
 ```toml
-sudo = false                  # in an env's file, config.toml (every env) or a luoto.toml
+sudo = false                  # in an env's file, config.toml (every env) or a umpio.toml
 
-[deps]                        # system packages then come only from installs you approve
-system = ["postgresql-client"]
+[install]                     # system packages then come only from installs you approve
+packages = ["postgresql-client"]
 ```
 
 ## Organization baseline
 
-Whoever manages the machine can hold every env to a baseline that no env file, `luoto.toml`,
+Whoever manages the machine can hold every env to a baseline that no env file, `umpio.toml`,
 request or approval loosens. It is a file of the machine's, outside your folders:
-`/Library/Application Support/luoto/baseline.toml` on macOS, `/etc/luoto/baseline.toml` on
-Linux, `%ProgramData%\luoto\baseline.toml` on Windows (`<LUOTO_HOME>/baseline.toml` under
-`LUOTO_HOME`). Every key is optional; without the file nothing is held.
+`/Library/Application Support/umpio/baseline.toml` on macOS, `/etc/umpio/baseline.toml` on
+Linux, `%ProgramData%\umpio\baseline.toml` on Windows (`<UMPIO_HOME>/baseline.toml` under
+`UMPIO_HOME`). Every key is optional; without the file nothing is held.
 
 ```toml
 version = 2
@@ -342,14 +342,14 @@ tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over 
 gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
 ```
 
-`luoto allow`, `luoto approve`, `luoto egress open`, `luoto init` and the UI refuse what it
+`umpio allow`, `umpio approve`, `umpio egress open`, `umpio init` and the UI refuse what it
 holds, naming what it allows instead: one host, or a tunnel's host inspected. What an env has
-already is left out when its config applies, and `luoto up` and `luoto status` say so, each
-with the command that removes it; a `luoto.toml`'s rules left out show in its review and in
-`luoto status`. Under
+already is left out when its config applies, and `umpio up` and `umpio status` say so, each
+with the command that removes it; a `umpio.toml`'s rules left out show in its review and in
+`umpio status`. Under
 `gvisor = true` an env with `isolation = "container"` runs on gVisor, and none starts on a
-runtime without it (Docker, or podman before `luoto setup`). A file that doesn't load stops
-every command that applies a config, with its cause. `luoto status` and `luoto doctor` show
+runtime without it (Docker, or podman before `umpio setup`). A file that doesn't load stops
+every command that applies a config, with its cause. `umpio status` and `umpio doctor` show
 the baseline.
 
 ## Toolchains
@@ -370,7 +370,7 @@ providers' GitHub release downloads. Azure credentials for `plan` and `apply` co
 Cloudflare ones from `[credentials.<cloud>]` ([guide](guides/cloud-apis.md)); AWS and
 Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
 
-- `luoto init` reads the folder first and shows what it found (toolchains with the file that
+- `umpio init` reads the folder first and shows what it found (toolchains with the file that
   pins each, presets for the registries it uses) before creating anything. It looks three
   levels into subfolders (a monorepo's `frontend/` and `backend/`), skipping ignored,
   dependency, build and hidden folders, and samples (`examples/`, `fixtures/`, `testdata/`).
@@ -378,15 +378,15 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
   Python 3.14, and Java 17 for a Python dependency that runs on it (pyspark). `c` goes through the settings one at a time
   (isolation, presets, toolchains, agents and their credentials, ports); `--preset` and
   `--tool node=24` override what it detected. A new or empty folder has nothing to detect, so
-  `init` starts with those settings; `luoto up` in a folder without an env offers the same.
-  `luoto init` again in an env's folder offers what the project suggests now and the env lacks
+  `init` starts with those settings; `umpio up` in a folder without an env offers the same.
+  `umpio init` again in an env's folder offers what the project suggests now and the env lacks
   (it only adds).
 - `up` installs whatever the project now pins and the env lacks, in every folder that pins
-  something (checked offline, so it is quick when nothing changed). `[tools]` in the env or
-  `config.toml` gives defaults for tools the project doesn't pin; your own `~/.config/mise`
-  (via `~/.config/luoto/home/`) sits in between.
+  something (checked offline, so it is quick when nothing changed). `[install.tools]` in the
+  env, its `umpio.toml` or `config.toml` gives defaults for tools the project doesn't pin; your
+  own `~/.config/mise` (via `~/.config/umpio/home/`) comes between those and the project's.
 - A runtime the project names only in prose, such as Java for a pyspark project, goes in with
-  `luoto init --tool java=21` (or `java = "21"` under the env's `[tools]`): mise installs
+  `umpio init --tool java=21` (or `java = "21"` under the env's `[install.tools]`): mise installs
   Temurin 21, and `corretto-21` or `zulu-21` pick another vendor. A committed `.java-version`
   or `mise.toml` gives it to every clone.
 - Inside the env, you or an agent add a language with `mise use go@1.23` (it writes
@@ -399,37 +399,37 @@ Google Cloud ones aren't handled yet ([ROADMAP.md](../ROADMAP.md)).
 - The `go` preset opens the module proxy and checksum database, which fetch from whatever host
   a module path names, only for modules on code hosts and well-known module domains
   ([the list](../shared/presets/go.toml)). Another host's modules are denied by path; allowing
-  one takes `luoto allow proxy.golang.org --path '/<host>/**'` and
-  `luoto allow sum.golang.org --path '/lookup/<host>/**'`.
+  one takes `umpio allow proxy.golang.org --path '/<host>/**'` and
+  `umpio allow sum.golang.org --path '/lookup/<host>/**'`.
 - When an install is denied hosts the presets don't know, they are named with the question
-  whether to allow them for installs (saved to `[deps] hosts`), then the install runs again, as
-  long as each retry is denied new ones: `up` and `luoto approve` on a terminal, the request's
-  panel in `luoto ui` (the install's output shows in the
-  panel under the env's egress). Without a terminal, `luoto approve` leaves the
-  request pending and names `luoto approve <id> --install-host <host>`, which allows the host
+  whether to allow them for installs (saved to `[install] hosts`), then the install runs again, as
+  long as each retry is denied new ones: `up` and `umpio approve` on a terminal, the request's
+  panel in `umpio ui` (the install's output shows in the
+  panel under the env's egress). Without a terminal, `umpio approve` leaves the
+  request pending and names `umpio approve <id> --install-host <host>`, which allows the host
   before installing. An approved package or tool installs only its own part, so a tool that
   fails holds no package back.
-- `luoto installs` (and the installs section of an env in `luoto ui`) lists each toolchain and
+- `umpio installs` (and the installs section of an env in `umpio ui`) lists each toolchain and
   package the env installs, where it is asked for, whether the running env holds it, and why
-  its last install failed; `luoto logs installs` has what the installs printed.
+  its last install failed; `umpio logs installs` has what the installs printed.
 
-No runtime is baked into luoto-base. `npm i -g` and `pipx` install into `~/.local/bin`, which
+No runtime is baked into umpio-base. `npm i -g` and `pipx` install into `~/.local/bin`, which
 persists with the home volume, as do mise's toolchains.
 
-Verified by hand, from `luoto init` to a build or test run in the env: npm, Yarn 1 and 4, pnpm,
+Verified by hand, from `umpio init` to a build or test run in the env: npm, Yarn 1 and 4, pnpm,
 pip, uv, Poetry, Cargo, Go, Java (pyspark with `--tool java=21`), Terraform and OpenTofu
 (`init` and `plan`), and a Rust + Yarn + uv monorepo. Other toolchains mise installs are
 untested ([ROADMAP.md](../ROADMAP.md)).
 
 ## Shell
 
-`luoto shell` (and editor terminals over SSH) start the dev user's login shell: your host's
-own (fish, zsh or bash), or `shell = "zsh"` in `config.toml` or an env's config. luoto-base
+`umpio shell` (and editor terminals over SSH) start the dev user's login shell: your host's
+own (fish, zsh or bash), or `shell = "zsh"` in `config.toml` or an env's config. umpio-base
 ships defaults for all three: fzf (ctrl-r history, ctrl-t files, alt-c cd), mise, completion,
 and for zsh autosuggestions, syntax highlighting and a `user@env` prompt with the git branch.
 They are system-wide, so your own rc files override them.
 
-Your own config goes in `~/.config/luoto/home/`: `luoto up` copies it into every env's home
+Your own config goes in `~/.config/umpio/home/`: `umpio up` copies it into every env's home
 (symlinks followed, `.git` skipped), e.g. `.zshrc`, `.config/fish/`, `.config/starship.toml`,
 `.gitconfig`. Keep these files on the host: each `up` overwrites the copies in the env. It is
 a separate folder on purpose: rc files tend to export tokens, and everything there is readable by
@@ -441,17 +441,17 @@ task, with what is written into agents' settings for you:
 ## Editors
 
 Editors connect over SSH through the runtime (no network port). The host entries are in a
-file of their own, `~/.config/luoto/ssh_config`, updated on `luoto up`/`rm`; add one line at the
-top of `~/.ssh/config` and every env is reachable as `luoto-<env>`:
+file of their own, `~/.config/umpio/ssh_config`, updated on `umpio up`/`rm`; add one line at the
+top of `~/.ssh/config` and every env is reachable as `umpio-<env>`:
 
 ```text
-Include ~/.config/luoto/ssh_config
+Include ~/.config/umpio/ssh_config
 ```
 
 Above every `Host` block: one before it would give its settings (`ForwardAgent yes`) to envs,
-and `luoto open` warns.
+and `umpio open` warns.
 
-`luoto open` launches your editor on `luoto-<env>:/workspace`: `luoto open zed` (or `code`,
+`umpio open` launches your editor on `umpio-<env>:/workspace`: `umpio open zed` (or `code`,
 `cursor`; `--with zed` too), or
 `editor = "zed"` in `config.toml` (default: the first one installed). The editor's window runs
 on your machine; its language servers, extensions, tasks and terminals run in the sandbox.
@@ -466,12 +466,12 @@ data: one TOML file each in `shared/editors/`, whose `requires` lists what it ne
 the env has that. Install extensions in the remote window, where
 they are sandboxed; keep host-side ones to themes and keymaps.
 
-Terminal sessions (`luoto shell`, `luoto agent run`, a terminal workspace) keep your
+Terminal sessions (`umpio shell`, `umpio agent run`, a terminal workspace) keep your
 terminal's `TERM`. Where the env has no terminfo entry for it (Ghostty, kitty, WezTerm), your
 machine's is installed in the env user's `~/.terminfo`, and where it can't be, the session
 gets `xterm-256color`.
 
-A terminal workspace for agents runs in the env instead: `luoto open --with <name>` (`luoto
+A terminal workspace for agents runs in the env instead: `umpio open --with <name>` (`umpio
 open --help` lists them; `up` prints them as `agents:`) installs it there with mise on first
 use, through the gate, and attaches your terminal to it over SSH, in `/workspace`. The agents
 it starts are processes of the env, behind the gate; its session outlives the terminal, so
@@ -491,4 +491,4 @@ when the disk that holds envs runs low, and when an idle env's stop, or
 one that went unseen, pulled its files (`dangerously_pull_on_stop`: how
 many, into which folder, how many were held back). macOS asks once to allow
 them; Linux needs `notify-send`. Where they are off (`notifications = false` in
-`config.toml`) or missing, the bell in `luoto ui` gives browser notifications for requests.
+`config.toml`) or missing, the bell in `umpio ui` gives browser notifications for requests.

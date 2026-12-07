@@ -1,4 +1,4 @@
-//! gRPC end to end, against the container runtime this build's instance uses (`luoto-dev`),
+//! gRPC end to end, against the container runtime this build's instance uses (`umpio-dev`),
 //! with its images built (`just images`): `just e2e`. It makes one env there, named
 //! `e2e-grpc-<pid>`, and removes it again.
 //!
@@ -28,12 +28,12 @@ use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, 
 use rustls::pki_types::PrivateKeyDer;
 use tokio::sync::mpsc;
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 /// How a dev container names this machine.
 const THIS_MACHINE: &str = "host.docker.internal";
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -42,13 +42,13 @@ fn luoto(args: &[&str]) -> Output {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
     text
 }
 
@@ -57,7 +57,7 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
@@ -185,7 +185,7 @@ except grpc.RpcError as e:
 "#;
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs a container runtime and luoto's images; run with `just e2e`"]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 async fn a_grpc_client_in_the_env_is_inspected_on_its_way_to_an_internal_service() {
     let (ca_pem, tls) = server_tls();
     let dir = tempfile::tempdir().unwrap();
@@ -246,7 +246,7 @@ async fn a_grpc_client_in_the_env_is_inspected_on_its_way_to_an_internal_service
         .unwrap_or_else(|| panic!("no stream timing in:\n{out}"));
     assert!(out.contains("stream 3 ") && least >= 0.2, "{out}");
     assert!(
-        out.contains("denied PERMISSION_DENIED | luoto: egress blocked"),
+        out.contains("denied PERMISSION_DENIED | umpio: egress blocked"),
         "{out}"
     );
     assert!(out.contains("--path"), "the denial names the fix:\n{out}");

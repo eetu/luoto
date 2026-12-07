@@ -1971,35 +1971,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"luoto-frontend@workspace:.":
-  version: 0.0.0-use.local
-  resolution: "luoto-frontend@workspace:."
-  dependencies:
-    "@anarkisti/eslint-config": "npm:^1.1.0"
-    "@anthropic-ai/sdk": "npm:1.8.0"
-    "@axe-core/playwright": "npm:4.14.0"
-    "@fontsource-variable/inter": "npm:5.3.0"
-    "@fontsource-variable/space-grotesk": "npm:5.3.0"
-    "@lucide/svelte": "npm:^1.17.0"
-    "@playwright/test": "npm:^1.64.1"
-    "@sveltejs/adapter-static": "npm:^3.0.10"
-    "@sveltejs/kit": "npm:^2.63.0"
-    "@sveltejs/vite-plugin-svelte": "npm:^7.1.2"
-    "@xterm/addon-fit": "npm:0.11.0"
-    "@xterm/addon-unicode11": "npm:0.9.0"
-    "@xterm/xterm": "npm:6.0.0"
-    eslint: "npm:^10.4.0"
-    prettier: "npm:^3.8.3"
-    prettier-plugin-svelte: "npm:^4.0.1"
-    svelte: "npm:^5.56.3"
-    svelte-check: "npm:^4.6.0"
-    typescript: "npm:^6.0.3"
-    typescript-eslint: "npm:^8.60.1"
-    vite: "npm:^8.0.16"
-    vitest: "npm:^4.1.10"
-  languageName: unknown
-  linkType: soft
-
 "magic-string@npm:^0.30.11, magic-string@npm:^0.30.21, magic-string@npm:^0.30.5":
   version: 0.30.21
   resolution: "magic-string@npm:0.30.21"
@@ -2652,6 +2623,35 @@ __metadata:
   checksum: 10c0/2f25c74e65663c248fa1ade2b8459d9ce5372ff9dad07067310f132966ebec1d93f6c42f0baf77a6b6a7a91460463f708e6887013aaade22111037457c6b25df
   languageName: node
   linkType: hard
+
+"umpio-frontend@workspace:.":
+  version: 0.0.0-use.local
+  resolution: "umpio-frontend@workspace:."
+  dependencies:
+    "@anarkisti/eslint-config": "npm:^1.1.0"
+    "@anthropic-ai/sdk": "npm:1.8.0"
+    "@axe-core/playwright": "npm:4.14.0"
+    "@fontsource-variable/inter": "npm:5.3.0"
+    "@fontsource-variable/space-grotesk": "npm:5.3.0"
+    "@lucide/svelte": "npm:^1.17.0"
+    "@playwright/test": "npm:^1.64.1"
+    "@sveltejs/adapter-static": "npm:^3.0.10"
+    "@sveltejs/kit": "npm:^2.63.0"
+    "@sveltejs/vite-plugin-svelte": "npm:^7.1.2"
+    "@xterm/addon-fit": "npm:0.11.0"
+    "@xterm/addon-unicode11": "npm:0.9.0"
+    "@xterm/xterm": "npm:6.0.0"
+    eslint: "npm:^10.4.0"
+    prettier: "npm:^3.8.3"
+    prettier-plugin-svelte: "npm:^4.0.1"
+    svelte: "npm:^5.56.3"
+    svelte-check: "npm:^4.6.0"
+    typescript: "npm:^6.0.3"
+    typescript-eslint: "npm:^8.60.1"
+    vite: "npm:^8.0.16"
+    vitest: "npm:^4.1.10"
+  languageName: unknown
+  linkType: soft
 
 "undici@npm:^8.4.1":
   version: 8.12.3

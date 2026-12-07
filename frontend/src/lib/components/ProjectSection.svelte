@@ -4,8 +4,8 @@
   import LabelledLines from "$lib/components/LabelledLines.svelte";
   import { act, app } from "$lib/stores/app.svelte";
 
-  // The project's luoto.toml: team settings written in the repository (so possibly by code in
-  // the sandbox). They apply only once accepted here or with `luoto project`; a changed file
+  // The project's umpio.toml: team settings written in the repository (so possibly by code in
+  // the sandbox). They apply only once accepted here or with `umpio project`; a changed file
   // waits for review.
   const status = $derived(app.project);
 
@@ -15,16 +15,16 @@
     if (!env || !status) return;
     const sha = status.sha ?? undefined;
     await act(
-      action === "accept" ? "applying luoto.toml…" : "ignoring luoto.toml…",
+      action === "accept" ? "applying umpio.toml…" : "ignoring umpio.toml…",
       () => api.projectAction(env, action, sha),
-      action === "accept" ? "applied luoto.toml" : "luoto.toml is ignored",
+      action === "accept" ? "applied umpio.toml" : "umpio.toml is ignored",
     );
   }
 </script>
 
 {#if status && status.state !== "none"}
   <div class="section">
-    <p class="label">luoto.toml</p>
+    <p class="label">umpio.toml</p>
     {#if status.state === "accepted"}
       <p class="small muted">the project's settings apply</p>
       <div class="lines"><LabelledLines lines={status.current} /></div>
@@ -68,7 +68,7 @@
     {/if}
     {#if status.needs.length > 0}
       <p class="small muted">what it needs only you add, asked in a terminal:</p>
-      <CopyCommand cmd={`luoto project needs -e ${app.env}`} />
+      <CopyCommand cmd={`umpio project needs -e ${app.env}`} />
       <pre class="needs">{status.needs.join("\n\n")}</pre>
     {/if}
   </div>

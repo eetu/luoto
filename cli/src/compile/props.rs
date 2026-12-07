@@ -3,7 +3,7 @@
 //! else; no request carries two credentials in one place; client auth is stripped exactly
 //! where a credential applies; a known API opens its endpoints with its methods and nothing it
 //! keeps closed, unless the server's own `paths` say so; a provider's host keeps the provider's
-//! guards; a config that can't work is refused, naming what to change, and `luoto server add`
+//! guards; a config that can't work is refused, naming what to change, and `umpio server add`
 //! then leaves the file as it was; and a host reads the same however it is written.
 //!
 //! [`Model`] says what should happen from the config as a person wrote it and the data files
@@ -796,7 +796,7 @@ proptest! {
             (Err(_), Err(_)) => {}
             (a, b) => prop_assert!(
                 false,
-                "as luoto writes it: {:?}; as written: {:?}",
+                "as umpio writes it: {:?}; as written: {:?}",
                 a.err().map(|e| e.to_string()),
                 b.err().map(|e| e.to_string())
             ),
@@ -915,7 +915,7 @@ proptest! {
         }
     }
 
-    /// `luoto server add` with a server that can't work leaves the env's file as it was, and
+    /// `umpio server add` with a server that can't work leaves the env's file as it was, and
     /// with one that can, writes it.
     #[test]
     fn server_add_writes_only_a_server_that_works(

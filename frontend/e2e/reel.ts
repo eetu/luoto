@@ -20,7 +20,7 @@ const PALETTE =
 type Frame = { name: string; ms: number };
 
 /**
- * An animation of a real `luoto ui`: a screenshot per frame, each held for its own time, so
+ * An animation of a real `umpio ui`: a screenshot per frame, each held for its own time, so
  * the env's waits never show. Every frame is taken in both color schemes (the page and its
  * terminals follow the system's as it changes), so one run makes the light and the dark file
  * alike. Screenshots show no mouse: a drawn pointer moves to what is clicked.

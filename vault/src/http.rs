@@ -196,7 +196,7 @@ async fn handle(
 fn refuse(ev: &mut Event, e: CredentialError, failed: &str) -> Response<Full<Bytes>> {
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY);
     let (reason, message) = match e {
-        CredentialError::Locked => ("locked", "vault is locked; run `luoto vault unlock`".into()),
+        CredentialError::Locked => ("locked", "vault is locked; run `umpio vault unlock`".into()),
         CredentialError::NotBound => ("not_bound", "binding is not registered for this env".into()),
         CredentialError::Failed(m) => (failed, m),
     };

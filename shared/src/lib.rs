@@ -39,12 +39,12 @@ pub const SANDBOX: &str = crate::dir!(opt, "bin/sandbox");
 /// The dev container's CA bundle: the public roots and the gate's CA.
 pub const CA_BUNDLE: &str = crate::dir!(etc, "ca-bundle.pem");
 /// The start of the PATH of whatever the CLI runs as root in a dev container (`sandbox root`):
-/// an image's own PATH may name folders its user writes (luoto-base's `~/.local/bin` and mise's
+/// an image's own PATH may name folders its user writes (umpio-base's `~/.local/bin` and mise's
 /// shims).
 pub const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// This machine as the sandbox names it (a model server here). podman's hosts file and
 /// Docker's `host-gateway` give its address; on Apple's `container` nothing does, so the gate
-/// dials its own gateway for it (`LUOTO_HOST_GATEWAY`) and never asks DNS, which on a LAN may
+/// dials its own gateway for it (`UMPIO_HOST_GATEWAY`) and never asks DNS, which on a LAN may
 /// answer with another machine.
 pub const THIS_MACHINE: &str = "host.docker.internal";
 
@@ -67,8 +67,8 @@ pub const CA_VARS: [&str; 9] = [
 ];
 
 /// Whether the CLI sets variable `name` in every dev container itself (its proxy, CA bundle and
-/// `LUOTO_` names), so a value of the env's own would break it.
-pub fn luoto_sets(name: &str) -> bool {
+/// `UMPIO_` names), so a value of the env's own would break it.
+pub fn umpio_sets(name: &str) -> bool {
     name.starts_with(identity::ENV_PREFIX)
         || name == "NODE_USE_ENV_PROXY"
         || PROXY_VARS
@@ -111,9 +111,9 @@ pub fn variable_refused(name: &str) -> Option<String> {
         Some(format!(
             "`{name}` is not a variable name (letters, digits and `_`, not starting with a digit)"
         ))
-    } else if luoto_sets(name) {
+    } else if umpio_sets(name) {
         Some(format!(
-            "luoto sets `{name}` in every env itself (its proxy, CA bundle or own names)"
+            "umpio sets `{name}` in every env itself (its proxy, CA bundle or own names)"
         ))
     } else if SHELL_OWNS.contains(&name) {
         Some(format!("`{name}` is the shell's own"))

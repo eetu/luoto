@@ -159,8 +159,8 @@ pub fn risky(rel: &str) -> Option<&'static str> {
         ".devcontainer.json" => return Some("dev container definition run by your IDE"),
         "rust-analyzer.toml" => return Some("rust-analyzer runs the commands it names"),
         "bunfig.toml" => return Some("bun preloads the scripts it names"),
-        PROJECT_FILE => {
-            return Some("luoto applies its settings to an env made from this folder");
+        PROJECT_FILE | crate::from_luoto::PROJECT_FILE => {
+            return Some("umpio applies its settings to an env made from this folder");
         }
         ".gitattributes" | ".gitmodules" => return Some("git filters and submodule URLs"),
         ".mise.toml" | "mise.toml" | ".tool-versions" | ".mise.local.toml" | "mise.local.toml"
@@ -280,6 +280,8 @@ mod tests {
             "AGENTS.md",
             "CLAUDE.md",
             "agents.MD",
+            PROJECT_FILE,
+            "luoto.toml",
             ".github/workflows/ci.yml",
             ".github/workflows/sub/deploy.yaml",
         ] {
@@ -291,6 +293,7 @@ mod tests {
             "packages/app/AGENTS.md",
             "docs/CLAUDE.md",
             "tools/.mcp.json",
+            "api/luoto.toml",
             "sub/.github/workflows/ci.yml",
         ] {
             assert!(risky_nested(p).is_some(), "{p}");

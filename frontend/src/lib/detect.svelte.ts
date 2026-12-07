@@ -10,7 +10,7 @@ export type DetectQuery = { dir?: string; name?: string };
 export type Detection = {
   readonly proposal: Proposal | null;
   readonly error: string | null;
-  /** The proposal answers the current query: creating accepts its luoto.toml, so wait for this. */
+  /** The proposal answers the current query: creating accepts its umpio.toml, so wait for this. */
   readonly ready: boolean;
 };
 

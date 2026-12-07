@@ -1,4 +1,4 @@
-# luoto defaults for interactive zsh (system-wide; ~/.zshrc runs after this and wins).
+# umpio defaults for interactive zsh (system-wide; ~/.zshrc runs after this and wins).
 
 HISTFILE=~/.zsh_history
 HISTSIZE=100000

@@ -1,4 +1,4 @@
-//! A project's `[needs]`: what its luoto.toml says each developer gives their own env, and the
+//! A project's `[needs]`: what its umpio.toml says each developer gives their own env, and the
 //! questions `up` asks for it. A need is named in a list (`credentials = ["hetzner"]`,
 //! `github = ["acme/web"]`, `sandbox_secrets = ["DATABASE_URL"]`) or by a table of what the team
 //! knows of it, named as the need (`[needs.azure] subscriptions`, `[needs.custom.<name>] host`),
@@ -20,7 +20,7 @@ use crate::repos::Forge;
 use crate::text::{self, display};
 use crate::wizard::Mode;
 
-/// What a project's luoto.toml says each developer gives their own env.
+/// What a project's umpio.toml says each developer gives their own env.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Needs {
@@ -129,7 +129,7 @@ impl Need {
         out
     }
 
-    /// What is wrong with it as a luoto.toml wrote it.
+    /// What is wrong with it as a umpio.toml wrote it.
     fn check(&self) -> Result<(), String> {
         let word = |s: &str, extra: &[u8]| {
             !s.is_empty()
@@ -219,7 +219,7 @@ impl Need {
         }
     }
 
-    /// Its line in the review of the luoto.toml.
+    /// Its line in the review of the umpio.toml.
     fn review(&self) -> String {
         match self {
             Need::Github(r) => format!("GitHub push to {}", display(r)),
@@ -282,7 +282,7 @@ impl Need {
                      + tenant\nsubscriptions = [{subs}]"
                 )
             }
-            // Printed from a luoto.toml maybe not accepted yet: hosts as the gate compares
+            // Printed from a umpio.toml maybe not accepted yet: hosts as the gate compares
             // them, the certificate written anew.
             Need::Ca { name, hosts, pem } => format!(
                 "[cas.{}]\nhosts = [{}]\npem = \"\"\"\n{}\"\"\"",
@@ -290,7 +290,7 @@ impl Need {
                 quoted(&scopes(hosts).into_iter().collect::<Vec<_>>()),
                 pem_of(pem)
             ),
-            Need::Secret(s) => format!("`luoto var set -e {{env}} {s} --ref <REF>`"),
+            Need::Secret(s) => format!("`umpio var set -e {{env}} {s} --ref <REF>`"),
         }
     }
 
@@ -315,7 +315,7 @@ impl Need {
     }
 }
 
-/// The certificates alone of PEM text a luoto.toml gave, checked already.
+/// The certificates alone of PEM text a umpio.toml gave, checked already.
 fn pem_of(pem: &str) -> String {
     crate::trust::certs(pem)
         .unwrap_or_default()
@@ -453,7 +453,7 @@ fn exact_host(h: &str) -> bool {
     !h.contains(['*', '/', ' ']) && shared::host::normalize_host(h.trim()).is_ok()
 }
 
-/// What is wrong with `n`, a luoto.toml's.
+/// What is wrong with `n`, a umpio.toml's.
 pub fn check(n: &Needs) -> Result<()> {
     for need in Need::all(n) {
         if let Err(e) = need.check() {
@@ -515,9 +515,9 @@ fn grouped(env: &str, missing: &[Need]) -> Vec<String> {
 /// review, and asks only once.
 static LATER: std::sync::Mutex<BTreeSet<(String, String)>> = std::sync::Mutex::new(BTreeSet::new());
 
-/// What the env's accepted luoto.toml needs: on a terminal, each one its env's file lacks is
+/// What the env's accepted umpio.toml needs: on a terminal, each one its env's file lacks is
 /// asked (`Mode::Missing`, by `up` and `project apply`) or each one asked again from what it has
-/// (`Mode::Change`, `luoto project needs`), then written; without one, the snippets to add.
+/// (`Mode::Change`, `umpio project needs`), then written; without one, the snippets to add.
 /// Whether anything was written.
 pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
     let Some((_, p)) = crate::project::accepted(ctx, env) else {
@@ -548,7 +548,7 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
     if !crate::prompt::interactive() {
         if mode == Mode::Change {
             bail!(
-                "`luoto project needs -e {env}` asks on a terminal; without one, what gives the \
+                "`umpio project needs -e {env}` asks on a terminal; without one, what gives the \
                  env each:\n\n{}",
                 grouped(env, &asked).join("\n\n")
             );
@@ -599,7 +599,7 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
 /// The summary a need's question ends with.
 fn summary(env: &str, title: &str, rows: Vec<(&str, String)>) {
     let mut rows = rows;
-    rows.push(("change it", format!("luoto project needs -e {env}")));
+    rows.push(("change it", format!("umpio project needs -e {env}")));
     block!("{}", crate::prompt::summary(title, &rows));
 }
 
@@ -689,7 +689,7 @@ fn ask_custom(
     let host = host.trim().to_ascii_lowercase();
     let label = format!("The `{}` credential", display(name));
     let acct = format!("custom.{name}");
-    let title = format!("luoto custom {name}");
+    let title = format!("umpio custom {name}");
     let help = crate::prompt::menu_help(mode.esc());
     let ask = crate::wizard::SecretAsk {
         label: &label,
@@ -920,7 +920,7 @@ host = "api.stripe.com"
     }
 
     #[test]
-    fn what_a_luoto_toml_names_is_checked() {
+    fn what_a_umpio_toml_names_is_checked() {
         for bad in [
             "github = [\"acme\"]",
             "credentials = [\"a b\"]",
@@ -997,7 +997,7 @@ host = "api.stripe.com"
         assert!(
             s.last()
                 .unwrap()
-                .starts_with("`luoto var set -e web A --ref <REF>`")
+                .starts_with("`umpio var set -e web A --ref <REF>`")
         );
         assert_eq!(review(&n).len(), 6);
     }

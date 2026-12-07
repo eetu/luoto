@@ -7,20 +7,20 @@ import { createInterface } from "node:readline";
 
 import { expect, test } from "@playwright/test";
 
-// The page against a real `luoto ui` (`just test-ui-live`: the debug build, serving the built
+// The page against a real `umpio ui` (`just test-ui-live`: the debug build, serving the built
 // UI): its guard, its CSP, the lazy terminal chunk and the WebSocket's subprotocol, which the
 // `ui` project's mocks stand in for. The runtime is a stub in a home of its own: env `web`
 // runs, and its `sandbox pty` prints a line, then keeps what the page sends in a file. Echoing
 // it back instead would loop: the page acknowledges every byte it draws.
 
-const LUOTO =
-  process.env.LUOTO_BIN ?? join(import.meta.dirname, "..", "..", "target", "debug", "luoto");
+const UMPIO =
+  process.env.UMPIO_BIN ?? join(import.meta.dirname, "..", "..", "target", "debug", "umpio");
 
 const STUB = `#!/bin/sh
 here=$(dirname "$0")
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
-  ps) printf 'luoto-dev-web running\\nluoto-dev-web-gate running\\n' ;;
+  ps) printf 'umpio-dev-web running\\numpio-dev-web-gate running\\n' ;;
   container) [ "$2" = inspect ] && echo running ;;
   exec)
     case " $* " in
@@ -48,9 +48,9 @@ let ui: ChildProcess | null = null;
 let url = "";
 
 test.beforeAll(async () => {
-  dir = mkdtempSync(join(tmpdir(), "luoto-live-"));
+  dir = mkdtempSync(join(tmpdir(), "umpio-live-"));
   const bin = join(dir, "bin");
-  const config = join(dir, "luoto", "config");
+  const config = join(dir, "umpio", "config");
   const home = join(dir, "home");
   mkdirSync(bin);
   mkdirSync(join(config, "envs"), { recursive: true });
@@ -63,12 +63,12 @@ test.beforeAll(async () => {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     HOME: home,
-    LUOTO_HOME: join(dir, "luoto"),
+    UMPIO_HOME: join(dir, "umpio"),
     NO_COLOR: "1",
   };
-  delete env.LUOTO_RUNTIME;
+  delete env.UMPIO_RUNTIME;
   const port = await freePort();
-  const started = spawn(LUOTO, ["ui", "--port", String(port), "--no-open"], {
+  const started = spawn(UMPIO, ["ui", "--port", String(port), "--no-open"], {
     cwd: home,
     env,
     stdio: ["ignore", "pipe", "inherit"],
@@ -76,7 +76,7 @@ test.beforeAll(async () => {
   ui = started;
   // It prints its link once it listens.
   url = await new Promise<string>((done, fail) => {
-    started.on("exit", (code) => fail(new Error(`luoto ui ended (${code}) before its link`)));
+    started.on("exit", (code) => fail(new Error(`umpio ui ended (${code}) before its link`)));
     createInterface({ input: started.stdout! }).on("line", (line) => {
       const at = line.indexOf("http://");
       if (at >= 0 && line.includes("#token=")) done(line.slice(at).trim());
@@ -108,7 +108,7 @@ test("the page fetches nothing off this machine, its fonts included", async ({ p
   expect(off).toEqual([]);
 });
 
-test("a terminal opens in a real luoto ui, its bytes crossing both ways", async ({ page }) => {
+test("a terminal opens in a real umpio ui, its bytes crossing both ways", async ({ page }) => {
   // Script errors, and what the CSP or the socket refused; the stub's runtime fails the env
   // panel's own calls, which say so as failed requests.
   const said: string[] = [];
@@ -125,7 +125,7 @@ test("a terminal opens in a real luoto ui, its bytes crossing both ways", async 
     .click();
   const rows = page.getByRole("region", { name: "panel" }).locator(".xterm-rows");
   // Drawn: the chunk loaded under the CSP, the socket upgraded with the token as its
-  // subprotocol and the server's `luoto` answer, and output arrived binary.
+  // subprotocol and the server's `umpio` answer, and output arrived binary.
   await expect(rows).toContainText("ready in the env");
 
   await page.keyboard.type("ok");

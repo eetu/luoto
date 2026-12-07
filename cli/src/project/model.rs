@@ -1,4 +1,4 @@
-//! What a luoto.toml holds: parsed, validated, and layered under the env's own config.
+//! What a umpio.toml holds: parsed, validated, and layered under the env's own config.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,7 @@ use shared::identity::PROJECT_FILE;
 use shared::policy::{Deny, Rule, RuleOrigin, rule_error};
 use shared::{presets, profiles};
 
-use crate::config::{Deps, EnvConfig, Repo, extend_unique};
+use crate::config::{EnvConfig, Install, Repo, extend_unique};
 use crate::deps;
 use crate::text::display;
 
@@ -33,7 +33,7 @@ pub struct ProjectConfig {
     #[serde(default, skip_serializing_if = "crate::config::Agents::is_empty")]
     pub agents: crate::config::Agents,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
-    pub deps: Deps,
+    pub install: Install,
     #[serde(default, skip_serializing_if = "crate::config::is_default")]
     pub needs: crate::needs::Needs,
     /// Repositories cloned beside the project in the env, each at `/workspace/<name>`.
@@ -51,8 +51,9 @@ pub struct ProjectRepo {
 }
 
 pub fn parse(text: &str) -> Result<ProjectConfig> {
-    // No step so far changes what a luoto.toml may hold, so it is upgraded without a word; one
-    // that does shows the team the diff to commit (CLAUDE.md).
+    // The steps so far rename keys (`[deps]` is `[install]`) and change nothing a umpio.toml
+    // may hold, so it is upgraded without a word; one that does shows the team the diff to
+    // commit (CLAUDE.md).
     let up = crate::format::quietly(text)
         .with_context(|| format!("{PROJECT_FILE} is not valid TOML"))?;
     let mut table: toml::Table = up
@@ -71,7 +72,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     if table.contains_key("shares") {
         bail!(
             "{PROJECT_FILE} can't hold `shares`: which folders of a machine an env reads is each \
-             developer's own (`luoto share add`)"
+             developer's own (`umpio share add`)"
         );
     }
     if table.contains_key("mute") {
@@ -83,17 +84,14 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     if table.contains_key("egress") {
         bail!(
             "{PROJECT_FILE} can't hold `egress`: only you open an env's egress, for a while \
-             (`luoto egress open`)"
+             (`umpio egress open`)"
         );
-    }
-    if table.contains_key("tools") {
-        bail!("{PROJECT_FILE} doesn't take [tools]: pin toolchains in mise.toml or .tool-versions");
     }
     if table.contains_key("workspace") || table.contains_key("dangerously_pull_on_stop") {
         bail!(
             "{PROJECT_FILE} can't hold `workspace` or `dangerously_pull_on_stop`: whether an env's \
              files land in a folder of yours with nobody reviewing them is only yours to say \
-             (`luoto pull --on-stop on`)"
+             (`umpio pull --on-stop on`)"
         );
     }
     if let Some(repos) = table.get("repos").and_then(|r| r.as_table())
@@ -104,7 +102,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig> {
     {
         bail!(
             "{PROJECT_FILE}: repos.{}: a repository can't name your folders; give its `url`, or \
-             add your own copy with `luoto repo add <folder>`",
+             add your own copy with `umpio repo add <folder>`",
             display(name)
         );
     }
@@ -122,9 +120,9 @@ fn validate(p: &ProjectConfig) -> Result<()> {
         [
             ("presets", &p.presets),
             ("agents", &agents),
-            ("[deps] system", &p.deps.system),
-            ("[deps] run", &p.deps.run),
-            ("[deps] hosts", &p.deps.hosts),
+            ("[install] packages", &p.install.packages),
+            ("[install] run", &p.install.run),
+            ("[install] hosts", &p.install.hosts),
         ],
     )?;
     for n in &p.presets {
@@ -160,7 +158,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
         {
             bail!(
                 "{PROJECT_FILE}: agents.{}: `{}` turns off or loosens the agent's own prompts, \
-                 which only you do (`luoto agent run --yolo`, your env's own `args`)",
+                 which only you do (`umpio agent run --yolo`, your env's own `args`)",
                 display(name),
                 display(y)
             );
@@ -177,7 +175,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
             bail!("{PROJECT_FILE}: deny {}: {}", display(&d.host), display(&e));
         }
     }
-    deps::check(&p.deps, RuleOrigin::Sandbox).context(PROJECT_FILE)?;
+    deps::check(&p.install, RuleOrigin::Sandbox).context(PROJECT_FILE)?;
     crate::needs::check(&p.needs)?;
     if let Some(i) = &p.image
         && !i
@@ -205,7 +203,7 @@ fn validate(p: &ProjectConfig) -> Result<()> {
     Ok(())
 }
 
-/// Hex sha256 of a luoto.toml text: what the UI shows and later sends back to accept it.
+/// Hex sha256 of a umpio.toml text: what the UI shows and later sends back to accept it.
 pub fn sha(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))
 }
@@ -249,7 +247,7 @@ pub fn layer(cfg: &mut EnvConfig, p: &ProjectConfig) {
         .collect();
     denies.append(&mut cfg.deny);
     cfg.deny = denies;
-    cfg.deps = deps::merged(&p.deps, &cfg.deps);
+    cfg.install = deps::merged(&p.install, &cfg.install);
     for (name, r) in &p.repos {
         // The env's own repo of a name (a folder of yours, say) replaces the project's, also
         // when the two differ only by case.
@@ -282,20 +280,19 @@ mod tests {
     use crate::config::{EnvConfig, Repo};
 
     #[test]
-    fn refuses_secrets_tools_and_risky_rules() {
+    fn refuses_secrets_and_risky_rules() {
         assert!(parse("[credentials.github]\ntoken = \"op://x\"").is_err());
         assert!(parse("[credentials.azure]\nsubscriptions = [\"x\"]").is_err());
         assert!(parse("[sandbox_secrets]\nX = \"op://x\"").is_err());
-        assert!(parse("[tools]\nnode = \"22\"").is_err());
         assert!(parse("[[allow]]\nhost = \"*\"").is_err());
         assert!(parse("[[allow]]\nhost = \"10.0.0.0/8\"").is_err());
         assert!(parse("[[allow]]\nhost = \"db.internal\"\nallow_private = true").is_err());
         assert!(parse("presets = [\"nope\"]").is_err());
-        // Nothing lies under a luoto.toml to drop.
+        // Nothing lies under a umpio.toml to drop.
         for drop in [
             "presets = [\"-npm\"]",
             "agents = [\"-codex\"]",
-            "[deps]\nrun = [\"-x\"]",
+            "[install]\nrun = [\"-x\"]",
         ] {
             let err = parse(drop).unwrap_err();
             assert!(format!("{err:#}").contains("only an env's own"), "{err:#}");
@@ -325,6 +322,16 @@ mod tests {
         }
         assert!(parse("[agents.codex]\nargs = [\"--search\"]").is_ok());
         assert!(parse("[agents.claude]\nargs = [\"a\\u0007b\"]").is_err());
+    }
+
+    #[test]
+    fn a_teams_deps_is_its_install_held_to_the_same_rules() {
+        let p = parse("[deps]\nsystem = [\"libpq-dev\"]\nhosts = [\"dl.k8s.io\"]\n").unwrap();
+        assert_eq!(p.install.packages, ["libpq-dev"]);
+        assert_eq!(p.install.hosts, ["dl.k8s.io"]);
+        for wide in ["[deps]\nhosts = [\"*\"]\n", "[install]\nhosts = [\"*\"]\n"] {
+            assert!(parse(wide).is_err(), "{wide}");
+        }
     }
 
     #[test]
@@ -398,7 +405,7 @@ mod tests {
         };
         layer(&mut cfg, &p);
         assert_eq!(cfg.deny.len(), 2);
-        assert_eq!(cfg.deny[0].note.as_deref(), Some("luoto.toml: no audits"));
+        assert_eq!(cfg.deny[0].note.as_deref(), Some("umpio.toml: no audits"));
         assert_eq!(cfg.deny[1].host, "mine.example");
         assert_eq!(
             diff(&ProjectConfig::default(), &p),
@@ -419,8 +426,10 @@ mod tests {
 ports = [5173]
 [[allow]]
 host = "api.stripe.com"
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
+[install.tools]
+java = "21"
 [needs]
 github = ["acme/web"]
 credentials = ["anthropic"]
@@ -436,7 +445,8 @@ credentials = ["anthropic"]
         assert_eq!(cfg.presets, ["debian", "npm"]);
         assert_eq!(cfg.ports, [5173, 3000]);
         assert_eq!(cfg.allow[0].id.as_deref(), Some("project-1"));
-        assert_eq!(cfg.deps.system, ["libpq-dev"]);
+        assert_eq!(cfg.install.packages, ["libpq-dev"]);
+        assert_eq!(cfg.install.tools["java"].as_str(), Some("21"));
         let needs = crate::needs::snippets("web", &p.needs, &cfg, &Default::default());
         assert_eq!(needs.len(), 2);
         assert!(needs[0].contains("repos = [\"acme/web\"]"));
@@ -451,7 +461,7 @@ credentials = ["anthropic"]
         ] {
             let e = parse(text).unwrap_err();
             assert!(
-                format!("{e:#}").contains("luoto pull --on-stop on"),
+                format!("{e:#}").contains("umpio pull --on-stop on"),
                 "{text}: {e:#}"
             );
         }
@@ -489,7 +499,7 @@ credentials = ["anthropic"]
 
     #[test]
     fn the_launchpad_example_parses() {
-        let p = parse(include_str!("../../../docs/examples/launchpad/luoto.toml")).unwrap();
+        let p = parse(include_str!("../../../docs/examples/launchpad/umpio.toml")).unwrap();
         assert_eq!(p.repos.len(), 4);
     }
 }

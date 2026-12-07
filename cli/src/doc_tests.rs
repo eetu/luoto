@@ -1,6 +1,6 @@
 //! The docs as tests: every TOML block in README.md, SECURITY.md and docs/ loads as the file it
-//! shows (an env's file, a `luoto.toml`, `config.toml` or the organization baseline), and
-//! every `luoto …` command they show parses as the CLI's command line, so a renamed key or flag
+//! shows (an env's file, a `umpio.toml`, `config.toml` or the organization baseline), and
+//! every `umpio …` command they show parses as the CLI's command line, so a renamed key or flag
 //! can't outlive its docs.
 
 use std::path::{Path, PathBuf};
@@ -79,7 +79,7 @@ fn real_certificates(text: &str) -> String {
     out
 }
 
-/// Whether `text` loads as an env's file, a `luoto.toml`, `config.toml` or the organization
+/// Whether `text` loads as an env's file, a `umpio.toml`, `config.toml` or the organization
 /// baseline, or why not.
 fn loads(text: &str) -> Result<(), String> {
     let text = &real_certificates(text);
@@ -90,7 +90,7 @@ fn loads(text: &str) -> Result<(), String> {
     match (env, project, global, baseline) {
         (Ok(()), _, _, _) | (_, Ok(()), _, _) | (_, _, Ok(()), _) | (_, _, _, Ok(())) => Ok(()),
         (Err(e), Err(p), Err(g), Err(b)) => Err(format!(
-            "as an env's file: {e:#}\n  as a luoto.toml: {p:#}\n  as config.toml: {g:#}\n  \
+            "as an env's file: {e:#}\n  as a umpio.toml: {p:#}\n  as config.toml: {g:#}\n  \
              as the baseline: {b:#}"
         )),
     }
@@ -211,13 +211,13 @@ fn names_a_command(e: &clap::Error, args: &[String]) -> bool {
     }
 }
 
-/// Every `luoto …` command in `text`: the lines of console blocks after `$ `, and code spans.
+/// Every `umpio …` command in `text`: the lines of console blocks after `$ `, and code spans.
 fn commands(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     for (start, block) in blocks(text, "console") {
         for (i, l) in block.lines().enumerate() {
             if let Some(cmd) = l.trim_start().strip_prefix("$ ")
-                && cmd.starts_with("luoto ")
+                && cmd.starts_with("umpio ")
             {
                 out.push((start + 1 + i, cmd.to_string()));
             }
@@ -234,13 +234,13 @@ fn commands(text: &str) -> Vec<(usize, String)> {
         }
         // An indented code block's line.
         if let Some(cmd) = line.strip_prefix("    ")
-            && cmd.trim_start().starts_with("luoto ")
+            && cmd.trim_start().starts_with("umpio ")
         {
             out.push((n + 1, cmd.trim_start().to_string()));
             continue;
         }
         for (i, span) in line.split('`').enumerate() {
-            if i % 2 == 1 && span.starts_with("luoto ") {
+            if i % 2 == 1 && span.starts_with("umpio ") {
                 out.push((n + 1, span.to_string()));
             }
         }
@@ -249,7 +249,7 @@ fn commands(text: &str) -> Vec<(usize, String)> {
 }
 
 #[test]
-fn every_luoto_command_in_the_docs_parses() {
+fn every_umpio_command_in_the_docs_parses() {
     let mut failed = Vec::new();
     let mut checked = 0;
     for file in docs() {
@@ -294,7 +294,7 @@ fn every_command_the_ui_shows_parses_whole() {
     assert!(lines.len() > 20, "only {} commands", lines.len());
     assert!(
         failed.is_empty(),
-        "commands the UI shows that luoto doesn't take:\n{}",
+        "commands the UI shows that umpio doesn't take:\n{}",
         failed.join("\n")
     );
 }
@@ -303,25 +303,25 @@ fn every_command_the_ui_shows_parses_whole() {
 fn a_command_as_written_becomes_its_argv() {
     let v = |s: &str| argv(s).unwrap();
     assert_eq!(
-        v("luoto share add <folder or env> [--name <name>] # a note"),
-        ["luoto", "share", "add", "x"]
+        v("umpio share add <folder or env> [--name <name>] # a note"),
+        ["umpio", "share", "add", "x"]
     );
-    assert_eq!(v("luoto approve <id>"), ["luoto", "approve", "1"]);
+    assert_eq!(v("umpio approve <id>"), ["umpio", "approve", "1"]);
     // A renamed flag is caught, a command named in prose is not.
-    let stale = v("luoto share add --from pipeline");
+    let stale = v("umpio share add --from pipeline");
     let Err(e) = crate::Cli::try_parse_from(&stale) else {
         panic!("a removed flag parsed")
     };
     assert!(!names_a_command(&e, &stale));
-    let named = v("luoto feed add");
+    let named = v("umpio feed add");
     let Err(e) = crate::Cli::try_parse_from(&named) else {
         panic!("a call without its argument parsed")
     };
     assert!(names_a_command(&e, &named));
     assert_eq!(
-        v("luoto server add http://localhost:9000 --path '/v1/**'"),
+        v("umpio server add http://localhost:9000 --path '/v1/**'"),
         [
-            "luoto",
+            "umpio",
             "server",
             "add",
             "http://localhost:9000",
@@ -329,5 +329,5 @@ fn a_command_as_written_becomes_its_argv() {
             "/v1/**"
         ]
     );
-    assert!(argv("luoto agent auth …").is_none());
+    assert!(argv("umpio agent auth …").is_none());
 }

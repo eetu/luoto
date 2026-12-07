@@ -1,4 +1,4 @@
-//! A luoto.toml drafted from an env's own config, for the team.
+//! A umpio.toml drafted from an env's own config, for the team.
 
 use anyhow::{Context, Result};
 use shared::identity::PROJECT_FILE;
@@ -8,7 +8,7 @@ use super::model::{ProjectConfig, ProjectRepo, parse};
 use crate::config::{EnvConfig, extend_unique};
 use crate::text::display;
 
-/// A luoto.toml for the team from what an env has: `luoto project suggest`.
+/// A umpio.toml for the team from what an env has: `umpio project suggest`.
 #[derive(Debug)]
 pub struct Suggestion {
     pub config: ProjectConfig,
@@ -18,7 +18,7 @@ pub struct Suggestion {
     pub left_out: Vec<String>,
 }
 
-/// The settings `env` works with that a team can share: the accepted luoto.toml's, with the
+/// The settings `env` works with that a team can share: the accepted umpio.toml's, with the
 /// env's own file (`own`) on top. Rules the CLI adds itself (a preset's, an agent's, a
 /// credential's) compile from the config and aren't in it, so none is copied as a rule.
 /// Nothing personal or secret goes in, and the text passes `parse`.
@@ -56,14 +56,18 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
     extend_unique(&mut p.deny, own.deny.iter().cloned());
 
-    extend_unique(&mut p.deps.system, own.deps.system.iter().cloned());
-    extend_unique(&mut p.deps.run, own.deps.run.iter().cloned());
-    for h in &own.deps.hosts {
+    extend_unique(
+        &mut p.install.packages,
+        own.install.packages.iter().cloned(),
+    );
+    extend_unique(&mut p.install.run, own.install.run.iter().cloned());
+    for h in &own.install.hosts {
         match rule_error(&Rule::read(h), RuleOrigin::Sandbox) {
             Some(i) => left_out.push(format!("install host {}: {}", display(h), i.message)),
-            None => extend_unique(&mut p.deps.hosts, [h.clone()]),
+            None => extend_unique(&mut p.install.hosts, [h.clone()]),
         }
     }
+    p.install.tools.extend(own.install.tools.clone());
 
     let mut folders = Vec::new();
     for (name, r) in &own.workspace.repos {
@@ -111,17 +115,6 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
             display(&own.drops.names().join(", "))
         ));
     }
-    if !own.tools.is_empty() {
-        let tools: Vec<String> = own
-            .tools
-            .iter()
-            .map(|(k, v)| display(&format!("{k} = {v}")))
-            .collect();
-        left_out.push(format!(
-            "toolchain defaults ({}): the project pins toolchains in mise.toml",
-            tools.join(", ")
-        ));
-    }
     let c = &own.credentials;
     let mut creds: Vec<String> = Vec::new();
     if !c.github.is_empty() {
@@ -164,12 +157,12 @@ pub fn suggest(env: &str, own: &EnvConfig, accepted: Option<&ProjectConfig>) -> 
     }
 
     let text = format!(
-        "# Suggested by `luoto project suggest` from env `{env}`: the settings it works with that a\n\
+        "# Suggested by `umpio project suggest` from env `{env}`: the settings it works with that a\n\
          # team can share. Review it before you commit it: everyone who accepts it allows this.\n\n{}",
         toml::to_string(&p).with_context(|| format!("write the suggested {PROJECT_FILE}"))?
     );
     parse(&text)
-        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass luoto's checks"))?;
+        .with_context(|| format!("the suggested {PROJECT_FILE} doesn't pass umpio's checks"))?;
     Ok(Suggestion {
         config: p,
         text,
@@ -215,7 +208,7 @@ open = true
 [agents.claude]
 model = "opus"
 
-[tools]
+[install.tools]
 node = "lts"
 
 [workspace]
@@ -290,20 +283,20 @@ DATABASE_URL = "op://Dev/db/url"
 [env]
 RUST_LOG = "debug"
 
-[deps]
-system = ["libpq-dev"]
+[install]
+packages = ["libpq-dev"]
 run = ["git config --global pull.rebase true"]
 hosts = ["dl.k8s.io", "*"]
 "#;
 
     #[test]
-    fn a_suggestion_parses_as_a_luoto_toml_and_keeps_nothing_personal() {
+    fn a_suggestion_parses_as_a_umpio_toml_and_keeps_nothing_personal() {
         let own: EnvConfig = toml::from_str(FULL_ENV).unwrap();
         let s = suggest("web", &own, None).unwrap();
         assert_eq!(parse(&s.text).unwrap(), s.config);
         assert!(
             s.text
-                .starts_with("# Suggested by `luoto project suggest` from env `web`")
+                .starts_with("# Suggested by `umpio project suggest` from env `web`")
         );
         for secret in [
             "op://",
@@ -330,8 +323,9 @@ hosts = ["dl.k8s.io", "*"]
         assert_eq!(p.allow[1].note.as_deref(), Some("approved request #3"));
         assert_eq!(p.allow[2].mode, Mode::Tunnel);
         assert_eq!(p.deny.len(), 1);
-        assert_eq!(p.deps.hosts, ["dl.k8s.io"]);
-        assert_eq!(p.deps.run.len(), 1);
+        assert_eq!(p.install.hosts, ["dl.k8s.io"]);
+        assert_eq!(p.install.run.len(), 1);
+        assert_eq!(p.install.tools["node"].as_str(), Some("lts"));
         assert_eq!(p.repos.keys().collect::<Vec<_>>(), ["api"]);
         assert_eq!(p.repos["api"].branch.as_deref(), Some("dev"));
         assert_eq!(p.needs, crate::needs::Needs::default());
@@ -345,7 +339,6 @@ hosts = ["dl.k8s.io", "*"]
             "repo lib: your folder",
             "repo lan:",
             "image localhost/mine:dev",
-            "toolchain defaults (node = \"lts\")",
             "credentials (github, azure_devops, anthropic, custom.stripe)",
             "sandbox secrets (DATABASE_URL)",
             "1 mute ",
@@ -356,7 +349,7 @@ hosts = ["dl.k8s.io", "*"]
     }
 
     #[test]
-    fn a_suggestion_keeps_the_accepted_luoto_toml_under_the_envs_own() {
+    fn a_suggestion_keeps_the_accepted_umpio_toml_under_the_envs_own() {
         let accepted = parse(
             r#"presets = ["npm"]
 image = "ghcr.io/acme/dev:1"
@@ -366,7 +359,7 @@ note = "payments test API"
 [agents.claude]
 model = "sonnet"
 effort = "high"
-[deps]
+[install]
 run = ["make setup"]
 [needs]
 credentials = ["anthropic"]
@@ -388,7 +381,7 @@ note = "payments test API"
 [[allow]]
 id = "r2"
 host = "pypi.org"
-[deps]
+[install]
 run = ["make setup"]
 [workspace.repos.API]
 dir = "/home/me/api"
@@ -406,7 +399,7 @@ branch = "next"
         assert_eq!(claude.model.as_deref(), Some("opus"));
         assert_eq!(claude.effort.as_deref(), Some("high"));
         assert_eq!(p.allow.len(), 2);
-        assert_eq!(p.deps.run, ["make setup"]);
+        assert_eq!(p.install.run, ["make setup"]);
         assert_eq!(p.needs.credentials, ["anthropic"]);
         assert_eq!(p.repos.keys().collect::<Vec<_>>(), ["WEB", "api"]);
         assert_eq!(p.repos["WEB"].branch.as_deref(), Some("next"));

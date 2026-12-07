@@ -1,4 +1,4 @@
-//! A project's own `luoto.toml`: what the team says the project needs — registries and APIs
+//! A project's own `umpio.toml`: what the team says the project needs — registries and APIs
 //! to reach, ports, system packages, agents, and the credentials each developer fills in.
 //!
 //! Whoever can write the repository writes this file, code in the sandbox included (it writes
@@ -7,7 +7,7 @@
 //! applies only after the user accepts the difference. It cannot hold credentials or secret
 //! refs, and its rules pass the same checks as the sandbox's access requests. Its denies only
 //! tighten; it can't mute, which would hide denials from the user.
-//! Layering: config.toml < the accepted luoto.toml < the env's own config.
+//! Layering: config.toml < the accepted umpio.toml < the env's own config.
 
 mod model;
 mod review;
@@ -21,7 +21,7 @@ use serde::Serialize;
 pub use self::model::{ProjectConfig, layer, parse, sha};
 pub use self::review::{
     CopyChoice, FolderCopy, Take, accept, accepted, apply, declined_path, folder_copy, forget,
-    ignore, read_env, read_host, review, set_taken, snapshot_path, status, status_of,
+    ignore, read_env_named, read_host, review, set_taken, snapshot_path, status, status_of,
     take_from_folder, taken_intact, write_env, write_host,
 };
 pub use self::show::{deny_line, diff, print_entries, rule_line, summary_under};
@@ -29,11 +29,11 @@ pub use self::suggest::suggest;
 
 pub const FILE: &str = shared::identity::PROJECT_FILE;
 
-/// Where an env stands with its project's luoto.toml.
+/// Where an env stands with its project's umpio.toml.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum State {
-    /// The project has no luoto.toml.
+    /// The project has no umpio.toml.
     None,
     Accepted,
     /// It differs from the accepted one.
@@ -74,7 +74,7 @@ impl Status {
     }
 }
 
-/// Where the project's luoto.toml is read now.
+/// Where the project's umpio.toml is read now.
 #[derive(Debug, PartialEq)]
 enum Source {
     /// The running env's workspace, where the work happens.
@@ -88,7 +88,7 @@ enum Source {
 }
 
 fn source(running: bool, ws: &crate::config::Workspace) -> Source {
-    // A workspace of repos has no luoto.toml of its own: one at /workspace is only what the
+    // A workspace of repos has no umpio.toml of its own: one at /workspace is only what the
     // sandbox wrote there.
     if ws.dir.is_none() && ws.url.is_none() {
         return Source::Nothing;
@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stopped_env_without_a_folder_has_its_luoto_toml_unread() {
+    fn a_stopped_env_without_a_folder_has_its_umpio_toml_unread() {
         let remote = crate::config::Workspace {
             url: Some("acme/web".into()),
             ..Default::default()
@@ -125,7 +125,7 @@ mod tests {
             Source::Host(dir.path().canonicalize().unwrap())
         );
         let gone = crate::config::Workspace {
-            dir: Some("/nonexistent/luoto-test".into()),
+            dir: Some("/nonexistent/umpio-test".into()),
             ..Default::default()
         };
         assert_eq!(source(false, &gone), Source::Nothing);

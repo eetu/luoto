@@ -1,4 +1,4 @@
-//! `luoto feed`: the package feeds an env installs from, each in its service's credential
+//! `umpio feed`: the package feeds an env installs from, each in its service's credential
 //! (`packages`): Azure DevOps `[credentials.azure_devops] feeds`, GitHub Packages
 //! `[[credentials.github]] feeds`, Gitea, Forgejo and GitLab `[[credentials.git]] feeds`,
 //! with the token the gate adds on them.
@@ -41,14 +41,14 @@ fn feeds(cfg: &EnvConfig) -> Vec<Feed> {
     azure.chain(github).chain(forge).collect()
 }
 
-/// `luoto feed list`.
+/// `umpio feed list`.
 pub fn list(env_name: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let f = EnvFile::load(&ctx.paths, env_name)?;
     let all = feeds(&f.cfg);
     if all.is_empty() {
         out!(
-            "env `{env_name}` installs from no private feed (`luoto feed add -e {env_name} <feed URL>`)"
+            "env `{env_name}` installs from no private feed (`umpio feed add -e {env_name} <feed URL>`)"
         );
     }
     for feed in all {
@@ -58,7 +58,7 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto feed add`: the feed into its service's credential, created with `token` (asked
+/// `umpio feed add`: the feed into its service's credential, created with `token` (asked
 /// for on a terminal) when the env has none for it; applied at once to a running env.
 pub fn add(
     env_name: &str,
@@ -113,7 +113,7 @@ pub fn add(
         Feed::Forge { host, .. } => forge_cred(&f.cfg, host).and_then(|g| g.token.clone()),
     };
     let scripted = format!(
-        "luoto feed add -e {env_name} {} --token <REF>",
+        "umpio feed add -e {env_name} {} --token <REF>",
         entry.trim()
     );
     let token = match (token, &have) {
@@ -213,7 +213,7 @@ pub fn add(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `luoto feed rm`.
+/// `umpio feed rm`.
 pub fn rm(env_name: &str, entry: &str) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let feed = packages::parse(entry)?;
@@ -231,7 +231,7 @@ pub fn rm(env_name: &str, entry: &str) -> Result<ExitCode> {
     };
     if !removed {
         bail!(
-            "env `{env_name}` doesn't install from `{}` (`luoto feed list -e {env_name}` lists \
+            "env `{env_name}` doesn't install from `{}` (`umpio feed list -e {env_name}` lists \
              its feeds)",
             feed.label()
         );
@@ -353,7 +353,7 @@ enum Applies {
     AtRestart,
 }
 
-/// The closing summary of `luoto feed add`; `applied`, when the env takes it (`None`: nothing
+/// The closing summary of `umpio feed add`; `applied`, when the env takes it (`None`: nothing
 /// changed).
 fn summary(
     env: &str,
@@ -392,16 +392,16 @@ fn summary(
     }
     match applied {
         Some(Applies::Now) => rows.push(("applied", "now".into())),
-        Some(Applies::AtUp) => rows.push(("applies", format!("at `luoto up -e {env}`"))),
+        Some(Applies::AtUp) => rows.push(("applies", format!("at `umpio up -e {env}`"))),
         Some(Applies::AtRestart) => rows.push((
             "applies",
-            format!("at `luoto up -e {env}` (its gate takes a new CA as it starts)"),
+            format!("at `umpio up -e {env}` (its gate takes a new CA as it starts)"),
         )),
         None => {}
     }
     rows.push((
         "remove it",
-        format!("luoto feed rm -e {env} {}", feed.label()),
+        format!("umpio feed rm -e {env} {}", feed.label()),
     ));
     crate::prompt::summary(&format!("feed {}", feed.label()), &rows)
 }

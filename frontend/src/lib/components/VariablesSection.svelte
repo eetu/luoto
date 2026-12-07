@@ -10,9 +10,9 @@
     <p class="label">variables</p>
     {#if d.variables.length === 0}
       <p class="muted small">
-        none of your own; a plain one, or a secret luoto asks where it is kept:
+        none of your own; a plain one, or a secret umpio asks where it is kept:
       </p>
-      {#each [`luoto var set -e ${d.name} NAME=value`, `luoto var set -e ${d.name} NAME`] as cmd (cmd)}
+      {#each [`umpio var set -e ${d.name} NAME=value`, `umpio var set -e ${d.name} NAME`] as cmd (cmd)}
         <CopyCommand {cmd} />
       {/each}
     {:else}
@@ -30,8 +30,8 @@
       </dl>
       <p class="muted small">Any code in the env can read them.</p>
     {/if}
-    {#if d.luoto_variables.length}
-      <p class="muted small">set by luoto: {d.luoto_variables.join(", ")}</p>
+    {#if d.umpio_variables.length}
+      <p class="muted small">set by umpio: {d.umpio_variables.join(", ")}</p>
     {/if}
   </div>
 {/if}

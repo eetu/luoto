@@ -1,4 +1,4 @@
-//! `luoto setup` / `luoto doctor`: detect the host and the container runtimes it has, configure
+//! `umpio setup` / `umpio doctor`: detect the host and the container runtimes it has, configure
 //! the one chosen, prepare the images, and verify isolation of every env. Installing a runtime
 //! is the user's: setup names the runtimes it supports and runs no package manager.
 
@@ -89,7 +89,7 @@ fn probe_runtime(flavor: Flavor, min: (u32, u32, u32)) -> Option<RuntimeInfo> {
     let (reachable, detail) = match flavor {
         // The CLI starts its own machine there; podman's default one doesn't matter.
         Flavor::Podman if crate::machine::supported() => {
-            (true, "podman (luoto runs envs in its own VM)".to_string())
+            (true, "podman (umpio runs envs in its own VM)".to_string())
         }
         Flavor::Podman => match rt.run(["info", "--format", "{{.Host.RemoteSocket.Exists}}"]) {
             Ok(_) => (true, "podman reachable".to_string()),
@@ -152,7 +152,7 @@ pub fn detect() -> Detection {
 
 #[derive(clap::Args)]
 pub struct SetupOpts {
-    /// Build luoto's images from the checkout this binary was built from, instead of pulling
+    /// Build umpio's images from the checkout this binary was built from, instead of pulling
     /// them (source builds only).
     #[arg(long)]
     pub build: bool,
@@ -253,7 +253,7 @@ fn option(runtime: RuntimeChoice, found: Option<&RuntimeInfo>, os: &str) -> Runt
             "podman",
             PODMAN_MIN,
             if vm {
-                "every env in luoto's one VM, under gVisor"
+                "every env in umpio's one VM, under gVisor"
             } else {
                 "containers on this machine's kernel, under gVisor where runsc is installed"
             },
@@ -297,7 +297,7 @@ fn option(runtime: RuntimeChoice, found: Option<&RuntimeInfo>, os: &str) -> Runt
         ready: found.is_some_and(|i| i.version_ok && reachable(i)),
         current: false,
         selected: false,
-        setup: format!("luoto setup --runtime {}", runtime.name()),
+        setup: format!("umpio setup --runtime {}", runtime.name()),
     }
 }
 
@@ -333,7 +333,7 @@ pub fn runtime_options(
 /// version, what was found of it, how it isolates an env and its own install page. `wsl` is
 /// what Windows said of WSL.
 pub fn listing(options: &[RuntimeOption], wsl: Option<&str>) -> String {
-    let mut out = String::from("no container runtime luoto runs on is ready here\n");
+    let mut out = String::from("no container runtime umpio runs on is ready here\n");
     for o in options {
         let product = match o.runtime {
             RuntimeChoice::Docker => "Docker Engine",
@@ -349,7 +349,7 @@ pub fn listing(options: &[RuntimeOption], wsl: Option<&str>) -> String {
             "\n\npodman and Docker run in WSL2 or Hyper-V on Windows; WSL is not installed",
         );
     }
-    out.push_str("\n\ninstall one, then run `luoto setup` again");
+    out.push_str("\n\ninstall one, then run `umpio setup` again");
     out
 }
 
@@ -373,7 +373,7 @@ fn decide(asked: Option<RuntimeChoice>, ask: bool, options: &[RuntimeOption]) ->
             .context(APPLE_HOST_ONLY)?;
         if !o.ready {
             bail!(
-                "{} is not ready ({}); luoto runs on {} or later: {}",
+                "{} is not ready ({}); umpio runs on {} or later: {}",
                 o.label,
                 o.status,
                 o.min,
@@ -415,14 +415,14 @@ pub fn runtime_line(rt: &Runtime) -> String {
         .unwrap_or_default();
     match rt.flavor {
         Flavor::Apple => format!("Apple's container{version}: each container its own VM"),
-        Flavor::Podman if machine::is_luoto(rt.connection.as_deref()) => {
-            format!("podman{version}, in luoto's VM")
+        Flavor::Podman if machine::is_umpio(rt.connection.as_deref()) => {
+            format!("podman{version}, in umpio's VM")
         }
         _ => format!("{}{version}", rt.name()),
     }
 }
 
-/// The runtime an existing config names: its `runtime`, or podman for luoto's VM.
+/// The runtime an existing config names: its `runtime`, or podman for umpio's VM.
 pub fn configured(global: &config::GlobalConfig) -> Option<Flavor> {
     match (&global.runtime, &global.connection) {
         (Some(_), _) => Runtime::from_config(global).ok().map(|rt| rt.flavor),
@@ -470,7 +470,7 @@ fn source_root() -> Option<PathBuf> {
 
 pub fn build_images(rt: &Runtime, tag: &str) -> Result<()> {
     let root = source_root()
-        .context("luoto's source tree is not available; build images from a checkout")?;
+        .context("umpio's source tree is not available; build images from a checkout")?;
     let builder: Vec<String> = match rt.flavor {
         Flavor::Apple => machine::apple_builder().into(),
         _ => Vec::new(),
@@ -507,7 +507,7 @@ pub fn build_images(rt: &Runtime, tag: &str) -> Result<()> {
             // A build's downloads fail when Apple's VMs have lost their way out.
             if rt.flavor == Flavor::Apple {
                 bail!(
-                    "building {image} failed; `luoto doctor --network` checks the network a build needs"
+                    "building {image} failed; `umpio doctor --network` checks the network a build needs"
                 );
             }
             bail!("building {image} failed");
@@ -518,7 +518,7 @@ pub fn build_images(rt: &Runtime, tag: &str) -> Result<()> {
 
 pub fn setup(o: SetupOpts) -> Result<ExitCode> {
     if o.build && source_root().is_none() {
-        bail!("`--build` needs luoto's source tree; this binary was not built from one");
+        bail!("`--build` needs umpio's source tree; this binary was not built from one");
     }
     let paths = Paths::get()?;
     let mut global = config::load_global(&paths)?;
@@ -545,7 +545,7 @@ pub fn setup(o: SetupOpts) -> Result<ExitCode> {
             None => match options.iter().find(|o| o.current) {
                 Some(o) => o.runtime,
                 None => {
-                    out!("nothing set up; `luoto setup` asks again");
+                    out!("nothing set up; `umpio setup` asks again");
                     return Ok(ExitCode::SUCCESS);
                 }
             },
@@ -604,7 +604,7 @@ fn first_setup(global: &config::GlobalConfig) -> bool {
     global.runtime.is_none() && global.connection.is_none()
 }
 
-/// podman's half of `setup`: luoto's VM where podman needs one, gVisor where it is found.
+/// podman's half of `setup`: umpio's VM where podman needs one, gVisor where it is found.
 fn podman_ready(
     o: &SetupOpts,
     d: &Detection,
@@ -613,29 +613,29 @@ fn podman_ready(
 ) -> Result<()> {
     let rt = Runtime::from_config(global)?;
     if rt.flavor == Flavor::Podman && machine::supported() {
-        // Envs run in luoto's own VM: none of your folders, an ID range per env, gVisor.
+        // Envs run in umpio's own VM: none of your folders, an ID range per env, gVisor.
         if !machine::exists(&rt.bin) {
-            let memory = machine::host_memory_mib().map_or(4096, |m| (m / 4).clamp(4096, 16_384));
+            let memory = machine::host_memory_mib().map_or(4096, machine::half_memory_mib);
             let cpus = u32::try_from(d.cpus / 2).unwrap_or(2).max(2);
             machine::create(&rt.bin, cpus, memory)?;
         }
         machine::start(&rt.bin, o.yes)?;
-        let mounts = crate::progress::wait("checking luoto's VM", || {
+        let mounts = crate::progress::wait("checking umpio's VM", || {
             machine::prepare(&rt.bin)?;
             machine::host_mounts(&rt.bin)
         })?;
         if !mounts.is_empty() {
             bail!(
-                "luoto's VM mounts host folders ({}); remove it with `podman machine rm {}` and run `luoto setup` again",
+                "umpio's VM mounts host folders ({}); remove it with `podman machine rm {}` and run `umpio setup` again",
                 mounts.join(", "),
-                machine::NAME
+                machine::name()
             );
         }
-        global.connection = Some(machine::NAME.into());
+        global.connection = Some(machine::name().into());
         global.gvisor = Some(machine::runsc_path());
         out!(
-            "\nluoto's VM `{}`: no host folders, an ID range per env, gVisor {}",
-            machine::NAME,
+            "\numpio's VM `{}`: no host folders, an ID range per env, gVisor {}",
+            machine::name(),
             machine::GVISOR_RELEASE
         );
     } else if rt.flavor == Flavor::Podman {
@@ -656,7 +656,7 @@ fn podman_ready(
         if global.gvisor.is_none() {
             out!(
                 "\n! gVisor (runsc) is not installed (https://gvisor.dev): dev containers share \
-                 this machine's kernel. With it installed, `luoto setup` puts them under it."
+                 this machine's kernel. With it installed, `umpio setup` puts them under it."
             );
         }
     }
@@ -684,13 +684,13 @@ fn finish(
             .iter()
             .map(|c| release::image(global.images.as_deref(), c))
             .collect();
-        let missing: Vec<&String> = crate::progress::wait("checking luoto's images", || {
+        let missing: Vec<&String> = crate::progress::wait("checking umpio's images", || {
             refs.iter().filter(|r| !rt.image_exists(r)).collect()
         });
         if missing.is_empty() {
             new_images = false;
             if source_root().is_some() {
-                out!("\nimages present; `luoto setup --build` rebuilds them from source");
+                out!("\nimages present; `umpio setup --build` rebuilds them from source");
             } else {
                 println!("\nimages present");
             }
@@ -701,7 +701,7 @@ fn finish(
         } else if source_root().is_some() {
             build_images(&rt, global.images.as_deref().unwrap_or("dev"))?;
         } else {
-            bail!("luoto's images are missing and this binary pins none; install a release build");
+            bail!("umpio's images are missing and this binary pins none; install a release build");
         }
     }
     #[cfg(target_os = "macos")]
@@ -779,7 +779,7 @@ fn mac_roots(
     }
     if o.yes || !crate::prompt::interactive() {
         out!(
-            "\nyour Mac trusts root CAs the public ones don't include ({names}): `luoto setup` on \
+            "\nyour Mac trusts root CAs the public ones don't include ({names}): `umpio setup` on \
              a terminal offers them to every env"
         );
         return Ok(None);
@@ -821,11 +821,11 @@ fn mac_roots(
 /// own; a later one names the next step as a row.
 fn close(first: bool, mut rows: Vec<(&str, String)>) {
     if !first {
-        rows.push(("next", "luoto init, inside a project folder".into()));
+        rows.push(("next", "umpio init, inside a project folder".into()));
     }
     block!("\n{}", crate::prompt::summary("ready", &rows));
     if first {
-        out!("\nNext: run `luoto init` inside a project folder.");
+        out!("\nNext: run `umpio init` inside a project folder.");
     }
 }
 
@@ -873,10 +873,10 @@ fn network_line(flavor: Flavor, found: &Network) -> (bool, String) {
                 .to_string(),
         ),
         _ => (
-            "luoto's VM",
+            "umpio's VM",
             format!(
-                "`podman machine stop {}`, then `luoto up` (stops every env)",
-                machine::NAME
+                "`podman machine stop {}`, then `umpio up` (stops every env)",
+                machine::name()
             ),
         ),
     };
@@ -896,18 +896,18 @@ fn network_line(flavor: Flavor, found: &Network) -> (bool, String) {
         Network::Unknown(why) => (true, format!("network: could not be checked: {why}")),
         Network::NoImage => (
             true,
-            "network: not checked (no luoto image here to start a container from)".into(),
+            "network: not checked (no umpio image here to start a container from)".into(),
         ),
     }
 }
 
 /// Whether a container reaches the internet, where containers run in VMs the CLI doesn't
-/// see into (Apple's, luoto's own): a throwaway one from an image that is here, on the
+/// see into (Apple's, umpio's own): a throwaway one from an image that is here, on the
 /// runtime's own network, tries a public address and a name. `None` on other runtimes.
 fn network_check(ctx: &Ctx) -> Option<(bool, String)> {
     let vm = match ctx.rt.flavor {
         Flavor::Apple => true,
-        Flavor::Podman => machine::is_luoto(ctx.rt.connection.as_deref()),
+        Flavor::Podman => machine::is_umpio(ctx.rt.connection.as_deref()),
         Flavor::Docker => false,
     };
     if !vm {
@@ -952,7 +952,7 @@ impl Checks {
     }
 }
 
-/// `luoto doctor`; with `report` (`--report [FILE]`), its checks and more go to a redacted
+/// `umpio doctor`; with `report` (`--report [FILE]`), its checks and more go to a redacted
 /// file for a bug report (`report.rs`), also when the checks can't run; with `fix`, config
 /// files in an older format are rewritten.
 pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Result<ExitCode> {
@@ -1003,7 +1003,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             )));
         } else {
             out.say(wrap(format!(
-                "config: {file} is format {} ({changes}); `luoto doctor --fix` rewrites it",
+                "config: {file} is format {} ({changes}); `umpio doctor --fix` rewrites it",
                 up.from
             )));
         }
@@ -1035,37 +1035,37 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 )));
             } else {
                 out.say(wrap(format!(
-                    "shares: luoto 0.7's copies of shared folders are still in {at}; `luoto \
+                    "shares: luoto 0.7's copies of shared folders are still in {at}; `umpio \
                      doctor --fix` removes them"
                 )));
             }
         }
     }
     if ctx.rt.flavor == Flavor::Podman && machine::supported() {
-        if !machine::is_luoto(ctx.rt.connection.as_deref()) {
-            out.say("VM: not luoto's own (run `luoto setup`); envs refuse to start".into());
+        if !machine::is_umpio(ctx.rt.connection.as_deref()) {
+            out.say("VM: not umpio's own (run `umpio setup`); envs refuse to start".into());
             return Ok(false);
         }
         if !machine::running(&ctx.rt.bin) {
-            out.say("VM: luoto's VM is stopped; `luoto up` starts it".into());
+            out.say("VM: umpio's VM is stopped; `umpio up` starts it".into());
             return Ok(true);
         }
-        match crate::progress::wait("checking luoto's VM", || machine::host_mounts(&ctx.rt.bin)) {
+        match crate::progress::wait("checking umpio's VM", || machine::host_mounts(&ctx.rt.bin)) {
             Ok(m) if m.is_empty() => out.say(
                 if machine::has_shares(&ctx.rt.bin) {
-                    "VM: luoto's own, none of your folders mounted but luoto 0.7's shares folder, \
+                    "VM: umpio's own, none of your folders mounted but luoto 0.7's shares folder, \
                      read-only, which nothing uses now"
                 } else {
-                    "VM: luoto's own, none of your folders mounted"
+                    "VM: umpio's own, none of your folders mounted"
                 }
                 .into(),
             ),
             Ok(m) => {
                 ok = false;
                 out.say(format!(
-                    "VM: MOUNTS HOST FOLDERS ({}): an escape reaches them; `podman machine rm {}`, then `luoto setup`",
+                    "VM: MOUNTS HOST FOLDERS ({}): an escape reaches them; `podman machine rm {}`, then `umpio setup`",
                     m.join(", "),
-                    machine::NAME
+                    machine::name()
                 ));
             }
             Err(e) => {
@@ -1099,7 +1099,7 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 return Ok(ok);
             }
             AppleService::Stuck(networks) => {
-                out.say("runtime: its service isn't answering; `luoto setup` restarts it".into());
+                out.say("runtime: its service isn't answering; `umpio setup` restarts it".into());
                 if !networks.is_empty() {
                     out.say(format!(
                         "runtime: it waits on network {}, which doesn't start",
@@ -1157,15 +1157,20 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
     }
     match crate::ctl::vault_status(&ctx.rt) {
         Ok(v) => {
+            use crate::credentials::{VaultState, any_needed, vault_state};
             out.say(format!(
                 "vault: running, {}",
-                if v.locked { "locked" } else { "unlocked" }
+                match vault_state(&v, || any_needed(ctx)) {
+                    VaultState::Unlocked => "unlocked",
+                    VaultState::Locked => "locked",
+                    VaultState::Unused => "no secrets in use",
+                }
             ));
             if let Some(line) = swap_line(&v) {
                 out.say(line);
             }
         }
-        Err(_) => out.say("vault: not running (starts with the first `luoto up`)".into()),
+        Err(_) => out.say("vault: not running (starts with the first `umpio up`)".into()),
     }
     let probe_port = 47_000 + (rand::random::<u16>() % 1000);
     let probe_name = format!("{}-{probe_port}", shared::identity::PROBE_BANNER);
@@ -1271,7 +1276,7 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
         Err(e) => e,
     };
     if e.contains("bad request") {
-        let detail = format!("an older gate: `luoto down -e {env}`, then `luoto up -e {env}`");
+        let detail = format!("an older gate: `umpio down -e {env}`, then `umpio up -e {env}`");
         return (true, line("skip", detail));
     }
     let cause = if e.ends_with("timed out") {
@@ -1281,14 +1286,14 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
     };
     let fix = if flavor == Flavor::Apple {
         format!(
-            "recreate the network:\n{pad:22}`luoto down -e {env}`, `container rm {}`,\n{pad:22}\
-             `container network rm {}`,\n{pad:22}`luoto up -e {env}`",
+            "recreate the network:\n{pad:22}`umpio down -e {env}`, `container rm {}`,\n{pad:22}\
+             `container network rm {}`,\n{pad:22}`umpio up -e {env}`",
             names::gate(env),
             names::egress_net(env)
         )
     } else {
         format!(
-            "check DNS where the runtime runs, then\n{pad:22}`luoto down -e {env}`, `luoto up -e {env}`"
+            "check DNS where the runtime runs, then\n{pad:22}`umpio down -e {env}`, `umpio up -e {env}`"
         )
     };
     let detail = format!("the gate's DNS doesn't answer ({cause}):\n{pad:22}{fix}");
@@ -1296,13 +1301,13 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
 }
 
 /// Where the envs' containers run has swap: whether the vault stays out of it, and what can be
-/// paged to it anyway. Nothing without swap (luoto's VM, Apple's VMs).
+/// paged to it anyway. Nothing without swap (umpio's VM, Apple's VMs).
 fn swap_line(v: &shared::ctl::VaultStatus) -> Option<String> {
     if v.swap_kib == 0 {
         return None;
     }
     let swap = format!(
-        "swap: {} MiB where luoto's containers run",
+        "swap: {} MiB where umpio's containers run",
         v.swap_kib / 1024
     );
     Some(match v.swap_max.as_deref() {
@@ -1310,7 +1315,7 @@ fn swap_line(v: &shared::ctl::VaultStatus) -> Option<String> {
             "{swap}; the vault and gates never swap, but `[sandbox_secrets]` in env shells can"
         ),
         Some(_) => format!(
-            "{swap}, and the vault can be swapped to it: the next `luoto up` recreates it without"
+            "{swap}, and the vault can be swapped to it: the next `umpio up` recreates it without"
         ),
         None => format!(
             "{swap}, and the vault can be swapped to it: the runtime limits no swap (cgroup v1); \
@@ -1325,9 +1330,9 @@ fn missing_images_hint(missing: &[String]) -> Option<&'static str> {
     if missing.is_empty() {
         None
     } else if missing.iter().any(|i| i.starts_with("localhost/")) {
-        Some("images: `luoto setup --build` builds the missing ones")
+        Some("images: `umpio setup --build` builds the missing ones")
     } else {
-        Some("images: `luoto setup` pulls the missing ones (the next `luoto up` does too)")
+        Some("images: `umpio setup` pulls the missing ones (the next `umpio up` does too)")
     }
 }
 
@@ -1348,17 +1353,17 @@ mod tests {
     #[test]
     fn missing_images_name_the_command_that_brings_them_back() {
         assert_eq!(missing_images_hint(&[]), None);
-        let released = ["ghcr.io/eetu/luoto-gate@sha256:00".to_string()];
+        let released = ["ghcr.io/umpio/umpio-gate@sha256:00".to_string()];
         assert!(
             missing_images_hint(&released)
                 .unwrap()
-                .contains("`luoto setup` pulls")
+                .contains("`umpio setup` pulls")
         );
-        let built = ["localhost/luoto-gate:dev".to_string()];
+        let built = ["localhost/umpio-gate:dev".to_string()];
         assert!(
             missing_images_hint(&built)
                 .unwrap()
-                .contains("`luoto setup --build`")
+                .contains("`umpio setup --build`")
         );
     }
 
@@ -1382,20 +1387,20 @@ mod tests {
         );
         let (ok, l) = dns_line(reply(None, 0), Flavor::Podman, "web");
         assert!(ok && l.contains("skip"), "{l}");
-        let old = Err("luoto-dev-web-gate: bad request: unknown variant `lookup`".into());
+        let old = Err("umpio-dev-web-gate: bad request: unknown variant `lookup`".into());
         let (ok, l) = dns_line(old, Flavor::Podman, "web");
         assert!(
-            ok && l.contains("skip") && l.contains("`luoto up -e web`"),
+            ok && l.contains("skip") && l.contains("`umpio up -e web`"),
             "{l}"
         );
         let failed = Err(
-            "luoto-dev-web-gate: DNS lookup for github.com failed: failed to lookup address \
+            "umpio-dev-web-gate: DNS lookup for github.com failed: failed to lookup address \
              information: Try again"
                 .into(),
         );
         let (ok, l) = dns_line(failed, Flavor::Apple, "web");
         assert!(!ok, "{l}");
-        assert!(l.contains("(Try again)") && l.contains("container network rm luoto-dev-web-out"));
+        assert!(l.contains("(Try again)") && l.contains("container network rm umpio-dev-web-out"));
         for l in l.lines() {
             assert!(l.chars().count() <= 80, "{l}");
         }
@@ -1414,7 +1419,7 @@ mod tests {
     fn a_setup_is_the_first_until_the_config_names_a_runtime() {
         let mut global = config::GlobalConfig::default();
         assert!(first_setup(&global));
-        global.connection = Some("luoto".into());
+        global.connection = Some("umpio".into());
         assert!(!first_setup(&global));
         global.connection = None;
         global.runtime = Some("docker".into());
@@ -1436,7 +1441,7 @@ mod tests {
         let off = swap_line(&v(1_048_576, Some("0"))).unwrap();
         assert!(off.starts_with("swap: 1024 MiB") && off.contains("never swap"));
         let old = swap_line(&v(1_048_576, Some("max"))).unwrap();
-        assert!(old.contains("the vault can be swapped") && old.contains("`luoto up`"));
+        assert!(old.contains("the vault can be swapped") && old.contains("`umpio up`"));
         let v1 = swap_line(&v(1_048_576, None)).unwrap();
         assert!(v1.contains("the vault can be swapped") && v1.contains("cgroup v1"));
     }
@@ -1510,8 +1515,8 @@ mod tests {
         assert!(line.starts_with("network: THE DNS of Apple's container network DOESN'T ANSWER"));
 
         let (passed, line) = network_line(Flavor::Podman, &Network::NoRoute);
-        assert!(!passed && line.contains("NO ROUTE OUT of luoto's VM"));
-        assert!(line.ends_with("`podman machine stop luoto`, then `luoto up` (stops every env)"));
+        assert!(!passed && line.contains("NO ROUTE OUT of umpio's VM"));
+        assert!(line.ends_with("`podman machine stop umpio`, then `umpio up` (stops every env)"));
 
         // What works, and what couldn't be looked at, fails nothing and names no fix.
         for found in [
@@ -1555,21 +1560,21 @@ mod tests {
     }
 
     #[test]
-    fn without_a_runtime_setup_lists_what_luoto_runs_on_and_no_command_to_install_one() {
+    fn without_a_runtime_setup_lists_what_umpio_runs_on_and_no_command_to_install_one() {
         let d = det("linux", vec![]);
         let options = runtime_options(&d, None, None);
         assert!(options.iter().all(|o| !o.ready && !o.selected));
         assert_eq!(decide(None, true, &options).unwrap(), Decision::Nothing);
         assert_eq!(
             listing(&options, None),
-            "no container runtime luoto runs on is ready here\n\n\
+            "no container runtime umpio runs on is ready here\n\n\
              podman 5.2.0 or later: not installed\n  \
              containers on this machine's kernel, under gVisor where runsc is installed\n  \
              https://podman.io/docs/installation\n\
              Docker Engine 28.0.0 or later: not installed\n  \
              containers on this machine's kernel; gVisor only where registered with Docker\n  \
              https://docs.docker.com/engine/install/\n\n\
-             install one, then run `luoto setup` again"
+             install one, then run `umpio setup` again"
         );
 
         // Where Apple's container can run it is listed first; every line fits 80 columns.
@@ -1611,7 +1616,7 @@ mod tests {
         let err = decide(Some(RuntimeChoice::Docker), false, &options).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Docker is not ready (29.1.0, the engine is not running); luoto runs on 28.0.0 or \
+            "Docker is not ready (29.1.0, the engine is not running); umpio runs on 28.0.0 or \
              later: https://docs.docker.com/engine/install/"
         );
     }
@@ -1701,7 +1706,7 @@ mod tests {
         let options = runtime_options(&d, None, Some(Flavor::Docker));
         let err = decide(None, true, &options).unwrap_err().to_string();
         assert!(err.contains("Docker, which runs this machine's envs, is not ready"));
-        assert!(err.contains("`luoto setup --runtime podman` moves to another"));
+        assert!(err.contains("`umpio setup --runtime podman` moves to another"));
     }
 
     #[test]
@@ -1716,7 +1721,7 @@ mod tests {
             (o.runtime.flavor(), o.runtime.name()),
             (Flavor::Docker, "docker")
         );
-        assert_eq!(o.setup, "luoto setup --runtime docker");
+        assert_eq!(o.setup, "umpio setup --runtime docker");
         assert!(o.ready && o.status == "29.1.0");
         assert!(
             o.description
@@ -1728,7 +1733,7 @@ mod tests {
         assert_eq!(mac[0].description, "every container is a VM of its own");
         assert_eq!(
             mac[1].description,
-            "every env in luoto's one VM, under gVisor"
+            "every env in umpio's one VM, under gVisor"
         );
         assert!(
             mac[2]

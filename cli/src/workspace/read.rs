@@ -22,7 +22,7 @@ for f; do
   fi
 done"#;
 
-/// How long [`read_files`] waits on the env: the UI asks for its luoto.toml unprompted.
+/// How long [`read_files`] waits on the env: the UI asks for its umpio.toml unprompted.
 const READ_LIMIT: Duration = Duration::from_secs(15);
 
 /// What [`read_files`] does with a file larger than its cap.

@@ -1,4 +1,4 @@
-//! `sandbox provision`: the steps `luoto up` takes in a running dev container (its runtime env,
+//! `sandbox provision`: the steps `umpio up` takes in a running dev container (its runtime env,
 //! the user's files, probes), run by one `exec` rather than one each. The CLI writes the steps and
 //! their stdin to the helper's stdin ([`encode`]); the helper runs them in order, each as its
 //! identity ([`As`]), and prints one [`Outcome`] line per step as it ends.

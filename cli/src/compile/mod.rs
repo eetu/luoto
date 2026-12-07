@@ -72,19 +72,19 @@ pub struct Compiled {
     pub sandbox_refs: BTreeMap<String, String>,
     /// Placeholder and agent env vars for processes in the sandbox.
     pub dev_env: BTreeMap<String, String>,
-    /// The env's git remote rewrites (`/run/luoto/gitconfig`, which its system config
+    /// The env's git remote rewrites (`/run/umpio/gitconfig`, which its system config
     /// includes).
     pub git_config: String,
-    /// Pinned host keys of the hosts git over SSH may log in to (`/run/luoto/ssh_known_hosts`).
+    /// Pinned host keys of the hosts git over SSH may log in to (`/run/umpio/ssh_known_hosts`).
     pub known_hosts: String,
     /// Placeholder logins for hosts the gate adds a credential on, for clients that send none
-    /// without one (`/run/luoto/netrc`, which `NETRC` names).
+    /// without one (`/run/umpio/netrc`, which `NETRC` names).
     pub netrc: String,
     /// The `azcli:` ref whose token's tenant (`tid`) the env's `ARM_TENANT_ID` and
     /// `AZURE_TENANT_ID` name, when `[credentials.azure]` names no tenant.
     pub tenant_from: Option<String>,
     /// What `status`, `edit` and the UI warn of, not `up`: what follows from choices made
-    /// already, an accepted luoto.toml's rule the organization baseline leaves out among them.
+    /// already, an accepted umpio.toml's rule the organization baseline leaves out among them.
     pub warnings: Vec<String>,
     /// What the organization baseline leaves out of the config, a line each with the command
     /// that removes it: `up` says it too.
@@ -172,7 +172,7 @@ pub fn compile(
     crate::reads::add(|r| r.compile += 1);
     let mut b = Builder::default();
     crate::repos::check(&cfg.workspace)?;
-    // Published on this machine at the same port, `ports` included a luoto.toml's.
+    // Published on this machine at the same port, `ports` included a umpio.toml's.
     for p in &cfg.ports {
         crate::ports::ui_port_refused(*p).map_err(|e| anyhow!("ports: {e}"))?;
     }
@@ -225,12 +225,12 @@ pub fn compile(
                 let lib = crate::text::display(lib);
                 format!(
                     "[credentials.ssh] of config.toml's [library.{lib}] is left out: {why}; it \
-                     goes from [library.{lib}], or `{lib}` from the env's `uses` (`luoto edit -e \
+                     goes from [library.{lib}], or `{lib}` from the env's `uses` (`umpio edit -e \
                      {env}`)"
                 )
             }
             None => {
-                format!("[credentials.ssh] is left out: {why}; `luoto edit -e {env}` removes it")
+                format!("[credentials.ssh] is left out: {why}; `umpio edit -e {env}` removes it")
             }
         });
         ssh = None;
@@ -279,7 +279,7 @@ pub fn compile(
             let fix = match r.id.as_deref() {
                 Some(id) if id.starts_with("project-") => String::new(),
                 named => format!(
-                    "; `luoto revoke -e {env} {}` removes it",
+                    "; `umpio revoke -e {env} {}` removes it",
                     named.map_or(host.as_str(), |id| id)
                 ),
             };
@@ -296,14 +296,14 @@ pub fn compile(
                     "{PROJECT_FILE}'s rule for `{host}` is left out: {why}"
                 )),
                 named => left_out.push(format!(
-                    "rule for `{host}` is left out: {why}; `luoto revoke -e {env} {}` removes it",
+                    "rule for `{host}` is left out: {why}; `umpio revoke -e {env} {}` removes it",
                     crate::text::sh_quote(named.unwrap_or(&host))
                 )),
             }
             continue;
         }
         let id = r.id.clone().unwrap_or_else(|| format!("user-{i}"));
-        // Rules from the accepted luoto.toml (see project::layer) say where they came from.
+        // Rules from the accepted umpio.toml (see project::layer) say where they came from.
         let origin = if id.starts_with("project-") {
             "project"
         } else {
@@ -346,7 +346,7 @@ pub fn compile(
         && let Some(why) = cfg.baseline.refuses_open()
     {
         left_out.push(format!(
-            "open egress is left out: {why}; `luoto egress close -e {env}` removes it"
+            "open egress is left out: {why}; `umpio egress close -e {env}` removes it"
         ));
         open = None;
     }
@@ -363,7 +363,7 @@ pub fn compile(
             && b.azcli.get(*name).map(String::as_str) != Some(spec.secret_ref())
     }) {
         bail!(
-            "credential `{name}`: `{}` is luoto's own ref for [credentials.azure], which reads \
+            "credential `{name}`: `{}` is umpio's own ref for [credentials.azure], which reads \
              your az login without one",
             spec.secret_ref()
         );
@@ -405,7 +405,7 @@ pub fn compile(
         upstream_cas,
     };
     // A tunnel passes bytes unread: one you or a repository wrote can't cover a host whose
-    // credentials, forge guards or denies the gate applies (`luoto allow` refuses it too).
+    // credentials, forge guards or denies the gate applies (`umpio allow` refuses it too).
     for r in &policy.rules {
         if matches!(r.origin.as_str(), "user" | "project")
             && r.rule.mode == Mode::Tunnel
@@ -486,7 +486,7 @@ pub fn check_agent_opts(
 /// `url.<base>.insteadOf` pairs as a git config file, grouped by base.
 fn git_config(pairs: &[(String, String)]) -> String {
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-    let mut out = String::from("# Written by luoto at `up`: where this env's git remotes go.\n");
+    let mut out = String::from("# Written by umpio at `up`: where this env's git remotes go.\n");
     let mut bases: Vec<&str> = Vec::new();
     extend_unique(&mut bases, pairs.iter().map(|(b, _)| b.as_str()));
     for base in bases {
@@ -619,19 +619,19 @@ hosts = ["github.com"]
         assert_eq!(
             removal,
             [
-                "`luoto edit -e t` removes it",
-                "`luoto revoke -e t '*'` removes it",
-                "`luoto revoke -e t r1` removes it",
-                "`luoto egress close -e t` removes it",
+                "`umpio edit -e t` removes it",
+                "`umpio revoke -e t '*'` removes it",
+                "`umpio revoke -e t r1` removes it",
+                "`umpio egress close -e t` removes it",
             ],
             "{:?}",
             held.left_out
         );
-        // Nothing of the env's removes a luoto.toml's: `status` says it, `up` doesn't.
+        // Nothing of the env's removes a umpio.toml's: `status` says it, `up` doesn't.
         assert_eq!(
             held.warnings,
             [
-                "luoto.toml's rule for `cache.example.com` is left out: the organization \
+                "umpio.toml's rule for `cache.example.com` is left out: the organization \
                  baseline refuses uninspected tunnels"
             ]
         );
@@ -775,7 +775,7 @@ secret = "op://v/svc/key"
             let err = compile("t", &cfg(&format!("ports = [5173, {ui}]")), GATE, &[])
                 .err()
                 .unwrap();
-            assert!(err.to_string().contains("`luoto ui`'s"), "{err}");
+            assert!(err.to_string().contains("`umpio ui`'s"), "{err}");
         }
         assert!(compile("t", &cfg("ports = [5173]"), GATE, &[]).is_ok());
     }
@@ -794,7 +794,7 @@ secret = "op://v/svc/key"
             let err = compile("t", &cfg(&rule(host)), GATE, &[]).err().unwrap();
             assert!(
                 err.to_string()
-                    .contains("`luoto revoke -e t r1` removes it"),
+                    .contains("`umpio revoke -e t r1` removes it"),
                 "{err}"
             );
         }

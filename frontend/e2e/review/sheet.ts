@@ -147,8 +147,8 @@ export function writeSheet(): { path: string; renders: number; fresh: number } {
   const fresh = shots.flatMap((s) => s.violations).filter((v) => !v.known).length;
   const suspected = Object.values(suspicions).flat().length;
   const scenarios = [...new Set(results.map((r) => r.scenario))];
-  const html = `<!doctype html><meta charset="utf-8"><title>luoto UI review</title><style>${STYLE}</style>
-<h1>luoto<b>.</b> UI review</h1>
+  const html = `<!doctype html><meta charset="utf-8"><title>umpio UI review</title><style>${STYLE}</style>
+<h1>umpio<b>.</b> UI review</h1>
 <p class="muted">${shots.length} renders of ${scenarios.length} scenarios, ${new Date().toLocaleString()}:
 ${fresh} new findings (red)${suspected ? `, ${suspected} suspected by Claude` : ""}. Click a render to enlarge it.</p>
 ${scenarios

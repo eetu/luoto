@@ -26,7 +26,7 @@ export const credentialMenu = (e: MouseEvent, c: Credential): void => {
 
 /**
  * The commands that add an env's credentials: an agent's (named by the user), and a token for
- * each remote it clones, by the name `luoto repo auth` takes.
+ * each remote it clones, by the name `umpio repo auth` takes.
  */
 export const authCommands = (env: string, row?: EnvRow): string[] => {
   const remotes = [
@@ -34,9 +34,9 @@ export const authCommands = (env: string, row?: EnvRow): string[] => {
     ...(row?.repos ?? []).filter((r) => r.kind === "clone").map((r) => r.source),
   ];
   return [
-    `luoto agent auth -e ${env} <agent>`,
+    `umpio agent auth -e ${env} <agent>`,
     ...(remotes.length
-      ? remotes.map((r) => `luoto repo auth -e ${env} ${r}`)
-      : [`luoto repo auth -e ${env} <owner/repo>`]),
+      ? remotes.map((r) => `umpio repo auth -e ${env} ${r}`)
+      : [`umpio repo auth -e ${env} <owner/repo>`]),
   ];
 };

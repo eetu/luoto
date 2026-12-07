@@ -150,8 +150,8 @@ const SET_SHELL: &str = r#"s=$(command -v "$1") || exit 3
 cur=$(awk -F: -v u="$2" '$3==u{print $7; exit}' /etc/passwd)
 [ "$cur" = "$s" ] && exit 0
 grep -qx "$s" /etc/shells 2>/dev/null || echo "$s" >>/etc/shells
-awk -F: -v OFS=: -v u="$2" -v s="$s" '$3==u{$7=s}1' /etc/passwd >/etc/passwd.luoto &&
-  cat /etc/passwd.luoto >/etc/passwd && rm -f /etc/passwd.luoto && echo "$s""#;
+awk -F: -v OFS=: -v u="$2" -v s="$s" '$3==u{$7=s}1' /etc/passwd >/etc/passwd.umpio &&
+  cat /etc/passwd.umpio >/etc/passwd && rm -f /etc/passwd.umpio && echo "$s""#;
 
 /// How `SET_SHELL` ended: its exit code, stdout and stderr.
 type Ended = (Option<i32>, String, String);

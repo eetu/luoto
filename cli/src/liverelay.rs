@@ -51,7 +51,7 @@ pub struct Spec {
     pub exclude: Vec<String>,
 }
 
-/// Where a live share is, for `luoto status` and the UI.
+/// Where a live share is, for `umpio status` and the UI.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
@@ -881,7 +881,7 @@ impl Relay {
         self.status.lock().map(|s| s.clone()).unwrap_or_default()
     }
 
-    /// List the source folder again (`luoto share sync`).
+    /// List the source folder again (`umpio share sync`).
     pub fn rescan(&self) {
         let _ = self.control.send(Msg::Rescan);
     }
@@ -1780,14 +1780,14 @@ mod tests {
 
     #[test]
     fn a_folder_of_this_machine_is_checked_each_time_its_share_starts() {
-        let luoto = tempfile::tempdir().unwrap();
-        let paths = temp_paths(luoto.path());
+        let umpio = tempfile::tempdir().unwrap();
+        let paths = temp_paths(umpio.path());
         let home = directories::BaseDirs::new()
             .unwrap()
             .home_dir()
             .to_path_buf();
         let mine = tempfile::Builder::new()
-            .prefix("luoto-test-")
+            .prefix("umpio-test-")
             .tempdir_in(&home)
             .unwrap();
         let keys = mine.path().join("backup/.aws");
@@ -2144,7 +2144,7 @@ mod tests {
         std::fs::write(dir.path().join("data"), "").unwrap();
         let mut paths = Paths {
             config: dir.path().join("config"),
-            data: dir.path().join("data/luoto"),
+            data: dir.path().join("data/umpio"),
         };
         let by_env = BTreeMap::from([("prod".to_string(), vec![LiveStatus::default()])]);
         let mut relays = Relays::default();

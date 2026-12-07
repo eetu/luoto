@@ -57,7 +57,7 @@ const MINT_ATTEMPTS: usize = 3;
 /// How long a failed mint's error is the answer. Code in the sandbox makes the gate ask for a
 /// token with every request to the host, and a mint that fails (a revoked secret, throttling,
 /// a removed App installation) would post to Entra ID or GitHub as often: this keeps it to
-/// two a minute per binding, while a new secret (`luoto vault reload`) is tried at once.
+/// two a minute per binding, while a new secret (`umpio vault reload`) is tried at once.
 const MINT_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 pub struct Vault {

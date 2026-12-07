@@ -1,7 +1,7 @@
 description = "GitHub Copilot CLI (untested)"
 command = "copilot"
 yolo = ["--yolo"]
-# What a luoto.toml can't pass: tools, paths and URLs allowed without asking.
+# What a umpio.toml can't pass: tools, paths and URLs allowed without asking.
 prompt_flags = ["--allow-all-tools", "--allow-all-paths", "--allow-all-urls", "--allow-all", "--allow-tool", "--allow-url"]
 headless = ["{args}", "-p", "{prompt}", "--allow-all-tools"]
 providers = ["copilot"]
@@ -9,5 +9,5 @@ install = ["mkdir -p ~/.local && npm install -g --prefix ~/.local @github/copilo
 install_hosts = ["registry.npmjs.org"]
 tools = { node = "lts" }
 env = { COPILOT_AUTO_UPDATE = "false" }
-briefing = ["~/.copilot/instructions/luoto.instructions.md"]
+briefing = ["~/.copilot/instructions/umpio.instructions.md"]
 mcp = "copilot"

@@ -386,51 +386,118 @@ impl EnvFile {
         Ok(had)
     }
 
-    /// Add a package to `[deps] system`.
-    pub fn add_system_package(&mut self, name: &str) -> Result<()> {
-        self.undrop(&["deps", "system"], name);
-        if !self.doc.contains_key("deps") {
-            self.doc["deps"] = toml_edit::table();
-        }
-        let deps = self.doc["deps"]
+    /// `[install]`, made where missing.
+    fn install_table(&mut self) -> Result<&mut dyn toml_edit::TableLike> {
+        let file = self.path.display().to_string();
+        self.doc
+            .entry("install")
+            .or_insert(toml_edit::table())
             .as_table_like_mut()
-            .context("`deps` is not a table")?;
-        if deps.get("system").is_none() {
-            deps.insert("system", toml_edit::value(toml_edit::Array::new()));
-        }
-        let arr = deps
-            .get_mut("system")
-            .and_then(|i| i.as_array_mut())
-            .context("`deps.system` is not a list")?;
+            .with_context(|| format!("`install` in {file} is not a table"))
+    }
+
+    /// The list `key` of `[install]`, made where missing.
+    fn install_list(&mut self, key: &str) -> Result<&mut toml_edit::Array> {
+        let file = self.path.display().to_string();
+        self.install_table()?
+            .entry(key)
+            .or_insert(toml_edit::value(toml_edit::Array::new()))
+            .as_array_mut()
+            .with_context(|| format!("`install.{key}` in {file} is not a list"))
+    }
+
+    /// Add a package to `[install] packages`.
+    pub fn add_package(&mut self, name: &str) -> Result<()> {
+        self.undrop(&["install", "packages"], name);
+        let arr = self.install_list("packages")?;
         if !arr.iter().any(|v| v.as_str() == Some(name)) {
             arr.push(name);
         }
         self.save()
     }
 
-    /// Add hosts to `[deps] hosts` (readable only while installs run).
+    /// Take `name` out of `[install]`'s list `key`, and the list and the table once empty.
+    pub fn remove_from_install(&mut self, key: &str, name: &str) -> Result<()> {
+        let Some(install) = self
+            .doc
+            .get_mut("install")
+            .and_then(|d| d.as_table_like_mut())
+        else {
+            return Ok(());
+        };
+        if let Some(list) = install.get_mut(key).and_then(|s| s.as_array_mut()) {
+            list.retain(|v| v.as_str() != Some(name));
+            if list.is_empty() {
+                install.remove(key);
+            }
+        }
+        if install.is_empty() {
+            self.doc.remove("install");
+        } else if let Some(t) = self.doc.get_mut("install").and_then(|i| i.as_table_mut())
+            && t.iter().all(|(_, v)| v.is_table())
+        {
+            // Only its tables left (`[install.tools]`): shown as their headings alone.
+            t.set_implicit(true);
+        }
+        self.save()
+    }
+
+    /// Add hosts to `[install] hosts` (readable only while installs run).
     pub fn add_install_hosts(&mut self, hosts: &[String]) -> Result<()> {
         for h in hosts {
-            self.undrop(&["deps", "hosts"], h);
+            self.undrop(&["install", "hosts"], h);
         }
-        if !self.doc.contains_key("deps") {
-            self.doc["deps"] = toml_edit::table();
-        }
-        let deps = self.doc["deps"]
-            .as_table_like_mut()
-            .context("`deps` is not a table")?;
-        if deps.get("hosts").is_none() {
-            deps.insert("hosts", toml_edit::value(toml_edit::Array::new()));
-        }
-        let arr = deps
-            .get_mut("hosts")
-            .and_then(|i| i.as_array_mut())
-            .context("`deps.hosts` is not an array")?;
-        let mut all = self.cfg.deps.hosts.clone();
+        let mut all = self.cfg.install.hosts.clone();
         let had = all.len();
         extend_unique(&mut all, hosts.iter().cloned());
+        let arr = self.install_list("hosts")?;
         for h in &all[had..] {
             arr.push(h.as_str());
+        }
+        self.save()
+    }
+
+    /// `[install.tools]`'s entry for toolchain `name`, as written.
+    pub fn tool(&self, name: &str) -> Option<toml_edit::Item> {
+        self.doc.get("install")?.get("tools")?.get(name).cloned()
+    }
+
+    /// Set toolchain `name` to `version` in `[install.tools]`.
+    pub fn set_tool(&mut self, name: &str, version: &str) -> Result<()> {
+        self.set_in_tables(&["install", "tools"], vec![(name, version.into())])
+    }
+
+    /// Put `[install.tools]`'s entry for `name` back as [`EnvFile::tool`] read it: `None`
+    /// removes it, and the tables it leaves empty.
+    pub fn restore_tool(&mut self, name: &str, item: Option<toml_edit::Item>) -> Result<()> {
+        let file = self.path.display().to_string();
+        match item {
+            Some(item) => {
+                self.install_table()?
+                    .entry("tools")
+                    .or_insert(toml_edit::table())
+                    .as_table_like_mut()
+                    .with_context(|| format!("`install.tools` in {file} is not a table"))?
+                    .insert(name, item);
+            }
+            None => {
+                let Some(install) = self
+                    .doc
+                    .get_mut("install")
+                    .and_then(|d| d.as_table_like_mut())
+                else {
+                    return Ok(());
+                };
+                if let Some(tools) = install.get_mut("tools").and_then(|t| t.as_table_like_mut()) {
+                    tools.remove(name);
+                    if tools.is_empty() {
+                        install.remove("tools");
+                    }
+                }
+                if install.is_empty() {
+                    self.doc.remove("install");
+                }
+            }
         }
         self.save()
     }
@@ -498,7 +565,7 @@ impl EnvFile {
         self.save()
     }
 
-    /// `sudo`: the env's own choice, or none (config.toml's and its luoto.toml's apply).
+    /// `sudo`: the env's own choice, or none (config.toml's and its umpio.toml's apply).
     pub fn set_sudo(&mut self, sudo: Option<bool>) -> Result<()> {
         match sudo {
             Some(on) => {
@@ -584,7 +651,7 @@ mod tests {
     #[test]
     fn editing_a_list_keeps_its_drops_and_adding_a_thing_undoes_its_drop() {
         let text = "presets = [\"debian\", \"-npm\", \"-pypi\"]\nagents = [\"-codex\"]\n\n\
-                    [deps]\nsystem = [\"-jq\"]\nhosts = [\"-dl.example\"]\n";
+                    [install]\npackages = [\"-jq\"]\nhosts = [\"-dl.example\"]\n";
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.toml");
         std::fs::write(&path, text).unwrap();
@@ -594,11 +661,11 @@ mod tests {
         assert_eq!(f.cfg.presets, ["debian", "github", "npm"]);
         assert_eq!(f.cfg.drops.presets, ["pypi"]);
         f.add_agent("codex").unwrap();
-        f.add_system_package("jq").unwrap();
+        f.add_package("jq").unwrap();
         f.add_install_hosts(&["dl.example".into()]).unwrap();
         assert!(f.cfg.agents.contains("codex"));
-        assert_eq!(f.cfg.deps.system, ["jq"]);
-        assert_eq!(f.cfg.deps.hosts, ["dl.example"]);
+        assert_eq!(f.cfg.install.packages, ["jq"]);
+        assert_eq!(f.cfg.install.hosts, ["dl.example"]);
         assert_eq!(f.cfg.drops.names(), ["-pypi"]);
         // An agent's options undo its drop as adding it does.
         f.add_agent("-claude").unwrap();
@@ -704,7 +771,7 @@ mod tests {
         assert!(EnvFile::parse(path, "[egress]\nopen_for = \"1h\"\n").is_err());
 
         let e = parse_global("[egress]\nopen = true\n").unwrap_err();
-        assert!(format!("{e:#}").contains("luoto egress open -e"), "{e:#}");
+        assert!(format!("{e:#}").contains("umpio egress open -e"), "{e:#}");
     }
 
     #[test]
@@ -732,7 +799,7 @@ mod tests {
 
         let e = parse_global("[workspace]\ndangerously_pull_on_stop = true\n").unwrap_err();
         assert!(
-            format!("{e:#}").contains("luoto pull --on-stop on -e"),
+            format!("{e:#}").contains("umpio pull --on-stop on -e"),
             "{e:#}"
         );
 

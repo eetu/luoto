@@ -1,4 +1,4 @@
-//! Servers (`[servers.<name>]`, `luoto server`): an API on this machine, your network or the
+//! Servers (`[servers.<name>]`, `umpio server`): an API on this machine, your network or the
 //! internet that code in the env calls. The gate allows its exact host and port, only the
 //! endpoints of the model APIs it serves (`api`) and the paths it names (`paths`), and adds its
 //! token there; the sandbox reaches one on this machine as [`HOST`]. The APIs `api` names are
@@ -911,7 +911,7 @@ fn new_server(
     let m = a.model_server.as_ref().context("a model server agent")?;
     if ep.this_machine() {
         let mut note = String::from(
-            "The model server runs on this machine with your privileges, outside luoto's VM: \
+            "The model server runs on this machine with your privileges, outside umpio's VM: \
              code in the env can reach its model API, and only that. Keeping it sandboxed and \
              up to date is yours.",
         );
@@ -989,7 +989,7 @@ fn new_server(
     if takes_token {
         let label = format!("The token of {}", ep.url());
         let acct = format!("model_server.{name}");
-        let title = format!("luoto model server {name}");
+        let title = format!("umpio model server {name}");
         let help = menu_help("back");
         let ask = SecretAsk {
             label: &label,
@@ -1201,11 +1201,11 @@ fn header_of(s: &Server) -> &str {
     s.header.as_deref().unwrap_or("authorization")
 }
 
-/// The `luoto server add` that writes server `name` of env `env` as it is, with its token
+/// The `umpio server add` that writes server `name` of env `env` as it is, with its token
 /// (`<REF>` for one to give): `add` replaces an entry whole, so the command names all of it.
 pub fn add_command(env: &str, name: &str, s: &Server, token: &str) -> String {
     let q = text::sh_quote;
-    let mut out = format!("luoto server add -e {env} {} --name {name}", q(&s.url));
+    let mut out = format!("umpio server add -e {env} {} --name {name}", q(&s.url));
     for a in &s.api {
         out.push_str(&format!(" --api {a}"));
     }
@@ -1293,7 +1293,7 @@ pub fn lines(cfg: &EnvConfig) -> Vec<String> {
         .collect()
 }
 
-/// What `luoto server add` is given.
+/// What `umpio server add` is given.
 pub struct Add {
     pub url: String,
     pub name: Option<String>,
@@ -1326,7 +1326,7 @@ pub(crate) fn save_checked(
     Ok(())
 }
 
-/// `luoto server add`: code in env `env` may call the server at `a.url`, the gate adding its
+/// `umpio server add`: code in env `env` may call the server at `a.url`, the gate adding its
 /// token; applied at once to a running env.
 pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
     let ctx = crate::env::Ctx::load()?;
@@ -1386,7 +1386,7 @@ pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
     let applies = if applied {
         "now".to_string()
     } else {
-        format!("at the next `luoto up -e {env}`")
+        format!("at the next `umpio up -e {env}`")
     };
     let title = match had {
         Some(h) if h != server => format!("server {name} (changed)"),
@@ -1406,7 +1406,7 @@ pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
         ("token", token),
         ("in the env", in_env),
         ("applies", applies),
-        ("remove it", format!("luoto server rm -e {env} {name}")),
+        ("remove it", format!("umpio server rm -e {env} {name}")),
     ]);
     block!(
         "{}",
@@ -1415,7 +1415,7 @@ pub fn add(env: &str, a: Add) -> Result<std::process::ExitCode> {
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// `luoto server rm`: refused while an agent starts on it.
+/// `umpio server rm`: refused while an agent starts on it.
 pub fn rm(env: &str, name: &str) -> Result<std::process::ExitCode> {
     let ctx = crate::env::Ctx::load()?;
     let mut f = crate::config::EnvFile::load(&ctx.paths, env)?;
@@ -1427,24 +1427,24 @@ pub fn rm(env: &str, name: &str) -> Result<std::process::ExitCode> {
         .find(|(_, o)| o.model_server.as_deref() == Some(name))
     {
         bail!(
-            "agent `{agent}` starts on server `{name}`; give it another way in first (`luoto \
+            "agent `{agent}` starts on server `{name}`; give it another way in first (`umpio \
              agent auth -e {env} {agent}`)"
         );
     }
     if !f.remove_from_table("servers", name)? {
-        bail!("env `{env}` has no server `{name}` (`luoto server list -e {env}` lists them)");
+        bail!("env `{env}` has no server `{name}` (`umpio server list -e {env}` lists them)");
     }
     out!("removed server `{name}` from env `{env}` (not its token)");
     crate::sync::reapply(&ctx, env)?;
     Ok(std::process::ExitCode::SUCCESS)
 }
 
-/// `luoto server list`.
+/// `umpio server list`.
 pub fn list(env: &str) -> Result<std::process::ExitCode> {
     let ctx = crate::env::Ctx::load()?;
     let f = crate::config::EnvFile::load(&ctx.paths, env)?;
     if f.cfg.servers.is_empty() {
-        out!("env `{env}` calls no server (`luoto server add -e {env} <url>`)");
+        out!("env `{env}` calls no server (`umpio server add -e {env} <url>`)");
     }
     for line in lines(&f.cfg) {
         out_text!("{}", text::wrap(&line, "  ", text::columns()));
@@ -1534,7 +1534,7 @@ mod tests {
         .adds;
         let limit = |k: &str| {
             adds.iter()
-                .find(|x| x.path == ["provider", "luoto-m", "models", "q", "limit", k])
+                .find(|x| x.path == ["provider", "umpio-m", "models", "q", "limit", k])
                 .map(|x| x.value.clone())
         };
         // OpenCode 1.x refuses a limit without both.
@@ -1579,7 +1579,7 @@ mod tests {
     #[test]
     fn a_token_leaves_this_machine_only_over_https() {
         let mut s = server("http://192.168.1.50:8080", &["openai"], None);
-        s.token = Some("keyring:luoto/gpu".into());
+        s.token = Some("keyring:umpio/gpu".into());
         assert!(check("gpu", &s).is_err());
         s.url = "https://gpu.lan:8443".into();
         assert!(check("gpu", &s).is_ok());
@@ -1645,7 +1645,7 @@ mod tests {
         let cmd = add_command("stt", "ocr", &s, "<REF>");
         assert_eq!(
             cmd,
-            "luoto server add -e stt http://localhost:9000 --name ocr --api openai --path \
+            "umpio server add -e stt http://localhost:9000 --name ocr --api openai --path \
              '/v1/**' --param key --ws --placeholder-env 'API_KEY=x y' --token <REF>"
         );
     }
@@ -1856,14 +1856,14 @@ mod tests {
         assert_eq!(now.each, ["mtplx".to_string()].into());
         let at = |path: &[&str]| got.iter().find(|s| s.path == path).map(|s| s.value.clone());
         assert_eq!(
-            at(&["model_providers", "luoto-mtplx", "base_url"]),
+            at(&["model_providers", "umpio-mtplx", "base_url"]),
             Some(Value::String("http://host.docker.internal:8000/v1".into()))
         );
         assert_eq!(
-            at(&["profiles", "luoto-mtplx", "model"]),
+            at(&["profiles", "umpio-mtplx", "model"]),
             Some(Value::String("q3".into()))
         );
-        assert_eq!(at(&["profile"]), Some(Value::String("luoto-mtplx".into())));
+        assert_eq!(at(&["profile"]), Some(Value::String("umpio-mtplx".into())));
         // The server goes, and with it what was written for it.
         let s = super::sets(&m, &AgentOpts::default(), &BTreeMap::new(), &now);
         assert!(s.adds.is_empty());
@@ -1871,8 +1871,8 @@ mod tests {
         assert!(now.is_empty());
         assert!(got.iter().all(|s| s.value.is_null()));
         let paths: Vec<_> = got.iter().map(|s| s.path.join(".")).collect();
-        assert!(paths.contains(&"model_providers.luoto-mtplx".to_string()));
-        assert!(paths.contains(&"profiles.luoto-mtplx".to_string()));
+        assert!(paths.contains(&"model_providers.umpio-mtplx".to_string()));
+        assert!(paths.contains(&"profiles.umpio-mtplx".to_string()));
         assert!(paths.contains(&"profile".to_string()));
     }
 

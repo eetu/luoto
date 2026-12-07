@@ -91,7 +91,7 @@
           <dt>setup commands</dt>
           <dd class:warn={installs.deps_current === false}>
             {installs.commands.length}{installs.deps_current === false
-              ? ", not run for [deps] as it is"
+              ? ", not run for [install] as it is"
               : ""}
           </dd>
         {/if}
@@ -112,7 +112,7 @@
     {/if}
     {#if installs.read && missing}
       <p class="small muted">starting it again installs what is missing:</p>
-      <CopyCommand cmd={`luoto up -e ${app.env}`} />
+      <CopyCommand cmd={`umpio up -e ${app.env}`} />
     {/if}
     {#if failures.length}
       <button class="btn" onclick={showOutput}>Show what they printed</button>

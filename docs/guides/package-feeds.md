@@ -8,10 +8,10 @@ Forgejo and GitLab.
 ## Add a feed
 
 ```sh
-luoto feed add https://pkgs.dev.azure.com/acme/web/_packaging/packages/pypi/simple/
-luoto feed add @acme:registry=https://npm.pkg.github.com
-luoto feed add https://git.acme.internal/api/packages/acme/pypi/simple
-luoto feed add https://gitlab.acme.internal/api/v4/projects/12/packages/npm/
+umpio feed add https://pkgs.dev.azure.com/acme/web/_packaging/packages/pypi/simple/
+umpio feed add @acme:registry=https://npm.pkg.github.com
+umpio feed add https://git.acme.internal/api/packages/acme/pypi/simple
+umpio feed add https://gitlab.acme.internal/api/v4/projects/12/packages/npm/
 ```
 
 The URL is the feed's as the project's settings have it (`pip.conf`, a uv index, `.npmrc`,
@@ -19,9 +19,9 @@ The URL is the feed's as the project's settings have it (`pip.conf`, a uv index,
 from it. When the env has no token for that service yet, you're asked where it is kept: pasted
 into your keychain or 1Password, or a reference. Without a terminal, `--token <ref>` names it.
 A running env's gate takes the feed at once; the placeholders below reach shells started
-after it (a first feed, in a shell already open, waits for a new one). `luoto feed` lists the
+after it (a first feed, in a shell already open, waits for a new one). `umpio feed` lists the
 env's feeds and
-`luoto feed rm <feed>` removes one.
+`umpio feed rm <feed>` removes one.
 
 What each service's token reaches, with GET and HEAD only (installs, never a publish):
 
@@ -116,14 +116,14 @@ A self-hosted instance often runs on a private network and with a certificate an
 signed:
 
 - A host that resolves only to private addresses here is reached there (`private = true`),
-  as the VM or Apple's container would otherwise never dial it. `luoto feed add` sets it
+  as the VM or Apple's container would otherwise never dial it. `umpio feed add` sets it
   for such a host.
 - `ca` names the CA certificate (a PEM file on this machine) the gate checks the host's
-  certificate against, for that host only; `luoto feed add --ca <file>` sets it, and a
+  certificate against, for that host only; `umpio feed add --ca <file>` sets it, and a
   terminal asks for a new private host.
 - An instance whose object storage redirects downloads (GitLab without proxied downloads,
-  Gitea with direct serving) sends them to its storage host, which `luoto egress` then shows
-  refused. Name it exactly: `luoto feed add <feed URL> --storage-host minio.acme.internal`
+  Gitea with direct serving) sends them to its storage host, which `umpio egress` then shows
+  refused. Name it exactly: `umpio feed add <feed URL> --storage-host minio.acme.internal`
   (`storage_hosts` in the credential). The env then reaches only the URL a feed sent it to,
   for reads, ten minutes, on the private network when the credential is, and the
   credential's `ca` covers that host too. Don't allow the storage host with a rule: that
@@ -149,11 +149,11 @@ replaces with your token:
 
 ## When it fails
 
-- `luoto egress` shows a denial with `→ a GitLab feed: luoto feed add …` (or another
+- `umpio egress` shows a denial with `→ a GitLab feed: umpio feed add …` (or another
   service): the env has no credential for the feed yet; uv calls it `403 Forbidden` and asks
   to check the credentials.
 - 401 from the feed: the token lacks the scope above, has expired, or belongs to another
-  account; `luoto vault status` shows whether the vault holds it.
+  account; `umpio vault status` shows whether the vault holds it.
 - A self-hosted host times out: `private = true` is missing, or the network or VPN that
   reaches it is down on this machine. A certificate error: `ca` is missing or names another
   CA.

@@ -278,7 +278,7 @@
         {#if env && !up && tabs.length === 0}
           <div class="note">
             <p>env <b>{env}</b> is not running</p>
-            <CopyCommand cmd="luoto up -e {env}" />
+            <CopyCommand cmd="umpio up -e {env}" />
           </div>
         {:else if env && tabs.length === 0}
           <p class="note muted">

@@ -1,7 +1,7 @@
 import { sveltekit } from "@sveltejs/kit/vite";
 import { defineConfig } from "vite";
 
-// Dev: `luoto ui --no-open` serves the API on :7878 and Vite proxies /api to it, terminals'
+// Dev: `umpio ui --no-open` serves the API on :7878 and Vite proxies /api to it, terminals'
 // WebSockets included. The backend checks the Host header, hence changeOrigin, and the Origin
 // of writes and terminals, which it takes only from its own port.
 export default defineConfig({

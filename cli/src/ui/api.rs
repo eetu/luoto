@@ -124,7 +124,7 @@ struct EnvRow {
     repos: Vec<crate::repos::Listed>,
     pending: usize,
     denied_recent: usize,
-    /// Its egress is open (`luoto egress open`).
+    /// Its egress is open (`umpio egress open`).
     open: Option<OpenEgress>,
     /// What its agents last reported, while it runs.
     agents: Vec<crate::history::AgentNow>,
@@ -139,13 +139,15 @@ struct Overview {
     runtime: String,
     envs: Vec<EnvRow>,
     vault: Option<VaultStatus>,
+    /// The vault as the CLI says it: locked only while an env's config needs a secret from it.
+    vault_state: Option<crate::credentials::VaultState>,
     /// The runtime didn't say what runs: each env's containers are `unknown`.
     error: Option<String>,
 }
 
 /// What the UI says when the runtime didn't say what runs.
 fn runtime_error(e: &anyhow::Error) -> String {
-    format!("the runtime didn't answer (`luoto doctor` checks it): {e:#}")
+    format!("the runtime didn't answer (`umpio doctor` checks it): {e:#}")
 }
 
 /// An env's dev and gate states, `unknown` when the runtime didn't say.
@@ -171,6 +173,10 @@ fn overview_of(
     let since = Utc::now() - TimeDelta::minutes(15);
     // Open egress the organization baseline leaves out is not open.
     let may_open = crate::baseline::load().is_ok_and(|b| b.refuses_open().is_none());
+    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    // Whether an env needs a secret: asked only while the vault holds none.
+    let empty = vault.as_ref().is_some_and(|v| v.locked);
+    let mut needed = false;
     let mut envs = Vec::new();
     for name in config::list_envs(&ctx.paths)? {
         let (dev, gate) = env_states(states.as_ref(), &name);
@@ -217,6 +223,9 @@ fn overview_of(
         } else {
             Vec::new()
         };
+        if empty && !needed {
+            needed = e.plan().map_or(true, |p| !p.compiled.bindings.is_empty());
+        }
         drop(e);
         envs.push(EnvRow {
             name,
@@ -233,18 +242,21 @@ fn overview_of(
             error,
         });
     }
-    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    let vault_state = vault
+        .as_ref()
+        .map(|v| crate::credentials::vault_state(v, || needed));
     Ok(Overview {
         instance: names::instance(),
         desktop_notifications: crate::notify::desktop(ctx.global.notifications),
         runtime: setup::runtime_line(&ctx.rt),
         envs,
         vault,
+        vault_state,
         error: runtime,
     })
 }
 
-/// The disk holding envs: how full it is, and what `luoto prune` frees. Kept off the
+/// The disk holding envs: how full it is, and what `umpio prune` frees. Kept off the
 /// overview, which the UI polls.
 async fn vm_disk() -> ApiResult<disk::VmDisk> {
     blocking(|| disk::vm(&Ctx::load()?)).await.map(Json)
@@ -338,11 +350,11 @@ struct NewEnv {
     agents: Vec<String>,
     #[serde(default)]
     ports: Vec<u16>,
-    /// `project_sha` from `detect`: the luoto.toml the user saw, which creating accepts.
+    /// `project_sha` from `detect`: the umpio.toml the user saw, which creating accepts.
     project_sha: Option<String>,
 }
 
-/// The luoto.toml `text` is the one the user reviewed (`reviewed` is the sha they were shown).
+/// The umpio.toml `text` is the one the user reviewed (`reviewed` is the sha they were shown).
 fn check_reviewed(text: &str, reviewed: Option<&str>) -> anyhow::Result<()> {
     match reviewed {
         Some(s) if s == project::sha(text) => Ok(()),
@@ -373,14 +385,14 @@ struct Proposal {
     name: String,
     /// The folder is missing (created with the env) or empty: nothing to detect.
     new_folder: bool,
-    /// The choice names a remote, not a folder: such an env is made in a terminal (`luoto
-    /// init <remote>`), where its first `up` shows the clone's luoto.toml and installs.
+    /// The choice names a remote, not a folder: such an env is made in a terminal (`umpio
+    /// init <remote>`), where its first `up` shows the clone's umpio.toml and installs.
     remote: Option<String>,
     presets: Vec<ProposedPreset>,
     tools: Vec<detect::ToolPin>,
-    /// The folder's luoto.toml as `[label, value]` lines; creating the env accepts it.
+    /// The folder's umpio.toml as `[label, value]` lines; creating the env accepts it.
     project: Option<Vec<(String, String)>>,
-    /// sha256 of that luoto.toml: creating the env names it, so only this text is accepted.
+    /// sha256 of that umpio.toml: creating the env names it, so only this text is accepted.
     project_sha: Option<String>,
     project_error: Option<String>,
 }
@@ -445,10 +457,10 @@ async fn create_env(State(ui): State<Ui>, Json(n): Json<NewEnv>) -> ApiResult<Cr
         }
         let reviewed = n.project_sha.clone();
         let mut p = init::propose(&ctx.paths, &new_opts(n))?;
-        // Its first `up` asks about the clone's luoto.toml and installs, which needs a terminal.
+        // Its first `up` asks about the clone's umpio.toml and installs, which needs a terminal.
         if let Some(url) = &p.cfg.workspace.url {
             anyhow::bail!(
-                "an env from a remote is made in a terminal: `luoto init {}`",
+                "an env from a remote is made in a terminal: `umpio init {}`",
                 crate::text::display(url)
             );
         }
@@ -491,7 +503,7 @@ fn project_status_of(
 
 #[derive(Deserialize)]
 struct ProjectAction {
-    /// `accept` the current luoto.toml, or `forget` it.
+    /// `accept` the current umpio.toml, or `forget` it.
     action: String,
     /// The status's `sha`: accept applies only the text the user reviewed.
     sha: Option<String>,
@@ -562,11 +574,11 @@ struct EnvDetail {
     variables: Vec<crate::vars::EnvVar>,
     /// What the CLI sets in the env's shells besides them (credentials' placeholders, agents'
     /// settings), by name.
-    luoto_variables: Vec<String>,
+    umpio_variables: Vec<String>,
     ports: ports::EnvPorts,
-    /// How the dev container is separated, as `luoto status` says it.
+    /// How the dev container is separated, as `umpio status` says it.
     isolation: String,
-    /// Whether its user may become root, as its config says (`luoto sudo`).
+    /// Whether its user may become root, as its config says (`umpio sudo`).
     sudo: bool,
     /// Its dev container was made the other way and takes `sudo` when made anew.
     sudo_needs_recreate: bool,
@@ -574,7 +586,7 @@ struct EnvDetail {
     pull_on_stop: bool,
     /// Its last unattended pull.
     last_pull: Option<crate::autopull::Summary>,
-    /// The shares it receives, one line each as `luoto status` says it.
+    /// The shares it receives, one line each as `umpio status` says it.
     shares: Vec<String>,
     /// Where its folders are shared, as `<share> to <env>`.
     shares_to: Vec<String>,
@@ -638,7 +650,7 @@ fn env_detail_of(
         warnings: p.compiled.notes(),
         credentials: crate::credentials::of(&name, &p.cfg, &p.compiled, vault.as_ref()),
         variables: crate::vars::listed(&p.cfg),
-        luoto_variables: crate::vars::luoto_names(&p.compiled, &p.cfg)
+        umpio_variables: crate::vars::umpio_names(&p.compiled, &p.cfg)
             .into_iter()
             .collect(),
         name,
@@ -668,7 +680,7 @@ struct Since {
     host: Option<String>,
 }
 
-/// The env's egress per host, without what its mutes hide (`luoto egress --all` shows it).
+/// The env's egress per host, without what its mutes hide (`umpio egress --all` shows it).
 async fn egress(
     State(ui): State<Ui>,
     Path(name): Path<String>,
@@ -799,7 +811,7 @@ struct Decision {
     /// A variable request's answer: its plain value.
     #[serde(default)]
     var: Option<String>,
-    /// An install request: hosts its install may reach too, saved to the env's `[deps] hosts`
+    /// An install request: hosts its install may reach too, saved to the env's `[install] hosts`
     /// (those the gate denied it, as the user allowed them).
     #[serde(default)]
     install_hosts: Vec<String>,
@@ -907,7 +919,7 @@ async fn push_review(
 }
 
 /// What the env installs, whether it holds each (read from it, so only when the panel asks)
-/// and how its last installs ended: what `luoto installs` shows.
+/// and how its last installs ended: what `umpio installs` shows.
 async fn installs(Path(name): Path<String>) -> ApiResult<crate::installs::Installs> {
     blocking(move || crate::installs::status(&Ctx::load()?, &name))
         .await
@@ -1179,7 +1191,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_the_reviewed_luoto_toml() {
+    fn accepts_only_the_reviewed_umpio_toml() {
         let text = "presets = [\"npm\"]\n";
         assert!(check_reviewed(text, Some(&project::sha(text))).is_ok());
         let swapped = check_reviewed("presets = [\"pypi\"]\n", Some(&project::sha(text)));
@@ -1233,8 +1245,8 @@ mod tests {
         reads::take();
         let o = overview_of(&ctx, &cache, &store).unwrap();
         assert_eq!((o.envs[0].dev.as_str(), o.error), ("running", None));
-        let ps = "ps -a --filter label=luoto.role --format {{.Names}} {{.State}} <";
-        assert_eq!(asked(d), [ps, "requests", "status", "--version <"]);
+        let ps = "ps -a --filter label=umpio.role --format {{.Names}} {{.State}} <";
+        assert_eq!(asked(d), [ps, "status", "requests", "--version <"]);
         let once = Reads {
             file: 1,
             accepted: 1,
@@ -1264,7 +1276,7 @@ mod tests {
                  *'\"op\":\"requests\"'*) echo '{{\"ok\":true,\"data\":[]}}' ;;"
             ),
         );
-        // A folder, so the project's luoto.toml is read in the running env.
+        // A folder, so the project's umpio.toml is read in the running env.
         let folder = d.join("web");
         std::fs::create_dir_all(&folder).unwrap();
         let path = ctx.paths.env_config("e");
@@ -1279,7 +1291,7 @@ mod tests {
 
         let st = project_status_of(&ctx, &cache, "e").unwrap();
         assert_eq!(st.state, project::State::None);
-        // Only the read of its luoto.toml in the env (a script of many lines).
+        // Only the read of its umpio.toml in the env (a script of many lines).
         let calls = asked(d);
         let execs = calls.iter().filter(|c| c.starts_with("exec ")).count();
         assert!(

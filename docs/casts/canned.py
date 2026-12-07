@@ -18,7 +18,7 @@ MODEL = "claude-sonnet-4-5"
 
 
 # The checkout whose change the hello cast makes: the agent writes these files as they are there.
-SOURCE = Path(os.environ.get("LUOTO_CAST_SRC") or Path(__file__).resolve().parents[2])
+SOURCE = Path(os.environ.get("UMPIO_CAST_SRC") or Path(__file__).resolve().parents[2])
 SPLASH = "cli/src/splash.rs"
 SETUP = "cli/src/setup.rs"
 
@@ -39,18 +39,18 @@ def write(path):
 # says and the tools it calls then, and answers the results of the step before it. A prompt
 # gets the first flow whose words it has all of.
 FLOWS = [
-    # luoto in an env of its own clone, whose splash draws nothing (setup.sh): the splash of
-    # `luoto setup`, then its tests.
+    # umpio in an env of its own clone, whose splash draws nothing (setup.sh): the splash of
+    # `umpio setup`, then its tests.
     (
-        ("splash", "luoto setup"),
+        ("splash", "umpio setup"),
         [
             (
                 "I'll read where setup calls the splash, and what is there now.",
                 [read(SETUP), read(SPLASH)],
             ),
             (
-                "The island as pixels, two to a row of text: the palm grows, the sea spreads, "
-                "the sun rises, and setup's lines come up under it.",
+                "The jar as pixels, two to a row of text: the firefly comes in, the lid goes "
+                "on, it lands lit, and setup's lines come up under it.",
                 [write(SPLASH)],
             ),
             (
@@ -58,7 +58,7 @@ FLOWS = [
                 [("Bash", {"command": "cargo test -p cli splash", "description": "Run the tests"})],
             ),
             (
-                "`luoto setup` now opens with the island, drawn once while it looks at the "
+                "`umpio setup` now opens with the jar, drawn once while it looks at the "
                 "machine. Still under NO_COLOR, ASCII without UTF-8, nothing when piped. Its "
                 "tests pass.",
                 [],
@@ -104,7 +104,7 @@ REPLIES = {
         "workspace, so I can change them together and commit each from its own folder."
     ),
 }
-DEFAULT = "Done. Everything I ran stayed in the sandbox, behind luoto's gate."
+DEFAULT = "Done. Everything I ran stayed in the sandbox, behind umpio's gate."
 
 
 def last_user(body):

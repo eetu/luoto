@@ -1,5 +1,5 @@
-# luoto-base: the default dev image. A plain Debian toolbox; agents and language toolchains
-# are added per env (`luoto agent add`, `[deps]`) through the gate. Built unsandboxed on the
+# umpio-base: the default dev image. A plain Debian toolbox; agents and language toolchains
+# are added per env (`umpio agent add`, `[deps]`) through the gate. Built unsandboxed on the
 # host, so everything fetched here is trusted at build time — keep it to signed distro
 # packages and pinned installers.
 FROM docker.io/library/debian:trixie-slim
@@ -27,7 +27,7 @@ RUN curl -fsSL --retry 5 https://cli.github.com/packages/githubcli-archive-keyri
 
 # mise installs toolchains (node, python, java, go, rust, php, …) into the user's home volume
 # at the versions the project pins (.tool-versions, mise.toml, .node-version, package.json,
-# …); luoto configures it on `up`. No language runtime is baked in: the project chooses.
+# …); umpio configures it on `up`. No language runtime is baked in: the project chooses.
 # Shims serve scripts and non-interactive shells; interactive shells activate mise in their
 # rc defaults below. Debian's /etc/profile resets PATH, so profile.d puts these dirs back.
 # A pinned release, checked against its SHASUMS256.txt for each image architecture.
@@ -52,10 +52,10 @@ ENV PATH=/home/dev/.local/bin:/home/dev/.local/share/mise/shims:$PATH \
 COPY shell/ /tmp/shell/
 RUN cat /tmp/shell/zshrc >> /etc/zsh/zshrc \
     && cat /tmp/shell/bashrc >> /etc/bash.bashrc \
-    && install -D -m 644 /tmp/shell/defaults.fish /etc/fish/conf.d/luoto-defaults.fish \
+    && install -D -m 644 /tmp/shell/defaults.fish /etc/fish/conf.d/umpio-defaults.fish \
     && rm -r /tmp/shell
 
-# fish is the image default; `luoto up` switches to the configured shell (default: the host's).
+# fish is the image default; `umpio up` switches to the configured shell (default: the host's).
 ENV LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 RUN useradd -u 1000 -U -m -s /usr/bin/fish dev && mkdir -p /workspace && chown dev:dev /workspace
 WORKDIR /workspace

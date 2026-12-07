@@ -6,19 +6,19 @@ the gate lets the env reach its address and the paths you give, adding its token
 out; the env never holds the token.
 
 ```console
-$ luoto server add -e stt http://localhost:9000 --name ocr --path '/v1/**' --token keyring:luoto/ocr
-$ luoto server add -e stt http://localhost:8080 --name whisper --api openai
-$ luoto server -e stt
+$ umpio server add -e stt http://localhost:9000 --name ocr --path '/v1/**' --token keyring:umpio/ocr
+$ umpio server add -e stt http://localhost:8080 --name whisper --api openai
+$ umpio server -e stt
 ```
 
-What `luoto server add` writes, in the env's own file:
+What `umpio server add` writes, in the env's own file:
 
 ```toml
 [servers.ocr]
 url = "http://localhost:9000"   # as this machine reaches it
 paths = ["/v1/**"]              # what code may call; default: all under the url's path
 # methods = ["POST"]            # default: every method on these paths
-token = "keyring:luoto/ocr"     # any secret reference; none for a keyless server
+token = "keyring:umpio/ocr"     # any secret reference; none for a keyless server
 # header = "x-api-key"          # where the token goes; default `authorization: Bearer`
 # param = "key"                 # or in the query instead (`?key=`)
 # ws = true                     # websockets too (realtime, streaming)
@@ -29,7 +29,7 @@ url = "http://localhost:8080"
 api = ["openai"]                # a known API's endpoints instead of paths
 ```
 
-`luoto server rm -e stt ocr` removes one. A running env takes a change at once. The flags
+`umpio server rm -e stt ocr` removes one. A running env takes a change at once. The flags
 match the keys: `--path`, `--method`, `--token`, `--header`, `--param`, `--ws`,
 `--placeholder-env NAME=value`, `--api`, `--private`.
 
@@ -77,12 +77,12 @@ an unknown kind of server needs nothing new; a known one is a file in
 
 What stays closed is where a server acts for the env beyond inference: a model pull or push
 reaches a registry from your machine, past the gate, and a delete removes your models.
-`luoto server add` names what stays closed; `--path '/**'` opens everything anyway, beside the
+`umpio server add` names what stays closed; `--path '/**'` opens everything anyway, beside the
 API.
 
 Agents start on a server with `anthropic` or `openai` ([model servers](model-servers.md));
 Ollama's agents use its OpenAI-compatible endpoints, so an Ollama server for both is
-`api = ["openai", "ollama"]`. `luoto agent auth` finds the ones on this machine. A speech
+`api = ["openai", "ollama"]`. `umpio agent auth` finds the ones on this machine. A speech
 server (whisper.cpp's, faster-whisper behind an OpenAI-compatible API) is `api = ["openai"]`
 too: run it on this machine to use its GPU, which an env doesn't reach.
 

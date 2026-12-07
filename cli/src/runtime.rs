@@ -48,7 +48,7 @@ pub struct RunSpec {
     /// One folder of a volume, read-only, as (volume, folder, target); podman, and Docker 26 or
     /// later ([`Runtime::mounts_folders`]).
     pub folder_mounts: Vec<(String, String, String)>,
-    /// Folders of this machine (or, for luoto's VM, of the VM), read-only, as (folder, target).
+    /// Folders of this machine (or, for umpio's VM, of the VM), read-only, as (folder, target).
     pub binds: Vec<(String, String)>,
     pub ports: Vec<(u16, u16)>,
     pub labels: Vec<(String, String)>,
@@ -83,11 +83,11 @@ pub struct RunSpec {
     pub kernel_args: Vec<String>,
 }
 
-/// The state (`running`, `exited`, …) of every luoto container, read in one call.
+/// The state (`running`, `exited`, …) of every umpio container, read in one call.
 #[derive(Debug, Default, Clone)]
 pub struct States {
     by_name: HashMap<String, String>,
-    /// luoto's VM is stopped: nothing in it runs or can be asked about.
+    /// umpio's VM is stopped: nothing in it runs or can be asked about.
     pub vm_stopped: bool,
 }
 
@@ -131,7 +131,7 @@ impl States {
     }
 }
 
-/// `LUOTO_TRACE=1` prints every runtime call: when it started (since the first call) and how
+/// `UMPIO_TRACE=1` prints every runtime call: when it started (since the first call) and how
 /// long it took. Arguments are safe to show: secrets travel on stdin, never argv.
 /// Run `cmd` with its stdin closed, giving `each` what it prints as it comes (`true` for
 /// stderr); `each` returning false kills it.
@@ -207,7 +207,7 @@ fn stream_watched_command(
 
 fn traced<T>(args: &[std::ffi::OsString], f: impl FnOnce() -> T) -> T {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    if std::env::var_os(shared::env_var!("TRACE")).is_none() {
+    if crate::from_luoto::var("TRACE").is_none() {
         return f();
     }
     let start = *START.get_or_init(std::time::Instant::now);
@@ -256,7 +256,7 @@ pub struct OlderHelper {
 impl std::fmt::Display for OlderHelper {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let env = &self.env;
-        write!(f, "env `{env}` has an older luoto's helper: {}", self.fix())
+        write!(f, "env `{env}` has an older umpio's helper: {}", self.fix())
     }
 }
 
@@ -266,7 +266,7 @@ impl OlderHelper {
     /// The `up` that updates the helper: on Apple's `container` it stops the dev container to
     /// refill its tools volume.
     pub fn fix(&self) -> String {
-        let fix = format!("`luoto up -e {}` updates it", self.env);
+        let fix = format!("`umpio up -e {}` updates it", self.env);
         if self.flavor == Flavor::Apple {
             format!("{fix}, restarting the env (what runs in it stops)")
         } else {
@@ -344,7 +344,7 @@ fn which(bin: &str) -> bool {
     version_of(bin).is_some()
 }
 
-/// What `bin --version` prints, asked once a process: the watcher and `luoto ui` load their
+/// What `bin --version` prints, asked once a process: the watcher and `umpio ui` load their
 /// context again on every look. A binary of another name (a runtime changed in config.toml)
 /// is asked anew; one that failed is asked again.
 fn version_of(bin: &str) -> Option<String> {
@@ -377,12 +377,12 @@ impl Runtime {
             None if which("podman") => "podman".into(),
             None if which("docker") => "docker".into(),
             None => {
-                bail!("no container runtime found; `luoto setup` lists what luoto runs on")
+                bail!("no container runtime found; `umpio setup` lists what umpio runs on")
             }
         };
         let flavor = Self::flavor_of(&bin);
         let api = (flavor == Flavor::Podman
-            && crate::machine::is_luoto(global.connection.as_deref()))
+            && crate::machine::is_umpio(global.connection.as_deref()))
         .then(crate::machine::api_socket)
         .flatten();
         Ok(Runtime {
@@ -594,7 +594,7 @@ impl Runtime {
         })
     }
 
-    /// Start with stdin, stdout and stderr piped (a terminal of `luoto ui`), in a process group
+    /// Start with stdin, stdout and stderr piped (a terminal of `umpio ui`), in a process group
     /// of its own so a Ctrl-C to its parent reaches it only as its stdin closing; killed when
     /// dropped. Its caller reads stdout and stderr as they come.
     pub fn spawn_piped<I, S>(&self, args: I) -> std::io::Result<tokio::process::Child>
@@ -877,7 +877,7 @@ impl Runtime {
             .with_context(|| format!("`{} --version` failed", self.bin))
     }
 
-    /// Every luoto container's state from one `ps`, for what asks about many containers
+    /// Every umpio container's state from one `ps`, for what asks about many containers
     /// (each call is a round trip into the VM). The vault, gates and dev containers all carry
     /// the role label; podman (5, 6) and docker print the same `.State` words as inspect's
     /// `.State.Status`.
@@ -1351,7 +1351,7 @@ impl Runtime {
             args.extend(["--runtime".into(), r.clone()]);
         }
         args.extend(self.run_args(spec, false));
-        if crate::machine::is_luoto(self.connection.as_deref()) {
+        if crate::machine::is_umpio(self.connection.as_deref()) {
             let line: Vec<String> = std::iter::once("podman".to_string())
                 .chain(args.iter().map(|a| crate::text::sh_quote(a)))
                 .collect();
@@ -1360,7 +1360,7 @@ impl Runtime {
         }
         if self.connection.is_some() || !cfg!(target_os = "linux") {
             bail!(
-                "a container on `{}` needs luoto's own VM (`luoto setup`) or podman on Linux",
+                "a container on `{}` needs umpio's own VM (`umpio setup`) or podman on Linux",
                 spec.oci_runtime.as_deref().unwrap_or_default()
             );
         }
@@ -1654,7 +1654,7 @@ fn json_array(out: &str) -> Result<Vec<Value>> {
     Ok(v.as_array().cloned().unwrap_or_default())
 }
 
-/// Every luoto container's state (those with the role label), by name, from `ls -a --format
+/// Every umpio container's state (those with the role label), by name, from `ls -a --format
 /// json`.
 fn apple_states(out: &str) -> Result<HashMap<String, String>> {
     Ok(json_array(out)?
@@ -1832,26 +1832,26 @@ mod tests {
 
     #[test]
     fn starts_are_read_by_name_from_each_runtimes_listing() {
-        let names = ["luoto-vault".to_string(), "luoto-web".to_string()];
-        let inspect = "/luoto-vault\trunning\t2026-12-01T10:00:00.1Z\nluoto-web\texited\t\nother\trunning\tx\n";
+        let names = ["umpio-vault".to_string(), "umpio-web".to_string()];
+        let inspect = "/umpio-vault\trunning\t2026-12-01T10:00:00.1Z\numpio-web\texited\t\nother\trunning\tx\n";
         let got = parse_starts(inspect, &names);
         assert_eq!(
-            got.get("luoto-vault"),
+            got.get("umpio-vault"),
             Some(&("running".into(), "2026-12-01T10:00:00.1Z".into()))
         );
         assert_eq!(
-            got.get("luoto-web"),
+            got.get("umpio-web"),
             Some(&("exited".into(), String::new()))
         );
         assert_eq!(got.len(), 2);
-        let ls = r#"[{"id":"luoto-vault","status":{"state":"running","startedDate":"2026-12-01T10:00:00Z"}},{"id":"luoto-web","status":{"state":"stopped"}},{"id":"x","status":{"state":"running"}}]"#;
+        let ls = r#"[{"id":"umpio-vault","status":{"state":"running","startedDate":"2026-12-01T10:00:00Z"}},{"id":"umpio-web","status":{"state":"stopped"}},{"id":"x","status":{"state":"running"}}]"#;
         let got = apple_starts(ls, &names);
         assert_eq!(
-            got.get("luoto-vault"),
+            got.get("umpio-vault"),
             Some(&("running".into(), "2026-12-01T10:00:00Z".into()))
         );
         assert_eq!(
-            got.get("luoto-web"),
+            got.get("umpio-web"),
             Some(&("stopped".into(), String::new()))
         );
         assert_eq!(got.len(), 2);
@@ -1907,14 +1907,14 @@ mod tests {
         assert!(file.exists());
     }
 
-    const APPLE_LS: &str = r#"[{"configuration":{"id":"luoto-dev-web-gate","labels":{"luoto.role":"gate","luoto.spec":"abc"},"networks":[{"network":"luoto-dev-web-out","options":{"hostname":"luoto-dev-web-gate"}}]},"id":"luoto-dev-web-gate","status":{"networks":[{"hostname":"luoto-dev-web-gate","ipv4Address":"192.168.65.2/24","ipv4Gateway":"192.168.65.1","macAddress":"fe:61:8f:72:cc:9d","mtu":1280,"network":"luoto-dev-web-out","variant":"reserved"}],"startedDate":"2026-11-11T20:57:10Z","state":"running"}},{"configuration":{"id":"luoto-dev-web","labels":{"luoto.role":"dev"}},"id":"luoto-dev-web","status":{"networks":[],"state":"stopped"}},{"configuration":{"id":"buildkit","labels":{"com.apple.container.resource.role":"builder"}},"id":"buildkit","status":{"networks":[],"state":"stopped"}}]"#;
+    const APPLE_LS: &str = r#"[{"configuration":{"id":"umpio-dev-web-gate","labels":{"umpio.role":"gate","umpio.spec":"abc"},"networks":[{"network":"umpio-dev-web-out","options":{"hostname":"umpio-dev-web-gate"}}]},"id":"umpio-dev-web-gate","status":{"networks":[{"hostname":"umpio-dev-web-gate","ipv4Address":"192.168.65.2/24","ipv4Gateway":"192.168.65.1","macAddress":"fe:61:8f:72:cc:9d","mtu":1280,"network":"umpio-dev-web-out","variant":"reserved"}],"startedDate":"2026-11-11T20:57:10Z","state":"running"}},{"configuration":{"id":"umpio-dev-web","labels":{"umpio.role":"dev"}},"id":"umpio-dev-web","status":{"networks":[],"state":"stopped"}},{"configuration":{"id":"buildkit","labels":{"com.apple.container.resource.role":"builder"}},"id":"buildkit","status":{"networks":[],"state":"stopped"}}]"#;
 
     #[test]
     fn apple_listings_parse() {
         let s = apple_states(APPLE_LS).unwrap();
         assert_eq!(s.len(), 2);
-        assert_eq!(s["luoto-dev-web-gate"], "running");
-        assert_eq!(s["luoto-dev-web"], "stopped");
+        assert_eq!(s["umpio-dev-web-gate"], "running");
+        assert_eq!(s["umpio-dev-web"], "stopped");
         assert_eq!(
             apple_inspect(APPLE_LS, names::LABEL_SPEC),
             Some(("running".into(), "abc".into()))
@@ -1931,10 +1931,10 @@ mod tests {
                 ("default".into(), "192.168.64.0/24".into())
             ]
         );
-        let imgs = r#"[{"configuration":{"descriptor":{"digest":"sha256:b6"},"name":"localhost/luoto-gate:dev"},"id":"b6","variants":[]},{"configuration":{"name":"localhost/luoto-vault:dev"},"id":"02","variants":[]}]"#;
+        let imgs = r#"[{"configuration":{"descriptor":{"digest":"sha256:b6"},"name":"localhost/umpio-gate:dev"},"id":"b6","variants":[]},{"configuration":{"name":"localhost/umpio-vault:dev"},"id":"02","variants":[]}]"#;
         let want = [
-            "localhost/luoto-vault:dev".to_string(),
-            "localhost/luoto-gate:dev".into(),
+            "localhost/umpio-vault:dev".to_string(),
+            "localhost/umpio-gate:dev".into(),
         ];
         assert_eq!(
             apple_image_ids(imgs, &want),
@@ -1954,15 +1954,15 @@ mod tests {
             id_map: Some(65_537),
             oci_runtime: Some("/r/runsc".into()),
             security_opts: vec!["label=disable".into()],
-            mounts: vec![("v".into(), "/opt/luoto".into(), true)],
+            mounts: vec![("v".into(), "/opt/umpio".into(), true)],
             ulimits: vec!["core=0".into()],
             cpus: Some(1.5),
-            published_sockets: vec![("/h/dev.sock".into(), "/run/luoto/net.sock".into())],
+            published_sockets: vec![("/h/dev.sock".into(), "/run/umpio/net.sock".into())],
             ..spec()
         };
         let a = rt(Flavor::Apple).run_args(&s, false).join(" ");
         assert!(
-            a.starts_with("run -d --name luoto-t-gate --network luoto-t --network luoto-t-out")
+            a.starts_with("run -d --name umpio-t-gate --network umpio-t --network umpio-t-out")
         );
         for gone in [
             "--hostname",
@@ -1978,10 +1978,10 @@ mod tests {
         ] {
             assert!(!a.contains(gone), "{gone} in {a}");
         }
-        assert!(a.contains("--mount type=volume,source=v,target=/opt/luoto,readonly"));
+        assert!(a.contains("--mount type=volume,source=v,target=/opt/umpio,readonly"));
         assert!(a.contains("--ulimit core=0:0"));
         assert!(a.contains("--cpus 2"));
-        assert!(a.contains("--publish-socket /h/dev.sock:/run/luoto/net.sock"));
+        assert!(a.contains("--publish-socket /h/dev.sock:/run/umpio/net.sock"));
         assert!(a.contains("-p 127.0.0.1:5173:5173"));
         assert!(a.contains("--cap-drop ALL --cap-add NET_ADMIN"));
     }
@@ -1997,7 +1997,7 @@ mod tests {
 
     #[test]
     fn the_older_helpers_fix_says_where_it_restarts_the_env() {
-        let fix = "env `web` has an older luoto's helper: `luoto up -e web` updates it";
+        let fix = "env `web` has an older umpio's helper: `umpio up -e web` updates it";
         assert_eq!(older_helper("web", Flavor::Podman), fix);
         assert_eq!(older_helper("web", Flavor::Docker), fix);
         assert_eq!(
@@ -2025,7 +2025,7 @@ mod tests {
         );
         let dev = names::dev("web");
         let fix = older_helper("web", Flavor::Podman);
-        let root = || exec(&dev).root().argv(["cat", "/run/luoto/env.sum"]);
+        let root = || exec(&dev).root().argv(["cat", "/run/umpio/env.sum"]);
         let said = |r: Result<String>| r.unwrap_err().to_string();
         assert_eq!(said(rt.run(root())), fix);
         assert_eq!(said(rt.run_stdin(root(), b"x")), fix);
@@ -2083,19 +2083,19 @@ mod tests {
 
     #[test]
     fn a_nat_networks_subnet_is_read_whoever_picked_it() {
-        let luotos = r#"[{"configuration":{"creationDate":"2026-11-24T10:37:04Z","ipv4Subnet":"10.212.255.0/24","labels":{"luoto.role":"vault","luoto.version":"0.7.1"},"mode":"nat","name":"luoto-dev-vault-out","options":{},"plugin":"container-network-vmnet"},"id":"luoto-dev-vault-out","status":{"ipv4Gateway":"10.212.255.1","ipv4Subnet":"10.212.255.0/24","ipv6Subnet":"fd2d:268a:f0dd:9e96::/64"}}]"#;
-        let containers = r#"[{"configuration":{"creationDate":"2026-11-24T10:42:59Z","labels":{"luoto.env":"e2e","luoto.role":"net","luoto.version":"0.7.1"},"mode":"nat","name":"luoto-dev-e2e-out","options":{},"plugin":"container-network-vmnet"},"id":"luoto-dev-e2e-out","status":{"ipv4Gateway":"192.168.72.1","ipv4Subnet":"192.168.72.0/24","ipv6Subnet":"fdca:85a2:ded4:40cd::/64"}}]"#;
+        let umpios = r#"[{"configuration":{"creationDate":"2026-11-24T10:37:04Z","ipv4Subnet":"10.212.255.0/24","labels":{"umpio.role":"vault","umpio.version":"0.7.1"},"mode":"nat","name":"umpio-dev-vault-out","options":{},"plugin":"container-network-vmnet"},"id":"umpio-dev-vault-out","status":{"ipv4Gateway":"10.212.255.1","ipv4Subnet":"10.212.255.0/24","ipv6Subnet":"fd2d:268a:f0dd:9e96::/64"}}]"#;
+        let containers = r#"[{"configuration":{"creationDate":"2026-11-24T10:42:59Z","labels":{"umpio.env":"e2e","umpio.role":"net","umpio.version":"0.7.1"},"mode":"nat","name":"umpio-dev-e2e-out","options":{},"plugin":"container-network-vmnet"},"id":"umpio-dev-e2e-out","status":{"ipv4Gateway":"192.168.72.1","ipv4Subnet":"192.168.72.0/24","ipv6Subnet":"fdca:85a2:ded4:40cd::/64"}}]"#;
         assert_eq!(
-            apple_subnets(luotos).unwrap(),
+            apple_subnets(umpios).unwrap(),
             [(
-                "luoto-dev-vault-out".to_string(),
+                "umpio-dev-vault-out".to_string(),
                 "10.212.255.0/24".to_string()
             )]
         );
         assert_eq!(
             apple_subnets(containers).unwrap(),
             [(
-                "luoto-dev-e2e-out".to_string(),
+                "umpio-dev-e2e-out".to_string(),
                 "192.168.72.0/24".to_string()
             )]
         );
@@ -2103,26 +2103,26 @@ mod tests {
         assert_eq!(
             apple_v6_subnets(containers).unwrap(),
             [(
-                "luoto-dev-e2e-out".to_string(),
+                "umpio-dev-e2e-out".to_string(),
                 "fdca:85a2:ded4:40cd::/64".to_string()
             )]
         );
     }
 
     #[test]
-    fn only_apple_nat_networks_get_luotos_subnet() {
-        let labels = [("luoto.role".to_string(), "vault".to_string())];
+    fn only_apple_nat_networks_get_umpios_subnet() {
+        let labels = [("umpio.role".to_string(), "vault".to_string())];
         let apple =
-            rt(Flavor::Apple).bridge_network_args("luoto-vault-out", "10.212.0.0/24", &labels);
+            rt(Flavor::Apple).bridge_network_args("umpio-vault-out", "10.212.0.0/24", &labels);
         assert_eq!(
             apple.join(" "),
-            "network create --subnet 10.212.0.0/24 --label luoto.role=vault luoto-vault-out"
+            "network create --subnet 10.212.0.0/24 --label umpio.role=vault umpio-vault-out"
         );
         for flavor in [Flavor::Podman, Flavor::Docker] {
-            let a = rt(flavor).bridge_network_args("luoto-vault-out", "10.212.0.0/24", &labels);
+            let a = rt(flavor).bridge_network_args("umpio-vault-out", "10.212.0.0/24", &labels);
             assert_eq!(
                 a.join(" "),
-                "network create --label luoto.role=vault luoto-vault-out"
+                "network create --label umpio.role=vault umpio-vault-out"
             );
         }
     }
@@ -2171,11 +2171,11 @@ mod tests {
 
     fn spec() -> RunSpec {
         RunSpec {
-            name: "luoto-t-gate".into(),
+            name: "umpio-t-gate".into(),
             image: "img".into(),
             networks: vec![
-                ("luoto-t".into(), Some(Ipv4Addr::new(10, 213, 1, 2))),
-                ("luoto-t-out".into(), None),
+                ("umpio-t".into(), Some(Ipv4Addr::new(10, 213, 1, 2))),
+                ("umpio-t-out".into(), None),
             ],
             ports: vec![(5173, 5173)],
             cap_drop_all: true,
@@ -2187,7 +2187,7 @@ mod tests {
     #[test]
     fn podman_pins_ips_inline_and_attaches_all_networks() {
         let a = rt(Flavor::Podman).run_args(&spec(), false).join(" ");
-        assert!(a.contains("--network luoto-t:ip=10.213.1.2 --network luoto-t-out"));
+        assert!(a.contains("--network umpio-t:ip=10.213.1.2 --network umpio-t-out"));
         assert!(a.contains("-p 127.0.0.1:5173:5173"));
         assert!(a.contains("--cap-drop ALL --cap-add NET_ADMIN"));
     }
@@ -2196,8 +2196,8 @@ mod tests {
     fn docker_creates_with_primary_network_only() {
         let a = rt(Flavor::Docker).run_args(&spec(), true).join(" ");
         assert!(a.starts_with("create "));
-        assert!(a.contains("--network luoto-t --ip 10.213.1.2"));
-        assert!(!a.contains("luoto-t-out"));
+        assert!(a.contains("--network umpio-t --ip 10.213.1.2"));
+        assert!(!a.contains("umpio-t-out"));
     }
 
     #[test]

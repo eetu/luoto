@@ -12,4 +12,4 @@ how = "Hetzner Console > your project > Security > API tokens > Generate API tok
 header = "authorization"
 format = "Bearer {secret}"
 # The CLI and the terraform provider refuse a token that isn't exactly 64 characters.
-env = { HCLOUD_TOKEN = "LuotoPlaceholder000000000000000000000000000000000000000000000000" }
+env = { HCLOUD_TOKEN = "UmpioPlaceholder000000000000000000000000000000000000000000000000" }

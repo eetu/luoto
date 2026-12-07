@@ -1,4 +1,4 @@
-//! What a project says about itself, read from its folder at `luoto init` or from a running
+//! What a project says about itself, read from its folder at `umpio init` or from a running
 //! env's workspace: the toolchains its version files pin, the package managers its lockfiles
 //! name and the package registries it uses (presets whose `detect` files are present), in the
 //! folder and its subfolders (a monorepo's `frontend/`, `backend/`).

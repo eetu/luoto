@@ -128,7 +128,7 @@ pub fn ensure_image(ctx: &Ctx, image: &str) -> Result<()> {
         return Ok(());
     }
     if image.starts_with("localhost/") {
-        bail!("missing image {image}: a local image (`luoto setup` builds luoto's own)");
+        bail!("missing image {image}: a local image (`umpio setup` builds umpio's own)");
     }
     ctx.rt.pull(image)
 }
@@ -140,11 +140,11 @@ pub fn create_volume(ctx: &Ctx, env: &str, what: &str) -> Result<bool> {
         .create_volume(&names::volume(env, what), &labels(env, what))
 }
 
-/// Where the user namespace of env `octet`'s dev container starts. In luoto's VM each env's
+/// Where the user namespace of env `octet`'s dev container starts. In umpio's VM each env's
 /// dev container has its own ID range, and its root is not the VM user that owns podman (so
 /// not the vault's or other envs' owner either).
 pub fn dev_id_map(rt: &Runtime, octet: u8) -> Option<u32> {
-    machine::is_luoto(rt.connection.as_deref()).then(|| machine::dev_id_start(octet))
+    machine::is_umpio(rt.connection.as_deref()).then(|| machine::dev_id_start(octet))
 }
 
 /// The vault, running, and what it holds.
@@ -215,9 +215,7 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
     } else {
         rt.create_volume(&names::vault_sockets(), &labels("", "vault"))?;
     }
-    if start_or_create(ctx, &spec, image_id, None)? == Launch::Created {
-        remove_old_vault_net(ctx);
-    }
+    start_or_create(ctx, &spec, image_id, None)?;
     wait_until(Duration::from_secs(20), || ctl::vault_status(rt).ok())
         .context("vault did not come up")
 }
@@ -248,15 +246,6 @@ fn nat_network(
     rt.create_bridge_network(net, subnet, labels)
 }
 
-/// The network every gate shared with the vault before luoto 0.4.4, once the vault and the
-/// gates were made anew without it. Until the last of them is, removing it fails.
-fn remove_old_vault_net(ctx: &Ctx) {
-    let net = names::old_vault_net();
-    if ctx.rt.network_exists(&net) {
-        let _ = ctx.rt.run(["network", "rm", &net]);
-    }
-}
-
 /// Memory of the gate and vault: their VMs on Apple (its default is 1 GB a container), their
 /// limit elsewhere, which also keeps them out of swap.
 const SMALL_MEMORY: &str = "512M";
@@ -272,7 +261,7 @@ enum Launch {
 }
 
 /// Start a stopped container, (re)create one whose spec (or image, `image_id`) changed, unless
-/// it is env `keep`'s dev container, which `luoto up --recreate` recreates.
+/// it is env `keep`'s dev container, which `umpio up --recreate` recreates.
 fn start_or_create(
     ctx: &Ctx,
     spec: &RunSpec,
@@ -297,8 +286,8 @@ fn start_or_create(
             }
             if let Some(env) = keep.filter(|_| !same) {
                 crate::progress::note(&format!(
-                    "{} was created from an older config or luoto version; \
-                     `luoto up -e {env} --recreate` applies it (volumes are kept)",
+                    "{} was created from an older config or umpio version; \
+                     `umpio up -e {env} --recreate` applies it (volumes are kept)",
                     spec.name
                 ));
             }
@@ -348,7 +337,7 @@ fn static_dev_env(env: &str, gate_ip: Ipv4Addr) -> Vec<(String, String)> {
 pub struct Plan {
     /// The env's file.
     pub path: PathBuf,
-    /// Its config with the accepted luoto.toml layered in.
+    /// Its config with the accepted umpio.toml layered in.
     pub cfg: EnvConfig,
     /// `None` until the env's first `up`.
     pub state: Option<EnvState>,
@@ -363,14 +352,14 @@ pub fn own(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
 }
 
 /// The env's config as `up` applies it: the user's file with the credentials it `uses` and the
-/// accepted luoto.toml layered in, config.toml's options for its agents, denies, mutes and
-/// `[deps]`, what the user's file drops (`-name`) left out, and the organization baseline over
+/// accepted umpio.toml layered in, config.toml's options for its agents, denies, mutes and
+/// `[install]`, what the user's file drops (`-name`) left out, and the organization baseline over
 /// all of them.
 pub fn layered(ctx: &Ctx, env: &str) -> Result<EnvConfig> {
     Env::new(ctx, env).into_layered()
 }
 
-/// The env's workspace as `up` applies it: its file's, with the accepted luoto.toml's repos.
+/// The env's workspace as `up` applies it: its file's, with the accepted umpio.toml's repos.
 /// Read without the libraries it `uses` or the organization baseline, which bind what it starts
 /// and reaches, never bringing its work back.
 pub fn workspace(ctx: &Ctx, env: &str) -> Result<crate::config::Workspace> {
@@ -388,7 +377,7 @@ pub fn plan(ctx: &Ctx, env: &str) -> Result<Plan> {
     Env::new(ctx, env).into_plan()
 }
 
-/// One env as a command reads it: its file, [`own`], its accepted luoto.toml, [`layered`], its
+/// One env as a command reads it: its file, [`own`], its accepted umpio.toml, [`layered`], its
 /// state, [`plan`] and its containers' states, each read (or compiled) once, from what it read
 /// before. A write through it ([`Env::edit`]) clears what depends on what it wrote, and the
 /// borrow checker keeps a value read before from being used after; a write elsewhere, by a
@@ -447,7 +436,7 @@ impl<'a> Env<'a> {
         memo(&self.own, || self.lent(self.file()?.clone()))
     }
 
-    /// The accepted luoto.toml's text and settings (`project::accepted`).
+    /// The accepted umpio.toml's text and settings (`project::accepted`).
     pub fn accepted(&self) -> Option<&(String, project::ProjectConfig)> {
         self.accepted
             .get_or_init(|| project::accepted(self.ctx, self.name))
@@ -805,7 +794,7 @@ pub fn reset_home(ctx: &Ctx, env: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// On macOS and Windows, podman envs run only in luoto's own VM, started here if needed.
+/// On macOS and Windows, podman envs run only in umpio's own VM, started here if needed.
 pub fn ensure_vm(ctx: &Ctx) -> Result<()> {
     if ctx.rt.flavor == Flavor::Apple {
         return machine::ensure_apple_service(&ctx.rt);
@@ -813,9 +802,9 @@ pub fn ensure_vm(ctx: &Ctx) -> Result<()> {
     if ctx.rt.flavor != Flavor::Podman || !machine::supported() {
         return Ok(());
     }
-    if !machine::is_luoto(ctx.rt.connection.as_deref()) {
+    if !machine::is_umpio(ctx.rt.connection.as_deref()) {
         bail!(
-            "luoto runs envs in its own VM, which mounts none of your folders: run `luoto setup`"
+            "umpio runs envs in its own VM, which mounts none of your folders: run `umpio setup`"
         );
     }
     machine::start(&ctx.rt.bin, false)
@@ -833,8 +822,9 @@ fn ask_credentials(ctx: &Ctx, env: &str) -> Result<()> {
 }
 
 pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
+    crate::from_luoto::moved(&ctx.paths, env)?;
     let (image, ids) = preflight(ctx, env, opts)?;
-    // A pull of the stopped env reads its volume, and `luoto prune --envs` removes it: the
+    // A pull of the stopped env reads its volume, and `umpio prune --envs` removes it: the
     // env starts once that has ended, if it is still there.
     let pulling = crate::autopull::lock(&ctx.paths, env)?;
     if !ctx.paths.env_config(env).exists() {
@@ -990,7 +980,7 @@ fn networks(ctx: &Ctx, env: &str, a: &names::Addrs, apple: bool) -> Result<()> {
         let me = names::instance();
         bail!(
             "network `{holder}` already uses this env's subnet {}: `{me} export -e {env}`, \
-             `{me} rm -e {env}` and `{me} import {env}.luoto.tar` move the env to a free one",
+             `{me} rm -e {env}` and `{me} import {env}.umpio.tar` move the env to a free one",
             a.subnet
         );
     }
@@ -1035,7 +1025,7 @@ fn ensure_volumes(
     if !p.cfg.shares.is_empty() {
         volumes.push(("shares", create_volume(ctx, env, "shares")?));
     }
-    let fresh_tools = crate::progress::wait("copying luoto's tools into the env", || {
+    let fresh_tools = crate::progress::wait("copying umpio's tools into the env", || {
         populate_tools(ctx, env, state, &ids.tools, trust)
     })?;
     volumes.push(("tools", fresh_tools));
@@ -1054,7 +1044,7 @@ fn fill_workspace(
     fresh_work: bool,
 ) -> Result<(bool, bool, BTreeSet<String>)> {
     // Nothing the clone of the env's own remote brings runs, installs or is granted until the
-    // user has seen its luoto.toml (`project::review`) and what it would install (below).
+    // user has seen its umpio.toml (`project::review`) and what it would install (below).
     let mut cloned_workspace = false;
     let ws = &p.cfg.workspace;
     // A remote whose access was left for later: its clone would only fail.
@@ -1077,10 +1067,10 @@ fn fill_workspace(
                 )?;
                 workspace::keep_base(ctx, env, None, &dir, pushed.files);
                 out!(
-                    "copied {} file(s); bring changes back with `luoto pull -e {env}`",
+                    "copied {} file(s); bring changes back with `umpio pull -e {env}`",
                     pushed.count
                 );
-                // The env's luoto.toml is the folder's, until the env changes it. One that
+                // The env's umpio.toml is the folder's, until the env changes it. One that
                 // can't be read here (a link, too large) is refused where it is reviewed.
                 if let Ok(Some(text)) = crate::project::read_host(&dir) {
                     crate::project::set_taken(ctx, env, &text)?;
@@ -1093,7 +1083,7 @@ fn fill_workspace(
                 {
                     if repos::undecline(ctx, env, url)? {
                         crate::progress::note(&format!(
-                            "it was answered as public; `luoto up -e {env}` asks for its access \
+                            "it was answered as public; `umpio up -e {env}` asks for its access \
                              again"
                         ));
                     }
@@ -1111,7 +1101,7 @@ fn fill_workspace(
     Ok((cloned_workspace, copy_folders, seeded_repos))
 }
 
-/// After the user accepted the env's luoto.toml: its credentials asked, and the gate and
+/// After the user accepted the env's umpio.toml: its credentials asked, and the gate and
 /// dev container started with its settings.
 fn restart_reviewed(
     ctx: &Ctx,
@@ -1154,7 +1144,7 @@ fn restart_reviewed(
     }
     if !anew.is_empty() {
         crate::progress::note(&format!(
-            "{PROJECT_FILE} {}; `luoto up -e {env} --recreate` applies {} (volumes are kept)",
+            "{PROJECT_FILE} {}; `umpio up -e {env} --recreate` applies {} (volumes are kept)",
             anew.join(" and "),
             if anew.len() > 1 { "them" } else { "it" }
         ));
@@ -1205,7 +1195,7 @@ fn offer_suggestions(
     opts: &UpOptions,
 ) -> Result<bool> {
     // New clones bring files of their own: the presets and toolchains they suggest, offered
-    // as `luoto init` offers a folder's.
+    // as `umpio init` offers a folder's.
     let mut install = true;
     if cloned || installs_pending {
         match deps::detect_in_env(ctx, env) {
@@ -1233,7 +1223,7 @@ fn offer_suggestions(
                 // What the clone pins is unknown: nothing installs without a look at it.
                 if installs_pending {
                     install = false;
-                    out!("nothing installed yet: `luoto up -e {env}` asks again");
+                    out!("nothing installed yet: `umpio up -e {env}` asks again");
                 }
             }
         }
@@ -1241,8 +1231,8 @@ fn offer_suggestions(
     Ok(install)
 }
 
-/// The env's toolchains, `[deps]` and agents installed, when `install`: the login user,
-/// and what was read ahead for the lines that end `up`.
+/// The env's toolchains, packages, setup commands and agents installed, when `install`: the
+/// login user, and what was read ahead for the lines that end `up`.
 fn run_installs(
     ctx: &Ctx,
     env: &str,
@@ -1284,7 +1274,7 @@ fn run_installs(
         )
         .unwrap_or_else(|e| {
             crate::progress::warn(&format!(
-                "deps not installed ({e:#}); {}; `luoto up -e {env}` retries",
+                "deps not installed ({e:#}); {}; `umpio up -e {env}` retries",
                 crate::logs::InstallLog::hint(env)
             ));
             true
@@ -1295,11 +1285,11 @@ fn run_installs(
         }
         if let Err(e) = crate::agents::ensure(ctx, env, &agents, opts.quiet, &mut ahead) {
             crate::progress::warn(&format!(
-                "agents not installed ({e:#}); `luoto up -e {env}` retries"
+                "agents not installed ({e:#}); `umpio up -e {env}` retries"
             ));
         }
     }
-    // After deps: the image or [deps] may be what brings `az`, which then runs in the
+    // After installs: the image or `[install]` may be what brings `az`, which then runs in the
     // workspace (a mise shim reads its files), so not before the installs were wanted.
     if install && let Some(c) = &p.cfg.credentials.azure {
         crate::azure_identity::login_in_env(ctx, env, c);
@@ -1360,14 +1350,14 @@ fn say_next(
             style.head(&command)
         );
     };
-    next("shell:", format!("luoto shell -e {env}"), String::new());
+    next("shell:", format!("umpio shell -e {env}"), String::new());
     // Only what this env can open: a launchpad's /workspace is no git repository.
     let facts =
         crate::connect::Facts::from(ahead.run(ctx, env, &crate::connect::Facts::step(user)));
     for (key, command, also) in crate::connect::offers(env, facts) {
         next(key, command, also);
     }
-    next("egress:", format!("luoto egress -e {env}"), String::new());
+    next("egress:", format!("umpio egress -e {env}"), String::new());
     if let Some(until) = open {
         let width = crate::text::columns().saturating_sub(11);
         out_text!(
@@ -1375,12 +1365,12 @@ fn say_next(
             crate::egress::state_line(env, until, width)
         );
     }
-    next("web UI:", "luoto ui".into(), String::new());
+    next("web UI:", "umpio ui".into(), String::new());
 }
 
 /// After the env's own remote is cloned in: what installing would act on (the toolchains the
 /// clone pins, which mise installs reading its files, the presets those installs open for a
-/// while, the env's agents and `[deps]`), then one question. `accept` is `init --yes`'s answer.
+/// while, the env's agents and `[install]`), then one question. `accept` is `init --yes`'s answer.
 /// Whether to install on this `up`; without one, the next `up` installs.
 fn ask_installs(
     ctx: &Ctx,
@@ -1398,7 +1388,10 @@ fn ask_installs(
             defaults
                 .iter()
                 .filter(|(k, _)| !found.tools.iter().any(|t| &t.tool == *k))
-                .map(|(k, v)| format!("{k} {} (default)", v.as_str().unwrap_or("?"))),
+                .map(|(k, v)| {
+                    let v = deps::version_text(v);
+                    crate::text::display(&format!("{k} {v} (default)"))
+                }),
         )
         .collect();
     let tools = found
@@ -1429,22 +1422,22 @@ fn ask_installs(
     if !agents.is_empty() {
         println!("  agents     {}", agents.join(", "));
     }
-    let d = &cfg.deps;
-    if !d.system.is_empty() || !d.run.is_empty() {
-        println!("  [deps]     system packages and setup commands, as the env's config says");
+    let d = &cfg.install;
+    if !d.packages.is_empty() || !d.run.is_empty() {
+        println!("  install    system packages and setup commands, as the env's config says");
     }
     if accept {
         return true;
     }
     if !crate::prompt::interactive() {
         out!(
-            "nothing installed: installing waits for a yes, which `luoto up -e {env}` asks for \
+            "nothing installed: installing waits for a yes, which `umpio up -e {env}` asks for \
              on a terminal"
         );
         return false;
     }
     if crate::prompt::ask("Install them now? [Y/n]", 'y') == 'n' {
-        out!("nothing installed yet: `luoto up -e {env}` asks again");
+        out!("nothing installed yet: `umpio up -e {env}` asks again");
         return false;
     }
     true
@@ -1478,7 +1471,7 @@ fn copy_imported(ctx: &Ctx, env: &str, ws: &crate::config::Workspace) -> Result<
         }
         crate::progress::warn(&format!(
             "copied nothing of this machine's into `{env}`, as its archive named the folders; \
-             `luoto up -e {env}` on a terminal asks again"
+             `umpio up -e {env}` on a terminal asks again"
         ));
     }
     Ok(yes)
@@ -1581,7 +1574,7 @@ pub fn link_sockets(ctx: &Ctx, env: &str) -> LinkSockets {
 
 /// The vault's socket on Apple, published to the host: a connection names its env in its
 /// first line, then speaks for that env. The instance's, as the vault is, whichever config dir
-/// (`LUOTO_HOME`) started it.
+/// (`UMPIO_HOME`) started it.
 pub fn vault_socket(ctx: &Ctx) -> PathBuf {
     let data = Paths::of(names::instance()).map_or_else(|_| ctx.paths.data.clone(), |p| p.data);
     socket_dir(data.join("vault")).join("vault.sock")
@@ -1602,7 +1595,7 @@ fn own_dir(dir: &Path) -> Result<()> {
     let uid = unsafe { libc::getuid() };
     if !m.is_dir() || m.uid() != uid {
         bail!(
-            "{} isn't a folder of yours; remove it and run `luoto up` again",
+            "{} isn't a folder of yours; remove it and run `umpio up` again",
             dir.display()
         );
     }
@@ -1683,7 +1676,7 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
         set_env(&mut spec.env, vars::DEV_IP, APPLE_DEV_IP);
         set_env(&mut spec.env, vars::TUN_SOCKET, APPLE_GATE_SOCKET);
         // Apple keeps a container's output uncapped and only until it starts again: events go
-        // to a capped file in the gate's volume, read by `luoto-gate events`.
+        // to a capped file in the gate's volume, read by `umpio-gate events`.
         set_env(&mut spec.env, vars::EVENTS_FILE, APPLE_GATE_EVENTS);
         set_env(&mut spec.env, vars::EVENTS_MB, &GATE_LOG_MB.to_string());
         set_env(&mut spec.env, vars::VAULT_UPLINK, APPLE_GATE_UPLINK);
@@ -1746,11 +1739,8 @@ fn start_gate(
     // With a running gate this comes before `apply_policy` (`sync::bind_vault`).
     sync::bind_vault(ctx, env, state, &p.compiled)?;
     let launch = start_or_create(ctx, &gate_spec(ctx, env, p, &a), image_id, None)?;
-    if launch == Launch::Created {
-        remove_old_vault_net(ctx);
-    }
     let gs = wait_until(Duration::from_secs(20), || ctl::gate_status(rt, env).ok())
-        .with_context(|| format!("gate for `{env}` did not come up (see `luoto logs -e {env}`)"))?;
+        .with_context(|| format!("gate for `{env}` did not come up (see `umpio logs -e {env}`)"))?;
     if gs.ca_pem_sha256 != Some(env_ca.pem_sha256()) {
         ctl::gate::<bool>(
             rt,
@@ -1772,10 +1762,10 @@ fn start_gate(
     }
     sync::apply_policy(ctx, env, &p.compiled)?;
     // Credentials failing to unlock must not block the env: credentialed hosts fail closed
-    // ("credentials locked") until `luoto vault unlock` succeeds.
+    // ("credentials locked") until `umpio vault unlock` succeeds.
     if let Err(e) = sync::load_secrets(ctx, &p.compiled.vault_refs(), &format!("`{env}`"), true) {
         crate::progress::warn(&format!(
-            "{e:#}; their hosts return 403 until then, and once it is fixed `luoto up -e {env}` \
+            "{e:#}; their hosts return 403 until then, and once it is fixed `umpio up -e {env}` \
              loads them"
         ));
     }
@@ -1838,7 +1828,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
             .baseline
             .refuses_start(rt.flavor, false)
             .unwrap_or_else(|| {
-                "`isolation = \"gvisor\"` needs gVisor: run `luoto setup`, or set `isolation = \
+                "`isolation = \"gvisor\"` needs gVisor: run `umpio setup`, or set `isolation = \
                  \"container\"`"
                     .into()
             });
@@ -1902,15 +1892,15 @@ pub fn sudo_off_enforced(rt: &Runtime) -> bool {
 
 /// Why sudo can't be off on Apple's `container`, for a command that would turn it off.
 pub const SUDO_OFF_ON_APPLE: &str = "Apple's `container` can't keep an env's user from root yet; podman and Docker can \
-     (`luoto setup --runtime podman`)";
+     (`umpio setup --runtime podman`)";
 
 /// Refuses to start env `env` with sudo off where the runtime can't keep its user from root:
-/// its own file says so, or a luoto.toml or config.toml it takes.
+/// its own file says so, or a umpio.toml or config.toml it takes.
 fn sudo_enforceable(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<()> {
     if !cfg.sudo(&ctx.global) && !sudo_off_enforced(&ctx.rt) {
         bail!(
             "env `{env}` has sudo off, which Apple's `container` can't enforce yet: \
-             `luoto sudo on -e {env}`"
+             `umpio sudo on -e {env}`"
         );
     }
     Ok(())
@@ -2120,7 +2110,7 @@ fn check_isolation(ctx: &Ctx, env: &str) -> Result<()> {
     if !report.ok {
         ctx.rt.run(["stop", "-t", "2", &names::dev(env)]).ok();
         bail!(
-            "isolation self-test FAILED — the dev container was stopped:\n{}\nrun `luoto doctor` for details",
+            "isolation self-test FAILED — the dev container was stopped:\n{}\nrun `umpio doctor` for details",
             report.render()
         );
     }
@@ -2186,12 +2176,12 @@ pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestRep
     })
 }
 
-/// Stop luoto's VM when no dev container runs in it. The VM holds only envs and the vault's
+/// Stop umpio's VM when no dev container runs in it. The VM holds only envs and the vault's
 /// secrets in memory, so this gives its memory back; the next `up` starts it and unlocks the
-/// vault again. Asked of the VM, not this config: other config dirs (LUOTO_HOME) and the other
+/// vault again. Asked of the VM, not this config: other config dirs (UMPIO_HOME) and the other
 /// instance (`names::instance`) may have envs there.
 pub fn stop_vm_if_unused(ctx: &Ctx) -> Result<bool> {
-    if !machine::is_luoto(ctx.rt.connection.as_deref()) {
+    if !machine::is_umpio(ctx.rt.connection.as_deref()) {
         return Ok(false);
     }
     let dev = ctx.rt.run([
@@ -2208,7 +2198,7 @@ pub fn stop_vm_if_unused(ctx: &Ctx) -> Result<bool> {
 }
 
 /// Stop the env's containers; whether any was running. What its repos hold that no remote
-/// has is kept first (`used::stopping`): `luoto prune --envs` can't ask a stopped env.
+/// has is kept first (`used::stopping`): `umpio prune --envs` can't ask a stopped env.
 pub fn down(ctx: &Ctx, env: &str) -> Result<bool> {
     down_with(ctx, env, None)
 }
@@ -2220,7 +2210,7 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
     let (dev, gate) = (names::dev(env), names::gate(env));
     crate::used::stopping(ctx, env, e.runs(&dev), work);
     let _waiting = crate::progress::waiting(&format!("stopping `{env}`"));
-    // `luoto ui`'s terminal sessions hang up as a terminal closing would, so their shells
+    // `umpio ui`'s terminal sessions hang up as a terminal closing would, so their shells
     // save what they keep; the stop would kill them outright. An older helper has none.
     if e.runs(&dev) {
         let _ = ctx.rt.run_limited(
@@ -2249,7 +2239,7 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
 }
 
 /// Delete the env's containers, networks, volumes, vault binding and state (CA, vault token,
-/// accepted luoto.toml), so a new env of the same name starts fresh.
+/// accepted umpio.toml), so a new env of the same name starts fresh.
 pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
     let _waiting = crate::progress::waiting(&format!("removing `{env}`"));
     for c in [names::dev(env), names::gate(env)] {
@@ -2345,7 +2335,7 @@ mod tests {
                 .any(|r| r.rule.host == "docs.rs")
         };
         assert!(hosts(e.plan().unwrap()));
-        // Its file was read to be changed, and compiled again; its state and luoto.toml stand.
+        // Its file was read to be changed, and compiled again; its state and umpio.toml stand.
         let edited = Reads {
             file: 1,
             compile: 1,

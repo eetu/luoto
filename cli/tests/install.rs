@@ -1,8 +1,6 @@
-//! install.sh, which `luoto upgrade` runs, against releases served from a folder
-//! (`LUOTO_GITHUB_URL=file://…`) and a `gh` that vouches for one repository's builds and
-//! records each it was asked about: the product a release ships comes from its archives, its
-//! provenance from the repository that product is built in (then the other), and a renamed
-//! product keeps the old command as a link.
+//! install.sh, which `umpio upgrade` runs, against releases served from a folder
+//! (`UMPIO_GITHUB_URL=file://…`) and a `gh` that vouches for one repository's builds and
+//! records each it was asked about.
 
 #![cfg(unix)]
 
@@ -11,7 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use sha2::{Digest, Sha256};
-use shared::identity::{NAME, RENAMED, RENAMED_REPO, REPO};
+use shared::identity::{NAME, REPO};
+
+/// The name a luoto binary install.sh finds keeps, as a link.
+const LUOTO: &str = "luoto";
 
 const INSTALLER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../install.sh");
 
@@ -61,9 +62,10 @@ exit 1"#,
         self.root.path().join(rel)
     }
 
-    /// A release of `product` in `repo`: its archive and a SHA256SUMS listing it (with
-    /// `sum` in place of the archive's own when given).
-    fn release(&self, repo: &str, product: &str, version: &str, sum: Option<&str>) {
+    /// A release: its archive and a SHA256SUMS listing it (with `sum` in place of the
+    /// archive's own when given).
+    fn release(&self, version: &str, sum: Option<&str>) {
+        let product = NAME;
         let name = format!("{product}-{version}-{}", target());
         let staged = self.path(&format!("work/{name}"));
         std::fs::create_dir_all(&staged).unwrap();
@@ -71,7 +73,7 @@ exit 1"#,
             &staged.join(product),
             &format!("echo '{product} {version}'"),
         );
-        let at = self.path(&format!("github/{repo}/releases/download/v{version}"));
+        let at = self.path(&format!("github/{REPO}/releases/download/v{version}"));
         std::fs::create_dir_all(&at).unwrap();
         let archive = at.join(format!("{name}.tar.gz"));
         let tar = Command::new("tar")
@@ -90,8 +92,13 @@ exit 1"#,
 
     /// install.sh for `version`, with `gh` vouching for builds of `vouches` alone.
     fn install(&self, version: &str, vouches: &str) -> Output {
+        self.install_by(INSTALLER, shared::env_var!(""), version, vouches)
+    }
+
+    /// The installer `script`, whose variables start `prefix`, for `version`.
+    fn install_by(&self, script: &str, prefix: &str, version: &str, vouches: &str) -> Output {
         Command::new("sh")
-            .arg(INSTALLER)
+            .arg(script)
             .env(
                 "PATH",
                 format!("{}:/usr/bin:/bin", self.path("bin").display()),
@@ -99,10 +106,10 @@ exit 1"#,
             .env("HOME", self.path("work"))
             .env("GH_LOG", self.path("gh.log"))
             .env("GH_VOUCHES", vouches)
-            .env(shared::env_var!("VERSION"), version)
-            .env(shared::env_var!("INSTALL_DIR"), self.path("install"))
+            .env(format!("{prefix}VERSION"), version)
+            .env(format!("{prefix}INSTALL_DIR"), self.path("install"))
             .env(
-                shared::env_var!("GITHUB_URL"),
+                format!("{prefix}GITHUB_URL"),
                 format!("file://{}", self.path("github").display()),
             )
             .output()
@@ -128,92 +135,79 @@ fn said(out: &Output) -> String {
 }
 
 #[test]
-fn a_renamed_release_installs_under_its_name_and_the_old_command_links_to_it() {
+fn a_release_installs_and_a_luoto_binary_becomes_a_link_to_it() {
     let stub = Stub::new();
     script(
-        &stub.path(&format!("install/{NAME}")),
-        &format!("echo '{NAME} 0.8.6'"),
+        &stub.path(&format!("install/{LUOTO}")),
+        &format!("echo '{LUOTO} 0.8.5'"),
     );
-    stub.release(RENAMED_REPO, RENAMED, "0.9.0", None);
+    stub.release("0.9.0", None);
 
-    let out = stub.install("0.9.0", RENAMED_REPO);
+    let out = stub.install("0.9.0", REPO);
     assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(stub.run(RENAMED), format!("{RENAMED} 0.9.0"));
-    let link = std::fs::read_link(stub.path(&format!("install/{NAME}"))).unwrap();
-    assert_eq!(link, Path::new(RENAMED));
-    assert_eq!(stub.run(NAME), format!("{RENAMED} 0.9.0"));
-    assert!(stub.asked().starts_with(&format!("--repo {RENAMED_REPO}")));
+    assert_eq!(stub.run(NAME), format!("{NAME} 0.9.0"));
+    let link = std::fs::read_link(stub.path(&format!("install/{LUOTO}"))).unwrap();
+    assert_eq!(link, Path::new(NAME));
+    assert_eq!(stub.run(LUOTO), format!("{NAME} 0.9.0"));
+    assert_eq!(stub.asked(), format!("--repo {REPO}\n"));
     assert!(
-        said(&out).contains(&format!("next: {RENAMED} setup")),
+        said(&out).contains(&format!("next: {NAME} setup")),
         "{}",
         said(&out)
     );
 
-    let again = stub.install("0.9.0", RENAMED_REPO);
+    let again = stub.install("0.9.0", REPO);
     assert!(again.status.success(), "{}", said(&again));
     assert!(
         said(&again).contains("already installed"),
         "{}",
         said(&again)
     );
-    assert_eq!(stub.run(NAME), format!("{RENAMED} 0.9.0"));
+    assert_eq!(stub.run(LUOTO), format!("{NAME} 0.9.0"));
 }
 
+/// What `luoto upgrade` runs on a machine at luoto 0.8.6: its own installer, as released.
+const LUOTO_INSTALLER: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/install/luoto-0.8.6.sh"
+);
+
 #[test]
-fn a_file_of_the_old_name_that_is_not_the_old_binary_is_left_alone() {
+fn luoto_0_8_6s_upgrade_installs_this_release_and_links_luoto_to_it() {
     let stub = Stub::new();
     script(
-        &stub.path(&format!("install/{NAME}")),
+        &stub.path(&format!("install/{LUOTO}")),
+        &format!("echo '{LUOTO} 0.8.6'"),
+    );
+    stub.release("0.9.0", None);
+
+    let out = stub.install_by(LUOTO_INSTALLER, "LUOTO_", "0.9.0", REPO);
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(stub.run(NAME), format!("{NAME} 0.9.0"));
+    let link = std::fs::read_link(stub.path(&format!("install/{LUOTO}"))).unwrap();
+    assert_eq!(link, Path::new(NAME));
+    assert_eq!(stub.asked(), format!("--repo {REPO}\n"));
+}
+
+#[test]
+fn a_file_named_luoto_that_is_not_luoto_is_left_alone() {
+    let stub = Stub::new();
+    script(
+        &stub.path(&format!("install/{LUOTO}")),
         "echo 'something else'",
     );
-    stub.release(RENAMED_REPO, RENAMED, "0.9.0", None);
+    stub.release("0.9.0", None);
 
-    let out = stub.install("0.9.0", RENAMED_REPO);
+    let out = stub.install("0.9.0", REPO);
     assert!(out.status.success(), "{}", said(&out));
-    assert!(!stub.path(&format!("install/{NAME}")).is_symlink());
-    assert_eq!(stub.run(NAME), "something else");
+    assert!(!stub.path(&format!("install/{LUOTO}")).is_symlink());
+    assert_eq!(stub.run(LUOTO), "something else");
 }
 
 #[test]
-fn a_release_before_the_move_installs_from_the_old_repository() {
+fn a_build_the_repository_does_not_vouch_for_installs_nothing() {
     let stub = Stub::new();
-    stub.release(REPO, NAME, "0.8.6", None);
-
-    let out = stub.install("0.8.6", REPO);
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(stub.run(NAME), format!("{NAME} 0.8.6"));
-    assert!(!stub.path(&format!("install/{NAME}")).is_symlink());
-    assert!(!stub.path(&format!("install/{RENAMED}")).exists());
-    assert!(stub.asked().starts_with(&format!("--repo {REPO}")));
-}
-
-#[test]
-fn an_old_release_in_the_moved_repository_is_vouched_for_where_it_was_built() {
-    let stub = Stub::new();
-    stub.release(RENAMED_REPO, NAME, "0.8.5", None);
-
-    let out = stub.install("0.8.5", REPO);
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(stub.run(NAME), format!("{NAME} 0.8.5"));
-    assert!(stub.asked().starts_with(&format!("--repo {REPO}")));
-}
-
-#[test]
-fn an_old_name_built_after_the_move_is_vouched_for_by_the_new_repository() {
-    let stub = Stub::new();
-    stub.release(RENAMED_REPO, NAME, "0.8.7", None);
-
-    let out = stub.install("0.8.7", RENAMED_REPO);
-    assert!(out.status.success(), "{}", said(&out));
-    assert_eq!(stub.run(NAME), format!("{NAME} 0.8.7"));
-    let asked = format!("--repo {REPO}\n--repo {RENAMED_REPO}\n");
-    assert_eq!(stub.asked(), asked);
-}
-
-#[test]
-fn a_build_neither_repository_vouches_for_installs_nothing() {
-    let stub = Stub::new();
-    stub.release(RENAMED_REPO, RENAMED, "0.9.0", None);
+    stub.release("0.9.0", None);
 
     let out = stub.install("0.9.0", "someone/else");
     assert!(!out.status.success());
@@ -228,9 +222,9 @@ fn a_build_neither_repository_vouches_for_installs_nothing() {
 #[test]
 fn an_archive_whose_checksum_differs_installs_nothing() {
     let stub = Stub::new();
-    stub.release(RENAMED_REPO, RENAMED, "0.9.0", Some(&"0".repeat(64)));
+    stub.release("0.9.0", Some(&"0".repeat(64)));
 
-    let out = stub.install("0.9.0", RENAMED_REPO);
+    let out = stub.install("0.9.0", REPO);
     assert!(!out.status.success());
     assert!(said(&out).contains("checksum mismatch"), "{}", said(&out));
     assert_eq!(std::fs::read_dir(stub.path("install")).unwrap().count(), 0);

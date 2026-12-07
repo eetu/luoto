@@ -16,9 +16,9 @@ pub use self::load::{
 };
 pub(crate) use self::types::is_default;
 pub use self::types::{
-    AgentOpts, Agents, AzureCred, AzureDevopsCred, Credentials, CustomCred, Deps, Egress,
-    EnvConfig, GitCred, GithubCred, GlobalConfig, Isolation, ProviderValue, Repo, Resources,
-    Server, SshCred, Workspace, no_drops,
+    AgentOpts, Agents, AzureCred, AzureDevopsCred, Credentials, CustomCred, Egress, EnvConfig,
+    GitCred, GithubCred, GlobalConfig, Install, Isolation, ProviderValue, Repo, Resources, Server,
+    SshCred, Workspace, no_drops,
 };
 
 /// Append the items of `add` that `base` lacks, in order.
@@ -35,7 +35,7 @@ mod tests {
 
     pub(super) const SAMPLE: &str = r#"
 # my env
-image = "localhost/luoto-base:dev"
+image = "localhost/umpio-base:dev"
 presets = ["npm"]   # registries
 
 [workspace]

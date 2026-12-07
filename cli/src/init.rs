@@ -1,4 +1,4 @@
-//! `luoto init` and the UI's new-env dialog: propose an env for a folder from what the folder
+//! `umpio init` and the UI's new-env dialog: propose an env for a folder from what the folder
 //! says about itself, or for a remote cloned inside the env (read there, never on the host),
 //! then create and start it.
 
@@ -28,7 +28,7 @@ pub struct InitOpts {
     #[arg(long)]
     pub name: Option<String>,
     /// No folder of its own: a virtual workspace, whose /workspace holds only the env's repos
-    /// side by side (`--repo` now, or `luoto repo add` later). Needs `--name`.
+    /// side by side (`--repo` now, or `umpio repo add` later). Needs `--name`.
     #[arg(long = "virtual", requires = "name", conflicts_with_all = ["dir", "branch"])]
     pub virtual_ws: bool,
     /// With `--repo` for a folder that is a git repository: put the repos inside it anyway
@@ -38,7 +38,7 @@ pub struct InitOpts {
     /// The branch a remote's clone checks out (default: the remote's).
     #[arg(long)]
     pub branch: Option<String>,
-    /// The dev container's image (default: luoto's base image).
+    /// The dev container's image (default: umpio's base image).
     #[arg(long)]
     pub image: Option<String>,
     /// Egress presets (repeatable), replacing the defaults and the detected ones:
@@ -63,17 +63,17 @@ pub struct InitOpts {
     /// copied in, or a remote (`owner/repo` on GitHub, an https or ssh URL), cloned in the env.
     #[arg(long = "repo", value_name = "FOLDER|REMOTE", add = clap_complete::engine::ArgValueCompleter::new(clap_complete::engine::PathCompleter::dir()))]
     pub repos: Vec<String>,
-    /// `gvisor` (default once `luoto setup` found or set it up): the env gets its own
+    /// `gvisor` (default once `umpio setup` found or set it up): the env gets its own
     /// user-space kernel. `container`: it shares the VM's kernel (this machine's on Linux),
     /// with builds about 1.6× faster.
     #[arg(long, value_enum)]
     pub isolation: Option<config::Isolation>,
     /// Leave the env's user no way to root: system packages come only through installs you
-    /// approve (`luoto sudo on` turns it back on). Not on Apple's `container` yet.
+    /// approve (`umpio sudo on` turns it back on). Not on Apple's `container` yet.
     #[arg(long)]
     pub no_sudo: bool,
-    /// Let the env reach any HTTP(S) host for an hour to see what it needs; `luoto egress
-    /// keep` keeps that, `luoto egress close` ends it sooner.
+    /// Let the env reach any HTTP(S) host for an hour to see what it needs; `umpio egress
+    /// keep` keeps that, `umpio egress close` ends it sooner.
     #[arg(long, conflicts_with = "open_for")]
     pub open: bool,
     /// As `--open`, for this long (30m, 2h, 1d).
@@ -83,11 +83,11 @@ pub struct InitOpts {
     #[arg(long)]
     pub no_up: bool,
     /// Create without asking (without a terminal, nothing is created without it); accepts
-    /// the folder's luoto.toml (`--no-project` ignores it). A remote's clone installs what it
-    /// pins, and its luoto.toml waits for `luoto project apply`.
+    /// the folder's umpio.toml (`--no-project` ignores it). A remote's clone installs what it
+    /// pins, and its umpio.toml waits for `umpio project apply`.
     #[arg(long, short)]
     pub yes: bool,
-    /// Ignore the folder's luoto.toml.
+    /// Ignore the folder's umpio.toml.
     #[arg(long)]
     pub no_project: bool,
 }
@@ -103,7 +103,7 @@ impl InitOpts {
     }
 }
 
-/// What `luoto init`'s argument names.
+/// What `umpio init`'s argument names.
 #[derive(Debug, PartialEq)]
 pub enum Source {
     /// A host folder, which need not exist yet; `None` is the current one.
@@ -127,7 +127,7 @@ pub fn source(arg: Option<&str>, cwd: &Path) -> Result<Source> {
     }
     if let Err(e) = repos::check_url(a) {
         bail!(
-            "{e:#}; as a folder, {} does not exist (luoto creates only the last folder of a path)",
+            "{e:#}; as a folder, {} does not exist (umpio creates only the last folder of a path)",
             parent.display()
         );
     }
@@ -186,20 +186,20 @@ fn remote_workspace(
 /// Presets every new env starts with; the folder's files add more.
 pub const DEFAULT_PRESETS: &[&str] = &["debian", "github", "github-releases", "toolchains"];
 
-/// The env `luoto init` would create.
+/// The env `umpio init` would create.
 pub struct Proposal {
     pub name: String,
     pub cfg: EnvConfig,
     pub found: detect::Detected,
-    /// The folder's luoto.toml (text and settings); creating the env accepts it.
+    /// The folder's umpio.toml (text and settings); creating the env accepts it.
     pub project: Option<(String, project::ProjectConfig)>,
-    /// Why the folder's luoto.toml is not part of the proposal.
+    /// Why the folder's umpio.toml is not part of the proposal.
     pub project_error: Option<String>,
     /// gVisor is set up, so it is the default isolation.
     pub gvisor: bool,
     /// The runtime setup chose, podman before it chose one.
     pub flavor: crate::runtime::Flavor,
-    /// The env's user gets no way to root (`--no-sudo`, config.toml or the luoto.toml).
+    /// The env's user gets no way to root (`--no-sudo`, config.toml or the umpio.toml).
     pub sudo_off: bool,
     /// The folder is missing (`make_folder` creates it) or empty: nothing to detect.
     pub new_folder: bool,
@@ -240,7 +240,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     let remote = workspace.url.is_some();
     let dir = std::path::PathBuf::from(workspace.dir.as_deref().unwrap_or_default());
     // Repos in a folder that is a repository itself would nest; a remote is a launchpad or
-    // not only once its luoto.toml is read, in the env.
+    // not only once its umpio.toml is read, in the env.
     if !o.repos.is_empty()
         && !o.inside
         && !remote
@@ -254,7 +254,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
             .collect();
         bail!(
             "{} is a git repository, so its repos would sit inside it. For repos side by side: \
-             `luoto init --virtual --name {name} --repo {}{}`. `--inside` nests them anyway",
+             `umpio init --virtual --name {name} --repo {}{}`. `--inside` nests them anyway",
             display(folder),
             crate::text::sh_quote(folder),
             repos.concat()
@@ -264,7 +264,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         let src = repos::parse_source(spec)?;
         let repo_name = repos::default_name(&src).with_context(|| {
             format!(
-                "leave it out and add it after init: `luoto repo add -e {name} {} --name <name>`",
+                "leave it out and add it after init: `umpio repo add -e {name} {} --name <name>`",
                 crate::text::sh_quote(spec)
             )
         })?;
@@ -284,7 +284,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         if workspace.repos.insert(repo_name.clone(), repo).is_some() {
             bail!(
                 "two --repo are named `{repo_name}`; leave one out and add it after init: \
-                 `luoto repo add -e {name} {} --name <name>`",
+                 `umpio repo add -e {name} {} --name <name>`",
                 crate::text::sh_quote(spec)
             );
         }
@@ -343,7 +343,10 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         image: o.image.clone(),
         workspace,
         presets,
-        tools,
+        install: config::Install {
+            tools,
+            ..Default::default()
+        },
         agents: config::Agents::from_names(o.agents.clone()),
         ports: o.ports.clone(),
         isolation: o.isolation,
@@ -364,7 +367,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     if o.open_window().is_some()
         && let Some(why) = baseline.refuses_open()
     {
-        bail!("{why}: leave out `--open`, and `luoto allow` the hosts the env needs");
+        bail!("{why}: leave out `--open`, and `umpio allow` the hosts the env needs");
     }
     let sudo_off = !cfg
         .sudo
@@ -395,7 +398,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     Ok(p)
 }
 
-/// The proposed config compiles, with the folder's luoto.toml layered in.
+/// The proposed config compiles, with the folder's umpio.toml layered in.
 fn check(p: &Proposal) -> Result<()> {
     let mut effective = p.cfg.clone();
     if let Some((_, pc)) = &p.project {
@@ -443,7 +446,7 @@ fn credential_rows(p: &Proposal, specs: &[String], asks: bool) -> Vec<String> {
             Some(g) => g,
             None if asks => "not set (asked at the first up)".into(),
             None if login => "log in inside the env (no terminal to ask on)".into(),
-            None => format!("not set (`luoto agent auth -e {} {name}`)", p.name),
+            None => format!("not set (`umpio agent auth -e {} {name}`)", p.name),
         };
         rows.push(format!("{name}: {how}"));
     }
@@ -495,13 +498,13 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
         );
     } else if exists {
         row!(
-            "  workspace  copy: the env works on its own copy; changes leave by git push or `luoto pull`"
+            "  workspace  copy: the env works on its own copy; changes leave by git push or `umpio pull`"
         );
     } else if ws.dir.is_none() {
         row!("  workspace  virtual: no folder of its own; /workspace holds its repos side by side");
     } else {
         row!(
-            "  workspace  new folder, created now: the env starts empty, and `luoto pull` fills the folder"
+            "  workspace  new folder, created now: the env starts empty, and `umpio pull` fills the folder"
         );
     }
     let mut repos: Vec<(String, String)> = ws
@@ -566,9 +569,9 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
             crate::text::display(&shown)
         })
         .collect();
-    for (k, v) in &p.cfg.tools {
+    for (k, v) in &p.cfg.install.tools {
         if !p.found.tools.iter().any(|t| &t.tool == k) {
-            let v = v.as_str().unwrap_or("?");
+            let v = crate::deps::version_text(v);
             let why = match p
                 .found
                 .defaults
@@ -616,7 +619,7 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
     if let Some(w) = &p.open {
         row!(
-            "  egress     open for {w} to any HTTP(S) host no rule allows\n{INDENT}`luoto egress keep -e {}` keeps what it reaches",
+            "  egress     open for {w} to any HTTP(S) host no rule allows\n{INDENT}`umpio egress keep -e {}` keeps what it reaches",
             p.name
         );
     }
@@ -629,7 +632,7 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     }
 }
 
-/// How an env is separated from luoto's VM, as `init`, `status` and the UI say it, on runtime
+/// How an env is separated from umpio's VM, as `init`, `status` and the UI say it, on runtime
 /// `flavor` (on Apple's `container`, `isolation` doesn't apply).
 pub fn isolation_text(
     flavor: crate::runtime::Flavor,
@@ -660,7 +663,7 @@ pub fn isolation_text(
             "container: shares this machine's kernel (builds about 1.6× faster, weaker)"
         }
         _ if gvisor => "gVisor: its own user-space kernel (builds about 1.6× slower)",
-        Some(config::Isolation::Gvisor) => "gVisor, not set up yet: run `luoto setup`",
+        Some(config::Isolation::Gvisor) => "gVisor, not set up yet: run `umpio setup`",
         None if vm => "container: shares the VM's kernel (no gVisor set up)",
         None => "container: shares this machine's kernel (no gVisor set up)",
     }
@@ -706,7 +709,7 @@ pub fn new_workspace(
         && !parent.is_dir()
     {
         bail!(
-            "{} does not exist; luoto creates only the last folder of a path",
+            "{} does not exist; umpio creates only the last folder of a path",
             parent.display()
         );
     }
@@ -747,7 +750,7 @@ pub fn make_folder(p: &mut Proposal) -> Result<()> {
 }
 
 /// Create the proposed env: its folder, its config, and the answer to the folder's
-/// luoto.toml (`accept_project`).
+/// umpio.toml (`accept_project`).
 pub fn create(ctx: &Ctx, p: &mut Proposal, accept_project: bool, quiet: bool) -> Result<()> {
     // A virtual workspace (neither a folder nor a remote) has no folder to make.
     if p.cfg.workspace.url.is_none() && p.cfg.workspace.dir.is_some() {
@@ -769,7 +772,7 @@ pub fn create(ctx: &Ctx, p: &mut Proposal, accept_project: bool, quiet: bool) ->
             project::forget(ctx, name, Some(text))?;
             if !quiet {
                 out!(
-                    "{PROJECT_FILE} not applied (`luoto project apply -e {name}` applies it later)"
+                    "{PROJECT_FILE} not applied (`umpio project apply -e {name}` applies it later)"
                 );
             }
         }
@@ -839,7 +842,7 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
             .skip(1)
             .map(|a| crate::text::sh_quote(&crate::text::display(&a)))
             .collect();
-        format!("luoto {} --yes", args.join(" "))
+        format!("umpio {} --yes", args.join(" "))
     };
     if !interactive && !o.yes {
         return Err(crate::prompt::declined("created", &scripted()));
@@ -859,7 +862,7 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
             }
         }
     }
-    // The repository wrote luoto.toml, so it gets its own answer.
+    // The repository wrote umpio.toml, so it gets its own answer.
     let accept_project = match &p.project {
         Some(_) if interactive => confirm(&format!(
             "\nApply the repository's {PROJECT_FILE} (listed above)?"
@@ -875,7 +878,7 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
         crate::agents::set_credentials(&ctx, &name, &agents, &o.credentials).with_context(
             || {
                 format!(
-                    "env `{name}` is created without it; `luoto agent add -e {name} <agent> \
+                    "env `{name}` is created without it; `umpio agent add -e {name} <agent> \
                  --credential …` sets it"
                 )
             },
@@ -894,12 +897,12 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
             );
         }
         if cfg.workspace.url.is_some() {
-            out!("\n`luoto up -e {name}` clones it");
+            out!("\n`umpio up -e {name}` clones it");
         }
     } else {
         start(&ctx, &name, false, o.yes)?;
     }
-    // The luoto.toml accepted by now: the folder's, or the clone's if `up` asked about it.
+    // The umpio.toml accepted by now: the folder's, or the clone's if `up` asked about it.
     if let Some((_, pc)) = project::accepted(&ctx, &name) {
         let cfg = crate::env::own(&ctx, &name)?;
         let missing =
@@ -907,7 +910,7 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
         if crate::prompt::interactive() {
             if !missing.is_empty() {
                 out!(
-                    "\nThe project still needs what only you can add: `luoto project needs -e \
+                    "\nThe project still needs what only you can add: `umpio project needs -e \
                      {name}` asks for it."
                 );
             }
@@ -954,7 +957,7 @@ fn redetect(ctx: &Ctx, name: &str, dir: Option<&Path>, o: &InitOpts) -> Result<E
                 if o.no_up {
                     out!(
                         "env `{name}` exists for that remote, and its files are only in the env: \
-                         `luoto up -e {name}` starts it, then `luoto init` again reads them"
+                         `umpio up -e {name}` starts it, then `umpio init` again reads them"
                     );
                     return Ok(ExitCode::SUCCESS);
                 }
@@ -1000,7 +1003,7 @@ pub fn offer(
     let tools: Vec<&detect::ToolPin> = found
         .defaults
         .iter()
-        .filter(|t| !file.cfg.tools.contains_key(&t.tool))
+        .filter(|t| !file.cfg.install.tools.contains_key(&t.tool))
         .collect();
     if presets.is_empty() && tools.is_empty() {
         return Ok(false);
@@ -1020,9 +1023,9 @@ pub fn offer(
     }
     if !yes && !crate::prompt::interactive() {
         match (&file.cfg.workspace.url, &file.cfg.workspace.dir) {
-            (Some(u), _) => out!("  `luoto init {} --yes` adds them", display(u)),
-            (None, Some(_)) => out!("  `luoto init --yes` in the env's folder adds them"),
-            (None, None) => out!("  `luoto init --yes` in a repo's folder adds them"),
+            (Some(u), _) => out!("  `umpio init {} --yes` adds them", display(u)),
+            (None, Some(_)) => out!("  `umpio init --yes` in the env's folder adds them"),
+            (None, None) => out!("  `umpio init --yes` in a repo's folder adds them"),
         }
         return Ok(false);
     }
@@ -1042,13 +1045,13 @@ pub fn offer(
         file.set_list("presets", &all)?;
     }
     for t in &tools {
-        file.set_in_table("tools", &t.tool, &t.version)?;
+        file.set_tool(&t.tool, &t.version)?;
     }
     head!("updated {}", crate::ssh::tilde(&file.path));
     Ok(true)
 }
 
-/// Show what the project's luoto.toml needs that only the user can add (`needs`: one entry
+/// Show what the project's umpio.toml needs that only the user can add (`needs`: one entry
 /// per credential, already worded).
 pub fn print_needs(name: &str, needs: &[String]) {
     // `init` and the `up` it runs both get here; the env's needs are printed once.
@@ -1057,7 +1060,7 @@ pub fn print_needs(name: &str, needs: &[String]) {
     let first = PRINTED.lock().is_ok_and(|mut p| p.insert(name.to_string()));
     if !needs.is_empty() && first {
         out!(
-            "\nThe project needs what only you can add (`luoto project needs -e {name}` asks \
+            "\nThe project needs what only you can add (`umpio project needs -e {name}` asks \
              for it):\n\n{}\n",
             needs.join("\n\n")
         );
@@ -1095,11 +1098,11 @@ mod tests {
         std::fs::create_dir_all(dir.path().join(".git")).unwrap();
         std::fs::write(
             dir.path().join(".git/config"),
-            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://github.com/x/y\n[remote \"origin\"]\n\turl = git@github.com:Eetu/luoto.git\n",
+            "[core]\n\tbare = false\n[remote \"upstream\"]\n\turl = https://github.com/x/y\n[remote \"origin\"]\n\turl = git@github.com:Eetu/umpio.git\n",
         )
         .unwrap();
         let url = origin_url(dir.path()).unwrap();
-        assert_eq!(repos::github_repo(&url).as_deref(), Some("Eetu/luoto"));
+        assert_eq!(repos::github_repo(&url).as_deref(), Some("Eetu/umpio"));
     }
 
     #[test]
@@ -1252,7 +1255,7 @@ mod tests {
         assert!(p.found.presets.is_empty() && p.found.tools.is_empty());
         assert!(p.found.defaults.is_empty());
         assert_eq!(p.cfg.presets, DEFAULT_PRESETS);
-        assert!(p.cfg.tools.is_empty());
+        assert!(p.cfg.install.tools.is_empty());
         assert!(!paths.envs_dir().exists(), "a proposal writes nothing");
         assert!(!Path::new("Web-App").exists() && !Path::new("web-app").exists());
 
@@ -1296,7 +1299,7 @@ mod tests {
             credential_rows(&p, &[], false),
             [
                 "claude: log in inside the env (no terminal to ask on)".to_string(),
-                format!("copilot: not set (`luoto agent auth -e {name} copilot`)"),
+                format!("copilot: not set (`umpio agent auth -e {name} copilot`)"),
             ]
         );
         assert_eq!(

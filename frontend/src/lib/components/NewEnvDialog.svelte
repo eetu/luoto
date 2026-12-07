@@ -40,8 +40,8 @@
       .replace(/^-+|-+$/g, "") ?? "",
   );
   const finalName = $derived(name.trim() || suggested);
-  // A remote is cloned inside the env, and its first start asks about the clone's luoto.toml
-  // and installs on a terminal: such an env is made with `luoto init`, not here.
+  // A remote is cloned inside the env, and its first start asks about the clone's umpio.toml
+  // and installs on a terminal: such an env is made with `umpio init`, not here.
   const remote = $derived(detection.ready ? (proposal?.remote ?? null) : null);
   // Why create is off, or null when it is on.
   const blocked = $derived(
@@ -92,10 +92,10 @@
           <p class="hint">
             {#if remote}
               A remote, cloned inside the env with nothing on this machine. Its first start shows
-              the clone's luoto.toml and what it installs, so create it in a terminal:
-              <code>luoto init {remote}</code>
+              the clone's umpio.toml and what it installs, so create it in a terminal:
+              <code>umpio init {remote}</code>
             {:else if proposal?.new_folder}
-              New or empty: luoto creates it if needed, and the env starts empty. Pick its egress
+              New or empty: umpio creates it if needed, and the env starts empty. Pick its egress
               below.
             {:else}
               Copied in, git history included; the sandbox never writes to it. Push from the env, or
@@ -151,7 +151,7 @@
           <span>project</span>
           <div class="untrusted">
             <p class="hint first">
-              luoto.toml, written in the repository: creating the env accepts these settings.
+              umpio.toml, written in the repository: creating the env accepts these settings.
             </p>
             <LabelledLines lines={proposal.project} />
           </div>
@@ -159,7 +159,7 @@
       {:else if proposal?.project_error}
         <div class="choice">
           <span>project</span>
-          <p class="hint first">luoto.toml not used: {proposal.project_error}</p>
+          <p class="hint first">umpio.toml not used: {proposal.project_error}</p>
         </div>
       {/if}
       <div class="choice">

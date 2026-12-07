@@ -233,11 +233,11 @@ mod tests {
     #[test]
     fn a_command_in_backticks_is_never_broken() {
         let s =
-            "if private, a token: `luoto repo auth -e web acme/a-long-repository-name` and more";
+            "if private, a token: `umpio repo auth -e web acme/a-long-repository-name` and more";
         let out = wrap(s, "  ", 40);
         assert!(
             out.lines()
-                .any(|l| l.trim() == "`luoto repo auth -e web acme/a-long-repository-name`"),
+                .any(|l| l.trim() == "`umpio repo auth -e web acme/a-long-repository-name`"),
             "{out}"
         );
         assert_eq!(wrap("a b c", "", 80), "a b c");
@@ -257,20 +257,20 @@ mod tests {
 
     #[test]
     fn a_labelled_message_hangs_under_its_text() {
-        let s = "deps not installed: the gate denied it; `luoto egress -e web --denied` shows it\n  \
+        let s = "deps not installed: the gate denied it; `umpio egress -e web --denied` shows it\n  \
                  one cause";
         let out = hang("warning: ", s, 40);
         assert_eq!(
             out,
             "warning: deps not installed: the gate\n         denied it;\n         \
-             `luoto egress -e web --denied`\n         shows it\n           one cause"
+             `umpio egress -e web --denied`\n         shows it\n           one cause"
         );
-        assert_eq!(hang("luoto: ", "short", 80), "luoto: short");
+        assert_eq!(hang("umpio: ", "short", 80), "umpio: short");
         assert_eq!(
-            hang("luoto: ", "needs a terminal:\n\ntoken = \"op://a/b/c\"", 20),
-            "luoto: needs a terminal:\n\n       token = \"op://a/b/c\""
+            hang("umpio: ", "needs a terminal:\n\ntoken = \"op://a/b/c\"", 20),
+            "umpio: needs a terminal:\n\n       token = \"op://a/b/c\""
         );
-        assert_eq!(hang("luoto: ", "", 80), "luoto: ");
+        assert_eq!(hang("umpio: ", "", 80), "umpio: ");
     }
 
     #[test]

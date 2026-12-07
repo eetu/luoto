@@ -16,26 +16,26 @@ Set TypingSpeed 30ms
 Hide
 Type "source docs/casts/setup.fish" Enter
 Wait+Screen@600s /demo ❯/
-Type "cd tz && luoto init --yes" Enter
+Type "cd tz && umpio init --yes" Enter
 Wait+Screen@900s /is up/
 Type "clear" Enter
 Sleep 500ms
 Show
 Sleep 1s
 
-Type "luoto shell -- curl -s https://data.iana.org/time-zones/tzdb/version"
+Type "umpio shell -- curl -s https://data.iana.org/time-zones/tzdb/version"
 Sleep 500ms
 Enter
 Wait+Screen@60s /Do not try to work around it/
 Sleep 4s
 
-Type "luoto egress --denied"
+Type "umpio egress --denied"
 Sleep 400ms
 Enter
-Wait+Screen@60s /luoto allow -e tz data.iana.org/
+Wait+Screen@60s /umpio allow -e tz data.iana.org/
 Sleep 3s
 
-Type "luoto allow data.iana.org --for 1h"
+Type "umpio allow data.iana.org --for 1h"
 Sleep 500ms
 Enter
 Wait+Screen@60s /allowed data.iana.org/

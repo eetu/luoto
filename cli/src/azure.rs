@@ -517,8 +517,8 @@ mod tests {
             parse_url("https://dev.azure.com/fabrikam/_git/Apps").map(|(r, _)| r),
             Some(repo("fabrikam", "Apps", "Apps"))
         );
-        assert_eq!(parse_url("git@github.com:eetu/luoto.git"), None);
-        assert_eq!(parse_url("https://github.com/eetu/luoto"), None);
+        assert_eq!(parse_url("git@github.com:umpio/umpio.git"), None);
+        assert_eq!(parse_url("https://github.com/umpio/umpio"), None);
     }
 
     #[test]

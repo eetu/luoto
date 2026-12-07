@@ -1,11 +1,11 @@
 //! The UI's terminal end to end, against the container runtime this build's instance uses
-//! (`luoto-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
+//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes one env there,
 //! `e2e-term-<pid>`, and removes it again.
 //!
 //! What only a real env shows: `sandbox pty` holds a login shell as the dev user past any one
 //! socket, a resize reaches it, output past the credit window flows as the client acknowledges
 //! it, a socket that comes back gets the same shell and its screen, a second takes it over,
-//! the shell outlives a `luoto ui` stopped with Ctrl-C for the next to attach to, and closing
+//! the shell outlives a `umpio ui` stopped with Ctrl-C for the next to attach to, and closing
 //! it ends it in the env.
 
 #![cfg(unix)]
@@ -18,10 +18,10 @@ use std::time::{Duration, Instant};
 use tungstenite::Message;
 use tungstenite::client::IntoClientRequest;
 
-const LUOTO: &str = env!("CARGO_BIN_EXE_luoto");
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn luoto(args: &[&str]) -> Output {
-    Command::new(LUOTO)
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -30,13 +30,13 @@ fn luoto(args: &[&str]) -> Output {
 
 /// stdout and stderr of a run that must have exited with `code`.
 fn said(args: &[&str], code: i32) -> String {
-    let out = luoto(args);
+    let out = umpio(args);
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(out.status.code(), Some(code), "luoto {args:?}:\n{text}");
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
     text
 }
 
@@ -45,11 +45,11 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = luoto(&["rm", "-e", &self.0, "--yes"]);
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 
-/// A running `luoto ui`, killed when dropped.
+/// A running `umpio ui`, killed when dropped.
 struct Ui {
     child: Child,
     port: u16,
@@ -69,7 +69,7 @@ fn ui() -> Ui {
         .local_addr()
         .unwrap()
         .port();
-    let mut child = Command::new(LUOTO)
+    let mut child = Command::new(UMPIO)
         .args(["ui", "--port", &port.to_string(), "--no-open"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -81,7 +81,7 @@ fn ui() -> Ui {
     let token = loop {
         let line = lines
             .next()
-            .expect("luoto ui ended before its link")
+            .expect("umpio ui ended before its link")
             .unwrap();
         if let Some((_, t)) = line.split_once("#token=") {
             break t.trim().to_string();
@@ -141,7 +141,7 @@ impl Ui {
         );
         h.insert(
             "sec-websocket-protocol",
-            format!("luoto, bearer.{}", self.token).parse().unwrap(),
+            format!("umpio, bearer.{}", self.token).parse().unwrap(),
         );
         let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream
@@ -215,7 +215,7 @@ fn sessions(env: &str) -> Vec<String> {
             "-e",
             env,
             "--",
-            "/opt/luoto/bin/sandbox",
+            "/opt/umpio/bin/sandbox",
             "pty",
             "list",
         ],
@@ -295,7 +295,7 @@ fn a_terminal_runs_as_the_dev_user_and_its_shell_outlives_its_sockets_until_clos
     run(&mut other, "echo here-$PPID");
     read_until(&mut other, &format!("here-{shell}"));
 
-    // `luoto ui` stopped with Ctrl-C lets its sockets go and leaves the shell for the next.
+    // `umpio ui` stopped with Ctrl-C lets its sockets go and leaves the shell for the next.
     eprintln!("step: ctrl-c");
     let pid = ui1.child.id().to_string();
     assert!(
@@ -318,7 +318,7 @@ fn a_terminal_runs_as_the_dev_user_and_its_shell_outlives_its_sockets_until_clos
     assert_eq!(
         exited.and_then(|s| s.code()),
         Some(0),
-        "luoto ui after Ctrl-C: {exited:?}"
+        "umpio ui after Ctrl-C: {exited:?}"
     );
     drop(other);
     drop(ui1);

@@ -1,8 +1,10 @@
-//! The picture that starts `luoto setup`: the logo in half blocks (the island and
-//! the sun in the accent, the palm and the sea in the terminal's own foreground) over the
-//! tagline. On a terminal with colors it draws itself once: the palm grows, the sea spreads,
-//! the sun rises and its reflection sinks. Without colors it is the still picture, without a
-//! UTF-8 locale an ASCII one, and where stdout is no terminal there is none.
+//! The picture that starts `umpio setup`: the logo in half blocks (a jar, its glass in the
+//! terminal's own foreground, a firefly in it in the accent) over the tagline. On a terminal
+//! with colors it draws itself once: the firefly comes in over the open neck and drops through
+//! it, the lid goes on, and it wanders until it lands where the glyph's dot sits and stays
+//! lit. Each flash lights the glass and the glint on it, and its light stays on its side
+//! of the glass. Without colors it is the still picture, without a UTF-8 locale an ASCII one,
+//! and where stdout is no terminal there is none.
 //!
 //! The animation holds nothing up: what setup finds meanwhile is printed under the picture,
 //! which keeps redrawing its own rows, and any key ends it at its last frame. It hides no
@@ -16,10 +18,12 @@ use std::time::Duration;
 use crate::style::Style;
 
 /// The animation's last frame is the still picture.
-const FRAMES: usize = 34;
+const FRAMES: usize = 35;
 const TICK: Duration = Duration::from_millis(48);
-/// Columns before the art; the tagline stands two further left.
-const INDENT: usize = 4;
+/// Columns before the art, which stands over the tagline's middle.
+const INDENT: usize = 9;
+/// Columns before the tagline.
+const TAG_INDENT: usize = 2;
 /// The widest line: a narrower terminal would wrap it.
 const WIDTH: usize = 40;
 /// What the CLI's lines are written to fit. The animation needs as many columns: a line under
@@ -28,76 +32,63 @@ const LINE: usize = 80;
 /// Lines the animation lets be printed under it.
 const UNDER: usize = 4;
 /// The rows the animation needs to stay on screen: a blank line, the picture, another, the
-/// lines under it and two to spare.
-const TALL: usize = 1 + H / 2 + 2 + 1 + UNDER + 2;
+/// tagline, another, the lines under it and the row the cursor rests on.
+const TALL: usize = 1 + H / 2 + 2 + 1 + UNDER + 1;
 
 /// Pixels, two to a row of text.
-const W: usize = 36;
-const H: usize = 22;
-/// The sea's crests; the sun and its reflection are mirrored about the line above them.
-const SEA: usize = 15;
+const W: usize = 22;
+const H: usize = 30;
+/// The jar without its lid, whose rows are the firefly's way in, and its glint (`g`): three
+/// pixels from the glass all the way, shown in color while the glass is lit.
+const JAR: [&str; H] = [
+    "......................",
+    "......................",
+    "......................",
+    "......................",
+    "......................",
+    ".....OO........OO.....",
+    ".....OO........OO.....",
+    "....OO..........OO....",
+    "...OO............OO...",
+    "..OO...g..........OO..",
+    ".OO...g............OO.",
+    ".OO..g.............OO.",
+    "OO...g..............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..................OO",
+    ".OO................OO.",
+    ".OOO..............OOO.",
+    "..OOOOOOOOOOOOOOOOOO..",
+    "....OOOOOOOOOOOOOO....",
+    "......................",
+];
+/// The lid's two bands, once it is on.
+const LID_ROWS: [usize; 4] = [0, 1, 3, 4];
+const LID_FROM: usize = 4;
+const LID_TO: usize = 17;
 
-const ISLAND_TOP: usize = 10;
-const ISLAND: [&str; 6] = [
-    "............OOOOOOOOOO..",
-    "..........OOOO......OOOO",
-    ".........OOO..........OOO",
-    "........OOO............OOO",
-    "........OO..............OO",
-    ".......OOO..............OOO",
-];
-/// The trunk from the island up, then each frond from the crown out: `(x, y)`.
-const TRUNK: [(usize, usize); 8] = [
-    (17, 9),
-    (16, 8),
-    (16, 7),
-    (15, 6),
-    (15, 5),
-    (14, 4),
-    (14, 3),
-    (14, 2),
-];
-const FRONDS: [&[(usize, usize)]; 4] = [
-    &[
-        (13, 1),
-        (12, 1),
-        (11, 0),
-        (10, 0),
-        (9, 0),
-        (8, 1),
-        (7, 1),
-        (6, 2),
-        (6, 3),
-    ],
-    &[(13, 2), (12, 2), (11, 2), (10, 3), (9, 4), (9, 5)],
-    &[
-        (15, 1),
-        (16, 0),
-        (17, 0),
-        (18, 0),
-        (19, 0),
-        (20, 1),
-        (21, 2),
-    ],
-    &[
-        (15, 2),
-        (16, 2),
-        (17, 2),
-        (18, 3),
-        (19, 3),
-        (20, 4),
-        (20, 5),
-    ],
-];
-const SUN: [&str; 4] = [".OO.", "OOOO", "OOOO", ".OO."];
-/// Two columns clear of the island, all the way up.
-const SUN_X: usize = 29;
-/// The sun's top row once it is up.
-const SUN_TOP: usize = 4;
+/// When it flashes (frames, from and to), lighting the glass: as it comes in, as it wanders,
+/// and as the lid seals once it is in. Lit from two frames before it lands, it stays lit.
+const FLASHES: [(usize, usize); 3] = [(4, 6), (15, 18), (21, 24)];
+const LID: usize = 15;
+const LAND: usize = 28;
+const LANDED: usize = 33;
+/// Where it lands: where the glyph's dot sits.
+const REST: (f64, f64) = (10.5, 19.0);
 
 const TAGLINE: [(&str, Ink); 3] = [
-    ("no tool is an island, except on ", Ink::Dim),
-    ("luoto", Ink::Bold),
+    ("what happens in umpio stays in ", Ink::Dim),
+    ("umpio", Ink::Bold),
     (".", Ink::Accent),
 ];
 
@@ -127,9 +118,9 @@ fn put(line: &mut Line, at: usize, text: &str, ink: Ink) {
 fn tagline(shown: usize) -> Line {
     let mut line = Line::new();
     for (text, ink) in TAGLINE {
-        put(&mut line, INDENT - 2, text, ink);
+        put(&mut line, TAG_INDENT, text, ink);
     }
-    line.truncate(INDENT - 2 + shown);
+    line.truncate(TAG_INDENT + shown);
     line
 }
 
@@ -142,99 +133,109 @@ fn part(t: usize, from: usize, to: usize) -> usize {
     (t.saturating_sub(from) * 1000 / (to - from)).min(1000)
 }
 
-/// [`part`], slowing toward its end.
-fn eased(t: usize, from: usize, to: usize) -> usize {
-    let left = 1000 - part(t, from, to);
-    1000 - left * left * left / 1_000_000
-}
-
 /// `p` (0..=1000) of `len`, rounded.
 fn of(p: usize, len: usize) -> usize {
     (p * len + 500) / 1000
 }
 
-/// The picture at `frame` of [`FRAMES`]; `reflect` adds the sun's reflection, which only
-/// reads in color.
-fn pixels(frame: usize, reflect: bool) -> [[Ink; W]; H] {
-    let t = frame * 1000 / FRAMES;
-    let mut px = [[Ink::None; W]; H];
-
-    // The sun rises out of the sea once the sea has spread under it. A cell holds one color,
-    // so it shows from the row of text above the crests.
-    let top = SUN_TOP + of(1000 - eased(t, 300, 800), SEA - SUN_TOP);
-    for (y, row) in SUN.iter().enumerate() {
-        for (x, c) in row.chars().enumerate() {
-            if c == 'O' && top + y < SEA - 1 {
-                px[top + y][SUN_X + x] = Ink::Accent;
-            }
-        }
-    }
-
-    for &(x, y) in &TRUNK[..of(eased(t, 0, 350), TRUNK.len())] {
-        px[y][x] = Ink::Fg;
-    }
-    for frond in FRONDS {
-        for &(x, y) in &frond[..of(eased(t, 300, 600), frond.len())] {
-            px[y][x] = Ink::Fg;
-        }
-    }
-
-    // The sea spreads from the middle and rolls to rest.
-    let roll = of(1000 - eased(t, 0, 800), 18);
-    let reach = eased(t, 0, 300);
-    let mut swell = |y: usize, from: usize, to: usize, phase: usize, ink: Ink| {
-        for x in from..to {
-            if (2 * x + 1).abs_diff(from + to) * 1000 <= (to - from) * reach {
-                px[if (x + phase) % 6 < 3 { y } else { y + 1 }][x] = ink;
-            }
-        }
+/// Whether pixel `(x, y)` is inside the shut jar: glass on its row on either side of it.
+fn inside(x: i64, y: i64) -> bool {
+    let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) else {
+        return false;
     };
-    swell(SEA, 1, 35, roll, Ink::Fg);
-    swell(SEA + 3, 8, 26, roll + 3, Ink::Dim);
+    let Some(row) = JAR.get(y).map(|r| r.as_bytes()) else {
+        return false;
+    };
+    x < W && row[x] != b'O' && row[..x].contains(&b'O') && row[x + 1..].contains(&b'O')
+}
 
-    for (y, row) in ISLAND.iter().enumerate() {
-        for (x, c) in row.chars().enumerate() {
-            if c == 'O' {
-                px[ISLAND_TOP + y][x] = Ink::Accent;
+/// Whether the glass is lit at `frame`.
+fn lit(frame: usize) -> bool {
+    frame + 2 >= LANDED || FLASHES.iter().any(|&(a, b)| (a..b).contains(&frame))
+}
+
+/// Where the firefly wanders at `g`.
+fn wander(g: f64) -> (f64, f64) {
+    (
+        10.5 + 5.5 * (0.21 * g + 0.6).sin() + 1.5 * (0.53 * g).sin(),
+        17.0 + 5.0 * (0.13 * g + 2.0).sin() + 1.5 * (0.41 * g).cos(),
+    )
+}
+
+/// Where the firefly is at `frame`: in from the right over the open neck, down through it, then
+/// wandering until it lands at [`REST`].
+fn firefly(frame: usize) -> (f64, f64) {
+    let f = frame as f64;
+    let smooth = |p: f64| p * p * (3.0 - 2.0 * p);
+    let mix = |a: (f64, f64), b: (f64, f64), s: f64| (a.0 + (b.0 - a.0) * s, a.1 + (b.1 - a.1) * s);
+    let neck = (10.5, 1.5);
+    let down = (10.5, 12.0);
+    if f < 8.0 {
+        let (t, u) = (f / 8.0, 1.0 - f / 8.0);
+        return (
+            u * u * 21.0 + 2.0 * u * t * 14.0 + t * t * neck.0,
+            u * u * 3.0 - 2.0 * u * t * 0.5 + t * t * neck.1,
+        );
+    }
+    if f < 12.0 {
+        return mix(neck, down, smooth((f - 8.0) / 4.0));
+    }
+    if f < 16.0 {
+        return mix(down, wander(f), smooth((f - 12.0) / 4.0));
+    }
+    if frame <= LAND {
+        return wander(f);
+    }
+    let landing = ((f - LAND as f64) / (LANDED - LAND) as f64).min(1.0);
+    mix(wander(LAND as f64), REST, smooth(landing))
+}
+
+/// The picture at `frame` of [`FRAMES`]; `color` adds what only reads in color: the glint and
+/// the faint light around the firefly.
+fn pixels(frame: usize, color: bool) -> [[Ink; W]; H] {
+    let lit = lit(frame);
+    let glass = if lit { Ink::Fg } else { Ink::Dim };
+    let mut px = [[Ink::None; W]; H];
+    for (y, row) in JAR.iter().enumerate() {
+        for (x, c) in row.bytes().enumerate() {
+            match c {
+                b'O' => px[y][x] = glass,
+                b'g' if lit && color => px[y][x] = Ink::Dim,
+                _ => {}
             }
         }
     }
-
-    // The sun on the water, at two thirds of its height below the crests: two strokes that
-    // sink as it rises, the nearer as wide as the sun. On the swell a stroke only tints the
-    // swell. They shimmer until the sun is up.
-    if reflect && top < SEA - 1 {
-        let rising = t < 800;
-        let bottom = (top + SUN.len() - 1).min(SEA - 2);
-        let near = SEA + (SEA - 2 - bottom) * 2 / 3;
-        let wide = SUN[0].len();
-        let mut stroke = |y: usize, from: usize, to: usize, gap: Option<usize>| {
-            for x in (from..to).filter(|x| Some(*x) != gap) {
-                if y > SEA + 1 || px[y][x] == Ink::Fg {
-                    px[y][x] = Ink::Faint;
-                }
+    if frame >= LID {
+        for y in LID_ROWS {
+            px[y][LID_FROM..=LID_TO].fill(glass);
+        }
+    }
+    // Once landed it grows to the dot's size.
+    let grow = ((frame as f64 - LANDED as f64) / 2.0).clamp(0.0, 1.0);
+    let core = 1.0 + 2.2 * grow;
+    let halo = if lit && color { 2.6 + 2.2 * grow } else { 0.0 };
+    let (fx, fy) = firefly(frame);
+    let within = inside(fx.round() as i64, fy.round() as i64);
+    for (y, row) in px.iter_mut().enumerate() {
+        for (x, p) in row.iter_mut().enumerate() {
+            if *p != Ink::None || inside(x as i64, y as i64) != within {
+                continue;
             }
-        };
-        stroke(
-            near,
-            SUN_X,
-            SUN_X + wide,
-            rising.then_some(SUN_X + frame % wide),
-        );
-        if bottom - top >= 2 {
-            let from = SUN_X + if rising { [1, 2, 1, 0][frame % 4] } else { 1 };
-            stroke(near + 2, from, from + wide - 2, None);
+            let d = (x as f64 - fx).hypot(y as f64 - fy);
+            if d <= core {
+                *p = if lit { Ink::Accent } else { Ink::Faint };
+            } else if d <= halo {
+                *p = Ink::Faint;
+            }
         }
     }
     px
 }
 
 /// The picture and the tagline at `frame`, as lines; as many at every frame.
-fn blocks(frame: usize, reflect: bool) -> Vec<Line> {
-    let px = pixels(frame, reflect);
-    // The last row of text holds only the reflection.
-    let rows = if reflect { H / 2 } else { H / 2 - 1 };
-    let mut lines: Vec<Line> = (0..rows)
+fn blocks(frame: usize, color: bool) -> Vec<Line> {
+    let px = pixels(frame, color);
+    let mut lines: Vec<Line> = (0..H / 2)
         .map(|r| {
             let mut line = vec![(' ', Ink::None); INDENT];
             line.extend((0..W).map(|x| match (px[2 * r][x], px[2 * r + 1][x]) {
@@ -247,7 +248,7 @@ fn blocks(frame: usize, reflect: bool) -> Vec<Line> {
         })
         .collect();
     lines.push(Line::new());
-    // Typed alongside the island, done as the sun settles.
+    // Typed while the firefly finds its place, done as it lands.
     let t = frame * 1000 / FRAMES;
     lines.push(tagline(of(part(t, 0, 800), tagline_len())));
     lines
@@ -255,19 +256,18 @@ fn blocks(frame: usize, reflect: bool) -> Vec<Line> {
 
 /// The picture where half blocks may not render.
 fn ascii() -> Vec<Line> {
-    let mut lines = vec![Line::new(); 7];
-    put(&mut lines[0], INDENT + 9, "__ _ __", Ink::Fg);
-    put(&mut lines[1], INDENT + 7, ".'  \\|/  '.", Ink::Fg);
-    put(&mut lines[1], INDENT + 24, "O", Ink::Accent);
-    put(&mut lines[2], INDENT + 6, "'     |     '", Ink::Fg);
-    put(&mut lines[3], INDENT + 9, ".--+--.", Ink::Accent);
-    put(&mut lines[4], INDENT + 7, ".'       '.", Ink::Accent);
-    put(&mut lines[5], INDENT + 1, "~~~~~", Ink::Fg);
-    put(&mut lines[5], 0, "/", Ink::Accent);
-    put(&mut lines[5], 0, "~~~~~~~~~~~", Ink::Fg);
-    put(&mut lines[5], 0, "\\", Ink::Accent);
-    put(&mut lines[5], 0, "~~~~~", Ink::Fg);
-    put(&mut lines[6], INDENT + 6, "~~~~~~~~~~~~~", Ink::Dim);
+    let at = INDENT + 5;
+    let mut lines = vec![Line::new(); 8];
+    put(&mut lines[0], at + 2, "._______.", Ink::Fg);
+    put(&mut lines[1], at + 2, "|_______|", Ink::Fg);
+    put(&mut lines[2], at + 3, "|     |", Ink::Fg);
+    put(&mut lines[3], at + 1, ".'       '.", Ink::Fg);
+    put(&mut lines[4], at, "|           |", Ink::Fg);
+    put(&mut lines[5], at, "|", Ink::Fg);
+    put(&mut lines[5], at + 6, "@", Ink::Accent);
+    put(&mut lines[5], at + 12, "|", Ink::Fg);
+    put(&mut lines[6], at, "|           |", Ink::Fg);
+    put(&mut lines[7], at + 1, "'---------'", Ink::Fg);
     lines.push(Line::new());
     lines.push(tagline(tagline_len()));
     lines
@@ -555,17 +555,21 @@ mod tests {
     }
 
     #[test]
-    fn the_plain_picture_is_ten_rows_without_escapes() {
+    fn the_plain_picture_is_the_jar_and_the_tagline_without_escapes() {
         let lines = still(Style::PLAIN);
-        assert_eq!(lines.len(), 12, "ten of art, a blank one, the tagline");
+        assert_eq!(lines.len(), 17, "fifteen of art, a blank one, the tagline");
         assert!(lines.iter().all(|l| !l.contains('\x1b')));
         assert!(widest(&lines) <= WIDTH);
         assert_eq!(
             lines.last().unwrap(),
-            "  no tool is an island, except on luoto."
+            "  what happens in umpio stays in umpio."
         );
-        // No reflection: under the sun's columns the sea is the last thing drawn.
-        assert!(lines[9].chars().count() <= INDENT + 26);
+        // The lid on, the firefly landed where the glyph's dot sits.
+        assert_eq!(
+            lines[0],
+            format!("{}{}", " ".repeat(INDENT + 4), "█".repeat(14))
+        );
+        assert!(lines[9].contains("██████"));
     }
 
     #[test]
@@ -573,7 +577,7 @@ mod tests {
         let lines = render(&ascii(), Style::PLAIN);
         assert!(lines.iter().all(|l| l.is_ascii()));
         assert!(widest(&lines) <= WIDTH);
-        assert_eq!(lines[5], "     ~~~~~/~~~~~~~~~~~\\~~~~~");
+        assert_eq!(lines[5], format!("{}|     @     |", " ".repeat(INDENT + 5)));
         assert_eq!(lines.last(), still(Style::PLAIN).last());
     }
 
@@ -585,19 +589,73 @@ mod tests {
             assert_eq!(lines.len(), rows, "frame {f}");
             assert!(widest(&lines) <= WIDTH, "frame {f}");
         }
-        // The reflection has its own row of text, under the sea.
-        assert_eq!(rows, 13);
-        assert!(blocks(FRAMES, true)[10].iter().any(|c| c.1 == Ink::Faint));
     }
 
     #[test]
-    fn the_sun_never_touches_the_island_or_tints_the_sea() {
+    fn the_firefly_is_in_before_the_lid_goes_on_and_its_light_stays_on_its_side() {
         for f in 0..=FRAMES {
-            let px = pixels(f, false);
-            for row in &px {
-                assert!(row[SUN_X - 2..SUN_X].iter().all(|p| *p != Ink::Accent));
+            let (x, y) = firefly(f);
+            let within = inside(x.round() as i64, y.round() as i64);
+            if f >= LID {
+                assert!(
+                    within,
+                    "frame {f}: the lid shuts it out at ({x:.1}, {y:.1})"
+                );
             }
-            assert!(px[SEA - 1][SUN_X..].iter().all(|p| *p != Ink::Accent));
+            let px = pixels(f, true);
+            for (py, row) in px.iter().enumerate() {
+                for (px_, p) in row.iter().enumerate() {
+                    if matches!(p, Ink::Faint | Ink::Accent) {
+                        assert_eq!(inside(px_ as i64, py as i64), within, "frame {f}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn glint() -> Vec<(usize, usize)> {
+        let mut at = Vec::new();
+        for (y, row) in JAR.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                if c == b'g' {
+                    at.push((x, y));
+                }
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn the_glint_shows_while_the_glass_is_lit() {
+        let shown = |f: usize| {
+            let px = pixels(f, true);
+            glint()
+                .iter()
+                .filter(|&&(x, y)| px[y][x] == Ink::Dim)
+                .count()
+        };
+        assert_eq!(shown(0), 0);
+        assert_eq!(shown(FLASHES[0].0), glint().len());
+        assert_eq!(shown(FRAMES), glint().len());
+    }
+
+    #[test]
+    fn the_glint_keeps_its_distance_from_the_glass_all_the_way() {
+        let px = pixels(FRAMES, true);
+        let glass: Vec<(f64, f64)> = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| px[y][x] == Ink::Fg)
+            .map(|(x, y)| (x as f64, y as f64))
+            .collect();
+        for (x, y) in glint() {
+            let d = glass
+                .iter()
+                .map(|&(gx, gy)| (gx - x as f64).hypot(gy - y as f64))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (2.8..=3.2).contains(&d),
+                "({x}, {y}) is {d:.1} from the glass"
+            );
         }
     }
 
@@ -763,7 +821,7 @@ mod tests {
                 lines(&[
                     "host: macos aarch64",
                     "  container 1.7.1 Apple's container, service running",
-                    "  podman    6.2.0 podman (luoto runs envs in its own VM)",
+                    "  podman    6.2.0 podman (umpio runs envs in its own VM)",
                     "  docker    29.10.0 docker CLI installed but the engine is not running",
                 ])
             },

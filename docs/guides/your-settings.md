@@ -7,12 +7,12 @@ the env's config instead: [Agent settings](agent-settings.md).
 
 ## How it works
 
-`~/.config/luoto/home/` mirrors an env's home: `luoto up` copies every file in it to the same
-path under the home of every env, on every `up`. `luoto setup` creates the folder (a source
-build's is `~/.config/luoto-dev/home/`).
+`~/.config/umpio/home/` mirrors an env's home: `umpio up` copies every file in it to the same
+path under the home of every env, on every `up`. `umpio setup` creates the folder (a source
+build's is `~/.config/umpio-dev/home/`).
 
 ```text
-~/.config/luoto/home/
+~/.config/umpio/home/
   .zshrc
   .gitconfig
   .tmux.conf
@@ -21,8 +21,8 @@ build's is `~/.config/luoto-dev/home/`).
   .claude/CLAUDE.md
 ```
 
-- An edit here reaches an env at its next `luoto up`, not before. A running env takes it with
-  `luoto up -e <env>`, which copies it in and keeps the env running; each env gets it at its
+- An edit here reaches an env at its next `umpio up`, not before. A running env takes it with
+  `umpio up -e <env>`, which copies it in and keeps the env running; each env gets it at its
   own next `up`.
 - The copy overwrites the env's file of the same name, so edit on your machine: a change made
   in the env lasts until the next `up`. A file you remove from the folder stays in the envs
@@ -31,7 +31,7 @@ build's is `~/.config/luoto-dev/home/`).
   points at. `.git` folders are skipped.
 - Files only go in. Nothing an env wrote is copied back.
 - Code in the sandbox can read everything there. Keep tokens, credential helpers and rc files
-  that export secrets out; a value the env needs goes through `luoto var` or a credential
+  that export secrets out; a value the env needs goes through `umpio var` or a credential
   ([Environment variables](env-vars.md)).
 - Copy config, not programs: install a tool inside the env (`mise use -g <tool>`, through the
   gate), where it is built for the env's system.
@@ -69,7 +69,7 @@ here: the gate adds them to what the env's rules allow, outside the sandbox.
 
 ## Terminal workspaces
 
-The ones `luoto open --with` starts run in the env and read their config from its home:
+The ones `umpio open --with` starts run in the env and read their config from its home:
 
 | workspace | file | theme |
 | --- | --- | --- |
@@ -89,8 +89,8 @@ ends or reloads it.
 
 An editor that runs in the env takes its config the same way, Neovim's in `.config/nvim/`.
 Install it there (`mise use -g neovim`); the plugins it downloads on its first start go through
-the gate, and `luoto egress --denied` lists a host that was refused. An editor whose window
-runs on your machine (`luoto open`) keeps its settings there.
+the gate, and `umpio egress --denied` lists a host that was refused. An editor whose window
+runs on your machine (`umpio open`) keeps its settings there.
 
 ## Agents
 
@@ -117,10 +117,10 @@ exist only there. Never copy `~/.claude.json`, a login or your history.
 Claude Code loads a plugin's folder (the one holding its `.claude-plugin/plugin.json`) placed in
 `.claude/skills/<name>/` as `<name>@skills-dir`, with nothing to install. Link each plugin of a
 marketplace you keep on this machine there, and every env has it, as it is at each `up`:
-`ln -s ~/dev/skills/plugins/style ~/.config/luoto/home/.claude/skills/style`.
+`ln -s ~/dev/skills/plugins/style ~/.config/umpio/home/.claude/skills/style`.
 
 After the copy, every `up` merges its own entries into the same files and keeps the rest.
-These keys are luoto's; set them through luoto, not in your file:
+These keys are umpio's; set them through umpio, not in your file:
 
 | file | `up` writes | when |
 | --- | --- | --- |
@@ -128,13 +128,13 @@ These keys are luoto's; set them through luoto, not in your file:
 | | an entry in `hooks.UserPromptSubmit`, `hooks.Notification` and `hooks.Stop`, added beside yours | always |
 | | `model`, `effortLevel` | `[agents.claude]` sets them |
 | | `model`, and `ANTHROPIC_*` and `CLAUDE_CODE_MAX_CONTEXT_TOKENS` under `env` | the agent starts on a model server |
-| `.codex/config.toml` | `[mcp_servers.luoto-sandbox]` | always |
+| `.codex/config.toml` | `[mcp_servers.umpio-sandbox]` | always |
 | | `notify` | you set none |
 | | `model`, `model_reasoning_effort` | `[agents.codex]` sets them |
-| | `model_providers.luoto-<name>`, `profiles.luoto-<name>`, `profiles.cloud`, `profile`, `model_context_window` | the env has model servers |
-| `.config/opencode/opencode.json` | `mcp.luoto-sandbox` | always |
+| | `model_providers.umpio-<name>`, `profiles.umpio-<name>`, `profiles.cloud`, `profile`, `model_context_window` | the env has model servers |
+| `.config/opencode/opencode.json` | `mcp.umpio-sandbox` | always |
 | | `model` | `[agents.opencode]` sets it |
-| | `provider.luoto-<name>` | the env has model servers |
+| | `provider.umpio-<name>` | the env has model servers |
 
 A `model` of your own stays where the env's config sets none. Codex's and OpenCode's `AGENTS.md`
 get one line that points at the briefing; Claude Code reads the briefing from the system's
@@ -146,6 +146,6 @@ warns that the agent is not set up.
 
 ## Terminal
 
-Nothing to copy for `TERM`. Terminal sessions (`luoto shell`, `luoto agent run`, a terminal
+Nothing to copy for `TERM`. Terminal sessions (`umpio shell`, `umpio agent run`, a terminal
 workspace) keep your terminal's name, and where the env has no terminfo entry for it your
 machine's is installed in the env's `~/.terminfo`, or the session gets `xterm-256color`.

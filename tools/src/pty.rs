@@ -1,4 +1,4 @@
-//! `sandbox pty`: `luoto ui`'s terminal sessions, held in the env past any one viewer
+//! `sandbox pty`: `umpio ui`'s terminal sessions, held in the env past any one viewer
 //! (`shared::pty` has the frames).
 //!
 //! `start` forks a holder (a session of its own, no stdio) that owns the pty, the shell and
@@ -160,7 +160,7 @@ mod linux {
         Ok(dir.to_path_buf())
     }
 
-    /// The socket of session `id`: 32 hex digits, as `luoto ui` makes them.
+    /// The socket of session `id`: 32 hex digits, as `umpio ui` makes them.
     fn socket(dir: &Path, id: &str) -> Result<PathBuf> {
         if id.len() != 32
             || !id

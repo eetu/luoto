@@ -9,7 +9,7 @@ questions check it.
 
 ## Setting one up
 
-`luoto agent auth <agent>` (or the questions `up` asks for an agent without a credential)
+`umpio agent auth <agent>` (or the questions `up` asks for an agent without a credential)
 offers "A model server" beside the cloud's ways in. It looks for servers answering on this
 machine's usual ports (Ollama 11434, LM Studio 1234, MTPLX and vLLM 8000, llama.cpp 8080,
 LiteLLM 4000) and lists them with what they serve; "Another address" takes any other, one not
@@ -27,7 +27,7 @@ url = "http://localhost:8000"   # as this machine reaches it; a trailing /v1 is 
 api = ["anthropic", "openai"]   # what it serves
 # model = "qwen3-coder"         # the model agents use there unless their own `model` says
 # context = 204800              # its context window in tokens, for agents that can't tell
-# token = "keyring:luoto/model_server.mtplx"   # any secret reference; none for a keyless one
+# token = "keyring:umpio/model_server.mtplx"   # any secret reference; none for a keyless one
 # header = "x-api-key"          # where the token goes; default `authorization: Bearer`
 # private = true                # its host name is on a private network
 
@@ -36,21 +36,21 @@ model_server = "mtplx"          # what it starts on; without it, its cloud provi
 model = "qwen3-coder"
 ```
 
-A team's `luoto.toml` can't hold either: which server an agent uses is each developer's own.
+A team's `umpio.toml` can't hold either: which server an agent uses is each developer's own.
 
 A speech server, or any other API the env's code calls: [servers](servers.md).
 
 ## Cloud and server side by side
 
-The env can keep its cloud credential and have servers too. The first menu of `luoto agent
+The env can keep its cloud credential and have servers too. The first menu of `umpio agent
 auth` says what the agent starts on; the rest stays. Where a session can switch depends on the
 agent:
 
 | agent       | starts on                              | switching                                                              |
 | ----------- | -------------------------------------- | ---------------------------------------------------------------------- |
 | OpenCode    | `model_server`, else its cloud default | in the session: `/models` lists the servers' models beside the cloud's |
-| Codex       | `model_server` (its default profile)   | per start: `codex --profile luoto-<server>`, `codex --profile cloud`   |
-| Claude Code | `model_server`, else Anthropic         | none: one endpoint a session; `luoto agent auth` changes it            |
+| Codex       | `model_server` (its default profile)   | per start: `codex --profile umpio-<server>`, `codex --profile cloud`   |
+| Claude Code | `model_server`, else Anthropic         | none: one endpoint a session; `umpio agent auth` changes it            |
 
 ## What the gate allows
 
@@ -67,11 +67,11 @@ waits up to 30 minutes on the server.
   over HTTPS.
 - **The internet:** HTTPS with a token, as a cloud provider is.
 
-`up`, `luoto edit` and `luoto agent auth` refuse a config that can't work, before writing it:
+`up`, `umpio edit` and `umpio agent auth` refuse a config that can't work, before writing it:
 an agent naming a server the env lacks, a server without the API the agent speaks, no model, a
 token over plain HTTP off this machine, a token where another credential goes (two entries
 for one host and port, or a provider's credential on its host). In the
-agents' own configs the env's entries go under `luoto-<server>` (a Codex profile and provider,
+agents' own configs the env's entries go under `umpio-<server>` (a Codex profile and provider,
 an OpenCode provider), beside their built-in ones.
 
 ## Speed

@@ -1,4 +1,4 @@
-//! `luoto ui`: the local web UI. One process, bound to 127.0.0.1, serving the embedded SPA
+//! `umpio ui`: the local web UI. One process, bound to 127.0.0.1, serving the embedded SPA
 //! and a JSON API over the same core functions as the CLI.
 //!
 //! The UI can grant network access and open a shell in an env, so it is guarded like a
@@ -97,10 +97,10 @@ async fn run(port: u16, open_browser: bool) -> Result<()> {
     }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
-        .with_context(|| format!("bind 127.0.0.1:{port} (is `luoto ui` already running?)"))?;
+        .with_context(|| format!("bind 127.0.0.1:{port} (is `umpio ui` already running?)"))?;
     let url = format!("http://127.0.0.1:{port}/#token={}", ui.token);
     println!(
-        "luoto ui: {url}\n(the token in the link is required; keep it to yourself — Ctrl-C to stop)"
+        "umpio ui: {url}\n(the token in the link is required; keep it to yourself — Ctrl-C to stop)"
     );
     if open_browser {
         let _ = open::that_detached(&url);
@@ -136,7 +136,7 @@ fn terminal_upgrade(req: &Request) -> bool {
 }
 
 /// The token a browser's WebSocket carries: it can't set `Authorization`, so it offers the
-/// protocol `bearer.<token>` beside `luoto`, which is the one the server answers.
+/// protocol `bearer.<token>` beside `umpio`, which is the one the server answers.
 fn protocol_token(req: &Request) -> &str {
     req.headers()
         .get_all(header::SEC_WEBSOCKET_PROTOCOL)
@@ -176,7 +176,7 @@ async fn guard(State(ui): State<Ui>, req: Request, next: Next) -> Response {
         if !bool::from(token.as_bytes().ct_eq(ui.token.as_bytes())) {
             return (
                 StatusCode::UNAUTHORIZED,
-                "missing or wrong token — open the link printed by `luoto ui`",
+                "missing or wrong token — open the link printed by `umpio ui`",
             )
                 .into_response();
         }
@@ -236,7 +236,7 @@ async fn spa(uri: Uri) -> Response {
         None => Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from(
-                "UI bundle not built; run `just ui-build` and rebuild luoto",
+                "UI bundle not built; run `just ui-build` and rebuild umpio",
             ))
             .unwrap_or_default(),
     }
@@ -557,7 +557,7 @@ mod tests {
     #[tokio::test]
     async fn a_terminals_websocket_carries_its_token_as_a_protocol_from_the_uis_own_origin() {
         let token = BEARER.trim_start_matches("Bearer ");
-        let ours = format!("luoto, bearer.{token}");
+        let ours = format!("umpio, bearer.{token}");
         // Past the guard, an upgrade without a connection to upgrade stops at the extractor.
         let passed = StatusCode::UPGRADE_REQUIRED;
         assert_eq!(upgrade(TERMINAL, Some(&ours), Some(ORIGIN)).await, passed);
@@ -567,9 +567,9 @@ mod tests {
         );
         for wrong in [
             None,
-            Some("luoto".to_string()),
-            Some("luoto, bearer.0123456789abcdee".to_string()),
-            Some(format!("luoto, {token}")),
+            Some("umpio".to_string()),
+            Some("umpio, bearer.0123456789abcdee".to_string()),
+            Some(format!("umpio, {token}")),
         ] {
             let s = upgrade(TERMINAL, wrong.as_deref(), Some(ORIGIN)).await;
             assert_eq!(s, StatusCode::UNAUTHORIZED, "{wrong:?}");
@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_terminals_socket_answers_the_protocol_luoto_and_never_the_token() {
+    async fn a_terminals_socket_answers_the_protocol_umpio_and_never_the_token() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -640,7 +640,7 @@ mod tests {
             "GET /api/envs/e/terminals/{id}?cols=80&rows=24 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\
              Origin: http://127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
              Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-             Sec-WebSocket-Protocol: luoto, bearer.{token}\r\n\r\n"
+             Sec-WebSocket-Protocol: umpio, bearer.{token}\r\n\r\n"
         );
         s.write_all(req.as_bytes()).await.unwrap();
         let mut head = Vec::new();
@@ -651,7 +651,7 @@ mod tests {
         }
         let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
         assert!(head.starts_with("http/1.1 101"), "{head}");
-        assert!(head.contains("sec-websocket-protocol: luoto\r\n"), "{head}");
+        assert!(head.contains("sec-websocket-protocol: umpio\r\n"), "{head}");
         assert!(!head.contains(token), "{head}");
     }
 

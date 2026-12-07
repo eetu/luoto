@@ -7,7 +7,7 @@
 
 <div class="section">
   <p class="label">connect</p>
-  {#each [`luoto shell -e ${name}`, `luoto open -e ${name}`, `luoto open -e ${name} --with code`] as cmd (cmd)}
+  {#each [`umpio shell -e ${name}`, `umpio open -e ${name}`, `umpio open -e ${name} --with code`] as cmd (cmd)}
     <CopyCommand {cmd} />
   {/each}
 </div>

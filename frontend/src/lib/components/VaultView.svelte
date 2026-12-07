@@ -53,7 +53,7 @@
       {#if !v}
         reading…
       {:else if !status}
-        not running: it starts with the first env's <code>luoto up</code>
+        not running: it starts with the first env's <code>umpio up</code>
       {:else if status.locked}
         locked: every env's credentials wait for an unlock
       {:else}
