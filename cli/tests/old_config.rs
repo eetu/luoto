@@ -6,8 +6,8 @@
 //! What only a real env shows: a format 1 file (`[model_servers]`, a `[shares]` folder) loading
 //! with one line said once, an env started before its first share asking for a recreate, the
 //! folder of this machine then live in the env (a new file arrives, a delete crosses, a key
-//! folder stays out), the next save writing format 2 with the old file kept, `umpio rm` taking
-//! that copy too, and `doctor` reporting and rewriting an old file.
+//! folder stays out), the next save writing the current format with the old file kept, `umpio
+//! rm` taking that copy too, and `doctor` reporting and rewriting an old file.
 
 #![cfg(unix)]
 
@@ -105,6 +105,11 @@ fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
 
     // The env's file as luoto 0.7 wrote it: no `version`, model servers and a copied share.
     let now = std::fs::read_to_string(&file).unwrap();
+    let current = now
+        .lines()
+        .find_map(|l| l.strip_prefix("version = "))
+        .expect("init writes the current format")
+        .to_string();
     let old: String = now
         .lines()
         .filter(|l| !l.starts_with("version"))
@@ -119,13 +124,10 @@ fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
 
     let listed = said(&["server", "-e", e], 0);
     assert!(listed.contains("m http://localhost:8000"), "{listed}");
-    assert_eq!(listed.matches("read as 2").count(), 1, "{listed}");
+    let read_as = format!("read as {current}");
+    assert_eq!(listed.matches(&read_as).count(), 1, "{listed}");
     let status = said(&["status", "-e", e], 0);
-    assert_eq!(
-        status.matches("read as 2").count(),
-        1,
-        "said once: {status}"
-    );
+    assert_eq!(status.matches(&read_as).count(), 1, "said once: {status}");
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),
         old,
@@ -182,7 +184,7 @@ fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
     );
     let saved = std::fs::read_to_string(&file).unwrap();
     for want in [
-        "version = 2",
+        &format!("version = {current}"),
         "[servers.m]",
         "[servers.n]",
         "data = { from = ",
@@ -217,9 +219,15 @@ fn a_format_1_file_loads_its_share_goes_live_and_the_next_save_upgrades_it() {
     let doctor = text(&umpio_in(Some(iso.path()), &["doctor"]));
     assert!(doctor.contains("is format 1"), "{doctor}");
     let fixed = text(&umpio_in(Some(iso.path()), &["doctor", "--fix"]));
-    assert!(fixed.contains("rewritten in format 2"), "{fixed}");
+    assert!(
+        fixed.contains(&format!("rewritten in format {current}")),
+        "{fixed}"
+    );
     assert!(std::fs::read_to_string(&t).unwrap().contains("[servers.m]"));
     assert!(t.with_extension("toml.v1").exists());
     let again = text(&umpio_in(Some(iso.path()), &["doctor"]));
-    assert!(again.contains("config: format 2"), "{again}");
+    assert!(
+        again.contains(&format!("config: format {current}")),
+        "{again}"
+    );
 }
