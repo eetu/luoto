@@ -1246,7 +1246,7 @@ mod tests {
         let o = overview_of(&ctx, &cache, &store).unwrap();
         assert_eq!((o.envs[0].dev.as_str(), o.error), ("running", None));
         let ps = "ps -a --filter label=umpio.role --format {{.Names}} {{.State}} <";
-        assert_eq!(asked(d), [ps, "requests", "status", "--version <"]);
+        assert_eq!(asked(d), [ps, "status", "requests", "--version <"]);
         let once = Reads {
             file: 1,
             accepted: 1,
