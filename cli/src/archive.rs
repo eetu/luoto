@@ -1307,7 +1307,7 @@ mod tests {
     fn an_archive_a_released_version_exported_still_imports() {
         let fixtures =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/upgrade");
-        let mut seen = 0;
+        let (mut seen, mut deps) = (0, 0);
         for version in std::fs::read_dir(&fixtures).unwrap().flatten() {
             let dir = version.path().join("archive");
             let Ok(manifest) = std::fs::read(dir.join(MANIFEST)) else {
@@ -1344,10 +1344,22 @@ mod tests {
                 .cfg;
             assert!(cfg.workspace.repos.contains_key("api"), "{at}");
             assert!(cfg.servers.contains_key("local"), "{at}");
-            crate::project::parse(head.project.as_deref().unwrap_or_default())
+            let project = crate::project::parse(head.project.as_deref().unwrap_or_default())
                 .unwrap_or_else(|e| panic!("{at}: {e:#}"));
+            if head
+                .project
+                .as_deref()
+                .is_some_and(|p| p.contains("[deps]"))
+            {
+                // A team's file before 0.9.0: `[deps]`, its `system` the packages.
+                assert_eq!(project.install.packages, ["libpq-dev"], "{at}");
+                assert_eq!(project.install.run, ["make setup"], "{at}");
+                assert_eq!(project.install.hosts, ["dl.k8s.io"], "{at}");
+                deps += 1;
+            }
         }
         assert!(seen >= 2, "only {seen} fixtures");
+        assert!(deps >= 1, "no archived project holds [deps]");
     }
 
     #[test]

@@ -2,3 +2,8 @@ presets = ["npm"]
 agents = ["codex"]
 ports = [5173]
 sudo = false
+
+[deps]
+system = ["libpq-dev"]
+run = ["make setup"]
+hosts = ["dl.k8s.io"]

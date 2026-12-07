@@ -51,8 +51,9 @@ pub struct ProjectRepo {
 }
 
 pub fn parse(text: &str) -> Result<ProjectConfig> {
-    // No step so far changes what a umpio.toml may hold, so it is upgraded without a word; one
-    // that does shows the team the diff to commit (CLAUDE.md).
+    // The steps so far rename keys (`[deps]` is `[install]`) and change nothing a umpio.toml
+    // may hold, so it is upgraded without a word; one that does shows the team the diff to
+    // commit (CLAUDE.md).
     let up = crate::format::quietly(text)
         .with_context(|| format!("{PROJECT_FILE} is not valid TOML"))?;
     let mut table: toml::Table = up
@@ -321,6 +322,16 @@ mod tests {
         }
         assert!(parse("[agents.codex]\nargs = [\"--search\"]").is_ok());
         assert!(parse("[agents.claude]\nargs = [\"a\\u0007b\"]").is_err());
+    }
+
+    #[test]
+    fn a_teams_deps_is_its_install_held_to_the_same_rules() {
+        let p = parse("[deps]\nsystem = [\"libpq-dev\"]\nhosts = [\"dl.k8s.io\"]\n").unwrap();
+        assert_eq!(p.install.packages, ["libpq-dev"]);
+        assert_eq!(p.install.hosts, ["dl.k8s.io"]);
+        for wide in ["[deps]\nhosts = [\"*\"]\n", "[install]\nhosts = [\"*\"]\n"] {
+            assert!(parse(wide).is_err(), "{wide}");
+        }
     }
 
     #[test]
