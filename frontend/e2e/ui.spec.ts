@@ -2710,6 +2710,27 @@ test("a dropped socket reconnects, and a reload shows the env's shells again", a
   expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
 });
 
+test("the panel opened before the env's shells are listed shows one, starting none", async ({
+  page,
+}) => {
+  const [s, terminal] = sockets();
+  const held = { id: "kept", n: 1, busy: false, viewed: false, exited: null };
+  let list = (): void => {};
+  const listed = new Promise<void>((done) => (list = done));
+  const writes = await mockApi(
+    page,
+    [{ method: "GET", path: /^\/api\/envs\/web\/terminals$/, body: () => [held], wait: listed }],
+    terminal,
+  );
+  await open(page);
+  await terminalToggle(page).click();
+  list();
+  await expect.poll(() => s.routes.length).toBe(1);
+  expect(new URL(s.routes[0].url()).pathname).toBe("/api/envs/web/terminals/kept");
+  await expect(tabs(page)).toHaveCount(1);
+  expect(writes.filter((w) => w.method === "POST" && w.path.endsWith("/terminals"))).toEqual([]);
+});
+
 test("closing a shell something runs in asks first", async ({ page }) => {
   const [s, terminal] = sockets();
   const writes = await mockApi(

@@ -101,6 +101,9 @@ const wires = new Map<string, Wire>();
 const encoder = new TextEncoder();
 // eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
 const restored = new Set<string>();
+/** The envs whose shells are still being listed. */
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping, never rendered
+const listing = new Map<string, Promise<void>>();
 
 /** Waits before reconnecting: doubling from half a second to ten. */
 const FIRST_RETRY = 500;
@@ -286,9 +289,15 @@ export function saveGroups(): void {
  * The shells `env` holds that this page doesn't show, as tabs: after a reload, or a restart of
  * `umpio ui`. Asked once per env while it runs.
  */
-export async function restore(env: string): Promise<void> {
-  if (restored.has(env)) return;
+export function restore(env: string): Promise<void> {
+  if (restored.has(env)) return listing.get(env) ?? Promise.resolve();
   restored.add(env);
+  const listed = listShells(env).finally(() => listing.delete(env));
+  listing.set(env, listed);
+  return listed;
+}
+
+async function listShells(env: string): Promise<void> {
   let found;
   try {
     found = await api.terminals(env);
@@ -404,6 +413,17 @@ export function openDock(): void {
   setOpen(true);
   const env = app.env;
   if (!env || dock.view !== "terminal") return;
+  // A page just loaded shows one of the shells the env holds, once they are listed.
+  const listed = listing.get(env);
+  if (!listed) showShell(env);
+  else
+    void listed.then(() => {
+      if (dock.open && app.env === env && dock.view === "terminal") showShell(env);
+    });
+}
+
+/** Show `env`'s shell, starting one when it has none and runs. */
+function showShell(env: string): void {
   const shown = dock.active[env];
   if (shown) select(shown);
   else if (running(env)) newShell(env);

@@ -44,6 +44,8 @@ export type Route = {
   status?: (req: Request) => number;
   /** Never answered: what waits for it stays in its loading state. */
   hang?: boolean;
+  /** Answered once this settles. */
+  wait?: Promise<unknown>;
   /** Fails as an unreachable backend does, when this says so. */
   abort?: (req: Request) => boolean;
 };
@@ -169,6 +171,7 @@ export async function mockApi(
       (r) => r.method === req.method() && r.path.test(path),
     );
     if (hit?.hang) return;
+    await hit?.wait;
     if (hit?.abort?.(req)) {
       await route.abort("connectionrefused");
       return;

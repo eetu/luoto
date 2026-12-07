@@ -21,6 +21,11 @@ release may break.
   an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
   they were; `umpio doctor --fix` rewrites them.
 
+### Fixed
+
+- The UI's panel, opened just as the page loads, no longer starts a second shell beside the
+  one the env holds.
+
 ## [0.8.6] - 2026-12-06
 
 ### Added
