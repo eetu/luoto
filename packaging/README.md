@@ -40,8 +40,9 @@ After the release:
 
 5. In the tap, one commit: `formula_renames.json` holding `{"luoto": "umpio"}`, and
    `Formula/luoto.rb` removed. Homebrew follows the moved tap and `brew upgrade` moves a
-   luoto install to umpio; try it on a machine with luoto from the tap (a renamed tap may need
-   `brew trust` again) and add what it takes to the release (`gh release edit v0.9.0`).
+   luoto install to umpio once its user runs `brew trust --formula umpio/tap/umpio` (the
+   release notes and the tap's README say so); try it on a machine with luoto from the tap and
+   add anything else it takes to the release (`gh release edit v0.9.0`).
 6. In the bucket, `bucket/luoto.json` becomes a copy of 0.9.0's `umpio.json` whose `notes` say
    `scoop uninstall luoto`, then `scoop install umpio`; nothing writes it again.
 7. Set the four `ghcr.io/umpio/umpio-*` packages public. Keep `ghcr.io/eetu/luoto-*`: 0.8

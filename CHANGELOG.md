@@ -21,6 +21,8 @@ release may break.
   volumes copied). A `luoto.toml`, and a script install's `luoto` command, still work for now.
 - luoto 0.8.5 or older, installed by script, can't `luoto upgrade` to umpio: install it as in
   [Install](https://github.com/umpio/umpio#install), and its first command moves the rest.
+- Homebrew carries no trust across the tap's move: `brew trust --formula umpio/tap/umpio`, then
+  `brew upgrade` moves luoto to umpio.
 - `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and
   an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
   they were; `umpio doctor --fix` rewrites them.
