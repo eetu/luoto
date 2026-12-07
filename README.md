@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo/umpio-dark.svg">
-    <img alt="umpio: no tool is an island, except on umpio." src="docs/logo/umpio-light.svg" width="540">
+    <img alt="umpio: what happens in umpio stays in umpio." src="docs/logo/umpio-light.svg" width="540">
   </picture>
 </p>
 
@@ -16,7 +16,7 @@ your tokens outside.
 
 Here the project is umpio itself, and the cast opens with its `umpio setup` as it was.
 `umpio init --agent claude` in its folder, one confirm, and Claude Code works in the env, on
-a copy: it adds the island `umpio setup` opens with. `umpio pull` brings the change back,
+a copy: it adds the jar `umpio setup` opens with. `umpio pull` brings the change back,
 reviewed first, and the setup that then runs is the pulled code.
 
 ## Why

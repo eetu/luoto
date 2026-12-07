@@ -47,5 +47,5 @@ nothing off this machine); halo-interaction shell: env list and the vault
   auto, light or dark, written as the theme shown to `<html data-theme>`, which halo.css keys
   off; app.html sets it before the first paint. The Modal keeps Tab inside it.
 - `yarn validate` = typecheck + lint + format. Vendored yarn: `node .yarn/releases/yarn-*.cjs`.
-- Glyph: the islet outline is the accent (orange stroke over currentColor waves) instead of the
-  family's warm dot, which read as a figure above the islet. Still exactly one accent element.
+- Glyph: a sealed jar in the family's currentColor outline, the warm dot inside it (the
+  splash's firefly, landed); its glint is the outline at .45 opacity.

@@ -3,8 +3,9 @@
 
     python3 site/og/make.py        # needs rsvg-convert
 
-PIXELS mirrors the still frame of cli/src/splash.rs (`pixels(FRAMES, true)`): the same
-36x22 grid and inks, on the dark palette of the UI. When the splash changes, change it here.
+PIXELS and the glint mirror the still frame of cli/src/splash.rs (`blocks(FRAMES, true)`):
+the same 22x30 grid and inks, on the dark palette of the UI. When the splash changes, change it
+here.
 glyphs.json holds the outlines of the page's Inter (Copyright 2016 The Inter Project Authors,
 SIL Open Font License 1.1; glyphs.py writes it), so no font has to be installed.
 """
@@ -15,31 +16,42 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 
-# . nothing, F foreground, D dim, A accent, a the accent faint (the sun's reflection)
+# . nothing, F foreground, A accent, a the accent faint (the firefly's glow)
 PIXELS = """
-.........FFF....FFFF................
-.......FF...FF.F....F...............
-......F....FFFFFFF...F..............
-......F...F...F...FF................
-.........F....F.....F.........AA....
-.........F.....F....F........AAAA...
-...............F.............AAAA...
-................F.............AA....
-................F...................
-.................F..................
-............AAAAAAAAAA..............
-..........AAAA......AAAA............
-.........AAA..........AAA...........
-........AAA............AAA..........
-........AA..............AA..........
-.FF...FAAA..FFF...FFF...AAA...FFF...
-...FFF...FFF...FFF...FFF...FFF...FF.
-....................................
-.........DDD...DDD...DDD............
-........D...DDD...DDD...DD...aaaa...
-....................................
-..............................aa....
+....FFFFFFFFFFFFFF....
+....FFFFFFFFFFFFFF....
+......................
+....FFFFFFFFFFFFFF....
+....FFFFFFFFFFFFFF....
+.....FF........FF.....
+.....FF........FF.....
+....FF..........FF....
+...FF............FF...
+..FF..............FF..
+.FF................FF.
+.FF................FF.
+FF..................FF
+FF..................FF
+FF..................FF
+FF......aaaaaa......FF
+FF.....aaaAAaaa.....FF
+FF.....aaAAAAaa.....FF
+FF....aaAAAAAAaa....FF
+FF....aaAAAAAAaa....FF
+FF....aaAAAAAAaa....FF
+FF.....aaAAAAaa.....FF
+FF.....aaaAAaaa.....FF
+FF......aaaaaa......FF
+FF..................FF
+.FF................FF.
+.FFF..............FFF.
+..FFFFFFFFFFFFFFFFFF..
+....FFFFFFFFFFFFFF....
+......................
 """.split()
+# The glint on the glass, as the splash draws it with ╭ and │ in the dim ink: the column, and
+# the pixel rows of its rows of text (two pixels to a row).
+GLINT_X, GLINT_ROWS = 4, (14, 22)
 
 WIDTH, HEIGHT = 1200, 627
 BACKGROUND = "#0f0f0f"
@@ -51,10 +63,10 @@ INKS = {
     # A terminal's faint: halfway to the background.
     "a": "#834f0c",
 }
-# A chat thumbnail is the square cut from the middle (x 286 to 913), so the island and the
-# name stand inside it; a wide card shows the same picture with room either side.
+# A chat thumbnail is the square cut from the middle (x 286 to 913), so the jar and the name
+# stand inside it; a wide card shows the same picture with room either side.
 # One pixel of the splash, and where its grid starts.
-CELL = 15
+CELL = 11
 ART = ((WIDTH - CELL * len(PIXELS[0])) // 2, 62)
 NAME = [("umpio", "600", INKS["F"]), (".", "600", ACCENT)]
 TRACKING = -0.04
@@ -77,6 +89,18 @@ def art() -> str:
                 )
             x = end
     return "\n".join(rects)
+
+
+def glint() -> str:
+    """The glint: a thin line up the column's middle, turning toward the shoulder at its top."""
+    x = ART[0] + (GLINT_X + 0.5) * CELL
+    top, bottom = (ART[1] + r * CELL for r in GLINT_ROWS)
+    turn = top + CELL
+    r = CELL / 2
+    return (
+        f'<path d="M{x} {bottom}V{turn + r}A{r} {r} 0 0 1 {x + r} {turn}" '
+        f'stroke="{INKS["D"]}" stroke-width="{CELL / 5}" fill="none"/>'
+    )
 
 
 Runs = list[tuple[str, str, str]]
@@ -112,12 +136,13 @@ def svg() -> str:
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {WIDTH} {HEIGHT}" \
 width="{WIDTH}" height="{HEIGHT}" role="img" \
 aria-label="umpio">
-<!-- Written by make.py. The island mirrors the still frame of cli/src/splash.rs; the text is
+<!-- Written by make.py. The jar mirrors the still frame of cli/src/splash.rs; the text is
 Inter (Copyright 2016 The Inter Project Authors, SIL Open Font License 1.1) as outlines. -->
 <rect width="{WIDTH}" height="{HEIGHT}" fill="{BACKGROUND}"/>
 <g shape-rendering="crispEdges">
 {art()}
 </g>
+{glint()}
 {text(NAME, 150, WIDTH / 2, 556)}
 </svg>
 """

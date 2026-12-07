@@ -1,4 +1,4 @@
-<!-- The wordmark: a lit islet above the waves. Full riff on wide screens, `umpio.` on
+<!-- The wordmark: a sealed jar with a light in it. Full riff on wide screens, `umpio.` on
      narrow. `name` is the instance: `umpio-dev` for a source build. -->
 <script lang="ts">
   import { NAME } from "$lib/identity";
@@ -7,22 +7,23 @@
 </script>
 
 <span class="halo-wordmark umpio-wordmark">
-  <svg class="glyph" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <svg
+    class="glyph"
+    viewBox="0 0 64 64"
+    fill="none"
+    stroke="currentColor"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+  >
+    <path d="M21 9h22M21 14h22" stroke-width="3" />
     <path
-      d="M14 41c3-9 10-14 18-14s15 5 18 14"
-      stroke="#f78f08"
-      stroke-width="4"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-    />
-    <path
-      d="M8 49c4 0 6-3 10-3s6 3 10 3 6-3 10-3 6 3 10 3 6-3 10-3"
-      stroke="currentColor"
+      d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
       stroke-width="3"
-      stroke-linecap="round"
-      stroke-linejoin="round"
     />
-  </svg><span class="riff">no tool is an island, except on&nbsp;</span>{name}<span class="accent"
+    <path d="M20 45V34c0-2 .8-3.6 2.3-4.8" stroke-width="2.5" stroke-opacity=".45" />
+    <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" />
+  </svg><span class="riff">what happens in umpio stays in&nbsp;</span>{name}<span class="accent"
     >.</span
   >
 </span>

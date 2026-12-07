@@ -49,8 +49,8 @@ FLOWS = [
                 [read(SETUP), read(SPLASH)],
             ),
             (
-                "The island as pixels, two to a row of text: the palm grows, the sea spreads, "
-                "the sun rises, and setup's lines come up under it.",
+                "The jar as pixels, two to a row of text: the firefly comes in, the lid goes "
+                "on, it lands lit, and setup's lines come up under it.",
                 [write(SPLASH)],
             ),
             (
@@ -58,7 +58,7 @@ FLOWS = [
                 [("Bash", {"command": "cargo test -p cli splash", "description": "Run the tests"})],
             ),
             (
-                "`umpio setup` now opens with the island, drawn once while it looks at the "
+                "`umpio setup` now opens with the jar, drawn once while it looks at the "
                 "machine. Still under NO_COLOR, ASCII without UTF-8, nothing when piped. Its "
                 "tests pass.",
                 [],
