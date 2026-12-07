@@ -559,17 +559,19 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_umpio_toml_give() {
     let text = std::fs::read_to_string(&global).unwrap();
     std::fs::write(
         &global,
-        format!("{text}\n[install]\npackages = [\"jq\", \"ripgrep\"]\n"),
+        format!(
+            "{text}\n[install]\npackages = [\"jq\", \"ripgrep\"]\n[install.tools]\nnode = \"22\"\n"
+        ),
     )
     .unwrap();
     h.accept_project(
         "web",
-        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n",
+        "presets = [\"npm\"]\nagents = [\"codex\", \"claude\"]\n[install.tools]\njava = \"21\"\n",
     );
     h.write_env(
         "web",
         "version = 3\npresets = [\"debian\", \"-npm\"]\nagents = [\"-codex\"]\n\n\
-         [install]\npackages = [\"-jq\"]\n",
+         [install]\npackages = [\"-jq\"]\n[install.tools]\npython = \"3.12\"\n",
     );
     let installs: serde_json::Value =
         serde_json::from_str(&h.ok(&["installs", "-e", "web", "--json"]).stdout).unwrap();
@@ -580,6 +582,23 @@ fn an_envs_own_drops_leave_out_what_config_toml_and_its_umpio_toml_give() {
         .map(|p| p["name"].as_str().unwrap())
         .collect();
     assert_eq!(packages, ["ripgrep"], "{installs}");
+    // Each toolchain says which layer asks for it.
+    let from = |tool: &str| {
+        installs["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == tool)
+            .unwrap_or_else(|| panic!("no {tool}: {installs}"))["from"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(from("python"), "this env");
+    assert_eq!(from("java"), "umpio.toml");
+    assert_eq!(from("node"), "config.toml");
+    let text = flat(&h.ok(&["installs", "-e", "web"]).stdout);
+    assert!(text.contains("umpio.toml"), "{text}");
     let status = h.ok(&["status", "-e", "web"]).stdout;
     assert!(
         status.contains("preset:debian") && !status.contains("preset:npm"),
