@@ -565,7 +565,7 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "cli"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "gate"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1760,7 +1760,7 @@ dependencies = [
 
 [[package]]
 name = "integration"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -3129,7 +3129,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "hex",
@@ -3631,7 +3631,7 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "tools"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -3881,7 +3881,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "vault"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

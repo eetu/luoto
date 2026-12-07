@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
 ### Added
 
 - An `umpio.toml` pins toolchains its repository's own files don't, in `[install.tools]` (Java
@@ -17,6 +19,8 @@ release may break.
 - **Breaking:** luoto is now umpio: `umpio`, `umpio.toml`, `UMPIO_*`, `~/.config/umpio`. Its
   first command moves what luoto kept: folders, keychain entries and envs (each stopped, its
   volumes copied). A `luoto.toml` and the `luoto` command still work, for now.
+- luoto 0.8.5 or older, installed by script, can't `luoto upgrade` to umpio: install it as in
+  [Install](https://github.com/umpio/umpio#install), and its first command moves the rest.
 - `[install]` replaces `[deps]` and `[tools]`, one table in `config.toml`, an `umpio.toml` and
   an env's file: `packages` (was `system`), `run`, `hosts` and `tools`. Older files are read as
   they were; `umpio doctor --fix` rewrites them.
@@ -935,7 +939,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/eetu/luoto/compare/v0.8.3...v0.8.4
