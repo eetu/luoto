@@ -139,6 +139,8 @@ struct Overview {
     runtime: String,
     envs: Vec<EnvRow>,
     vault: Option<VaultStatus>,
+    /// The vault as the CLI says it: locked only while an env's config needs a secret from it.
+    vault_state: Option<crate::credentials::VaultState>,
     /// The runtime didn't say what runs: each env's containers are `unknown`.
     error: Option<String>,
 }
@@ -171,6 +173,10 @@ fn overview_of(
     let since = Utc::now() - TimeDelta::minutes(15);
     // Open egress the organization baseline leaves out is not open.
     let may_open = crate::baseline::load().is_ok_and(|b| b.refuses_open().is_none());
+    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    // Whether an env needs a secret: asked only while the vault holds none.
+    let empty = vault.as_ref().is_some_and(|v| v.locked);
+    let mut needed = false;
     let mut envs = Vec::new();
     for name in config::list_envs(&ctx.paths)? {
         let (dev, gate) = env_states(states.as_ref(), &name);
@@ -217,6 +223,9 @@ fn overview_of(
         } else {
             Vec::new()
         };
+        if empty && !needed {
+            needed = e.plan().map_or(true, |p| !p.compiled.bindings.is_empty());
+        }
         drop(e);
         envs.push(EnvRow {
             name,
@@ -233,13 +242,16 @@ fn overview_of(
             error,
         });
     }
-    let vault = states.as_ref().and_then(|s| cache.vault(ctx, s));
+    let vault_state = vault
+        .as_ref()
+        .map(|v| crate::credentials::vault_state(v, || needed));
     Ok(Overview {
         instance: names::instance(),
         desktop_notifications: crate::notify::desktop(ctx.global.notifications),
         runtime: setup::runtime_line(&ctx.rt),
         envs,
         vault,
+        vault_state,
         error: runtime,
     })
 }

@@ -217,7 +217,7 @@
   >
     {#if !vault}
       <Lock size={14} /><span class="name muted">not running</span>
-    {:else if vault.locked && vault.envs.every((e) => e.bindings.length === 0)}
+    {:else if app.overview?.vault_state === "unused"}
       <Lock size={14} /><span class="name muted">no secrets in use</span>
     {:else if vault.locked}
       <Lock size={14} /><span class="name">locked</span>

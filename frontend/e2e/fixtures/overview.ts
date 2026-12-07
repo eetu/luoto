@@ -29,5 +29,6 @@ export default {
     swap_max: "0",
     version: "0.1.0",
   },
+  vault_state: "unused",
   error: null,
 } satisfies Overview;

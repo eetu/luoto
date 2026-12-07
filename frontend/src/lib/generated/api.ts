@@ -474,6 +474,8 @@ export type Overview = {
   runtime: string;
   envs: EnvRow[];
   vault: VaultStatus | null;
+  /** The vault as the CLI says it: locked only while an env's config needs a secret from it. */
+  vault_state: VaultState | null;
   /** The runtime didn't say what runs: each env's containers are `unknown`. */
   error: string | null;
 };
@@ -873,6 +875,17 @@ export type VaultEnvSummary = {
   /** Refs the env's bindings need that are not loaded. */
   missing: string[];
 };
+
+/**
+ * The vault as people see it. It holds no secrets after a restart or `umpio vault lock`, and
+ * before any config needs one: it is locked only while one does, so an unlock has something
+ * to load.
+ */
+export type VaultState =
+  | "unlocked"
+  | "locked"
+  /** It holds no secrets, and none is needed. */
+  | "unused";
 
 export type VaultStatus = {
   version: string;

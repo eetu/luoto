@@ -120,7 +120,8 @@ pub fn unused(vault: &VaultStatus, credentials: &[Credential]) -> Vec<String> {
 /// The vault as people see it. It holds no secrets after a restart or `umpio vault lock`, and
 /// before any config needs one: it is locked only while one does, so an unlock has something
 /// to load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VaultState {
     Unlocked,
     Locked,

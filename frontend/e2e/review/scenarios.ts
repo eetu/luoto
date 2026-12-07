@@ -411,6 +411,7 @@ const crowded: Scenario = {
         loaded_refs: list(40, (i) => `op://Dev/secret-${i}/value`),
         envs: crowdNames.map((env) => ({ env, bindings: ["github"], missing: [] })),
       }),
+      vault_state: "unlocked",
     }),
     ...envs(() => ({
       detail: detail({
@@ -634,6 +635,7 @@ const states: Scenario = {
       vault: vaultStatus({
         envs: [{ env: "gate-down", bindings: ["github"], missing: ["op://Dev/billing/key"] }],
       }),
+      vault_state: "unlocked",
     }),
     ...envs((name) => ({
       detail: detail({
@@ -846,7 +848,7 @@ const risks: Scenario = {
 const firstRun: Scenario = {
   name: "first-run",
   about: "no envs, no vault: setup, then the first env",
-  routes: [overview({ envs: [], vault: null }), detect()],
+  routes: [overview({ envs: [], vault: null, vault_state: null }), detect()],
   views: [landing("run envs on"), newEnv("api.stripe.com (read)")],
 };
 
@@ -854,7 +856,7 @@ const noRuntime: Scenario = {
   name: "no-runtime",
   about: "first run on a machine with no runtime umpio can use",
   routes: [
-    overview({ envs: [], vault: null, runtime: "" }),
+    overview({ envs: [], vault: null, vault_state: null, runtime: "" }),
     setup({
       ...fixture("setup"),
       detection: { ...fixture("setup").detection, os: "linux", distro: "Fedora 43", runtimes: [] },
