@@ -51,7 +51,7 @@ FF..................FF
 """.split()
 # The glint on the glass, as the splash draws it with ╭ and │ in the dim ink: the column, and
 # the pixel rows of its rows of text (two pixels to a row).
-GLINT_X, GLINT_ROWS = 4, (14, 22)
+GLINT_X, GLINT_ROWS = 4, (10, 22)
 
 WIDTH, HEIGHT = 1200, 627
 BACKGROUND = "#0f0f0f"

@@ -77,7 +77,7 @@ const LID_FROM: usize = 4;
 const LID_TO: usize = 17;
 /// The glint on the glass, inside its left wall: `(row of text, character)` at [`GLINT_X`],
 /// shown while the glass is lit.
-const GLINT: [(usize, char); 4] = [(7, '╭'), (8, '│'), (9, '│'), (10, '│')];
+const GLINT: [(usize, char); 6] = [(5, '╭'), (6, '│'), (7, '│'), (8, '│'), (9, '│'), (10, '│')];
 const GLINT_X: usize = 4;
 
 /// When it flashes (frames, from and to), lighting the glass: as it comes in, as it wanders,
@@ -578,7 +578,7 @@ mod tests {
             lines[0],
             format!("{}{}", " ".repeat(INDENT + 4), "█".repeat(14))
         );
-        assert!(lines[7].contains('╭') && lines[10].contains('│'));
+        assert!(lines[5].contains('╭') && lines[10].contains('│'));
         assert!(lines[9].contains("██████"));
     }
 
