@@ -48,10 +48,13 @@ fn servers_and_shares(doc: &mut DocumentMut) -> Vec<String> {
 /// `system` is its `packages`, the toolchains its `tools`.
 fn install(doc: &mut DocumentMut) -> Vec<String> {
     let root = doc.as_table_mut();
-    // Either one not a table is left for the parse to refuse, as it did.
+    // Either one not a table is left for the parse to refuse, as it did; so are both beside an
+    // `[install]` written by hand, whose values they would replace.
     if ["deps", "tools"]
         .iter()
         .any(|k| root.get(k).is_some_and(|i| !i.is_table_like()))
+        || (root.contains_key("install")
+            && (root.contains_key("deps") || root.contains_key("tools")))
     {
         return Vec::new();
     }
@@ -474,6 +477,26 @@ mod tests {
         let wrong =
             upgrade_with(Path::new("x.toml"), "version = 2\ndeps = 1\n", MIGRATIONS).unwrap();
         assert!(toml::from_str::<crate::config::EnvConfig>(&wrong.text).is_err());
+    }
+
+    #[test]
+    fn format_2_deps_or_tools_beside_a_hand_written_install_are_refused_not_merged_away() {
+        for old in [
+            "version = 2\n[deps]\nsystem = [\"jq\"]\n[install]\npackages = [\"ripgrep\"]\n",
+            "version = 2\n[tools]\nnode = \"22\"\n[install.tools]\njava = \"21\"\n",
+        ] {
+            let up = upgrade_with(Path::new("x.toml"), old, MIGRATIONS).unwrap();
+            assert!(
+                up.text.contains("ripgrep") || up.text.contains("java"),
+                "{}",
+                up.text
+            );
+            let err = toml::from_str::<crate::config::EnvConfig>(&up.text).unwrap_err();
+            assert!(
+                err.to_string().contains("deps") || err.to_string().contains("tools"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
