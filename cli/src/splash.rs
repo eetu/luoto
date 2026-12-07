@@ -38,7 +38,8 @@ const TALL: usize = 1 + H / 2 + 2 + 1 + UNDER + 1;
 /// Pixels, two to a row of text.
 const W: usize = 22;
 const H: usize = 30;
-/// The jar without its lid, whose rows are the firefly's way in.
+/// The jar without its lid, whose rows are the firefly's way in, and its glint (`g`): three
+/// pixels from the glass all the way, shown in color while the glass is lit.
 const JAR: [&str; H] = [
     "......................",
     "......................",
@@ -49,21 +50,21 @@ const JAR: [&str; H] = [
     ".....OO........OO.....",
     "....OO..........OO....",
     "...OO............OO...",
-    "..OO..............OO..",
-    ".OO................OO.",
-    ".OO................OO.",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
-    "OO..................OO",
+    "..OO...g..........OO..",
+    ".OO...g............OO.",
+    ".OO..g.............OO.",
+    "OO...g..............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
+    "OO..g...............OO",
     "OO..................OO",
     ".OO................OO.",
     ".OOO..............OOO.",
@@ -75,10 +76,6 @@ const JAR: [&str; H] = [
 const LID_ROWS: [usize; 4] = [0, 1, 3, 4];
 const LID_FROM: usize = 4;
 const LID_TO: usize = 17;
-/// The glint on the glass, inside its left wall: `(row of text, character)` at [`GLINT_X`],
-/// shown while the glass is lit.
-const GLINT: [(usize, char); 6] = [(5, '╭'), (6, '│'), (7, '│'), (8, '│'), (9, '│'), (10, '│')];
-const GLINT_X: usize = 4;
 
 /// When it flashes (frames, from and to), lighting the glass: as it comes in, as it wanders,
 /// and as the lid seals once it is in. Lit from two frames before it lands, it stays lit.
@@ -193,16 +190,18 @@ fn firefly(frame: usize) -> (f64, f64) {
     mix(wander(LAND as f64), REST, smooth(landing))
 }
 
-/// The picture at `frame` of [`FRAMES`]; `glow` adds the faint light around the firefly, which
-/// only reads in color.
-fn pixels(frame: usize, glow: bool) -> [[Ink; W]; H] {
+/// The picture at `frame` of [`FRAMES`]; `color` adds what only reads in color: the glint and
+/// the faint light around the firefly.
+fn pixels(frame: usize, color: bool) -> [[Ink; W]; H] {
     let lit = lit(frame);
     let glass = if lit { Ink::Fg } else { Ink::Dim };
     let mut px = [[Ink::None; W]; H];
     for (y, row) in JAR.iter().enumerate() {
         for (x, c) in row.bytes().enumerate() {
-            if c == b'O' {
-                px[y][x] = glass;
+            match c {
+                b'O' => px[y][x] = glass,
+                b'g' if lit && color => px[y][x] = Ink::Dim,
+                _ => {}
             }
         }
     }
@@ -214,7 +213,7 @@ fn pixels(frame: usize, glow: bool) -> [[Ink; W]; H] {
     // Once landed it grows to the dot's size.
     let grow = ((frame as f64 - LANDED as f64) / 2.0).clamp(0.0, 1.0);
     let core = 1.0 + 2.2 * grow;
-    let halo = if lit && glow { 2.6 + 2.2 * grow } else { 0.0 };
+    let halo = if lit && color { 2.6 + 2.2 * grow } else { 0.0 };
     let (fx, fy) = firefly(frame);
     let within = inside(fx.round() as i64, fy.round() as i64);
     for (y, row) in px.iter_mut().enumerate() {
@@ -234,8 +233,8 @@ fn pixels(frame: usize, glow: bool) -> [[Ink; W]; H] {
 }
 
 /// The picture and the tagline at `frame`, as lines; as many at every frame.
-fn blocks(frame: usize, glow: bool) -> Vec<Line> {
-    let px = pixels(frame, glow);
+fn blocks(frame: usize, color: bool) -> Vec<Line> {
+    let px = pixels(frame, color);
     let mut lines: Vec<Line> = (0..H / 2)
         .map(|r| {
             let mut line = vec![(' ', Ink::None); INDENT];
@@ -248,14 +247,6 @@ fn blocks(frame: usize, glow: bool) -> Vec<Line> {
             line
         })
         .collect();
-    if lit(frame) {
-        for (r, c) in GLINT {
-            let cell = &mut lines[r][INDENT + GLINT_X];
-            if cell.1 == Ink::None {
-                *cell = (c, Ink::Dim);
-            }
-        }
-    }
     lines.push(Line::new());
     // Typed while the firefly finds its place, done as it lands.
     let t = frame * 1000 / FRAMES;
@@ -573,12 +564,11 @@ mod tests {
             lines.last().unwrap(),
             "  what happens in umpio stays in umpio."
         );
-        // The lid on, the glint on the glass, the firefly landed where the glyph's dot sits.
+        // The lid on, the firefly landed where the glyph's dot sits.
         assert_eq!(
             lines[0],
             format!("{}{}", " ".repeat(INDENT + 4), "█".repeat(14))
         );
-        assert!(lines[5].contains('╭') && lines[10].contains('│'));
         assert!(lines[9].contains("██████"));
     }
 
@@ -623,12 +613,50 @@ mod tests {
         }
     }
 
+    fn glint() -> Vec<(usize, usize)> {
+        let mut at = Vec::new();
+        for (y, row) in JAR.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                if c == b'g' {
+                    at.push((x, y));
+                }
+            }
+        }
+        at
+    }
+
     #[test]
     fn the_glint_shows_while_the_glass_is_lit() {
-        let glint = |f: usize| blocks(f, true)[GLINT[0].0].iter().any(|c| c.0 == '╭');
-        assert!(!glint(0));
-        assert!(glint(FLASHES[0].0));
-        assert!(glint(FRAMES));
+        let shown = |f: usize| {
+            let px = pixels(f, true);
+            glint()
+                .iter()
+                .filter(|&&(x, y)| px[y][x] == Ink::Dim)
+                .count()
+        };
+        assert_eq!(shown(0), 0);
+        assert_eq!(shown(FLASHES[0].0), glint().len());
+        assert_eq!(shown(FRAMES), glint().len());
+    }
+
+    #[test]
+    fn the_glint_keeps_its_distance_from_the_glass_all_the_way() {
+        let px = pixels(FRAMES, true);
+        let glass: Vec<(f64, f64)> = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| px[y][x] == Ink::Fg)
+            .map(|(x, y)| (x as f64, y as f64))
+            .collect();
+        for (x, y) in glint() {
+            let d = glass
+                .iter()
+                .map(|&(gx, gy)| (gx - x as f64).hypot(gy - y as f64))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                (2.8..=3.2).contains(&d),
+                "({x}, {y}) is {d:.1} from the glass"
+            );
+        }
     }
 
     #[test]

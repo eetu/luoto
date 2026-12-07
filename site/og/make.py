@@ -3,7 +3,7 @@
 
     python3 site/og/make.py        # needs rsvg-convert
 
-PIXELS and the glint mirror the still frame of cli/src/splash.rs (`blocks(FRAMES, true)`):
+PIXELS mirror the still frame of cli/src/splash.rs (`blocks(FRAMES, true)`), its glint too:
 the same 22x30 grid and inks, on the dark palette of the UI. When the splash changes, change it
 here.
 glyphs.json holds the outlines of the page's Inter (Copyright 2016 The Inter Project Authors,
@@ -16,7 +16,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 
-# . nothing, F foreground, A accent, a the accent faint (the firefly's glow)
+# . nothing, F foreground, D dim (the glint), A accent, a the accent faint (the firefly's glow)
 PIXELS = """
 ....FFFFFFFFFFFFFF....
 ....FFFFFFFFFFFFFF....
@@ -27,21 +27,21 @@ PIXELS = """
 .....FF........FF.....
 ....FF..........FF....
 ...FF............FF...
-..FF..............FF..
-.FF................FF.
-.FF................FF.
-FF..................FF
-FF..................FF
-FF..................FF
-FF......aaaaaa......FF
-FF.....aaaAAaaa.....FF
-FF.....aaAAAAaa.....FF
-FF....aaAAAAAAaa....FF
-FF....aaAAAAAAaa....FF
-FF....aaAAAAAAaa....FF
-FF.....aaAAAAaa.....FF
-FF.....aaaAAaaa.....FF
-FF......aaaaaa......FF
+..FF...D..........FF..
+.FF...D............FF.
+.FF..D.............FF.
+FF...D..............FF
+FF..D...............FF
+FF..D...............FF
+FF..D...aaaaaa......FF
+FF..D..aaaAAaaa.....FF
+FF..D..aaAAAAaa.....FF
+FF..D.aaAAAAAAaa....FF
+FF..D.aaAAAAAAaa....FF
+FF..D.aaAAAAAAaa....FF
+FF..D..aaAAAAaa.....FF
+FF..D..aaaAAaaa.....FF
+FF..D...aaaaaa......FF
 FF..................FF
 .FF................FF.
 .FFF..............FFF.
@@ -49,9 +49,6 @@ FF..................FF
 ....FFFFFFFFFFFFFF....
 ......................
 """.split()
-# The glint on the glass, as the splash draws it with ╭ and │ in the dim ink: the column, and
-# the pixel rows of its rows of text (two pixels to a row).
-GLINT_X, GLINT_ROWS = 4, (10, 22)
 
 WIDTH, HEIGHT = 1200, 627
 BACKGROUND = "#0f0f0f"
@@ -89,18 +86,6 @@ def art() -> str:
                 )
             x = end
     return "\n".join(rects)
-
-
-def glint() -> str:
-    """The glint: a thin line up the column's middle, turning toward the shoulder at its top."""
-    x = ART[0] + (GLINT_X + 0.5) * CELL
-    top, bottom = (ART[1] + r * CELL for r in GLINT_ROWS)
-    turn = top + CELL
-    r = CELL / 2
-    return (
-        f'<path d="M{x} {bottom}V{turn + r}A{r} {r} 0 0 1 {x + r} {turn}" '
-        f'stroke="{INKS["D"]}" stroke-width="{CELL / 5}" fill="none"/>'
-    )
 
 
 Runs = list[tuple[str, str, str]]
@@ -142,7 +127,6 @@ Inter (Copyright 2016 The Inter Project Authors, SIL Open Font License 1.1) as o
 <g shape-rendering="crispEdges">
 {art()}
 </g>
-{glint()}
 {text(NAME, 150, WIDTH / 2, 556)}
 </svg>
 """

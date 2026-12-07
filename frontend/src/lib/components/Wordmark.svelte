@@ -21,7 +21,7 @@
       d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
       stroke-width="3"
     />
-    <path d="M20 43V30c0-2.6 1.2-4.8 3.6-6.6" stroke-width="2.5" stroke-opacity=".45" />
+    <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
     <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" />
   </svg><span class="riff">what happens in umpio stays in&nbsp;</span>{name}<span class="accent"
     >.</span

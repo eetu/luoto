@@ -4,7 +4,7 @@
 <g transform="translate(219.2 -11.0) scale(4.4)" stroke="#ededed" stroke-linecap="round" stroke-linejoin="round">
 <path d="M21 9h22M21 14h22" stroke-width="2.5"/>
 <path d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4" stroke-width="2.5"/>
-<path d="M20 43V30c0-2.6 1.2-4.8 3.6-6.6" stroke-width="2.08333" stroke-opacity=".45"/>
+<path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.08333" stroke-opacity=".45"/>
 <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none"/>
 </g>
 <text x="360.0" y="312" text-anchor="middle" font-family="'Inter umpio', Inter, system-ui, sans-serif" font-size="34" style="letter-spacing:-0.04em"><tspan font-weight="400" fill="#9c9c9c">what happens in umpio stays in&#160;</tspan><tspan font-weight="600" fill="#ededed">umpio</tspan><tspan font-weight="600" fill="#f78f08">.</tspan></text>
