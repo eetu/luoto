@@ -6,7 +6,8 @@
 # - after `init --agent` brought the env up, $UMPIO_CAST_WARM runs in it: a first build,
 #   say, that the cast would otherwise wait for; and with $UMPIO_CAST_CLEAR the screen is
 #   cleared then, for a tape that cuts to its next scene there;
-# - after `up -e <env>`, herdr starts as one that has seen its settings;
+# - after `up -e <env>`, herdr starts as one that has seen its settings, and `open` with herdr
+#   runs under relay.py, which keeps herdr's burst of terminal queries from stalling vhs;
 # - `setup` is the build of the clone of umpio the hello cast changes, as a first setup
 #   that asks nothing (first-setup.sh).
 set -u
@@ -33,6 +34,12 @@ case "${1:-} ${2:-}" in
     UMPIO_HOME=$home exec "$CARGO_TARGET_DIR/debug/umpio" setup --runtime "$rt" --yes
     ;;
   "agent run") ;;
+  "open "*)
+    case " $* " in
+      *" --with herdr "*) exec python3 -I "$(dirname "$0")/../relay.py" "$bin" "$@" ;;
+    esac
+    exec "$bin" "$@"
+    ;;
   *) exec "$bin" "$@" ;;
 esac
 
