@@ -1587,7 +1587,11 @@ mod tests {
 
     fn head(config: &str, project: Option<&str>, state: Moved) -> Head {
         Head {
-            manifest: Manifest::new("web", vec![Part::Config, Part::State, Part::Work]),
+            // One moment for every head: two made a second apart read alike.
+            manifest: Manifest {
+                created: "2026-01-01T00:00:00Z".into(),
+                ..Manifest::new("web", vec![Part::Config, Part::State, Part::Work])
+            },
             config: config.into(),
             project: project.map(String::from),
             state,
