@@ -384,8 +384,9 @@ What the CLI asks and prints follows one grammar, whatever the feature:
   while setup detects the host, still under `NO_COLOR` and where the terminal lacks the
   columns or rows for it (`splash::plan`), ASCII without UTF-8, absent without a terminal.
   While it animates, a frame and a line printed under it are each one write through its
-  `Stage`, any key ends it, and no question or spinner draws. Only a first setup (its config
-  names no runtime yet) ends with its own next-step line.
+  `Stage`, any key ends it, and no question or spinner draws. A first setup (its config names
+  no runtime yet) ends with its own line naming `umpio init`, a later one with a `next` row,
+  and neither once an env exists (`setup::next_step`).
 - **A line said for fun** (`init::nod`) goes only to a person at a terminal: on stderr, last,
   never quiet, piped or under `--json`, and it changes no other line or the exit code.
 

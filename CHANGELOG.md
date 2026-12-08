@@ -7,10 +7,16 @@ release may break.
 
 ## [Unreleased]
 
+### Changed
+
+- `umpio setup` no longer ends by suggesting `umpio init` once envs exist.
+
 ### Fixed
 
 - `umpio ui` at an address it doesn't have shows a page of its own (a 404), not a bare error;
   an unknown `/api` path answers a JSON 404, not the page.
+- `umpio list` fits 80 columns: an env shows its image, digest shortened, only when it sets
+  its own; `--json` keeps the full reference.
 
 ## [0.9.0] - 2026-12-07
 

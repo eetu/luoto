@@ -731,7 +731,7 @@ fn finish(
     if let Some(roots) = roots {
         rows.push(("CAs", roots));
     }
-    close(first, rows);
+    close(next_step(first, config::list_envs(&ctx.paths)?.len()), rows);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -817,14 +817,34 @@ fn mac_roots(
     Ok(Some(row))
 }
 
-/// The summary that ends `setup`. A first setup ends with the way on from it as a line of its
-/// own; a later one names the next step as a row.
-fn close(first: bool, mut rows: Vec<(&str, String)>) {
-    if !first {
+/// Where `setup` points on to `umpio init`.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// A line of its own, after the summary.
+    Line,
+    /// A row of the summary.
+    Row,
+    /// Nowhere: envs exist, so the way on is theirs.
+    Nothing,
+}
+
+/// A first setup points on as a line of its own, a later one as a summary row, and neither
+/// once an env exists.
+fn next_step(first: bool, envs: usize) -> Next {
+    match (envs, first) {
+        (1.., _) => Next::Nothing,
+        (0, true) => Next::Line,
+        (0, false) => Next::Row,
+    }
+}
+
+/// The summary that ends `setup`.
+fn close(next: Next, mut rows: Vec<(&str, String)>) {
+    if next == Next::Row {
         rows.push(("next", "umpio init, inside a project folder".into()));
     }
     block!("\n{}", crate::prompt::summary("ready", &rows));
-    if first {
+    if next == Next::Line {
         out!("\nNext: run `umpio init` inside a project folder.");
     }
 }
@@ -1349,6 +1369,14 @@ fn which(bin: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn setup_points_on_to_init_only_while_no_env_exists() {
+        assert_eq!(next_step(true, 0), Next::Line);
+        assert_eq!(next_step(false, 0), Next::Row);
+        assert_eq!(next_step(false, 2), Next::Nothing);
+        assert_eq!(next_step(true, 1), Next::Nothing);
+    }
 
     #[test]
     fn missing_images_name_the_command_that_brings_them_back() {
