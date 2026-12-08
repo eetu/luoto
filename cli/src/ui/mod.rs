@@ -227,15 +227,9 @@ async fn spa(uri: Uri) -> Response {
         )
             .into_response();
     }
-    // The page's one route is `/`: any other address gets the page as a 404, which shows it.
-    let status = if path.is_empty() {
-        StatusCode::OK
-    } else {
-        StatusCode::NOT_FOUND
-    };
     match Spa::get("index.html") {
         Some(f) => (
-            status,
+            page_status(path),
             [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
             f.data.into_owned(),
         )
@@ -246,6 +240,16 @@ async fn spa(uri: Uri) -> Response {
                 "UI bundle not built; run `just ui-build` and rebuild umpio",
             ))
             .unwrap_or_default(),
+    }
+}
+
+/// The page's one route is `/`: any other address (`path` without its leading `/`) gets the
+/// page as a 404, which shows it.
+fn page_status(path: &str) -> StatusCode {
+    if path.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
     }
 }
 
@@ -752,5 +756,28 @@ mod tests {
         assert_eq!(r.headers[header::CONTENT_TYPE], "text/javascript");
         assert_eq!(r.body, Spa::get(&asset).unwrap().data.as_ref());
         assert!(r.csp().contains("default-src 'self'"));
+    }
+
+    #[test]
+    fn the_page_is_found_only_at_its_root() {
+        assert_eq!(page_status(""), StatusCode::OK);
+        assert_eq!(page_status("envs/nowhere"), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn an_address_the_page_lacks_is_the_page_under_a_404() {
+        // A build without the UI bundle (CI's Rust jobs) has no page to serve.
+        let Some(index) = Spa::get("index.html") else {
+            return;
+        };
+        let r = get("/envs/nowhere", &[(header::HOST, HOST)]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+        assert_eq!(r.headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(r.body, index.data.as_ref());
+        assert!(r.csp().contains("default-src 'self'"));
+        assert_eq!(
+            get("/", &[(header::HOST, HOST)]).await.status,
+            StatusCode::OK
+        );
     }
 }

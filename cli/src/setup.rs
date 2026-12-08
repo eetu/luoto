@@ -731,7 +731,7 @@ fn finish(
     if let Some(roots) = roots {
         rows.push(("CAs", roots));
     }
-    close(next_step(first, config::list_envs(&ctx.paths)?.len()), rows);
+    close(next_here(&ctx.paths, first)?, rows);
     Ok(ExitCode::SUCCESS)
 }
 
@@ -836,6 +836,11 @@ fn next_step(first: bool, envs: usize) -> Next {
         (0, true) => Next::Line,
         (0, false) => Next::Row,
     }
+}
+
+/// [`next_step`] for the envs this config holds.
+fn next_here(paths: &Paths, first: bool) -> Result<Next> {
+    Ok(next_step(first, config::list_envs(paths)?.len()))
 }
 
 /// The summary that ends `setup`.
@@ -1376,6 +1381,17 @@ mod tests {
         assert_eq!(next_step(false, 0), Next::Row);
         assert_eq!(next_step(false, 2), Next::Nothing);
         assert_eq!(next_step(true, 1), Next::Nothing);
+
+        // Read from the config: an env's file there ends the suggestion.
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        assert_eq!(next_here(&paths, false).unwrap(), Next::Row);
+        std::fs::create_dir_all(paths.envs_dir()).unwrap();
+        std::fs::write(paths.envs_dir().join("web.toml"), "version = 3\n").unwrap();
+        assert_eq!(next_here(&paths, false).unwrap(), Next::Nothing);
     }
 
     #[test]

@@ -169,7 +169,8 @@ fn shown_image(image: &str) -> String {
 }
 
 /// `umpio list`: a heading, then each env on a line, its columns as wide as what they hold,
-/// and its own image and presets on the lines under it, wrapped to `width`.
+/// and on the lines under it, wrapped to `width`: its FROM when the row has no room for it (a
+/// remote, a deep folder), its own image and its presets.
 fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
     let wide = |head: &str, of: &dyn Fn(&ListRow) -> &str| {
         rows.iter()
@@ -196,15 +197,21 @@ fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
     };
     let mut out = vec![line("ENV", "DEV", "GATE", "SIZE", "USED", "FROM")];
     for r in rows {
-        out.push(line(
-            &r.env,
-            &r.dev,
-            &r.gate,
-            r.size.as_deref().unwrap_or(""),
-            &r.used,
-            &r.from,
-        ));
+        let row = |from: &str| {
+            line(
+                &r.env,
+                &r.dev,
+                &r.gate,
+                r.size.as_deref().unwrap_or(""),
+                &r.used,
+                from,
+            )
+        };
+        let full = row(&r.from);
+        let long = full.chars().count() > width;
+        out.push(if long { row("") } else { full });
         let under = [
+            ("  from     ", long.then(|| r.from.clone())),
             ("  image    ", r.image.as_deref().map(shown_image)),
             (
                 "  presets  ",
@@ -913,6 +920,31 @@ mod tests {
                 "old  running  running  unknown  ~/src/web",
                 "  image    ghcr.io/acme/img:1",
                 "  presets  debian",
+            ]
+        );
+        fits(&lines);
+    }
+
+    #[test]
+    fn list_puts_a_from_too_long_for_the_row_under_it() {
+        let row = |env: &str, from: &str| ListRow {
+            env: env.into(),
+            dev: "stopped".into(),
+            gate: "stopped".into(),
+            size: Some("1.2 GB".into()),
+            used: "45d ago".into(),
+            from: from.into(),
+            image: None,
+            presets: String::new(),
+        };
+        let remote = "https://github.com/acme-corporation/platform-api-service.git";
+        let lines = list_lines(&[row("web", "~/src/web"), row("platform-api", remote)], 79);
+        assert!(lines[1].ends_with("  ~/src/web"), "{lines:#?}");
+        assert_eq!(
+            lines[2..],
+            [
+                "platform-api  stopped  stopped  1.2 GB  45d ago".to_string(),
+                format!("  from     {remote}"),
             ]
         );
         fits(&lines);

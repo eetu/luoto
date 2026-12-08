@@ -15,9 +15,9 @@ your tokens outside.
 </p>
 
 Here the project is umpio itself, and the cast opens with its `umpio setup` as it was.
-`umpio init --agent claude` in its folder, one confirm, and Claude Code works in the env, on
-a copy: it adds the jar `umpio setup` opens with. `umpio pull` brings the change back,
-reviewed first, and the setup that then runs is the pulled code.
+`umpio init --name pickle --agent claude` in its folder, one confirm, and Claude Code works
+in the env, on a copy: it adds the jar `umpio setup` opens with. `umpio pull` brings the
+change back, reviewed first, and the setup that then runs is the pulled code.
 
 ## Why
 
