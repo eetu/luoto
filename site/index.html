@@ -55,44 +55,10 @@
   <body>
     <div class="page">
       <header>
-        <a class="halo-wordmark" href="https://umpio.dev/" aria-label="umpio"
-          ><svg
-            class="glyph"
-            viewBox="0 0 64 64"
-            fill="none"
-            stroke="currentColor"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M21 9h22M21 14h22" stroke-width="3" />
-            <path
-              d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
-              stroke-width="3"
-            />
-            <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
-            <circle class="dot" cx="32" cy="38" r="7" fill="#f78f08" stroke="none" />
-            <g class="pickled" display="none">
-              <path d="M30 29.5Q38.5 37 34.5 47.5" stroke="#f78f08" stroke-width="9" />
-              <g fill="#000" fill-opacity=".16" stroke="none">
-                <circle cx="31.6" cy="31.6" r="1" />
-                <circle cx="35.2" cy="35.6" r="1" />
-                <circle cx="33.4" cy="39.8" r="1" />
-                <circle cx="36.4" cy="42.4" r="1" />
-                <circle cx="34" cy="45.6" r="1" />
-              </g>
-            </g></svg
-          ><span class="riff">what happens in umpio stays in&nbsp;</span>umpio<span class="accent"
-            >.</span
-          ></a
-        >
         <script>
           // About one visit in forty, the jar holds something else.
           if (Math.random() < 1 / 40) {
-            const mark = document.querySelector(".halo-wordmark");
-            mark.querySelector(".dot").setAttribute("display", "none");
-            mark.querySelector(".pickled").removeAttribute("display");
-            mark.querySelector(".riff").textContent = "what's pickled in umpio stays in\u00a0";
+            document.documentElement.classList.add("swap");
           }
         </script>
         <nav aria-label="umpio elsewhere">
@@ -103,12 +69,75 @@
       </header>
 
       <main>
-        <h1>A sandbox for dependencies and agents that feels like working locally</h1>
-        <p class="lede">
-          Packages, tools and agents reach only the hosts you allowed, with your tokens in a
-          vault outside. It feels like your machine: your editor over SSH, dev servers at
-          localhost, toolchains installed from the project's own files.
-        </p>
+        <div class="hero">
+          <div class="halo-wordmark lockup" role="img" aria-label="umpio">
+            <svg
+              class="jar"
+              viewBox="0 0 64 64"
+              fill="none"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <defs>
+                <radialGradient id="lit">
+                  <stop offset=".45" stop-color="#f78f08" stop-opacity=".5" />
+                  <stop offset="1" stop-color="#f78f08" stop-opacity="0" />
+                </radialGradient>
+              </defs>
+              <path d="M21 9h22M21 14h22" stroke-width="3" />
+              <path
+                d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
+                stroke-width="3"
+              />
+              <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
+              <g class="fly" stroke="none">
+                <g class="fly-y">
+                  <circle class="glow" cx="32" cy="38" r="15" fill="url(#lit)" />
+                  <circle class="dot" cx="32" cy="38" r="5.5" fill="#f78f08" />
+                </g>
+              </g>
+              <g class="pickled">
+                <path d="M30 29.5Q38.5 37 34.5 47.5" stroke="#f78f08" stroke-width="9" />
+                <g fill="#000" fill-opacity=".16" stroke="none">
+                  <circle cx="31.6" cy="31.6" r="1" />
+                  <circle cx="35.2" cy="35.6" r="1" />
+                  <circle cx="33.4" cy="39.8" r="1" />
+                  <circle cx="36.4" cy="42.4" r="1" />
+                  <circle cx="34" cy="45.6" r="1" />
+                </g>
+              </g>
+            </svg
+            ><span>umpio<span class="accent">.</span></span>
+          </div>
+          <h1 aria-label="The umpire of your I/O"
+            ><span>The </span>ump<span>ire of your </span>I/O</h1
+          >
+          <p class="lede">
+            A sandbox for dependencies and coding agents that feels like working locally.
+          </p>
+          <div class="get">
+            <pre><code id="get">brew install umpio/tap/umpio</code></pre>
+            <script>
+              // The install for this machine's system; Homebrew where it can't tell (a phone).
+              {
+                const seen = `${navigator.userAgentData?.platform ?? ""} ${navigator.userAgent}`;
+                const get = document.getElementById("get");
+                if (/Android|iPhone|iPad/i.test(seen)) {
+                  // Homebrew, as written.
+                } else if (/Windows/.test(seen)) {
+                  get.textContent =
+                    "scoop bucket add umpio https://github.com/umpio/scoop-umpio; scoop install umpio";
+                } else if (/Linux|X11|CrOS/i.test(seen)) {
+                  get.textContent =
+                    "curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh | sh";
+                }
+              }
+            </script>
+            <a href="#install">Other ways to install</a>
+          </div>
+        </div>
 
         <figure class="cast">
           <img
@@ -159,7 +188,8 @@
           </section>
         </div>
         <p>
-          You keep working as usual: your editor attaches over SSH, agents run with their
+          You keep working as usual: your editor attaches over SSH, dev servers answer at
+          localhost, agents run with their
           permission prompts off because the sandbox is the boundary, and work leaves by
           <code>git push</code> or a reviewed <code>umpio pull</code>. Agents know they're in a
           sandbox: through an MCP server they ask for a host, an install or a variable, and

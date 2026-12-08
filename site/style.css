@@ -155,6 +155,7 @@ header {
 }
 
 nav {
+  margin-left: auto;
   display: flex;
   gap: 1.25rem;
   font-family: var(--halo-font-heading);
@@ -341,10 +342,6 @@ footer p {
 }
 
 @media (max-width: 640px) {
-  .halo-wordmark .riff {
-    display: none;
-  }
-
   .install {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.35rem;
@@ -360,5 +357,126 @@ footer p {
 
   .shot {
     padding: 0.35rem;
+  }
+}
+
+/* One visit in forty (the script in the header). */
+.pickled {
+  display: none;
+}
+
+.swap .dot,
+.swap .glow {
+  display: none;
+}
+
+.swap .pickled {
+  display: inline;
+}
+
+/* The jar large, as the README opens, its firefly lit and adrift. */
+.hero {
+  padding-top: 0.5rem;
+  text-align: center;
+}
+
+/* The page's name as Homebrew sets its own: the jar large, the word beside it. */
+.lockup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: clamp(3.5rem, 2.2rem + 6vw, 6.5rem);
+  line-height: 1;
+}
+
+/* The jar's box is wider than the jar: the margins take its empty sides back, the nudge sets it
+   on the word's x-height. */
+.hero .jar {
+  position: relative;
+  top: 0.05em;
+  flex: none;
+  width: 1.3em;
+  height: 1.3em;
+  margin: 0 -0.08em 0 -0.28em;
+  overflow: visible;
+}
+
+/* The h1 as the wordmark sets its riff: the name's letters in ink, the rest muted. */
+.hero h1 {
+  max-width: none;
+  margin: 0.5rem 0 1.25rem;
+  font-size: clamp(1.6rem, 1rem + 2.6vw, 2.6rem);
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+}
+
+.hero h1 span {
+  font-weight: 400;
+  color: var(--halo-text-muted);
+}
+
+.hero .lede {
+  margin: 0 auto 1.75rem;
+}
+
+/* The install, first thing, as Homebrew's own page has it. */
+.hero .get {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0 0 3rem;
+  text-align: left;
+}
+
+.hero .get pre {
+  padding-right: 1.5rem;
+}
+
+.hero .get a {
+  display: block;
+  margin-top: 0.6rem;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+/* Across and up and down on periods that never line up, so it hovers and never loops a path. */
+.jar .fly {
+  animation: hover-x 23s ease-in-out infinite alternate;
+}
+
+.jar .fly-y {
+  animation: hover-y 13s ease-in-out infinite alternate;
+}
+
+.jar .glow {
+  animation: glow 7s ease-in-out infinite;
+}
+
+@keyframes hover-x {
+  0% { transform: translateX(-3px); }
+  45% { transform: translateX(1.5px); }
+  100% { transform: translateX(3px); }
+}
+
+@keyframes hover-y {
+  0% { transform: translateY(2px); }
+  60% { transform: translateY(-3px); }
+  100% { transform: translateY(-5px); }
+}
+
+/* Its light breathes, slower than it moves. */
+@keyframes glow {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 0.75; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jar .fly,
+  .jar .fly-y,
+  .jar .glow {
+    animation: none;
+  }
+
+  .jar .glow {
+    opacity: 0.5;
   }
 }
