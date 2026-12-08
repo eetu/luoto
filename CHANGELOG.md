@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-08
+
 ### Fixed
 
 - `umpio ui` at an address it doesn't have shows a page of its own (a 404), not a bare error;
@@ -952,7 +954,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5
