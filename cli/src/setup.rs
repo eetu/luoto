@@ -966,15 +966,29 @@ fn network_check(ctx: &Ctx) -> Option<(bool, String)> {
     Some(network_line(ctx.rt.flavor, &found))
 }
 
-/// What `doctor` found, each line printed as it comes; `--report` keeps them.
+/// What `doctor` found, each line printed as it comes ([`shown`]); `--report` keeps them whole.
 #[derive(Default)]
 struct Checks(Vec<String>);
 
 impl Checks {
     fn say(&mut self, line: String) {
-        println!("{}", crate::style::out().check(&line));
+        println!(
+            "{}",
+            crate::style::out().check(&shown(&line, crate::text::columns()))
+        );
         self.0.push(line);
     }
+}
+
+/// A check's line as the terminal shows it: digests cut short, and a `label: …` line wrapped
+/// under its label's indent; rows and lines already laid out keep their lines.
+fn shown(line: &str, width: usize) -> String {
+    let line = crate::text::short_digests(line);
+    if line.contains('\n') || line.starts_with(' ') {
+        return line;
+    }
+    let wrapped = crate::text::wrap(&line, "  ", width);
+    wrapped.strip_prefix("  ").unwrap_or(&wrapped).to_string()
 }
 
 /// `umpio doctor`; with `report` (`--report [FILE]`), its checks and more go to a redacted
@@ -1011,7 +1025,6 @@ pub fn doctor(report: Option<Option<String>>, network: bool, fix: bool) -> Resul
 fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool> {
     let mut ok = true;
     out.say(format!("{} {}", shared::identity::NAME, shared::VERSION));
-    let wrap = |line: String| crate::text::wrap(&line, "  ", crate::text::columns());
     let outdated = crate::format::outdated(&ctx.paths);
     if outdated.is_empty() {
         out.say(format!("config: format {}", crate::format::CURRENT));
@@ -1021,30 +1034,30 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         let changes = up.notes.join("; ");
         if fix {
             let old = crate::format::rewrite(&path, &up)?;
-            out.say(wrap(format!(
+            out.say(format!(
                 "config: {file} rewritten in format {} ({changes}); the old one is {}",
                 crate::format::CURRENT,
                 crate::ssh::tilde(&old)
-            )));
+            ));
         } else {
-            out.say(wrap(format!(
+            out.say(format!(
                 "config: {file} is format {} ({changes}); `umpio doctor --fix` rewrites it",
                 up.from
-            )));
+            ));
         }
     }
     let baseline = crate::baseline::load();
     match &baseline {
-        Ok(b) => out.say(wrap(match &b.path {
+        Ok(b) => out.say(match &b.path {
             Some(p) => format!("baseline: {}: {}", p.display(), b.describe()),
             None => format!(
                 "baseline: none ({} doesn't exist)",
                 crate::paths::baseline().display()
             ),
-        })),
+        }),
         Err(e) => {
             ok = false;
-            out.say(wrap(format!("baseline: {e:#}")));
+            out.say(format!("baseline: {e:#}"));
         }
     }
     let baseline = baseline.unwrap_or_default();
@@ -1055,14 +1068,14 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             let at = crate::ssh::tilde(&mine);
             if fix {
                 std::fs::remove_dir_all(&mine).with_context(|| format!("remove {at}"))?;
-                out.say(wrap(format!(
+                out.say(format!(
                     "shares: removed luoto 0.7's copies of shared folders ({at})"
-                )));
+                ));
             } else {
-                out.say(wrap(format!(
+                out.say(format!(
                     "shares: luoto 0.7's copies of shared folders are still in {at}; `umpio \
                      doctor --fix` removes them"
-                )));
+                ));
             }
         }
     }
@@ -1144,10 +1157,10 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         let refused = baseline.refuses_start(ctx.rt.flavor, ctx.global.gvisor.is_some());
         ok &= refused.is_none();
         out.say(match (&ctx.global.gvisor, refused) {
-            (_, Some(why)) => wrap(format!("gVisor: no env starts: {why}")),
-            (Some(p), None) if baseline.gvisor => wrap(format!(
-                "gVisor: {p} (every dev container runs on it: the organization baseline)"
-            )),
+            (_, Some(why)) => format!("gVisor: no env starts: {why}"),
+            (Some(p), None) if baseline.gvisor => {
+                format!("gVisor: {p} (every dev container runs on it: the organization baseline)")
+            }
             (Some(p), None) => {
                 format!("gVisor: {p} (dev containers run on it unless an env opts out)")
             }
@@ -1374,6 +1387,32 @@ fn which(bin: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_shows_a_long_line_under_its_label_and_digests_short() {
+        let low = "disk: LOW: 1.2 GB free of 100 GB in umpio's VM; `umpio prune` removes \
+                   superseded images, `umpio prune --envs` stopped envs";
+        let shown_low = shown(low, 79);
+        assert!(shown_low.starts_with("disk: LOW: "), "{shown_low}");
+        for (i, line) in shown_low.lines().enumerate() {
+            assert!(line.chars().count() <= 79, "{line}");
+            assert_eq!(i > 0, line.starts_with("  "), "{line}");
+        }
+        let image = format!(
+            "image ghcr.io/umpio/umpio-gate@sha256:{}: ok",
+            "ab".repeat(32)
+        );
+        assert_eq!(
+            shown(&image, 79),
+            "image ghcr.io/umpio/umpio-gate@sha256:abababababab…: ok"
+        );
+        for laid_out in [
+            "  ok  dns refused",
+            "env web: isolated (gVisor)\n  ok  dns refused",
+        ] {
+            assert_eq!(shown(laid_out, 20), laid_out);
+        }
+    }
 
     #[test]
     fn setup_points_on_to_init_only_while_no_env_exists() {

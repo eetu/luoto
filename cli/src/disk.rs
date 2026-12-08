@@ -1019,26 +1019,28 @@ pub fn prune(yes: bool) -> Result<ExitCode> {
         plan(&ctx).map(|p| (before, file_before, p))
     })?;
     let mut failed = false;
+    let say = |line: String| out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
     if p.remove.is_empty() {
-        println!(
-            "no superseded images of {inst}'s to remove ({} kept: what it runs, what containers use)",
+        say(format!(
+            "no superseded images of {inst}'s to remove ({} kept: what it runs, what containers \
+             use)",
             p.kept
-        );
+        ));
     } else {
-        out!(
+        say(format!(
             "`{inst} prune` removes {} of its images that no container uses and it doesn't run, \
              up to {}:",
             p.remove.len(),
             human(p.bytes())
-        );
+        ));
         for (group, (n, bytes)) in groups(&p.remove) {
             println!("  {group:<40} {n:>5}  {}", human(bytes));
         }
-        println!(
+        say(format!(
             "It keeps {} of its images (what it runs, what containers use), the {} other image(s) \
              in {place}, and every volume.",
             p.kept, p.others
-        );
+        ));
         if !yes && !confirm("Remove them?") {
             return Err(crate::prompt::declined(
                 "removed",

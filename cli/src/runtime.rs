@@ -847,9 +847,10 @@ impl Runtime {
             ],
             _ => &["pull", image],
         };
-        let status = crate::progress::step(&format!("pulling {image}"), || {
-            crate::progress::tool(self, args, &|_| {})
-        })?;
+        let status = crate::progress::step(
+            &format!("pulling {}", crate::text::short_digests(image)),
+            || crate::progress::tool(self, args, &|_| {}),
+        )?;
         if !status.success() {
             bail!("pulling {image} failed");
         }

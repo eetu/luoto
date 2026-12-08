@@ -363,7 +363,10 @@ What the CLI asks and prints follows one grammar, whatever the feature:
   form with the real choices (`--credential oauth_token=<ref>`, `--access push --token
   <REF>`). An env that isn't running is "env `x` is not running", then the command; a name the
   env lacks names the command that lists them.
-- **Output** fits 80 columns. Text from the sandbox or a remote goes through `text::display` /
+- **Output:** prose wraps at 80 columns (`text::columns`, `text::wrap`; doctor's lines in
+  `Checks::say`), a table's rows fit the terminal, 80 when piped (`text::table_columns`), and a
+  digest shown to people is cut to 12 digits (`text::short_digests`), whole in `--json` and
+  `doctor --report`. Text from the sandbox or a remote goes through `text::display` /
   `text::Relay`; what a command prints, through `progress::tool` (in the env) or
   `progress::host` (on this machine): on the terminal after `o`, with `-v`, or its last lines
   when it fails. Anything that can take over a second runs in a `progress::step` (an action
