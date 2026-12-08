@@ -5,10 +5,9 @@
   </picture>
 </p>
 
-A sandbox for a project's dependencies and for coding agents that feels like working on your
-own machine: your editor attaches over SSH, dev servers answer at localhost and toolchains
-install from the project's own files. The sandbox reaches only the hosts you allowed and keeps
-your tokens outside.
+A sandbox for dependencies and coding agents that feels like working locally: your editor
+attaches over SSH, dev servers answer at localhost and toolchains install from the project's
+own files. The sandbox reaches only the hosts you allowed and keeps your tokens outside.
 
 <p align="center">
   <img alt="umpio setup, umpio init in umpio's own folder, Claude Code adding a splash in a shell of the env, the change pulled back, and umpio setup opening with it" src="docs/casts/hello.gif" width="900">
