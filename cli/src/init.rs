@@ -794,6 +794,12 @@ pub fn start(ctx: &Ctx, name: &str, quiet: bool, accept_installs: bool) -> Resul
     )
 }
 
+/// A line said for fun, last: only to a person at a terminal, so nothing reading the output
+/// ever meets it.
+fn nod(name: &str, terminal: bool) -> Option<&'static str> {
+    (terminal && name == "pickle").then_some("i'm pickle env.")
+}
+
 pub fn init(o: InitOpts) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if o.yes {
@@ -927,6 +933,11 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
         "\n{}",
         crate::text::wrap(&settings, "", crate::text::columns())
     );
+    if !o.no_up
+        && let Some(line) = nod(&name, std::io::stderr().is_terminal())
+    {
+        eprintln!("\n{}", crate::style::err().dim(line));
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -1091,6 +1102,13 @@ pub fn origin_url(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_nod_is_said_only_to_a_terminal() {
+        assert_eq!(nod("pickle", true), Some("i'm pickle env."));
+        assert_eq!(nod("pickle", false), None);
+        assert_eq!(nod("web", true), None);
+    }
 
     #[test]
     fn github_origin_from_git_config() {

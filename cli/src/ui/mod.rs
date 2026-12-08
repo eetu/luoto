@@ -227,8 +227,15 @@ async fn spa(uri: Uri) -> Response {
         )
             .into_response();
     }
+    // The page's one route is `/`: any other address gets the page as a 404, which shows it.
+    let status = if path.is_empty() {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    };
     match Spa::get("index.html") {
         Some(f) => (
+            status,
             [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
             f.data.into_owned(),
         )
@@ -436,6 +443,18 @@ mod tests {
         // The page itself is public: the token reaches it in the URL fragment.
         let r = get("/", &[(header::HOST, HOST)]).await;
         assert_ne!(r.status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn an_api_path_with_no_route_is_a_json_404_not_the_page() {
+        let r = get(
+            "/api/nowhere",
+            &[(header::HOST, HOST), (header::AUTHORIZATION, BEARER)],
+        )
+        .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+        let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!(body["error"], "no such API route");
     }
 
     #[tokio::test]

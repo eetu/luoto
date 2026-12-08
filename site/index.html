@@ -71,11 +71,30 @@
               stroke-width="3"
             />
             <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
-            <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" /></svg
+            <circle class="dot" cx="32" cy="38" r="7" fill="#f78f08" stroke="none" />
+            <g class="pickled" display="none">
+              <path d="M30 29.5Q38.5 37 34.5 47.5" stroke="#f78f08" stroke-width="9" />
+              <g fill="#000" fill-opacity=".16" stroke="none">
+                <circle cx="31.6" cy="31.6" r="1" />
+                <circle cx="35.2" cy="35.6" r="1" />
+                <circle cx="33.4" cy="39.8" r="1" />
+                <circle cx="36.4" cy="42.4" r="1" />
+                <circle cx="34" cy="45.6" r="1" />
+              </g>
+            </g></svg
           ><span class="riff">what happens in umpio stays in&nbsp;</span>umpio<span class="accent"
             >.</span
           ></a
         >
+        <script>
+          // About one visit in forty, the jar holds something else.
+          if (Math.random() < 1 / 40) {
+            const mark = document.querySelector(".halo-wordmark");
+            mark.querySelector(".dot").setAttribute("display", "none");
+            mark.querySelector(".pickled").removeAttribute("display");
+            mark.querySelector(".riff").textContent = "what's pickled in umpio stays in\u00a0";
+          }
+        </script>
         <nav aria-label="umpio elsewhere">
           <a href="https://github.com/umpio/umpio#readme">Docs</a>
           <a href="https://github.com/umpio/umpio/releases">Releases</a>
@@ -96,7 +115,7 @@
             src="hello.gif"
             width="1200"
             height="880"
-            alt="A terminal: umpio setup, then umpio init --agent claude in umpio's own folder. In a shell of the env, Claude Code adds a jar with a firefly to what umpio setup prints. umpio pull brings the change back, and umpio setup opens with the jar."
+            alt="A terminal: umpio setup, then umpio init --name pickle --agent claude in umpio's own folder. In a shell of the env, Claude Code adds a jar with a firefly to what umpio setup prints. umpio pull brings the change back, and umpio setup opens with the jar."
           />
           <figcaption>
             Claude Code adds a splash screen to <code>umpio setup</code>, in an env of umpio's own

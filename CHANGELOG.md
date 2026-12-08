@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Fixed
+
+- `umpio ui` at an address it doesn't have shows a page of its own (a 404), not a bare error;
+  an unknown `/api` path answers a JSON 404, not the page.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

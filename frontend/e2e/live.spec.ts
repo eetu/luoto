@@ -108,6 +108,13 @@ test("the page fetches nothing off this machine, its fonts included", async ({ p
   expect(off).toEqual([]);
 });
 
+test("an address the page doesn't have is a 404 showing the empty jar", async ({ page }) => {
+  const res = await page.goto(`${new URL(url).origin}/envs/nowhere`);
+  expect(res?.status()).toBe(404);
+  await expect(page.getByRole("heading", { name: "nothing in this jar." })).toBeVisible();
+  await expect(page.getByRole("link", { name: "back to your envs" })).toHaveAttribute("href", "/");
+});
+
 test("a terminal opens in a real umpio ui, its bytes crossing both ways", async ({ page }) => {
   // Script errors, and what the CSP or the socket refused; the stub's runtime fails the env
   // panel's own calls, which say so as failed requests.
@@ -119,10 +126,7 @@ test("a terminal opens in a real umpio ui, its bytes crossing both ways", async 
     }
   });
   await page.goto(url);
-  await page
-    .locator("footer.status")
-    .getByRole("button", { name: "panel", exact: true })
-    .click();
+  await page.locator("footer.status").getByRole("button", { name: "panel", exact: true }).click();
   const rows = page.getByRole("region", { name: "panel" }).locator(".xterm-rows");
   // Drawn: the chunk loaded under the CSP, the socket upgraded with the token as its
   // subprotocol and the server's `umpio` answer, and output arrived binary.
@@ -143,8 +147,8 @@ test("a terminal opens in a real umpio ui, its bytes crossing both ways", async 
   await expect.poll(() => has([0, 0, 0, 0, 1, 0x6f]) && has([0, 0, 0, 0, 1, 0x6b])).toBe(true);
   expect(received().slice(0, 7)).toEqual([4, 0, 0, 0, 6, 0, 1]);
   expect(has([2, 0, 0, 0, 4])).toBe(true);
-  await expect(
-    page.getByRole("region", { name: "panel" }).getByRole("listitem"),
-  ).not.toContainText(/ended|exited/);
+  await expect(page.getByRole("region", { name: "panel" }).getByRole("listitem")).not.toContainText(
+    /ended|exited/,
+  );
   expect(said).toEqual([]);
 });

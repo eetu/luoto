@@ -133,7 +133,7 @@ downloads:
 # Terminal recordings in docs/casts, one GIF per tape (needs vhs, the runtime and `umpio-dev`
 # set up with its ssh_config included, which `umpio open` attaches through; leaves nothing
 # behind but the builds of $UMPIO_CAST_TARGET, by default a folder of the system's temporary
-# ones). Their envs are `tz`, `umpio` and `platform`, run by the debug build; it refuses to
+# ones). Their envs are `tz`, `pickle` and `platform`, run by the debug build; it refuses to
 # run if umpio-dev has one of them already. Agents answer from docs/casts/canned.py. The
 # hello cast gives a clone of this checkout, as committed and without its splash, the
 # splash the checkout has. Arguments are the tapes to record (all by default):
@@ -149,7 +149,7 @@ casts *tapes:
     # A full path: in the recording, docs/casts/bin/umpio (which runs this) is first on PATH.
     UMPIO_CAST_BIN=$(command -v "$UMPIO_CAST_BIN") || { echo "no $UMPIO_CAST_BIN" >&2; exit 1; }
     export UMPIO_CAST_BIN
-    envs="tz umpio platform"
+    envs="tz pickle platform"
     export UMPIO_CAST_SRC="$PWD"
     export UMPIO_CAST_TARGET="${UMPIO_CAST_TARGET:-${TMPDIR:-/tmp}/umpio-cast-target}"
     for e in $envs; do
