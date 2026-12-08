@@ -41,28 +41,25 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
             _ => "-".into(),
         }
     };
-    let rows: Vec<(String, String, String, String)> = envs
+    // Each env and what its file says (nothing when it doesn't read).
+    let rows: Vec<(String, Option<config::EnvConfig>)> = envs
         .iter()
-        .map(|e| match EnvFile::load(&ctx.paths, e) {
-            Ok(f) => (
-                e.clone(),
-                from(&f.cfg.workspace),
-                env::env_image(&ctx, &f.cfg),
-                f.cfg.presets.join(","),
-            ),
-            Err(_) => (
-                e.clone(),
-                String::new(),
-                "(invalid config)".into(),
-                String::new(),
-            ),
-        })
+        .map(|e| (e.clone(), EnvFile::load(&ctx.paths, e).ok().map(|f| f.cfg)))
         .collect();
+    const INVALID: &str = "(invalid config)";
     let now = chrono::Utc::now();
     if json {
         let listed: Vec<ListedEnv> = rows
             .into_iter()
-            .map(|(env, from, image, presets)| {
+            .map(|(env, cfg)| {
+                let (from, image, presets) = match &cfg {
+                    Some(c) => (
+                        from(&c.workspace),
+                        env::env_image(&ctx, c),
+                        c.presets.join(","),
+                    ),
+                    None => (String::new(), INVALID.into(), String::new()),
+                };
                 let (dev, gate) = states.env(&env);
                 let running = states.running(&names::dev(&env));
                 ListedEnv {
@@ -89,7 +86,15 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
     }
     let rows: Vec<ListRow> = rows
         .into_iter()
-        .map(|(env, from, image, presets)| {
+        .map(|(env, cfg)| {
+            let (from, image, presets) = match &cfg {
+                Some(c) => (
+                    from(&c.workspace),
+                    c.image.as_deref().map(crate::text::display),
+                    c.presets.join(","),
+                ),
+                None => (INVALID.into(), None, String::new()),
+            };
             let (dev, gate) = states.env(&env);
             let running = states.running(&names::dev(&env));
             ListRow {
@@ -145,59 +150,82 @@ struct ListRow {
     /// When it was last used (`used.rs`): `now` while it runs.
     used: String,
     from: String,
-    image: String,
+    /// The image its file sets; umpio's own, which every other env runs too, goes unsaid.
+    image: Option<String>,
     presets: String,
 }
 
+/// An image as `list` shows it: a digest cut to its first 12 digits, as runtimes show IDs.
+fn shown_image(image: &str) -> String {
+    match image.split_once("@sha256:") {
+        Some((repo, hex)) if hex.chars().count() > 12 => {
+            format!(
+                "{repo}@sha256:{}…",
+                hex.chars().take(12).collect::<String>()
+            )
+        }
+        _ => image.to_string(),
+    }
+}
+
 /// `umpio list`: a heading, then each env on a line, its columns as wide as what they hold,
-/// and its presets on the lines under it, wrapped to `width`.
+/// and on the lines under it, wrapped to `width`: its FROM when the row has no room for it (a
+/// remote, a deep folder), its own image and its presets.
 fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
     let wide = |head: &str, of: &dyn Fn(&ListRow) -> &str| {
         rows.iter()
             .map(|r| of(r).chars().count())
             .fold(head.len(), usize::max)
     };
-    let (env_w, dev_w, gate_w, from_w) = (
+    let (env_w, dev_w, gate_w) = (
         wide("ENV", &|r| &r.env),
         wide("DEV", &|r| &r.dev),
         wide("GATE", &|r| &r.gate),
-        wide("FROM", &|r| &r.from),
     );
     let size_w = wide("SIZE", &|r| r.size.as_deref().unwrap_or(""));
     let used_w = wide("USED", &|r| &r.used);
     let sized = rows.iter().any(|r| r.size.is_some());
-    let line =
-        |env: &str, dev: &str, gate: &str, size: &str, used: &str, from: &str, image: &str| {
-            let size = if sized {
-                format!("{size:<size_w$}  ")
-            } else {
-                String::new()
-            };
-            format!(
-                "{env:<env_w$}  {dev:<dev_w$}  {gate:<gate_w$}  {size}{used:<used_w$}  \
-             {from:<from_w$}  {image}"
-            )
+    let line = |env: &str, dev: &str, gate: &str, size: &str, used: &str, from: &str| {
+        let size = if sized {
+            format!("{size:<size_w$}  ")
+        } else {
+            String::new()
+        };
+        format!("{env:<env_w$}  {dev:<dev_w$}  {gate:<gate_w$}  {size}{used:<used_w$}  {from}")
             .trim_end()
             .to_string()
-        };
-    let mut out = vec![line("ENV", "DEV", "GATE", "SIZE", "USED", "FROM", "IMAGE")];
+    };
+    let mut out = vec![line("ENV", "DEV", "GATE", "SIZE", "USED", "FROM")];
     for r in rows {
-        out.push(line(
-            &r.env,
-            &r.dev,
-            &r.gate,
-            r.size.as_deref().unwrap_or(""),
-            &r.used,
-            &r.from,
-            &r.image,
-        ));
-        if !r.presets.is_empty() {
-            let presets = r.presets.replace(',', ", ");
-            out.extend(
-                crate::text::hang("  presets  ", &presets, width)
-                    .lines()
-                    .map(String::from),
-            );
+        let row = |from: &str| {
+            line(
+                &r.env,
+                &r.dev,
+                &r.gate,
+                r.size.as_deref().unwrap_or(""),
+                &r.used,
+                from,
+            )
+        };
+        let full = row(&r.from);
+        let long = full.chars().count() > width;
+        out.push(if long { row("") } else { full });
+        let under = [
+            ("  from     ", long.then(|| r.from.clone())),
+            ("  image    ", r.image.as_deref().map(shown_image)),
+            (
+                "  presets  ",
+                (!r.presets.is_empty()).then(|| r.presets.replace(',', ", ")),
+            ),
+        ];
+        for (label, text) in under {
+            if let Some(text) = text {
+                out.extend(
+                    crate::text::hang(label, &text, width)
+                        .lines()
+                        .map(String::from),
+                );
+            }
         }
     }
     out
@@ -852,38 +880,71 @@ mod tests {
     use crate::commands::tests::fits;
 
     #[test]
-    fn list_puts_an_envs_presets_under_it() {
-        let row = |env: &str, used: &str, presets: &str| ListRow {
+    fn list_puts_an_envs_own_image_and_presets_under_it() {
+        let row = |env: &str, used: &str, image: Option<&str>, presets: &str| ListRow {
             env: env.into(),
             dev: "running".into(),
             gate: "running".into(),
             size: None,
             used: used.into(),
             from: "~/src/web".into(),
-            image: "localhost/umpio-base:dev".into(),
+            image: image.map(String::from),
             presets: presets.into(),
         };
+        let pinned = format!(
+            "ghcr.io/acme/very-long-name/dev-image@sha256:{}",
+            "3c".repeat(32)
+        );
         let lines = list_lines(
             &[
                 row(
                     "web",
                     "now",
+                    None,
                     "debian,github,github-releases,toolchains,crates,npm,pypi,go,ruby",
                 ),
-                row("api", "45d ago", ""),
-                row("old", "unknown", ""),
+                row("api", "45d ago", Some(&pinned), ""),
+                row("old", "unknown", Some("ghcr.io/acme/img:1"), "debian"),
             ],
             79,
         );
         assert_eq!(
             lines,
             [
-                "ENV  DEV      GATE     USED     FROM       IMAGE",
-                "web  running  running  now      ~/src/web  localhost/umpio-base:dev",
+                "ENV  DEV      GATE     USED     FROM",
+                "web  running  running  now      ~/src/web",
                 "  presets  debian, github, github-releases, toolchains, crates, npm, pypi, go,",
                 "           ruby",
-                "api  running  running  45d ago  ~/src/web  localhost/umpio-base:dev",
-                "old  running  running  unknown  ~/src/web  localhost/umpio-base:dev",
+                "api  running  running  45d ago  ~/src/web",
+                "  image    ghcr.io/acme/very-long-name/dev-image@sha256:3c3c3c3c3c3c…",
+                "old  running  running  unknown  ~/src/web",
+                "  image    ghcr.io/acme/img:1",
+                "  presets  debian",
+            ]
+        );
+        fits(&lines);
+    }
+
+    #[test]
+    fn list_puts_a_from_too_long_for_the_row_under_it() {
+        let row = |env: &str, from: &str| ListRow {
+            env: env.into(),
+            dev: "stopped".into(),
+            gate: "stopped".into(),
+            size: Some("1.2 GB".into()),
+            used: "45d ago".into(),
+            from: from.into(),
+            image: None,
+            presets: String::new(),
+        };
+        let remote = "https://github.com/acme-corporation/platform-api-service.git";
+        let lines = list_lines(&[row("web", "~/src/web"), row("platform-api", remote)], 79);
+        assert!(lines[1].ends_with("  ~/src/web"), "{lines:#?}");
+        assert_eq!(
+            lines[2..],
+            [
+                "platform-api  stopped  stopped  1.2 GB  45d ago".to_string(),
+                format!("  from     {remote}"),
             ]
         );
         fits(&lines);

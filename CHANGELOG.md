@@ -7,10 +7,16 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-08
+
 ### Fixed
 
 - `umpio ui` at an address it doesn't have shows a page of its own (a 404), not a bare error;
   an unknown `/api` path answers a JSON 404, not the page.
+- `umpio list` ran past 80 columns with the release's image and with a long remote or
+  folder: each now goes under the env, the image only when the env sets its own, its digest
+  shortened; `--json` keeps both whole.
+- `umpio setup` suggested `umpio init` even where envs already existed.
 
 ## [0.9.0] - 2026-12-07
 
@@ -948,7 +954,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.1...HEAD
+[0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/eetu/luoto/compare/v0.8.4...v0.8.5

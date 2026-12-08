@@ -252,6 +252,62 @@ fn a_runtime_that_doesnt_answer_is_an_error_not_containers_that_arent_there() {
 }
 
 #[test]
+fn list_says_what_an_env_sets_itself_under_it_and_json_keeps_it_whole() {
+    let h = Home::new();
+    let digest = "3c".repeat(32);
+    let remote = "https://github.com/acme-corporation/platform-api-service.git";
+    h.write_env("plain", ENV);
+    h.write_env(
+        "pinned",
+        &format!("version = 3\nimage = \"ghcr.io/acme/dev@sha256:{digest}\"\n"),
+    );
+    h.write_env(
+        "cloned",
+        &format!("version = 3\n[workspace]\nurl = \"{remote}\"\n"),
+    );
+    h.write_env("broken", "not toml\n");
+    // `run` checks that every line fits 80 columns.
+    let list = h.ok(&["list"]).stdout;
+    let lines: Vec<&str> = list.lines().collect();
+    let at = |env: &str| {
+        lines
+            .iter()
+            .position(|l| l.starts_with(&format!("{env} ")))
+            .unwrap_or_else(|| panic!("no {env}:\n{list}"))
+    };
+    let under = |env: &str| -> Vec<&str> {
+        lines[at(env) + 1..]
+            .iter()
+            .take_while(|l| l.starts_with(' '))
+            .copied()
+            .collect()
+    };
+    assert_eq!(under("plain"), ["  presets  debian"], "{list}");
+    assert_eq!(
+        under("pinned"),
+        [format!(
+            "  image    ghcr.io/acme/dev@sha256:{}…",
+            &digest[..12]
+        )],
+        "{list}"
+    );
+    assert_eq!(under("cloned"), [format!("  from     {remote}")], "{list}");
+    assert!(lines[at("broken")].ends_with("(invalid config)"), "{list}");
+
+    let json: serde_json::Value = serde_json::from_str(&h.ok(&["list", "--json"]).stdout).unwrap();
+    let image = |env: &str| {
+        json.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["env"] == env)
+            .unwrap_or_else(|| panic!("no {env}: {json}"))["image"]
+            .clone()
+    };
+    assert_eq!(image("pinned"), format!("ghcr.io/acme/dev@sha256:{digest}"));
+    assert_eq!(image("broken"), "(invalid config)");
+}
+
+#[test]
 fn a_server_is_added_listed_and_removed_and_the_file_loads_each_time() {
     let h = Home::new();
     h.write_env("web", ENV);
