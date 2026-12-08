@@ -320,6 +320,26 @@ footer p {
   margin: 0 0 0.25rem;
 }
 
+/* 404.html: the jar, empty */
+
+.nothing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4rem 0 2rem;
+  text-align: center;
+}
+
+.nothing .jar {
+  width: 7rem;
+  height: 7rem;
+  margin-bottom: 1rem;
+}
+
+.nothing h1 {
+  margin: 0 0 0.5rem;
+}
+
 @media (max-width: 640px) {
   .halo-wordmark .riff {
     display: none;

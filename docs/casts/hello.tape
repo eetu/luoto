@@ -33,7 +33,7 @@ Enter
 Wait+Screen@120s /Next: run/
 Sleep 3s
 
-Type "umpio init --agent claude"
+Type "umpio init --name pickle --agent claude"
 Sleep 500ms
 Enter
 Wait+Screen@60s /Create it\?/

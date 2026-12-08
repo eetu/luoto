@@ -60,7 +60,7 @@ text += """
 [servers.cast]
 url = "http://localhost:18000"
 api = ["anthropic"]
-model = "claude-sonnet-4-5"
+model = "claude-sonnet-5-5"
 context = 200000
 
 [agents.claude]

@@ -386,6 +386,8 @@ What the CLI asks and prints follows one grammar, whatever the feature:
   While it animates, a frame and a line printed under it are each one write through its
   `Stage`, any key ends it, and no question or spinner draws. Only a first setup (its config
   names no runtime yet) ends with its own next-step line.
+- **A line said for fun** (`init::nod`) goes only to a person at a terminal: on stderr, last,
+  never quiet, piped or under `--json`, and it changes no other line or the exit code.
 
 ## Requests and approval
 

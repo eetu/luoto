@@ -108,6 +108,15 @@ pub fn routes() -> Router<Ui> {
         .route("/vault", get(vault_view))
         .route("/vault/{action}", post(vault_action))
         .route("/stream", get(stream))
+        .fallback(no_route)
+}
+
+/// A path under `/api` that names no route: JSON like every other answer here, never the page.
+async fn no_route() -> ApiError {
+    ApiError(
+        StatusCode::NOT_FOUND,
+        json!({ "error": "no such API route" }),
+    )
 }
 
 #[derive(Serialize)]
