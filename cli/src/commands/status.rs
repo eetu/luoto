@@ -113,7 +113,10 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
         })
         .collect();
     let style = crate::style::out();
-    for (i, line) in list_lines(&rows, crate::text::columns()).iter().enumerate() {
+    for (i, line) in list_lines(&rows, crate::text::table_columns())
+        .iter()
+        .enumerate()
+    {
         // The heading, and each env's presets under it, step back for the envs.
         if i == 0 || line.starts_with(' ') {
             println!("{}", style.dim(line));
@@ -153,19 +156,6 @@ struct ListRow {
     /// The image its file sets; umpio's own, which every other env runs too, goes unsaid.
     image: Option<String>,
     presets: String,
-}
-
-/// An image as `list` shows it: a digest cut to its first 12 digits, as runtimes show IDs.
-fn shown_image(image: &str) -> String {
-    match image.split_once("@sha256:") {
-        Some((repo, hex)) if hex.chars().count() > 12 => {
-            format!(
-                "{repo}@sha256:{}…",
-                hex.chars().take(12).collect::<String>()
-            )
-        }
-        _ => image.to_string(),
-    }
 }
 
 /// `umpio list`: a heading, then each env on a line, its columns as wide as what they hold,
@@ -212,7 +202,10 @@ fn list_lines(rows: &[ListRow], width: usize) -> Vec<String> {
         out.push(if long { row("") } else { full });
         let under = [
             ("  from     ", long.then(|| r.from.clone())),
-            ("  image    ", r.image.as_deref().map(shown_image)),
+            (
+                "  image    ",
+                r.image.as_deref().map(crate::text::short_digests),
+            ),
             (
                 "  presets  ",
                 (!r.presets.is_empty()).then(|| r.presets.replace(',', ", ")),
@@ -693,7 +686,10 @@ fn print_rules(p: &env::Plan) {
         .collect();
     let style = crate::style::out();
     println!();
-    for (i, line) in rule_lines(&rows, crate::text::columns()).iter().enumerate() {
+    for (i, line) in rule_lines(&rows, crate::text::table_columns())
+        .iter()
+        .enumerate()
+    {
         // The heading, the origins and what narrows a rule (indented by four) step back for
         // the rules.
         let narrows = line.starts_with("    ") && !line[4..].starts_with(' ');

@@ -116,10 +116,12 @@ pub fn upgrade(check: bool) -> Result<ExitCode> {
     if !child.wait()?.success() {
         bail!("the upgrade failed; {NAME} {current} is unchanged");
     }
-    out!(
-        "next: `{NAME} setup` gets this version's images, then `{NAME} up --recreate` moves each \
-         env onto them (its volumes are kept)"
+    // The installer's last line names `setup`, which gets this version's images.
+    let then = format!(
+        "then `{NAME} up --recreate` moves each env onto this version's images (its volumes are \
+         kept)"
     );
+    out_text!("{}", crate::text::wrap(&then, "", crate::text::columns()));
     Ok(ExitCode::SUCCESS)
 }
 

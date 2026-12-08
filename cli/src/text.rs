@@ -107,13 +107,46 @@ pub fn fit(s: &str, room: usize, unicode: bool) -> String {
 /// The columns the CLI's own prose takes: 80, or fewer on a narrower terminal; one to spare,
 /// so a line never wraps.
 pub fn columns() -> usize {
+    terminal_columns().unwrap_or(80).min(80) - 1
+}
+
+/// The columns a table's rows may take: the whole terminal, read across, where prose keeps to
+/// [`columns`]; 80 when the output goes elsewhere. One to spare, as there.
+pub fn table_columns() -> usize {
+    use std::io::IsTerminal;
+    std::io::stdout()
+        .is_terminal()
+        .then(terminal_columns)
+        .flatten()
+        .unwrap_or(80)
+        - 1
+}
+
+fn terminal_columns() -> Option<usize> {
     crossterm::terminal::size()
         .ok()
         .map(|(w, _)| usize::from(w))
         .filter(|w| *w > 0)
-        .unwrap_or(80)
-        .min(80)
-        - 1
+}
+
+/// `s` with each `sha256:` digest cut to its first 12 digits, as runtimes show IDs: for people
+/// to read (`--json` and `doctor --report` keep digests whole).
+pub fn short_digests(s: &str) -> String {
+    const MARK: &str = "sha256:";
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find(MARK) {
+        let (before, after) = rest.split_at(at + MARK.len());
+        out.push_str(before);
+        let hex = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        out.push_str(&after[..hex.min(12)]);
+        if hex > 12 {
+            out.push('…');
+        }
+        rest = &after[hex..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// `s` broken at spaces into lines of at most `width` columns, each after `indent`; a word
@@ -228,7 +261,24 @@ pub fn is_format(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Relay, display, fit, hang, sh_quote, wrap};
+    use super::{Relay, display, fit, hang, sh_quote, short_digests, wrap};
+
+    #[test]
+    fn a_digest_is_cut_to_twelve_digits_and_the_rest_kept() {
+        let hex = "3c".repeat(32);
+        assert_eq!(
+            short_digests(&format!("image ghcr.io/a/b@sha256:{hex}: ok")),
+            "image ghcr.io/a/b@sha256:3c3c3c3c3c3c…: ok"
+        );
+        assert_eq!(
+            short_digests(&format!("sha256:{hex} and sha256:{hex}")),
+            "sha256:3c3c3c3c3c3c… and sha256:3c3c3c3c3c3c…"
+        );
+        assert_eq!(
+            short_digests("sha256:abc, sha256-x"),
+            "sha256:abc, sha256-x"
+        );
+    }
 
     #[test]
     fn a_command_in_backticks_is_never_broken() {

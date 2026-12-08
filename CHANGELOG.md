@@ -7,6 +7,15 @@ release may break.
 
 ## [Unreleased]
 
+### Changed
+
+- `umpio list` and `umpio rules` use a wide terminal's whole width.
+
+### Fixed
+
+- `umpio upgrade`, `prune`, `doctor` and `setup` printed lines past 80 columns: they wrap
+  now, and image digests are shortened (`doctor --report` keeps them whole).
+
 ## [0.9.1] - 2026-12-08
 
 ### Fixed
