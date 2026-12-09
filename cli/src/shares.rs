@@ -3,8 +3,9 @@
 //! background watcher relays each change as it settles (`liverelay.rs`), so the receiving env's
 //! file watchers fire. It lands in a volume of the receiving env's own, mounted only while it
 //! has a share; nothing it writes there goes back, and what it changes is written over at the
-//! source's next change. Only the receiving env's own file names one; `umpio import` leaves an
-//! archive's out. A folder of this machine is checked whenever its relay starts ([`checked`]):
+//! source's next change. A folder of this machine may be mounted there instead (`mount`,
+//! `mounts.rs`): the env reads and writes the folder itself. Only the receiving env's own file
+//! names one; `umpio import` leaves an archive's out. A folder of this machine is checked whenever its relay starts ([`checked`]):
 //! inside the home folder (never home itself, a dot-folder or `~/Library`) or on a disk, never
 //! a key folder ([`KEYS`]) or one inside it.
 
@@ -48,6 +49,10 @@ const DISKS: [&str; 4] = ["/Volumes", "/mnt", "/media", "/srv"];
 pub struct Share {
     /// `<env>` or `<env>:/workspace/<folder>`, or a folder of this machine (`~/…`, `/…`).
     pub from: String,
+    /// A folder of this machine mounted instead of relayed: the env reads and writes the folder
+    /// itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
     /// Globs for files `.gitignore` leaves out that cross anyway (a generated client).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
@@ -161,8 +166,17 @@ pub fn check_config(shares: &BTreeMap<String, Share>) -> Result<()> {
         if !valid_name(name) {
             return Err(name_error(name).context("[shares]"));
         }
-        s.source()
+        let source = s
+            .source()
             .with_context(|| format!("[shares.{name}] from"))?;
+        if s.mount && matches!(source, Source::Env { .. }) {
+            bail!("[shares.{name}]: another env's folder is relayed, never mounted");
+        }
+        if s.mount && !(s.include.is_empty() && s.exclude.is_empty()) {
+            bail!(
+                "[shares.{name}]: a mount holds every file: `include` and `exclude` are a relay's"
+            );
+        }
         if let Some(g) = s
             .include
             .iter()
@@ -322,19 +336,34 @@ fn given_source(paths: &Paths, given: &str) -> Result<Source> {
     Ok(Source::Folder(std::path::absolute(given)?))
 }
 
-/// `umpio share add`: keep `from` live in env `env` at `/shares/<name>`.
+/// `umpio share add`: keep `from` live in env `env` at `/shares/<name>`, relayed or mounted.
 pub fn add(
     env: &str,
     from: &str,
     name: Option<&str>,
     include: &[String],
     exclude: &[String],
+    mount: bool,
 ) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let source = given_source(&ctx.paths, from)?;
     let name = name.map_or_else(|| default_name(&source), str::to_string);
     if !valid_name(&name) {
         return Err(name_error(&name));
+    }
+    if mount {
+        if source.env().is_some() {
+            bail!(
+                "another env's folder is relayed, never mounted (`umpio share add -e {env} {}`)",
+                display(from)
+            );
+        }
+        crate::mounts::supported(&ctx.rt).map_err(|e| {
+            anyhow::anyhow!(
+                "{e} (`umpio share add -e {env} {}` relays it)",
+                display(from)
+            )
+        })?;
     }
     let stored = match &source {
         Source::Env { env: src, path } => {
@@ -369,6 +398,9 @@ pub fn add(
         toml_edit::Value::Array(g.iter().map(String::as_str).collect::<toml_edit::Array>())
     };
     let mut values = vec![("from", toml_edit::Value::from(stored.as_str()))];
+    if mount {
+        values.push(("mount", toml_edit::Value::from(true)));
+    }
     if !include.is_empty() {
         values.push(("include", globs(include)));
     }
@@ -380,6 +412,9 @@ pub fn add(
     let flows = match &source {
         Source::Env { env: src, .. } => {
             format!("from {src} to {env}; nothing written at {IN_ENV} goes back")
+        }
+        Source::Folder(_) if mount => {
+            format!("both ways: {env} reads and writes the folder itself")
         }
         Source::Folder(_) => format!("from this machine to {env}; nothing goes back"),
     };
@@ -395,13 +430,29 @@ pub fn add(
             ],
         )
     );
+    if mount {
+        crate::progress::note(
+            "a mount shows the env every file of the folder, `.env` and ignored ones too, and \
+             lands what it writes unreviewed, `.git/config`, hooks and `.envrc` included; its \
+             file watchers miss edits made here. Where the env only reads the folder, a relay \
+             serves as well (the same command without `--mount`)",
+        );
+    }
     let dev = crate::names::dev(env);
-    // A dev container made before the env's first share has no /shares: only a recreate gives it.
+    // A dev container made before the env's first share has no /shares, and one made before its
+    // first mount doesn't take mounts: only a recreate gives it either.
     let made = ctx
         .rt
         .container_state_label(&dev, crate::names::LABEL_SPEC)
         .is_some();
-    if !ctx.rt.is_running(&dev) {
+    let takes_mounts = || {
+        ctx.rt
+            .container_state_label(&dev, crate::names::LABEL_MOUNTS)
+            .is_some()
+    };
+    if mount && made && !takes_mounts() {
+        out!("mounted after `umpio up -e {env} --recreate` (its volumes are kept)");
+    } else if !ctx.rt.is_running(&dev) {
         if made && !had_shares {
             out!(
                 "live from `umpio up -e {env} --recreate`, which gives it {IN_ENV} (its volumes \
@@ -529,10 +580,17 @@ pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<L
                     "no env `{}` (`umpio share rm -e {env} {name}`)",
                     source_env.unwrap_or_default()
                 ),
-                _ if !running => {
-                    format!("not syncing: the env isn't running (`umpio up -e {env}`)")
-                }
+                _ if !running => format!(
+                    "{}: the env isn't running (`umpio up -e {env}`)",
+                    if share.mount {
+                        "not mounted"
+                    } else {
+                        "not syncing"
+                    }
+                ),
+                None if share.mount => "mounting".to_string(),
                 None => "starting".to_string(),
+                Some(s) if share.mount => mount_text(env, s),
                 Some(s) => state_text(env, source_env, s),
             };
             Listed {
@@ -550,6 +608,24 @@ pub fn lines(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<St
         .into_iter()
         .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
         .collect()
+}
+
+fn mount_text(env: &str, s: &LiveStatus) -> String {
+    match s.state {
+        State::Starting | State::Listing => "mounting".to_string(),
+        State::Live => "mounted".to_string(),
+        State::Waiting => format!("mounted from the next `umpio up -e {env}`"),
+        State::NeedsRecreate => {
+            format!("mounted after `umpio up -e {env} --recreate` (its volumes are kept)")
+        }
+        State::Ended => format!(
+            "not mounted{}; tried again shortly",
+            s.error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ),
+    }
 }
 
 fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
@@ -759,6 +835,23 @@ mod tests {
         )]
         .into();
         assert!(check_config(&bad_name).is_err());
+        let mount = |from: &str, include: &[&str]| -> BTreeMap<String, Share> {
+            [(
+                "code".to_string(),
+                Share {
+                    from: from.into(),
+                    mount: true,
+                    include: include.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
+                },
+            )]
+            .into()
+        };
+        assert!(check_config(&mount("/tmp/code", &[])).is_ok());
+        let env = check_config(&mount("pipeline", &[])).unwrap_err();
+        assert!(env.to_string().contains("never mounted"), "{env}");
+        let globs = check_config(&mount("/tmp/code", &["src/**"])).unwrap_err();
+        assert!(globs.to_string().contains("every file"), "{globs}");
         let typo = toml::from_str::<Share>("from = \"a\"\nexlude = [\"x\"]\n").unwrap_err();
         assert!(typo.to_string().contains("exlude"), "{typo}");
     }
@@ -819,6 +912,37 @@ mod tests {
         assert!(checked(&own, "cfg", &config_shown).is_err());
         assert_eq!(folder_name(Path::new("/x/My Recordings")), "my-recordings");
         assert_eq!(folder_name(Path::new("/x/Äänitteet")), "aanitteet");
+    }
+
+    #[test]
+    fn a_mounts_state_reads_as_words_with_the_command_that_helps() {
+        let status = |state: State, error: Option<&str>| LiveStatus {
+            name: "code".into(),
+            state,
+            error: error.map(str::to_string),
+            ..LiveStatus::default()
+        };
+        for (state, error, said) in [
+            (State::Starting, None, "mounting"),
+            (State::Live, None, "mounted"),
+            (
+                State::Waiting,
+                None,
+                "mounted from the next `umpio up -e web`",
+            ),
+            (
+                State::NeedsRecreate,
+                None,
+                "mounted after `umpio up -e web --recreate` (its volumes are kept)",
+            ),
+            (
+                State::Ended,
+                Some("no /dev/fuse"),
+                "not mounted (no /dev/fuse); tried again shortly",
+            ),
+        ] {
+            assert_eq!(mount_text("web", &status(state, error)), said);
+        }
     }
 
     #[test]

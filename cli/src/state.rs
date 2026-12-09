@@ -37,6 +37,10 @@ pub struct EnvState {
     /// Login user in the dev container (uid 1000).
     #[serde(default)]
     pub user: Option<String>,
+    /// Mounts may have been made for the env (`mounts.rs`): its stop, removal and prune look
+    /// for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mounts: bool,
     /// What the tools volume was filled from: the tools image and the env's CA, hashed.
     #[serde(default)]
     pub tools: Option<String>,
@@ -148,6 +152,7 @@ impl EnvState {
             repos: BTreeSet::new(),
             installs_pending: false,
             user: None,
+            mounts: false,
             tools: None,
             dev_ca: None,
             discard: BTreeSet::new(),

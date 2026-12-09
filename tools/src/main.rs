@@ -135,6 +135,15 @@ enum Cmd {
     /// Write what a live share sends under a folder (run by umpio's watcher).
     #[command(hide = true)]
     LiveApply { root: std::path::PathBuf },
+    /// The mounts right under a folder, a name a line (run by umpio).
+    #[command(hide = true)]
+    Mounts { dir: std::path::PathBuf },
+    /// Detach the mounts under a folder, or under its named folders (run by umpio).
+    #[command(hide = true)]
+    Unmount {
+        dir: std::path::PathBuf,
+        names: Vec<String>,
+    },
     /// Mount the folder umpio serves on stdin and stdout (run by umpio's watcher).
     #[command(hide = true)]
     Mount {
@@ -267,6 +276,8 @@ fn main() -> ExitCode {
             gid,
             read_only,
         } => mount::run(&mountpoint, uid, gid, read_only).map(|()| ExitCode::SUCCESS),
+        Cmd::Mounts { dir } => mount::list(&dir).map(|()| ExitCode::SUCCESS),
+        Cmd::Unmount { dir, names } => mount::unmount(&dir, &names).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());

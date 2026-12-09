@@ -325,10 +325,12 @@ pub fn runsc_path() -> String {
     format!("{GVISOR_DIR}/{}", shared::identity::RUNSC_WRAPPER)
 }
 
-/// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; and
-/// its root-filesystem overlay would drop writes (`sudo apt install …`) on every stop and leave
-/// a backing file that blocks the next start, so the container keeps its own writable layer.
-pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none";
+/// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; its
+/// root-filesystem overlay would drop writes (`sudo apt install …`) on every stop and leave a
+/// backing file that blocks the next start, so the container keeps its own writable layer; and
+/// its default dentry cache is too small for a repo's tree, which a mounted share's
+/// `git status` would then walk anew each time.
+pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=20000";
 
 /// The wrapper script around `runsc` at `runsc`.
 pub fn runsc_wrapper(runsc: &str) -> String {

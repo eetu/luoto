@@ -52,7 +52,7 @@ impl Ctx {
     }
 }
 
-fn labels(env: &str, role: &str) -> Vec<(String, String)> {
+pub(crate) fn labels(env: &str, role: &str) -> Vec<(String, String)> {
     vec![
         (names::LABEL_ENV.into(), env.into()),
         (names::LABEL_ROLE.into(), role.into()),
@@ -62,7 +62,7 @@ fn labels(env: &str, role: &str) -> Vec<(String, String)> {
 
 /// Hash of the run arguments plus the image ID, so a rebuilt image under the same tag also
 /// counts as a changed spec.
-fn spec_hash(rt: &Runtime, spec: &RunSpec, image_id: &str) -> String {
+pub(crate) fn spec_hash(rt: &Runtime, spec: &RunSpec, image_id: &str) -> String {
     let args = [
         rt.run_args(spec, false),
         spec.oci_runtime.iter().cloned().collect(),
@@ -1818,9 +1818,50 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         .concat(),
         ..Default::default()
     };
+    let takes_mounts = crate::mounts::takes(rt, cfg);
+    let base = if takes_mounts {
+        RunSpec {
+            labels: [
+                base.labels.clone(),
+                vec![(names::LABEL_MOUNTS.into(), "on".into())],
+            ]
+            .concat(),
+            ..base
+        }
+    } else {
+        base
+    };
     if rt.flavor == Flavor::Apple {
-        return Ok(apple_dev_spec(ctx, env, cfg, base));
+        let mut spec = apple_dev_spec(ctx, env, cfg, base);
+        // Its mounts' client runs in its own VM (`mounts.rs`).
+        if takes_mounts {
+            spec.cap_add.push("SYS_ADMIN".into());
+        }
+        return Ok(spec);
     }
+    // Mounts the helper makes later in the shares volume pass in (`mounts.rs`); on Docker
+    // only through a bind of its folder.
+    let base = match (takes_mounts, rt.flavor) {
+        (false, _) => base,
+        (true, Flavor::Docker) => {
+            let shares = names::volume(env, "shares");
+            let folder = rt.volume_folder(&shares)?;
+            RunSpec {
+                mounts: base
+                    .mounts
+                    .iter()
+                    .filter(|(v, _, _)| *v != shares)
+                    .cloned()
+                    .collect(),
+                shared_binds: vec![(folder, crate::shares::IN_ENV.into(), "rslave")],
+                ..base
+            }
+        }
+        (true, _) => RunSpec {
+            propagation: vec![(crate::shares::IN_ENV.into(), "rslave")],
+            ..base
+        },
+    };
     let a = names::addrs(state.octet);
     let gvisor = cfg.isolation(&ctx.global) == Isolation::Gvisor;
     let runsc = if gvisor {
@@ -1985,8 +2026,11 @@ fn start_dev(
     ids: &ImageIds,
     restart: Restart,
 ) -> Result<Launch> {
-    let _waiting = crate::progress::waiting("starting the dev container");
     let rt = &ctx.rt;
+    crate::progress::wait("starting the env's mounts", || {
+        crate::mounts::up(ctx, env, &p.cfg, &ids.tools)
+    })?;
+    let _waiting = crate::progress::waiting("starting the dev container");
     let spec = dev_spec(ctx, env, p, state, &ids.tools)?;
     let mut launch = start_or_create(ctx, &spec, &ids.dev, Some(env))?;
     // On Apple the watcher joins the dev container's tun link to the gate: init.sh needs it
@@ -2072,8 +2116,11 @@ fn after_start(
     let agents =
         crate::agents::configure_steps(ctx, env, &p.cfg, &mut b, runtime_env, personal.home())?;
     let ssh = ssh::authorize_step(ctx).map(|(s, key)| b.add_input(s.after(runtime_env), key));
-    // Shares removed while the env was stopped: their folders go (best effort).
-    b.add(crate::liverelay::prune_step(&p.cfg).after(runtime_env));
+    // Shares removed while the env was stopped: their folders go (best effort), but never one
+    // a mount may still hold.
+    if let Some(held) = crate::mounts::held(ctx, env) {
+        b.add(crate::liverelay::prune_step(&p.cfg, &held).after(runtime_env));
+    }
     sync::forget_runtime_env(ctx, env)?;
     let mut ran = b.run(ctx, env);
     sync::forget_runtime_env(ctx, env)?;
@@ -2223,6 +2270,7 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
     for c in [dev, gate] {
         was |= e.runs(&c) && ctx.rt.stop_running(&c)?;
     }
+    crate::mounts::down(ctx, env)?;
     if ctx.rt.flavor == Flavor::Apple {
         // An Apple network's DNS can stay silent after its containers start again, and only a
         // new network answers. The gate keeps nothing but its volume: `up` makes both anew.
@@ -2245,6 +2293,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
     for c in [names::dev(env), names::gate(env)] {
         ctx.rt.remove_container(&c)?;
     }
+    crate::mounts::down(ctx, env)?;
     for n in [names::internal_net(env), names::egress_net(env)] {
         if ctx.rt.network_exists(&n) {
             ctx.rt.run(["network", "rm", &n])?;
@@ -2253,7 +2302,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
     for v in ["tools", "gate", "work", "home", "shares"] {
         let name = names::volume(env, v);
         if ctx.rt.volume_exists(&name) {
-            ctx.rt.run(["volume", "rm", &name])?;
+            crate::mounts::remove_volume(&ctx.rt, &name, &ctx.image("tools"))?;
         }
     }
     if ctx.rt.is_running(&names::vault()) {

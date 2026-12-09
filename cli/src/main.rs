@@ -29,9 +29,7 @@ mod egress;
 mod env;
 mod events;
 mod feeds;
-// Nothing serves a mount yet: the watcher will.
 #[cfg(unix)]
-#[allow(dead_code)]
 mod fileserver;
 mod format;
 mod from_luoto;
@@ -45,6 +43,7 @@ mod library;
 mod liverelay;
 mod logs;
 mod machine;
+mod mounts;
 mod names;
 mod needs;
 mod notify;
@@ -574,7 +573,8 @@ fn share_cmd(name: String, action: Option<ShareCmd>) -> Result<ExitCode> {
             name: share,
             include,
             exclude,
-        } => shares::add(&name, &from, share.as_deref(), &include, &exclude),
+            mount,
+        } => shares::add(&name, &from, share.as_deref(), &include, &exclude, mount),
         ShareCmd::Sync { name: share } => shares::rescan(&name, share.as_deref()),
         ShareCmd::Rm { name: share } => shares::rm(&name, &share),
     }

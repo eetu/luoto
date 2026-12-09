@@ -41,6 +41,9 @@ pub const PATH_MAX: usize = 4096;
 /// The id of a response that answers no request: a notice.
 pub const NOTICE: u64 = 0;
 
+/// What the client says on stderr, a line of its own, once the kernel has its mount.
+pub const MOUNTED: &str = "mounted";
+
 /// The most paths one [`Reply::Changed`] names.
 pub const CHANGED_MAX: usize = 256;
 

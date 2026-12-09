@@ -1,0 +1,203 @@
+//! A mounted share end to end, against the container runtime this build's instance uses
+//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes env
+//! `e2e-mount-<pid>` there and a folder of its own in the home folder, and removes both again.
+//!
+//! What only a real env shows: the folder's own files in the env, owned by its user, writes
+//! from either side seen on the other, git agreeing with the index this machine wrote, the
+//! mount back after a stop, and nothing of the folder lost as the share or the env goes.
+
+#![cfg(unix)]
+
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
+
+fn umpio(args: &[&str]) -> Output {
+    Command::new(UMPIO)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// stdout and stderr of a run that must have exited with `code`.
+fn said(args: &[&str], code: i32) -> String {
+    let out = umpio(args);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(out.status.code(), Some(code), "umpio {args:?}:\n{text}");
+    text
+}
+
+fn sh(env: &str, script: &str) -> String {
+    said(&["shell", "-e", env, "--", "sh", "-c", script], 0)
+}
+
+/// What `script` prints in `env`, however it exits (a poll for what isn't there yet).
+fn peek(env: &str, script: &str) -> String {
+    let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Poll `check` until it holds, or fail with what it last saw.
+fn eventually(what: &str, mut check: impl FnMut() -> Option<String>) {
+    let start = Instant::now();
+    let mut last = String::new();
+    while start.elapsed() < Duration::from_secs(60) {
+        match check() {
+            None => return,
+            Some(seen) => last = seen,
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    panic!("{what}: still {last}");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=e2e", "-c", "user.email=e2e@example.com"])
+        .args(args)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "git {args:?}");
+}
+
+/// Removes the env however the test ends.
+struct Env(String);
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
+    }
+}
+
+#[test]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
+fn a_mounted_folder_is_the_same_folder_on_both_sides() {
+    let home = std::env::var_os("HOME").expect("HOME");
+    let folder = tempfile::Builder::new()
+        .prefix("umpio-e2e-mount-")
+        .tempdir_in(home)
+        .unwrap();
+    let f = folder.path();
+    std::fs::write(f.join("a.txt"), "from here\n").unwrap();
+    std::fs::write(f.join(".env"), "TOKEN=x\n").unwrap();
+    std::fs::write(f.join(".gitignore"), "node_modules/\n").unwrap();
+    std::fs::create_dir_all(f.join("node_modules/dep")).unwrap();
+    std::fs::write(f.join("node_modules/dep/index.js"), "1\n").unwrap();
+    git(f, &["init", "-q"]);
+    git(f, &["add", "-A"]);
+    git(f, &["commit", "-q", "-m", "first"]);
+
+    let env = Env(format!("e2e-mount-{}", std::process::id()));
+    let e = env.0.as_str();
+    said(&["init", "--virtual", "--name", e, "--yes"], 0);
+    said(&["down", "-e", e], 0);
+    let added = said(
+        &[
+            "share",
+            "add",
+            "-e",
+            e,
+            &f.to_string_lossy(),
+            "--name",
+            "code",
+            "--mount",
+        ],
+        0,
+    );
+    assert!(added.contains("both ways"), "{added}");
+    said(&["up", "-e", e, "--recreate"], 0);
+
+    // Every file of the folder, the ignored and hidden ones too, owned by the env's user.
+    eventually("the folder is mounted", || {
+        let seen = peek(e, "cat /shares/code/a.txt");
+        (!seen.contains("from here")).then_some(seen)
+    });
+    let listed = sh(
+        e,
+        "cd /shares/code && cat .env node_modules/dep/index.js && stat -c %u a.txt",
+    );
+    assert!(
+        listed.contains("TOKEN=x") && listed.ends_with("1000\n"),
+        "{listed}"
+    );
+    eventually("status says it is mounted", || {
+        let st = said(&["status", "-e", e], 0);
+        (!st.contains("code from") || !st.contains(": mounted")).then_some(st)
+    });
+
+    // git there agrees with the index written here.
+    let status = sh(e, "git -C /shares/code status --porcelain");
+    assert_eq!(status.trim(), "", "a clean tree reads as clean");
+
+    // Writes cross both ways.
+    sh(
+        e,
+        "echo from the env > /shares/code/b.txt && mkdir -p /shares/code/out",
+    );
+    assert_eq!(
+        std::fs::read_to_string(f.join("b.txt")).unwrap(),
+        "from the env\n"
+    );
+    assert!(f.join("out").is_dir());
+    std::fs::write(f.join("a.txt"), "edited here\n").unwrap();
+    eventually("an edit here shows there", || {
+        let seen = peek(e, "cat /shares/code/a.txt");
+        (!seen.contains("edited here")).then_some(seen)
+    });
+    std::fs::remove_file(f.join("b.txt")).unwrap();
+    eventually("a delete here shows there", || {
+        let seen = peek(e, "ls -A /shares/code");
+        seen.contains("b.txt").then_some(seen)
+    });
+
+    // A stop ends the mount; the next start mounts it again.
+    said(&["down", "-e", e], 0);
+    said(&["up", "-e", e], 0);
+    eventually("mounted again", || {
+        let seen = peek(e, "cat /shares/code/a.txt");
+        (!seen.contains("edited here")).then_some(seen)
+    });
+
+    // The share goes, and its folder in the env with it; nothing of this machine's.
+    said(&["share", "rm", "-e", e, "code"], 0);
+    eventually("the mount goes", || {
+        let left = peek(e, "ls -A /shares");
+        left.contains("code").then_some(left)
+    });
+    let kept = std::fs::read_to_string(f.join("a.txt")).unwrap();
+    assert_eq!(kept, "edited here\n");
+    assert!(f.join(".env").exists() && f.join("node_modules/dep/index.js").exists());
+
+    // Mounted again, then the env goes while it is mounted: the folder stays whole.
+    said(
+        &[
+            "share",
+            "add",
+            "-e",
+            e,
+            &f.to_string_lossy(),
+            "--name",
+            "code",
+            "--mount",
+        ],
+        0,
+    );
+    eventually("mounted once more", || {
+        let seen = peek(e, "cat /shares/code/a.txt");
+        (!seen.contains("edited here")).then_some(seen)
+    });
+    drop(env);
+    assert!(f.join("a.txt").exists() && f.join(".git/HEAD").exists());
+    assert!(f.join("node_modules/dep/index.js").exists());
+}

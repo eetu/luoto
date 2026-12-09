@@ -282,6 +282,15 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   relay starts: inside your home folder but not home itself, a dot-folder or `~/Library`, or on
   a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), never a key folder (`.ssh`, `.aws`, …) or one
   inside it, and the key folders inside it never cross.
+- **Mounted shares** (`umpio share add --mount`). The watcher serves the folder, checked as a
+  relayed one is, to umpio's client over `exec`: on podman in the env's mount helper, a
+  container of the tools image with no network, `SYS_ADMIN` and `/dev/fuse` only, whose
+  mounts pass into the env's `/shares`; on Apple's `container` in the env's own VM, which gets
+  `SYS_ADMIN` for it. The server takes only plain relative paths, never follows a link (each
+  folder of a path is opened without following one), never leaves the folder, takes an owner
+  change as a no-op and makes no device, FIFO or socket. Every request has a deadline. umpio's
+  VM still mounts none of your folders. Before an env's shares volume goes, its helper goes,
+  and every mount with it, so nothing deleted in the env reaches the folder.
 - **Moving an env** (`umpio export`, `umpio import`). An archive holds no secret value, CA
   key or vault token: the config's refs stay refs, read where the env is imported, and import
   makes a new CA, vault token and subnet. The archive is untrusted input (the sandbox wrote
@@ -478,6 +487,11 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
 - **Risky pulls.** `umpio pull --include-risky` writes the sandbox's symlinks. Each target is
   checked to stay in the folder as written, but it can lead through another link (one on the
   host, or one the same pull writes) that points elsewhere.
+- **Mounted folders.** A mount gives the env the folder as it is, `.env` and `.git` included,
+  and what the env writes there lands on this machine unreviewed: a changed `.git/config`
+  (`core.fsmonitor`, filters), a hook, an `.envrc` or a build script runs on your next command
+  here, outside the sandbox. Mount a folder only into an env you trust with it, or share it
+  as a relay, which brings nothing back.
 - **Shares between envs.** Code from the source env reaches the receiver as it is saved, and
   runs there with the receiver's credentials and egress when you run it: what you'd review in
   a pull, a share doesn't wait for. `.git` crosses too, so its config and hooks

@@ -417,6 +417,38 @@ fn a_share_of_a_folder_is_added_listed_and_removed() {
 }
 
 #[test]
+fn a_folder_is_mounted_with_a_note_and_another_env_never_is() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.write_env("api", ENV);
+    std::fs::create_dir_all(h.home().join("data")).unwrap();
+    let env = h.run(&["share", "add", "-e", "web", "api", "--mount"]);
+    assert_eq!(env.code, 1, "{}", env.all());
+    assert!(
+        flat(&env.stderr).contains("never mounted (`umpio share add -e web api`)"),
+        "{}",
+        env.stderr
+    );
+    assert_eq!(h.read_env("web"), ENV);
+    let added = h.ok(&["share", "add", "-e", "web", "./data", "--mount"]);
+    let said = flat(&added.all());
+    for want in [
+        "both ways: web reads and writes the folder itself",
+        "lands what it writes unreviewed",
+        "the same command without `--mount`",
+    ] {
+        assert!(said.contains(want), "{want}:\n{said}");
+    }
+    assert!(h.read_env("web").contains("mount = true"));
+    let listed = h.ok(&["share", "-e", "web"]);
+    assert!(
+        flat(&listed.stdout).contains("not mounted: the env isn't running"),
+        "{}",
+        listed.stdout
+    );
+}
+
+#[test]
 fn a_share_refuses_a_key_folder_and_home_itself() {
     let h = Home::new();
     h.write_env("web", ENV);

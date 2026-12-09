@@ -27,6 +27,32 @@ pub fn run(_mountpoint: &Path, _uid: u32, _gid: u32, _read_only: bool) -> Result
     anyhow::bail!("a served mount is Linux's only")
 }
 
+/// `sandbox mounts`: the name of each mount right under `dir`, a line each.
+#[cfg(target_os = "linux")]
+pub fn list(dir: &Path) -> Result<()> {
+    for name in linux::mounted(dir)? {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+/// `sandbox unmount`: detach every mount under `dir`, or under `dir/<name>` for each of
+/// `names`, deepest first; each named folder left empty goes too.
+#[cfg(target_os = "linux")]
+pub fn unmount(dir: &Path, names: &[String]) -> Result<()> {
+    linux::unmount(dir, names)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn list(_dir: &Path) -> Result<()> {
+    anyhow::bail!("mounts are Linux's only")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn unmount(_dir: &Path, _names: &[String]) -> Result<()> {
+    anyhow::bail!("mounts are Linux's only")
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::{HashMap, HashSet};
@@ -69,6 +95,8 @@ mod linux {
     const _: () = assert!(THREADS < mount::IN_FLIGHT_MAX);
 
     pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
+        // What an ended client left there answers nothing: this one takes its place.
+        detach(mountpoint);
         std::fs::create_dir_all(mountpoint)
             .with_context(|| format!("can't make {}", mountpoint.display()))?;
         let rpc = Arc::new(Rpc::default());
@@ -114,6 +142,7 @@ mod linux {
         config.clone_fd = true;
         let session = fuser::Session::new(fs, mountpoint, &config)
             .with_context(|| format!("can't mount at {}", mountpoint.display()))?;
+        eprintln!("{}", mount::MOUNTED);
         let notifier = session.notifier();
         // Its own thread: an invalidation may wait on a request the answers' reader completes.
         std::thread::spawn(move || drop_changed(&nodes, &notifier, &told));
@@ -214,10 +243,118 @@ mod linux {
         }
         rpc.gone.store(true, Ordering::SeqCst);
         lock(&rpc.waiting).clear();
-        if let Ok(c) = CString::new(mountpoint.as_os_str().as_bytes()) {
-            // SAFETY: a valid C string. The session ends as the kernel lets go of the mount.
-            unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
+        detach(mountpoint);
+        // Nothing answers the mount now: ending closes it for every process with a file
+        // open there, which a detach alone leaves waiting.
+        std::process::exit(0);
+    }
+
+    /// Detach what is mounted at `at`, if anything is.
+    fn detach(at: &Path) -> bool {
+        let Ok(c) = CString::new(at.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: a valid C string.
+        unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) == 0 }
+    }
+
+    /// Where each mount this process sees is, as `/proc/self/mountinfo` lists them.
+    fn mount_points() -> Result<Vec<std::path::PathBuf>> {
+        let text = std::fs::read_to_string("/proc/self/mountinfo")
+            .context("can't read /proc/self/mountinfo")?;
+        Ok(text
+            .lines()
+            .filter_map(|l| l.split(' ').nth(4))
+            .map(|p| std::path::PathBuf::from(unescape(p)))
+            .collect())
+    }
+
+    /// A mountinfo field as the path it names: a space, tab, newline or backslash in it is
+    /// written in octal.
+    fn unescape(field: &str) -> String {
+        let b = field.as_bytes();
+        let mut out = Vec::with_capacity(b.len());
+        let mut i = 0;
+        while i < b.len() {
+            let code = b.get(i + 1..i + 4).and_then(|d| {
+                let d = std::str::from_utf8(d).ok()?;
+                u8::from_str_radix(d, 8).ok()
+            });
+            match code {
+                Some(c) if b[i] == b'\\' => {
+                    out.push(c);
+                    i += 4;
+                }
+                _ => {
+                    out.push(b[i]);
+                    i += 1;
+                }
+            }
         }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    pub fn mounted(dir: &Path) -> Result<std::collections::BTreeSet<String>> {
+        Ok(mount_points()?
+            .iter()
+            .filter(|m| m.parent() == Some(dir))
+            .filter_map(|m| m.file_name()?.to_str().map(str::to_string))
+            .collect())
+    }
+
+    pub fn unmount(dir: &Path, names: &[String]) -> Result<()> {
+        if let Some(bad) = names.iter().find(|n| !mount::name_ok(n)) {
+            bail!("`{bad}` is not a name of a folder under {}", dir.display());
+        }
+        let mut under: Vec<_> = mount_points()?
+            .into_iter()
+            .filter(|m| m.starts_with(dir) && m != dir)
+            .filter(|m| names.is_empty() || names.iter().any(|n| m.starts_with(dir.join(n))))
+            .collect();
+        under.sort_by_key(|m| std::cmp::Reverse(m.components().count()));
+        under.dedup();
+        // A client ending closes its mount for every process holding a file there.
+        for pid in clients(dir, names) {
+            // SAFETY: a signal to a process of this container.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        let mut failed = Vec::new();
+        for m in &under {
+            if !detach(m) {
+                let e = std::io::Error::last_os_error();
+                // Gone already, as a mount under another one goes with it.
+                if !matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOENT)) {
+                    failed.push(format!("{}: {e}", m.display()));
+                }
+            }
+        }
+        for n in names {
+            let _ = std::fs::remove_dir(dir.join(n));
+        }
+        if !failed.is_empty() {
+            bail!("can't unmount {}", failed.join(", "));
+        }
+        Ok(())
+    }
+
+    /// The clients serving a mount under `dir`, or under its `names`.
+    fn clients(dir: &Path, names: &[String]) -> Vec<libc::pid_t> {
+        let Ok(procs) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        procs
+            .flatten()
+            .filter_map(|p| {
+                let pid: libc::pid_t = p.file_name().to_str()?.parse().ok()?;
+                let cmdline = std::fs::read(p.path().join("cmdline")).ok()?;
+                let args: Vec<&[u8]> = cmdline.split(|b| *b == 0).collect();
+                let at = Path::new(OsStr::from_bytes(args.get(2)?));
+                let serves = args.get(1) == Some(&&b"mount"[..])
+                    && at.parent() == Some(dir)
+                    && (names.is_empty() || names.iter().any(|n| at == dir.join(n)));
+                (serves && pid != std::process::id() as libc::pid_t).then_some(pid)
+            })
+            .collect()
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1511,6 +1648,14 @@ mod linux {
             assert_eq!(n.path(new).unwrap(), "index");
             // The served folder's own number never names another node.
             assert_ne!(node_id(ROOT), ROOT);
+        }
+
+        #[test]
+        fn a_mount_point_is_read_as_the_path_it_names() {
+            assert_eq!(unescape("/mnt/shares/a\\040b"), "/mnt/shares/a b");
+            assert_eq!(unescape("/x\\134y\\011"), "/x\\y\t");
+            assert_eq!(unescape("/plain"), "/plain");
+            assert_eq!(unescape("/short\\04"), "/short\\04");
         }
 
         #[test]

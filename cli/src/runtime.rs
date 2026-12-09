@@ -45,6 +45,15 @@ pub struct RunSpec {
     pub env: Vec<(String, String)>,
     /// (volume, target, read-only)
     pub mounts: Vec<(String, String, bool)>,
+    /// How mounts made later under a volume of `mounts` pass, by its target: `rshared` (both
+    /// ways) or `rslave` (into the container only); podman.
+    pub propagation: Vec<(String, &'static str)>,
+    /// Devices of the host the container may use, as `--device` takes them; podman and
+    /// Docker.
+    pub devices: Vec<String>,
+    /// Folders of the runtime's side, writable, as (folder, target, propagation): how mounts
+    /// made later under the folder pass (`rshared`, `rslave`); podman and Docker.
+    pub shared_binds: Vec<(String, String, &'static str)>,
     /// One folder of a volume, read-only, as (volume, folder, target); podman, and Docker 26 or
     /// later ([`Runtime::mounts_folders`]).
     pub folder_mounts: Vec<(String, String, String)>,
@@ -1009,6 +1018,97 @@ impl Runtime {
         self.succeeds(["volume", "inspect", name])
     }
 
+    /// Where volume `name` keeps its files, as the runtime's own side sees it (in umpio's
+    /// VM, a folder of the VM).
+    pub fn volume_folder(&self, name: &str) -> Result<String> {
+        let out = self.run(["volume", "inspect", "--format", "{{.Mountpoint}}", name])?;
+        let folder = out.trim();
+        if !folder.starts_with('/') {
+            bail!("volume {name} has no folder");
+        }
+        Ok(folder.to_string())
+    }
+
+    /// Whether this runtime's containers can take mounts made later in a volume's folder:
+    /// podman in umpio's VM or on this machine (Linux), and Docker, whose daemon's mount
+    /// namespace a privileged container reaches (not rootless Docker's).
+    pub fn propagates_mounts(&self) -> bool {
+        match self.flavor {
+            Flavor::Podman => {
+                crate::machine::is_umpio(self.connection.as_deref())
+                    || (self.connection.is_none() && cfg!(target_os = "linux"))
+            }
+            Flavor::Docker => true,
+            Flavor::Apple => false,
+        }
+    }
+
+    /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
+    /// podman's own (where it runs rootless), or Docker's daemon's, from a privileged
+    /// container of `image` (which has `nsenter`); its stdout. Only where
+    /// [`Runtime::propagates_mounts`].
+    pub fn in_runtime_namespace(&self, script: &str, image: &str) -> Result<String> {
+        if !self.propagates_mounts() {
+            bail!("{} can't pass a mount into a container", self.name());
+        }
+        if self.flavor == Flavor::Docker {
+            return self.run([
+                "run",
+                "--rm",
+                "--privileged",
+                "--pid=host",
+                "--network",
+                "none",
+                "--entrypoint",
+                "nsenter",
+                image,
+                "-t",
+                "1",
+                "-m",
+                "--",
+                "sh",
+                "-c",
+                script,
+            ]);
+        }
+        if crate::machine::is_umpio(self.connection.as_deref()) {
+            let line = ["podman", "unshare", "sh", "-c", script]
+                .map(crate::text::sh_quote)
+                .join(" ");
+            return crate::machine::ssh(&self.bin, &line);
+        }
+        #[cfg(unix)]
+        // SAFETY: no arguments, no failure.
+        let root = unsafe { libc::geteuid() } == 0;
+        #[cfg(not(unix))]
+        let root = false;
+        let args: Vec<std::ffi::OsString> = if root {
+            vec!["sh".into(), "-c".into(), script.into()]
+        } else {
+            vec![
+                self.bin.clone().into(),
+                "unshare".into(),
+                "sh".into(),
+                "-c".into(),
+                script.into(),
+            ]
+        };
+        let out = traced(&args, || {
+            Command::new(&args[0])
+                .args(&args[1..])
+                .stdin(Stdio::null())
+                .output()
+        })
+        .context("podman unshare")?;
+        if !out.status.success() {
+            bail!(
+                "podman unshare failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     /// The labels the runtime takes: Apple's rejects one with an empty value, which reads the
     /// same as a missing one.
     fn kept<'a>(
@@ -1219,9 +1319,30 @@ impl Runtime {
             a.extend(["-e".into(), format!("{k}={v}")]);
         }
         for (volume, dst, ro) in &spec.mounts {
+            let options: Vec<&str> = ro
+                .then_some("ro")
+                .into_iter()
+                .chain(
+                    spec.propagation
+                        .iter()
+                        .filter(|(t, _)| t == dst)
+                        .map(|(_, p)| *p),
+                )
+                .collect();
+            let options = if options.is_empty() {
+                String::new()
+            } else {
+                format!(":{}", options.join(","))
+            };
+            a.extend(["-v".into(), format!("{volume}:{dst}{options}")]);
+        }
+        for d in &spec.devices {
+            a.extend(["--device".into(), d.clone()]);
+        }
+        for (src, dst, propagation) in &spec.shared_binds {
             a.extend([
-                "-v".into(),
-                format!("{volume}:{dst}{}", if *ro { ":ro" } else { "" }),
+                "--mount".into(),
+                format!("type=bind,source={src},target={dst},bind-propagation={propagation}"),
             ]);
         }
         let subpath = match self.flavor {
@@ -2212,6 +2333,40 @@ mod tests {
         let docker = rt(Flavor::Docker).run_args(&s, true).join(" ");
         assert!(
             docker.contains("--mount type=volume,source=v,target=/run/x,volume-subpath=web,ro")
+        );
+    }
+
+    #[test]
+    fn a_volume_passes_later_mounts_as_its_propagation_says() {
+        let s = RunSpec {
+            mounts: vec![
+                ("v".into(), "/shares".into(), false),
+                ("t".into(), "/opt".into(), true),
+            ],
+            propagation: vec![("/shares".into(), "rslave")],
+            devices: vec!["/dev/fuse".into()],
+            ..spec()
+        };
+        let a = rt(Flavor::Podman).run_args(&s, false).join(" ");
+        assert!(
+            a.contains("-v v:/shares:rslave -v t:/opt:ro --device /dev/fuse"),
+            "{a}"
+        );
+        let docker = RunSpec {
+            shared_binds: vec![(
+                "/var/lib/docker/volumes/v/_data".into(),
+                "/shares".into(),
+                "rslave",
+            )],
+            ..spec()
+        };
+        let a = rt(Flavor::Docker).run_args(&docker, true).join(" ");
+        assert!(
+            a.contains(
+                "--mount type=bind,source=/var/lib/docker/volumes/v/_data,target=/shares,\
+                 bind-propagation=rslave"
+            ),
+            "{a}"
         );
     }
 

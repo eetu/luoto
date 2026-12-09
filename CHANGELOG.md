@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Added
+
+- `umpio share add --mount` gives an env a folder of this machine itself, every file, both
+  ways, on podman and Apple's container ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#a-folder-mounted)).
+
 ### Changed
 
 - `umpio list` and `umpio rules` use a wide terminal's whole width.

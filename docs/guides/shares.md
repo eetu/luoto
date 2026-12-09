@@ -56,6 +56,35 @@ A watcher in the env (`inotify`, or any library on it) picks each file up as it 
 checked again whenever the relay starts. umpio's VM mounts none of your folders: the watcher
 reads it here and writes it inside the env.
 
+## A folder mounted
+
+`--mount` gives an env a folder of this machine itself instead of a copy: what either side
+writes is the other's at once, the env's writes land here unreviewed, and nothing is held
+back.
+
+```console
+$ umpio share add -e web ~/dev/site --name site --mount
+share site
+  from         ~/dev/site
+  in the env   /shares/site
+  flows        both ways: web reads and writes the folder itself
+  remove it    umpio share rm -e web site
+```
+
+The env sees every file of the folder, `.env`, `.git` and ignored folders included, owned by
+its own user. What it writes needs no `umpio pull`, and nothing checks it first: a changed
+`.git/config`, a hook or an `.envrc` runs on your next command here. So mount only for an env
+you trust with the folder; where the env only reads it, a relay serves as well. A file
+watcher in the env misses edits made here (use its polling mode), and git in the env judges
+files by size and time, as the two sides number owners and inodes differently.
+
+The watcher serves the folder from this machine to umpio's client over the same `exec` stream
+as every other call into the env: on podman in the env's mount helper (a container of
+umpio's own, with no network), on Apple's `container` in the env's own VM. umpio's VM mounts
+none of your folders. A mount ends as its env stops and starts again with it. An env running
+before its first mount takes it after `umpio up --recreate` (volumes are kept). Docker can't
+mount one yet.
+
 ## Code an agent writes, run against data it must not see
 
 The agent works in one env against fake data; another env, with no agent, holds the data's

@@ -343,6 +343,7 @@ impl<'a> Tick<'a> {
 struct Watcher {
     forwards: HashMap<(String, u16), ports::Forward>,
     live: crate::liverelay::Relays,
+    mounts: crate::mounts::Mounts,
     /// One long-lived look at each running dev container's listening ports.
     listeners: ports::Listeners,
     /// Apple: each running dev container's tun link, joined to its gate.
@@ -400,6 +401,7 @@ impl Watcher {
         Watcher {
             forwards: HashMap::new(),
             live: crate::liverelay::Relays::default(),
+            mounts: crate::mounts::Mounts::default(),
             listeners: ports::Listeners::default(),
             links: HashMap::new(),
             #[cfg(unix)]
@@ -478,7 +480,11 @@ impl Watcher {
         let running = running_envs(envs, &states);
         self.recover(&ctx.paths, &running);
         let cfgs = config::configs(&ctx.paths, &running);
-        self.live.keep(&ctx, &running, &cfgs);
+        // A mount and a relay never hold one folder: mounts no longer wanted go before the
+        // relays act, and new ones start once the relays let go.
+        self.mounts.release(&ctx, &states, &running, &cfgs);
+        self.live.keep(&ctx, &running, &cfgs, &self.mounts.seen());
+        self.mounts.hold(&ctx);
         let t = Tick {
             ctx: &ctx,
             states: &states,
@@ -583,6 +589,7 @@ impl Watcher {
     fn no_envs(&mut self, ctx: &Ctx) -> Option<Result<ExitCode>> {
         self.forwards.clear();
         self.live.clear();
+        self.mounts.clear();
         self.refused.clear();
         record(
             &ctx.paths,

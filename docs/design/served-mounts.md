@@ -53,7 +53,7 @@ itself does not work: after a reconnect it stays "Socket not connected".
 | podman on Linux | rootless podman's namespace | a pipe | gVisor, crun (Fedora 45) |
 | Docker: Colima | root in its VM | `colima ssh` | runc |
 | Docker: OrbStack, Docker Desktop | a helper container | `docker exec -i` | runc |
-| Apple `container` | the env's own VM | `exec` | not yet |
+| Apple `container` | the env's own VM | `exec` | its VM's kernel |
 
 - **Checked on each runtime:** reads and writes as the env user, a share added while the
   env runs, a host edit seen within 2 s, and a killed server leaving an empty folder (no
@@ -210,9 +210,9 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
   answer the rest.
 - **Watching on a Linux host:** inotify needs a watch per folder (`max_user_watches`); a
   server that can't watch leaves the client its 1 s.
-- **The layout of `/workspace`:** the env binds the folder above the mount, so the mounted
-  folder sits beside the env's repos, or the mount is in place before the dev container is
-  made and a lost one makes it anew.
+- **The layout of `/workspace`:** decided: the folder is mounted at `/workspace` itself, so
+  paths are the copy's. The mount is in place before the dev container starts, and a lost one
+  takes a restart of it. A repo `umpio repo add` clones lands in the folder here.
 - **What this changes elsewhere:** SECURITY.md (the VM mounts none of your folders; nothing
   the env writes reaches this machine unreviewed), `umpio doctor`'s check for host mounts in
   the VM, and what `pull`, the pull on stop, export and pruning do with a mounted workspace.
