@@ -142,6 +142,14 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
         0,
     );
     assert!(added.contains("both ways"), "{added}");
+    // Its dev container was made before the env's first mount: only a recreate mounts it.
+    let recreate = format!("umpio up -e {e} --recreate");
+    assert!(flat(&added).contains(&recreate), "{added}");
+    said(&["up", "-e", e], 0);
+    eventually("status names the recreate", || {
+        let st = flat(&said(&["status", "-e", e], 0));
+        (!st.contains(&format!("needs `{recreate}`"))).then_some(st)
+    });
     said(&["up", "-e", e, "--recreate"], 0);
 
     // Every file of the folder, the ignored and hidden ones too, owned by the env's user.
@@ -161,6 +169,10 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
         let st = said(&["status", "-e", e], 0);
         (!st.contains("code from") || !st.contains(": mounted")).then_some(st)
     });
+
+    // A mount point can't be moved away, which `up`'s prune of /shares relies on.
+    let left = peek(e, "mv /shares/code /shares/moved; ls -A /shares");
+    assert!(left.contains("code") && !left.contains("moved"), "{left}");
 
     // git there agrees with the index written here.
     let status = sh(e, "git -C /shares/code status --porcelain");

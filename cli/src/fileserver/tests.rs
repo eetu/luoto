@@ -105,6 +105,16 @@ fn list(s: &Server, path: &str) -> Vec<String> {
     names
 }
 
+/// What folder `dir` of this machine holds, as read here.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
 fn files_are_read_written_made_and_moved_as_on_disk() {
     let f = fixture(false);
@@ -211,6 +221,7 @@ fn files_are_read_written_made_and_moved_as_on_disk() {
 fn a_link_is_text_and_never_a_way_out() {
     let f = fixture(false);
     let s = &f.server;
+    std::fs::create_dir(f.outside.join("d")).unwrap();
     link(&f.outside, &f.root.join("out"));
     link(&f.outside.join("secret"), &f.root.join("secret"));
     assert_eq!(attr(s, "out").kind, Kind::Link);
@@ -278,6 +289,35 @@ fn a_link_is_text_and_never_a_way_out() {
             atime: None,
             mtime: None,
         },
+        Op::Mkdir {
+            path: "out/made".into(),
+            mode: 0o755,
+        },
+        Op::Symlink {
+            path: "out/made".into(),
+            target: "a.txt".into(),
+        },
+        Op::Rmdir {
+            path: "out/d".into(),
+        },
+        Op::Rename {
+            from: "a.txt".into(),
+            to: "out/x".into(),
+            noreplace: false,
+        },
+        Op::Rename {
+            from: "out/secret".into(),
+            to: "x".into(),
+            noreplace: false,
+        },
+        Op::Link {
+            from: "a.txt".into(),
+            to: "out/x".into(),
+        },
+        Op::Link {
+            from: "out/secret".into(),
+            to: "x".into(),
+        },
     ] {
         let reply = ask(s, op.clone());
         assert!(matches!(reply, Reply::Failed { .. }), "{op:?}: {reply:?}");
@@ -286,7 +326,27 @@ fn a_link_is_text_and_never_a_way_out() {
         std::fs::read(f.outside.join("secret")).unwrap(),
         b"keep out"
     );
-    assert!(!f.outside.join("planted").exists());
+    assert_eq!(names_in(&f.outside), ["d", "secret"]);
+    assert_eq!(list(s, ""), ["a.txt", "out", "secret", "sub"]);
+    // A hard link of a link is another link, never another name for what it names.
+    match ask(
+        s,
+        Op::Link {
+            from: "secret".into(),
+            to: "copy".into(),
+        },
+    ) {
+        Reply::Failed { .. } => assert!(std::fs::symlink_metadata(f.root.join("copy")).is_err()),
+        reply => {
+            assert!(matches!(reply, Reply::Attr { attr } if attr.kind == Kind::Link));
+            assert_eq!(attr(s, "copy").kind, Kind::Link);
+        }
+    }
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(f.outside.join("secret")).unwrap().nlink(),
+        1
+    );
     // The link itself goes, not what it names.
     assert_eq!(
         ask(
@@ -455,34 +515,127 @@ fn a_folder_swapped_for_a_link_mid_walk_never_leads_out() {
     assert_eq!(std::fs::read(f.outside.join("b.txt")).unwrap(), b"keep out");
 }
 
+/// A request of each kind, each path it names `a.txt`.
+fn one_of_each() -> Vec<Op> {
+    let p = || "a.txt".to_string();
+    vec![
+        Op::Hello { v: 1 },
+        Op::Stat { path: p() },
+        Op::FStat { h: 1 },
+        Op::OpenDir { path: p() },
+        Op::ReadDir { h: 1, from: 0 },
+        Op::Open {
+            path: p(),
+            access: Access::ReadWrite,
+            append: false,
+            truncate: true,
+        },
+        Op::Create {
+            path: p(),
+            mode: 0o644,
+            access: Access::Write,
+            exclusive: false,
+            append: false,
+            truncate: true,
+        },
+        Op::Read {
+            h: 1,
+            offset: 0,
+            len: 1,
+        },
+        Op::Write { h: 1, offset: 0 },
+        Op::Sync { h: 1 },
+        Op::Close { h: 1 },
+        Op::SetAttr {
+            path: p(),
+            h: None,
+            mode: Some(0o600),
+            size: Some(0),
+            atime: Some(SetTime::Now),
+            mtime: None,
+        },
+        Op::Mkdir {
+            path: p(),
+            mode: 0o755,
+        },
+        Op::Unlink { path: p() },
+        Op::Rmdir { path: p() },
+        Op::Rename {
+            from: p(),
+            to: p(),
+            noreplace: false,
+        },
+        Op::Symlink {
+            path: p(),
+            target: p(),
+        },
+        Op::Readlink { path: p() },
+        Op::Link { from: p(), to: p() },
+        Op::StatFs,
+    ]
+}
+
+/// Each path `op` names, to be set. A kind of request added needs its arm here, and its
+/// request in [`one_of_each`].
+fn paths_in(op: &mut Op) -> Vec<&mut String> {
+    match op {
+        Op::Stat { path }
+        | Op::OpenDir { path }
+        | Op::Open { path, .. }
+        | Op::Create { path, .. }
+        | Op::SetAttr { path, .. }
+        | Op::Mkdir { path, .. }
+        | Op::Unlink { path }
+        | Op::Rmdir { path }
+        | Op::Symlink { path, .. }
+        | Op::Readlink { path } => vec![path],
+        Op::Rename { from, to, .. } | Op::Link { from, to } => vec![from, to],
+        Op::Hello { .. }
+        | Op::FStat { .. }
+        | Op::ReadDir { .. }
+        | Op::Read { .. }
+        | Op::Write { .. }
+        | Op::Sync { .. }
+        | Op::Close { .. }
+        | Op::StatFs => Vec::new(),
+    }
+}
+
 #[test]
 fn a_path_names_only_what_is_under_the_folder() {
     let f = fixture(false);
     let s = &f.server;
-    for path in [
+    let long = "x".repeat(mount::NAME_MAX + 1);
+    let bad = [
+        ".",
         "..",
-        "../outside/secret",
+        "../outside/planted",
+        "sub/../../outside/planted",
+        "sub/./b.txt",
         "/etc/hosts",
-        "sub/../a.txt",
         "a//b",
-    ] {
-        assert_eq!(
-            failed(s, Op::Stat { path: path.into() }),
-            Errno::Inval,
-            "{path}"
-        );
-    }
-    assert_eq!(
-        failed(
-            s,
-            Op::Rename {
-                from: "a.txt".into(),
-                to: "../outside/a.txt".into(),
-                noreplace: false,
+        "sub/",
+        "a.txt/..namedfork/rsrc",
+        "a\0b",
+        &long,
+    ];
+    for op in one_of_each() {
+        for i in 0..paths_in(&mut op.clone()).len() {
+            for path in bad {
+                let mut asked = op.clone();
+                *paths_in(&mut asked).swap_remove(i) = path.to_string();
+                assert!(asked.paths().contains(&path), "{asked:?}");
+                assert_eq!(failed(s, asked.clone()), Errno::Inval, "{asked:?}");
             }
-        ),
-        Errno::Inval
+        }
+    }
+    assert_eq!(names_in(&f.outside), ["secret"]);
+    assert_eq!(
+        std::fs::read(f.outside.join("secret")).unwrap(),
+        b"keep out"
     );
+    assert_eq!(list(s, ""), ["a.txt", "sub"]);
+    assert_eq!(read_all(s, "a.txt"), b"hello");
     assert_eq!(
         failed(
             s,
@@ -542,6 +695,54 @@ fn times_keep_their_nanoseconds_and_inodes_stay() {
     };
     assert_eq!(cut.size, 2);
     assert_eq!(read_all(s, "a.txt"), b"he");
+}
+
+#[test]
+fn setuid_setgid_and_sticky_never_reach_this_machine() {
+    let f = fixture(false);
+    let s = &f.server;
+    let h = opened(ask(
+        s,
+        Op::Create {
+            path: "run".into(),
+            mode: 0o4755,
+            access: Access::Write,
+            exclusive: true,
+            append: false,
+            truncate: false,
+        },
+    ));
+    assert_eq!(attr(s, "run").perm, 0o755);
+    let by_handle = Op::SetAttr {
+        path: "run".into(),
+        h: Some(h),
+        mode: Some(0o2755),
+        size: None,
+        atime: None,
+        mtime: None,
+    };
+    assert!(matches!(ask(s, by_handle), Reply::Attr { attr } if attr.perm == 0o755));
+    ask(s, Op::Close { h });
+    let by_name = Op::SetAttr {
+        path: "a.txt".into(),
+        h: None,
+        mode: Some(0o6755),
+        size: None,
+        atime: None,
+        mtime: None,
+    };
+    assert!(matches!(ask(s, by_name), Reply::Attr { attr } if attr.perm == 0o755));
+    assert_eq!(attr(s, "a.txt").perm, 0o755);
+    let mkdir = Op::Mkdir {
+        path: "tmp".into(),
+        mode: 0o1777,
+    };
+    assert!(matches!(ask(s, mkdir), Reply::Attr { attr } if attr.perm & 0o7000 == 0));
+    #[cfg(unix)]
+    for name in ["run", "a.txt", "tmp"] {
+        let mode = std::fs::metadata(f.root.join(name)).unwrap().mode();
+        assert_eq!(mode & 0o7000, 0, "{name}");
+    }
 }
 
 #[test]

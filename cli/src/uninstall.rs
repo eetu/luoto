@@ -980,7 +980,10 @@ service_account_token = 'keyring:umpio/op-sa'"#;
         for name in [
             names::dev("web"),
             names::gate("web"),
+            names::mounts("web"),
             names::volume("web", "home"),
+            names::volume("web", "shares"),
+            names::volume("web", "served"),
             names::egress_net("web"),
         ] {
             assert!(n.contains(&name), "{name}");

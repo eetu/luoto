@@ -165,6 +165,12 @@ pub fn takes(rt: &Runtime, cfg: &EnvConfig) -> bool {
     wanted(cfg) && Place::of(rt).is_some()
 }
 
+/// Whether env `env`'s dev container was made to take mounts; none when it isn't there.
+pub fn dev_takes(rt: &Runtime, env: &str) -> Option<bool> {
+    rt.container_state_label(&names::dev(env), names::LABEL_MOUNTS)
+        .map(|(_, v)| v == "on")
+}
+
 /// Whether env `env`'s dev container makes its mounts itself, which needs `SYS_ADMIN` and
 /// `/dev/fuse` there: on Apple, and under Sysbox.
 pub fn in_dev(rt: &Runtime, cfg: &EnvConfig) -> bool {
@@ -779,12 +785,7 @@ impl Mounts {
             // A dev container made before the env's first mount sees none of them, and on
             // Apple can't make one; a helper mounts the workspace before there is one.
             let helpers = w.name == WORKSPACE && w.place == Some(Place::Helper);
-            if !helpers
-                && ctx
-                    .rt
-                    .container_state_label(&names::dev(&w.env), names::LABEL_MOUNTS)
-                    .is_none()
-            {
+            if !helpers && dev_takes(&ctx.rt, &w.env) != Some(true) {
                 let st = LiveStatus {
                     state: State::NeedsRecreate,
                     ..status_of(w)

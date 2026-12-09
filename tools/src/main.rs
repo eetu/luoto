@@ -361,9 +361,22 @@ fn live_view() -> shared::live::View {
 
 fn live_text(v: &shared::live::View) -> String {
     let mut out = String::new();
-    if !v.receives.is_empty() {
+    if v.workspace_mounted {
+        out.push_str(
+            "\n/workspace is the user's own folder, mounted: what you write or delete there is \
+             theirs at once\n",
+        );
+    }
+    let (mounted, kept): (Vec<_>, Vec<_>) = v.receives.iter().partition(|r| r.mount);
+    if !kept.is_empty() {
         out.push_str("\nshares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
-        for r in &v.receives {
+        for r in kept {
+            out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
+        }
+    }
+    if !mounted.is_empty() {
+        out.push_str("\nmounted shares (the user's own folders: what you write or delete in one is theirs at once):\n");
+        for r in mounted {
             out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
         }
     }
@@ -1136,11 +1149,13 @@ mod tests {
                 name: "code".into(),
                 from: "pipeline".into(),
                 path: "/shares/code".into(),
+                mount: false,
             }],
             sends: vec![Sent {
                 to: "prod".into(),
                 folder: "/workspace".into(),
             }],
+            workspace_mounted: false,
         });
         assert!(
             said.contains("/shares/code") && said.contains("from pipeline"),
@@ -1150,6 +1165,28 @@ mod tests {
         assert!(
             said.contains("/workspace is shared with env prod"),
             "{said}"
+        );
+        assert!(!said.contains("mounted"), "{said}");
+
+        let mounted = live_text(&View {
+            receives: vec![Received {
+                name: "site".into(),
+                from: "~/dev/site".into(),
+                path: "/shares/site".into(),
+                mount: true,
+            }],
+            sends: Vec::new(),
+            workspace_mounted: true,
+        });
+        assert!(!mounted.contains("reaches nobody"), "{mounted}");
+        assert!(
+            mounted.contains("/workspace is the user's own folder, mounted"),
+            "{mounted}"
+        );
+        assert!(
+            mounted.contains("mounted shares (the user's own folders")
+                && mounted.contains("/shares/site"),
+            "{mounted}"
         );
     }
 

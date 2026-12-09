@@ -446,6 +446,41 @@ fn a_folder_is_mounted_with_a_note_and_another_env_never_is() {
         "{}",
         listed.stdout
     );
+    let sync = flat(&h.ok(&["share", "sync", "-e", "web"]).stdout);
+    assert!(
+        sync.contains("share `data` is mounted") && !sync.contains("list share"),
+        "{sync}"
+    );
+    let help = flat(&h.ok(&["share", "add", "--help"]).stdout);
+    assert!(!help.contains("podman"), "{help}");
+}
+
+/// A runtime whose dev container is there, stopped, made before the env's first mount: podman
+/// and Docker print `<no value>` for a label a container lacks.
+const UNMOUNTED_STUB: &str = r#"#!/bin/sh
+case "$1" in
+  --version|version) echo "Docker version 27.0.0, build stub" ;;
+  container) [ "$2" = inspect ] && printf 'exited\t<no value>\n' ;;
+  inspect|image|volume|network)
+    case "$2" in ls|list) ;; *) echo "Error: No such object" >&2; exit 1 ;; esac ;;
+esac
+exit 0
+"#;
+
+#[test]
+fn a_mount_into_a_dev_container_made_before_mounts_names_the_recreate() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    h.stub(UNMOUNTED_STUB);
+    std::fs::create_dir_all(h.home().join("data")).unwrap();
+    let added = flat(
+        &h.ok(&["share", "add", "-e", "web", "./data", "--mount"])
+            .stdout,
+    );
+    assert!(
+        added.contains("mounted after `umpio up -e web --recreate`"),
+        "{added}"
+    );
 }
 
 #[cfg(unix)]

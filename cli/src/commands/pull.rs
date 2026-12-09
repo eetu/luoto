@@ -52,6 +52,9 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     };
     let ctx = Ctx::load()?;
     let ws = EnvFile::load(&ctx.paths, name)?.cfg.workspace;
+    if let Some(state) = crate::state::EnvState::load(&ctx.paths, name)? {
+        crate::env::fill_agrees(name, &state, &ws)?;
+    }
     if let Some(dir) = ws.dir.as_deref().filter(|_| ws.mount) {
         out!(
             "env `{name}` mounts {}: what it writes is there already",

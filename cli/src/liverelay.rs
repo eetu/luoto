@@ -1287,16 +1287,15 @@ fn removed(
 /// share's name is lowercase letters, digits, `-` and `_`, so each is safe as a pattern. Links
 /// go as links; nothing is followed.
 fn prune_script(keep: &[&str]) -> String {
-    let case = if keep.is_empty() {
-        r#"rm -rf -- "$d""#.to_string()
+    let skip = if keep.is_empty() {
+        String::new()
     } else {
-        format!(
-            r#"case "$d" in {}) ;; *) rm -rf -- "$d" ;; esac"#,
-            keep.join("|")
-        )
+        format!(r#"case "$d" in {}) continue ;; esac; "#, keep.join("|"))
     };
+    // A folder goes by a name of its own: a mount point can't be renamed, so a share mounted
+    // since `held` was read stays, and one mounted later is made on a new folder.
     format!(
-        r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {case}; done"#
+        r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; n=0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {skip}n=$((n+1)); t=".pruned-$$-$n"; mv -- "$d" "$t" 2>/dev/null && rm -rf -- "$t"; done"#
     )
 }
 

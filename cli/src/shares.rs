@@ -498,11 +498,7 @@ pub fn add(
         .rt
         .container_state_label(&dev, crate::names::LABEL_SPEC)
         .is_some();
-    let takes_mounts = || {
-        ctx.rt
-            .container_state_label(&dev, crate::names::LABEL_MOUNTS)
-            .is_some()
-    };
+    let takes_mounts = || crate::mounts::dev_takes(&ctx.rt, env) == Some(true);
     if mount && made && !takes_mounts() {
         out!("mounted after `umpio up -e {env} --recreate` (its volumes are kept)");
     } else if !ctx.rt.is_running(&dev) {
@@ -581,9 +577,20 @@ pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
         out!("env `{env}` has no share (`umpio share add -e {env} <folder or env>`)");
         return Ok(ExitCode::SUCCESS);
     }
+    let (mounted, listed): (Vec<_>, Vec<_>) = cfg
+        .shares
+        .iter()
+        .filter(|(n, _)| name.is_none_or(|w| w == n.as_str()))
+        .partition(|(_, s)| s.mount);
+    for (n, _) in mounted {
+        out!("share `{n}` is mounted: the env reads the folder itself, nothing to list");
+    }
+    if listed.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
     // The watcher lists it: one runs from here on.
     crate::connect::ensure_running(&ctx, env)?;
-    for n in cfg.shares.keys().filter(|n| name.is_none_or(|w| w == *n)) {
+    for (n, _) in listed {
         crate::liverelay::request_rescan(&ctx.paths, env, n)?;
         out!("asked umpio's watcher to list share `{n}` again");
     }
@@ -740,7 +747,9 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
 
 /// Env `env`'s [`shared::live::View`], as JSON for `/run/umpio/live.json`.
 pub fn view_json(paths: &Paths, env: &str) -> String {
-    let receives = EnvFile::load(paths, env)
+    let file = EnvFile::load(paths, env).ok();
+    let receives = file
+        .as_ref()
         .map(|f| {
             f.cfg
                 .shares
@@ -752,10 +761,12 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
                         .map(|s| s.shown())
                         .unwrap_or_else(|_| s.from.clone()),
                     path: in_env(name),
+                    mount: s.mount,
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let workspace_mounted = file.is_some_and(|f| f.cfg.workspace.mount);
     let sends = sent_from(paths, env)
         .into_iter()
         .filter_map(|(to, name)| {
@@ -766,7 +777,11 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
             }
         })
         .collect();
-    let view = shared::live::View { receives, sends };
+    let view = shared::live::View {
+        receives,
+        sends,
+        workspace_mounted,
+    };
     serde_json::to_string(&view).unwrap_or_default()
 }
 
@@ -1142,6 +1157,17 @@ mod tests {
                 .all(|s| !s.folder.contains("/srv/data")),
             "a folder of this machine is never named to an env"
         );
+        assert!(!web.workspace_mounted && web.receives.iter().all(|r| !r.mount));
+
+        // The env learns which folders are the user's own, mounted.
+        std::fs::write(
+            paths.env_config("site"),
+            "[workspace]\ndir = \"/home/me/site\"\nmount = true\n\n\
+             [shares.data]\nfrom = \"/srv/data\"\nmount = true\n",
+        )
+        .unwrap();
+        let site = view("site");
+        assert!(site.workspace_mounted && site.receives[0].mount);
     }
 
     #[test]

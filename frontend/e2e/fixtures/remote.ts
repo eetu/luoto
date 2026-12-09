@@ -9,6 +9,7 @@ export default {
   dir: null,
   error: null,
   gate: "stopped",
+  mount: null,
   name: "api",
   open: null,
   pending: 0,

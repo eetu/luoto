@@ -821,7 +821,7 @@ pub(super) enum ShareCmd {
         #[arg(long, value_name = "GLOB")]
         exclude: Vec<String>,
         /// Mount the folder instead: the env reads and writes it itself, nothing copied
-        /// and nothing held back (a folder of this machine; podman).
+        /// and nothing held back (a folder of this machine).
         #[arg(long, conflicts_with_all = ["include", "exclude"])]
         mount: bool,
     },

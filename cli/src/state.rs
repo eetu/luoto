@@ -41,6 +41,9 @@ pub struct EnvState {
     /// for them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mounts: bool,
+    /// `/workspace` was filled by mounting the env's folder, not copying it in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_mounted: bool,
     /// What the tools volume was filled from: the tools image and the env's CA, hashed.
     #[serde(default)]
     pub tools: Option<String>,
@@ -153,6 +156,7 @@ impl EnvState {
             installs_pending: false,
             user: None,
             mounts: false,
+            workspace_mounted: false,
             tools: None,
             dev_ca: None,
             discard: BTreeSet::new(),

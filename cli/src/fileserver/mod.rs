@@ -733,9 +733,9 @@ impl Server {
     }
 }
 
-/// Permission bits only.
+/// Permission bits only: setuid, setgid and sticky never reach this machine.
 fn perm(mode: u32) -> u32 {
-    mode & 0o7777
+    mode & 0o777
 }
 
 /// Serve `server` to the client on the other end of `from` and `to` until it ends the stream.

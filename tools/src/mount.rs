@@ -69,7 +69,7 @@ mod linux {
     use std::ffi::{CString, OsStr};
     use std::io::{BufReader, Read as _};
     use std::net::Shutdown;
-    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::fd::{AsFd as _, AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::linux::net::SocketAddrExt as _;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
@@ -281,8 +281,7 @@ mod linux {
                 break;
             }
         }
-        std::fs::create_dir_all(mountpoint)
-            .with_context(|| format!("can't make {}", mountpoint.display()))?;
+        let at = mount_point(mountpoint)?;
         let (notices, told) = mpsc::channel();
         let rpc = Arc::new(Rpc::new(notices));
         let nodes = Arc::new(Mutex::new(Nodes::default()));
@@ -296,30 +295,146 @@ mod linux {
             files: Mutex::new(Files::default()),
             recent: Mutex::new(Recent::default()),
         };
+        let fuse = mount_fuse(&at, read_only)
+            .with_context(|| format!("can't mount at {}", mountpoint.display()))?;
         let mut config = Config::default();
-        config.mount_options = vec![
-            MountOption::FSName(shared::identity::NAME.into()),
-            MountOption::Subtype(shared::identity::NAME.into()),
-            MountOption::DefaultPermissions,
-            MountOption::NoDev,
-            MountOption::NoSuid,
-            MountOption::NoAtime,
-            if read_only {
-                MountOption::RO
-            } else {
-                MountOption::RW
-            },
-        ];
-        config.acl = SessionACL::All;
+        // What the kernel was told, which fuser reads to offer the kernel's capabilities.
+        config.mount_options = vec![MountOption::DefaultPermissions];
         config.n_threads = Some(THREADS);
         config.clone_fd = true;
-        let session = fuser::Session::new(fs, mountpoint, &config)
-            .with_context(|| format!("can't mount at {}", mountpoint.display()))?;
+        let session = fuser::Session::from_fd(fs, fuse, SessionACL::All, config)
+            .with_context(|| format!("can't serve the mount at {}", mountpoint.display()))?;
         let notifier = session.notifier();
         // Its own thread: an invalidation may wait on a request a stream's reader completes.
         std::thread::spawn(move || drop_changed(&nodes, &notifier, &told));
         std::thread::spawn(move || take_streams(&rpc, &listener));
         Ok(Some(session))
+    }
+
+    /// The folder at `path`, made if missing, reached from `/` without following a link: the
+    /// env owns the folder a share's mount point is made in, and may have put a link there.
+    fn mount_point(path: &Path) -> Result<OwnedFd> {
+        use std::path::Component;
+        let mut names = Vec::new();
+        for (i, c) in path.components().enumerate() {
+            match c {
+                Component::RootDir if i == 0 => {}
+                Component::Normal(n) => names.push(n),
+                _ => bail!("{} is not a plain absolute path", path.display()),
+            }
+        }
+        let Some((last, above)) = names.split_last() else {
+            bail!("can't mount over /");
+        };
+        // SAFETY: a C string; the result checked below.
+        let root = unsafe {
+            libc::open(
+                c"/".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if root < 0 {
+            return Err(std::io::Error::last_os_error()).context("can't open /");
+        }
+        // SAFETY: a new, valid fd.
+        let mut dir = unsafe { OwnedFd::from_raw_fd(root) };
+        for name in above {
+            dir = folder_at(&dir, name, path)?;
+        }
+        let c = CString::new(last.as_bytes())?;
+        // SAFETY: a valid fd and C string.
+        if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755) } != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::EEXIST) {
+                return Err(e).with_context(|| format!("can't make {}", path.display()));
+            }
+        }
+        folder_at(&dir, last, path)
+    }
+
+    /// Folder `name` in `dir`, opened only if it is a folder and still the one checked: never
+    /// a link, which gVisor opens despite `O_NOFOLLOW` with `O_DIRECTORY`.
+    fn folder_at(dir: &OwnedFd, name: &OsStr, path: &Path) -> Result<OwnedFd> {
+        let c = CString::new(name.as_bytes())?;
+        let stat = |fd: libc::c_int, name: &std::ffi::CStr, flags: libc::c_int| {
+            // SAFETY: a zeroed stat the call fills.
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: a valid fd and C string.
+            let r = unsafe { libc::fstatat(fd, name.as_ptr(), &mut st, flags) };
+            if r == 0 {
+                Ok(st)
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        };
+        let before = stat(dir.as_raw_fd(), &c, libc::AT_SYMLINK_NOFOLLOW)
+            .with_context(|| format!("can't reach {}", path.display()))?;
+        if before.st_mode & libc::S_IFMT != libc::S_IFDIR {
+            bail!("{} is a link or a file, not a folder", path.display());
+        }
+        // SAFETY: a valid fd and C string; the result checked below.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error())
+                .with_context(|| format!("can't open {}", path.display()));
+        }
+        // SAFETY: a new, valid fd.
+        let opened = unsafe { OwnedFd::from_raw_fd(fd) };
+        let now = stat(opened.as_raw_fd(), c"", libc::AT_EMPTY_PATH)?;
+        if (now.st_dev, now.st_ino) != (before.st_dev, before.st_ino) {
+            bail!("{} changed while it was opened", path.display());
+        }
+        Ok(opened)
+    }
+
+    /// Mount a FUSE file system on the folder `at` is open on, as fuser would (typed `fuse`,
+    /// its source the client's name, which `ours` reads), and the descriptor that serves it.
+    fn mount_fuse(at: &OwnedFd, read_only: bool) -> Result<OwnedFd> {
+        // SAFETY: a zeroed stat the call fills.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: a valid fd.
+        if unsafe { libc::fstat(at.as_raw_fd(), &mut st) } != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let fuse = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/fuse")
+            .context("can't open /dev/fuse")?;
+        // SAFETY: takes nothing, can't fail.
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let data = CString::new(format!(
+            "fd={},rootmode={:o},user_id={uid},group_id={gid},default_permissions,allow_other",
+            fuse.as_raw_fd(),
+            st.st_mode,
+        ))?;
+        let mut flags = libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOATIME;
+        if read_only {
+            flags |= libc::MS_RDONLY;
+        }
+        // The kernel takes the descriptor's link to the folder it was opened on.
+        let target = CString::new(format!("/proc/self/fd/{}", at.as_raw_fd()))?;
+        let source = CString::new(shared::identity::NAME)?;
+        // SAFETY: valid C strings.
+        let r = unsafe {
+            libc::mount(
+                source.as_ptr(),
+                target.as_ptr(),
+                c"fuse".as_ptr(),
+                flags,
+                data.as_ptr().cast(),
+            )
+        };
+        if r != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(fuse.into())
     }
 
     /// Each stream `run` hands over from a process of this client's own user, in place of
@@ -675,7 +790,7 @@ mod linux {
             return false;
         };
         // SAFETY: a valid C string.
-        unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) == 0 }
+        unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH | libc::UMOUNT_NOFOLLOW) == 0 }
     }
 
     /// Where each mount this process sees is and whether it is this client's, in the order
@@ -2245,6 +2360,30 @@ mod linux {
                 mtime: Time::default(),
                 ctime: Time::default(),
             }
+        }
+
+        #[test]
+        fn a_mount_point_is_never_reached_through_a_link() {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().canonicalize().unwrap();
+            let target = dir.join("bin");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("sandbox"), "image's").unwrap();
+            std::os::unix::fs::symlink(&target, dir.join("share")).unwrap();
+            let e = mount_point(&dir.join("share")).unwrap_err();
+            assert!(format!("{e:#}").contains("is a link"), "{e:#}");
+            std::fs::create_dir(dir.join("real")).unwrap();
+            std::os::unix::fs::symlink(dir.join("real"), dir.join("up")).unwrap();
+            assert!(mount_point(&dir.join("up/share")).is_err());
+            assert!(!dir.join("real/share").exists());
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 1);
+
+            let made = mount_point(&dir.join("new")).unwrap();
+            assert!(dir.join("new").is_dir());
+            drop(made);
+            assert!(mount_point(&dir.join("new")).is_ok());
+            assert!(mount_point(Path::new("/")).is_err());
+            assert!(mount_point(&dir.join("new/../bin")).is_err());
         }
 
         #[test]

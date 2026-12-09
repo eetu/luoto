@@ -365,6 +365,12 @@ impl Workspace {
         }
     }
 
+    /// Whether `path` in the env (`/workspace` or under it) is a folder of this machine
+    /// itself, mounted: what its repos hold, commits and stashes too, is here already.
+    pub fn on_this_machine(&self, path: &str) -> bool {
+        self.mount && (path == "/workspace" || path.starts_with("/workspace/"))
+    }
+
     /// Whether a pull has a folder of this machine to write: the env's own, or a repo's.
     pub fn has_folder(&self) -> bool {
         self.copied().is_some() || self.repos.values().any(|r| r.dir.is_some())
@@ -1217,6 +1223,36 @@ host = "telemetry.example"
             panic!("a folder and a remote compiled");
         };
         assert!(format!("{e:#}").contains("not both"), "{e:#}");
+    }
+
+    #[test]
+    fn a_mounted_workspace_is_a_folder_with_nothing_to_pull_and_only_remotes_beside_it() {
+        let mounted = "[workspace]\ndir = \"/home/me/web\"\nmount = true\n";
+        let f = EnvFile::parse("t.toml".into(), mounted).unwrap();
+        assert!(f.cfg.workspace.mount);
+        assert_eq!(f.cfg.workspace.copied(), None);
+        assert!(!f.cfg.workspace.has_folder());
+        let remote = format!("{mounted}\n[workspace.repos.lib]\nurl = \"acme/lib\"\n");
+        assert!(EnvFile::parse("t.toml".into(), &remote).is_ok());
+        for (text, says) in [
+            (
+                "[workspace]\nurl = \"acme/web\"\nmount = true\n".to_string(),
+                "only a folder of this machine (`dir`) is mounted",
+            ),
+            (
+                format!("{mounted}dangerously_pull_on_stop = true\n"),
+                "nothing to pull on stop",
+            ),
+            (
+                format!("{mounted}\n[workspace.repos.lib]\ndir = \"~/lib\"\n"),
+                "[workspace.repos.lib]: beside a mounted folder a repo is a remote",
+            ),
+        ] {
+            let Err(e) = EnvFile::parse("t.toml".into(), &text) else {
+                panic!("{text} loaded");
+            };
+            assert!(format!("{e:#}").contains(says), "{text}: {e:#}");
+        }
     }
 
     #[test]

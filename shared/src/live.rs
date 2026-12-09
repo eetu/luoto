@@ -48,6 +48,9 @@ pub struct View {
     pub receives: Vec<Received>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sends: Vec<Sent>,
+    /// `/workspace` is the user's own folder, mounted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_mounted: bool,
 }
 
 /// A share this env receives.
@@ -58,6 +61,9 @@ pub struct Received {
     pub from: String,
     /// Where it is here.
     pub path: String,
+    /// The folder itself, mounted: what is written there is written in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
 }
 
 /// A folder of this env another env receives.

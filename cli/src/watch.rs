@@ -51,6 +51,10 @@ const STOP_WAIT: Duration = Duration::from_secs(20);
 /// How long an idle env's stop may take, its files pulled first where its file says so,
 /// before the process doing it is ended.
 const STOP_LIMIT: Duration = Duration::from_secs(1800);
+/// How long a mount helper may run with no env's dev container running before it is taken for
+/// left over (an `up` that failed past it, a dev container that ended by itself) and stopped:
+/// past the slowest start of a dev container.
+const SERVED_ALONE: Duration = Duration::from_secs(300);
 /// How often at least the watcher looks for a stopped env with a pull owed.
 const RECOVER_EVERY: Duration = Duration::from_secs(30);
 /// How long the watcher's looks (its config, the runtime's containers) may fail before it
@@ -379,6 +383,8 @@ struct Watcher {
     idle_since: HashMap<String, Instant>,
     idle_checked: Instant,
     no_env_since: Option<Instant>,
+    /// Since when mount helpers have run with no dev container.
+    served_alone: Option<Instant>,
     creds_checked: Instant,
     reread: HashMap<String, Instant>,
     azcli: Azcli,
@@ -424,6 +430,7 @@ impl Watcher {
             idle_since: HashMap::new(),
             idle_checked: Instant::now(),
             no_env_since: None,
+            served_alone: None,
             creds_checked: Instant::now(),
             reread: HashMap::new(),
             azcli: Azcli::default(),
@@ -504,12 +511,22 @@ impl Watcher {
         self.older.0.retain(|e, _| running.contains(e));
         // An env whose helper mounts its folder before its dev container starts is served.
         if running.is_empty() {
-            return if served.is_empty() {
-                self.no_envs(&ctx)
-            } else {
-                None
-            };
+            if served.is_empty() {
+                self.served_alone = None;
+                return self.no_envs(&ctx);
+            }
+            let since = *self.served_alone.get_or_insert_with(Instant::now);
+            if since.elapsed() >= SERVED_ALONE {
+                for env in &served {
+                    if let Err(e) = crate::mounts::down(&ctx, env) {
+                        out!("{} `{env}`'s mounts left over: {e:#}", Utc::now());
+                    }
+                }
+                self.served_alone = None;
+            }
+            return None;
         }
+        self.served_alone = None;
         self.no_env_since = None;
         self.follow(&t);
         self.look_at_disk(&t);

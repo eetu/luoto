@@ -192,7 +192,7 @@ fn held(
     record
         .unpushed
         .iter()
-        .filter(|w| w.only_here(pulled(&w.path)))
+        .filter(|w| !ws.on_this_machine(&w.path) && w.only_here(pulled(&w.path)))
         .map(|w| w.to_string())
         .chain(files.iter().map(|u| u.to_string()))
         .collect()
@@ -677,6 +677,16 @@ mod tests {
         let lines = held("web", &folder, Some(&work), &files);
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[1].ends_with("3 files new or changed"), "{lines:?}");
+        // A mounted folder is this machine's, with every repo in it.
+        let mounted = Workspace {
+            mount: true,
+            ..folder
+        };
+        let everything = record(vec![
+            unpushed("/workspace", 2, 1, 1),
+            unpushed("/workspace/api", 1, 3, 0),
+        ]);
+        assert!(held("web", &mounted, Some(&everything), &none).is_empty());
     }
 
     #[test]

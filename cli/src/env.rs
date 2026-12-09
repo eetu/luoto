@@ -834,6 +834,7 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     crate::used::started(&ctx.paths, env);
     // Its warnings are about choices the user made: `edit` and `status` show them.
     let mut p = plan(ctx, env)?;
+    fill_agrees(env, &state, &p.cfg.workspace)?;
     let rt = &ctx.rt;
     let a = names::addrs(state.octet);
     let (env_ca, made) = ca::ensure(&ctx.paths.env_state(env), env)?;
@@ -1107,7 +1108,8 @@ fn fill_workspace(
         }
         // The install question outlives this `up`: one cut short, or unable to ask, leaves it
         // for the next.
-        EnvState::update(&ctx.paths, env, |s| filled(s, cloned_workspace))?;
+        let mounted = ws.mount && ws.dir.is_some();
+        EnvState::update(&ctx.paths, env, |s| filled(s, cloned_workspace, mounted))?;
     }
     Ok((cloned_workspace, copy_folders, seeded_repos))
 }
@@ -1469,6 +1471,20 @@ fn copy_imported(ctx: &Ctx, env: &str, ws: &crate::config::Workspace) -> Result<
     if dirs.is_empty() {
         return Ok(true);
     }
+    let missing: Vec<String> = ws
+        .dir
+        .iter()
+        .chain(ws.repos.values().filter_map(|r| r.dir.as_ref()))
+        .filter(|d| workspace::canonical(d).is_err())
+        .map(|d| crate::text::display(d))
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "`{env}` came from an archive naming {}, which this machine doesn't have: `umpio \
+             edit -e {env}` points its `dir` at a folder here, or removes it",
+            missing.join(", ")
+        );
+    }
     let yes = crate::prompt::confirm(&format!(
         "`{env}` came from an archive, which names {} of this machine. Copy them into it?",
         dirs.join(", ")
@@ -1520,9 +1536,30 @@ fn fill(state: &EnvState, fresh_work: bool, ws: &crate::config::Workspace) -> Fi
     }
 }
 
-fn filled(s: &mut EnvState, cloned: bool) {
+fn filled(s: &mut EnvState, cloned: bool, mounted: bool) {
     s.seeded = true;
     s.installs_pending |= cloned;
+    s.workspace_mounted = mounted;
+}
+
+/// Whether env `env`'s file still says its folder is copied in or mounted, as its workspace
+/// was filled: only a new env changes that, as the volume holds the copy's changes or nothing.
+pub fn fill_agrees(env: &str, state: &EnvState, ws: &crate::config::Workspace) -> Result<()> {
+    if !state.seeded || ws.dir.is_none() || state.workspace_mounted == ws.mount {
+        return Ok(());
+    }
+    if ws.mount {
+        bail!(
+            "env `{env}` copies its folder in, and its file now says `[workspace] mount`: take \
+             that out (`umpio edit -e {env}`), then `umpio pull -e {env}`; to mount the folder, \
+             `umpio rm -e {env}`, then `umpio init --mount`"
+        );
+    }
+    bail!(
+        "env `{env}` mounts its folder, and its file no longer says `[workspace] mount`: put \
+         it back (`umpio edit -e {env}`); to copy the folder in, `umpio rm -e {env}` (the \
+         folder stays), then `umpio init`"
+    )
 }
 
 /// The gate's log is the env's event history: over 100 000 events, and a flood of them can't
@@ -2055,77 +2092,86 @@ fn start_dev(
         }
         return Err(e);
     }
-    // A dev container running binds the mount the helper before held, which answers nothing.
-    let remount = helper_new && crate::mounts::served(rt, &p.cfg);
-    let _waiting = crate::progress::waiting("starting the dev container");
-    let spec = dev_spec(ctx, env, p, state, &ids.tools)?;
-    if let Some(runtime) = spec.oci_runtime.as_deref()
-        && let Err(e) = crate::machine::current_wrapper(&ctx.paths, rt, runtime)
-    {
-        crate::progress::warn(&format!(
-            "gVisor's wrapper keeps an older umpio's flags ({e:#}); `umpio setup` writes it"
-        ));
-    }
-    let mut launch = start_or_create(ctx, &spec, &ids.dev, Some(env))?;
-    // On Apple the watcher joins the dev container's tun link to the gate: init.sh needs it
-    // before it can finish.
-    if rt.flavor == Flavor::Apple {
-        crate::watch::spawn(ctx);
-    }
-    if launch == Launch::AlreadyRunning && (restart != Restart::No || remount) {
-        crate::progress::say(|| {
-            eprintln!(
-                "{} (what runs in it stops)",
-                match restart {
-                    Restart::Gate => "the gate restarted, so the dev container restarts too",
-                    Restart::Ca => "the dev container restarts to trust the new CA",
-                    Restart::No =>
-                        "the env's folder was mounted anew, so the dev container \
+    // A dev container running holds what the helper before shared with it: the mount of the
+    // env's folder, which answers nothing now, and the shares folder's old bind, which gets
+    // none of the new helper's mounts.
+    let remount = helper_new;
+    let started = (|| -> Result<Launch> {
+        let _waiting = crate::progress::waiting("starting the dev container");
+        let spec = dev_spec(ctx, env, p, state, &ids.tools)?;
+        if let Some(runtime) = spec.oci_runtime.as_deref()
+            && let Err(e) = crate::machine::current_wrapper(&ctx.paths, rt, runtime)
+        {
+            crate::progress::warn(&format!(
+                "gVisor's wrapper keeps an older umpio's flags ({e:#}); `umpio setup` writes it"
+            ));
+        }
+        let mut launch = start_or_create(ctx, &spec, &ids.dev, Some(env))?;
+        // On Apple the watcher joins the dev container's tun link to the gate: init.sh needs it
+        // before it can finish.
+        if rt.flavor == Flavor::Apple {
+            crate::watch::spawn(ctx);
+        }
+        if launch == Launch::AlreadyRunning && (restart != Restart::No || remount) {
+            crate::progress::say(|| {
+                eprintln!(
+                    "{} (what runs in it stops)",
+                    match restart {
+                        Restart::Gate => "the gate restarted, so the dev container restarts too",
+                        Restart::Ca => "the dev container restarts to trust the new CA",
+                        Restart::No =>
+                            "the env's mounts were made anew, so the dev container \
                                     restarts too",
-                }
+                    }
+                )
+            });
+            // Not `restart`: podman gives up on it when the network teardown errs, as it does for
+            // a gVisor container whose addresses runsc already took over.
+            rt.stop(&names::dev(env))?;
+            rt.run(["start", &names::dev(env)])?;
+            launch = Launch::Started;
+        }
+        if rt.flavor == Flavor::Docker && p.cfg.transparent.unwrap_or(true) {
+            rt.run([
+                "run",
+                "--rm",
+                "--network",
+                &format!("container:{}", names::dev(env)),
+                "--cap-add",
+                "NET_ADMIN",
+                &ctx.image("tools"),
+                "ip",
+                "route",
+                "replace",
+                "default",
+                "via",
+                &names::addrs(state.octet).gate.to_string(),
+            ])?;
+        }
+        wait_until(Duration::from_secs(90), || {
+            rt.succeeds(exec(&names::dev(env)).root().argv([
+                "test",
+                "-f",
+                shared::dir!(run, "ready"),
+            ]))
+            .then_some(())
+        })
+        .with_context(|| {
+            format!(
+                "dev container did not finish init (see `{} logs {}`)",
+                rt.name(),
+                names::dev(env)
             )
-        });
-        // Not `restart`: podman gives up on it when the network teardown errs, as it does for
-        // a gVisor container whose addresses runsc already took over.
-        rt.stop(&names::dev(env))?;
-        rt.run(["start", &names::dev(env)])?;
-        launch = Launch::Started;
+        })?;
+        // Where the dev container mounts the env's folder itself, once it runs.
+        crate::mounts::workspace_ready(ctx, env, &p.cfg, false)?;
+        Ok(launch)
+    })();
+    // A helper serves the folder only to a dev container that runs.
+    if started.is_err() && !rt.is_running(&names::dev(env)) {
+        let _ = crate::mounts::down(ctx, env);
     }
-    if rt.flavor == Flavor::Docker && p.cfg.transparent.unwrap_or(true) {
-        rt.run([
-            "run",
-            "--rm",
-            "--network",
-            &format!("container:{}", names::dev(env)),
-            "--cap-add",
-            "NET_ADMIN",
-            &ctx.image("tools"),
-            "ip",
-            "route",
-            "replace",
-            "default",
-            "via",
-            &names::addrs(state.octet).gate.to_string(),
-        ])?;
-    }
-    wait_until(Duration::from_secs(90), || {
-        rt.succeeds(
-            exec(&names::dev(env))
-                .root()
-                .argv(["test", "-f", shared::dir!(run, "ready")]),
-        )
-        .then_some(())
-    })
-    .with_context(|| {
-        format!(
-            "dev container did not finish init (see `{} logs {}`)",
-            rt.name(),
-            names::dev(env)
-        )
-    })?;
-    // Where the dev container mounts the env's folder itself, once it runs.
-    crate::mounts::workspace_ready(ctx, env, &p.cfg, false)?;
-    Ok(launch)
+    started
 }
 
 /// Once both containers run: the self-test when `selftest`, then the runtime env, the login
@@ -2608,22 +2654,54 @@ mod tests {
     #[test]
     fn the_install_question_outlives_an_up_that_didnt_answer_it() {
         let mut s = EnvState::fresh(1, None);
-        filled(&mut s, true);
+        filled(&mut s, true, false);
         assert!(s.seeded && s.installs_pending);
         // An `up` cut short after the clone: the next one finds the state saved so.
         let saved = serde_json::to_vec(&s).unwrap();
         let mut next: EnvState = serde_json::from_slice(&saved).unwrap();
         assert!(next.installs_pending);
         // A workspace volume filled again doesn't answer it.
-        filled(&mut next, false);
+        filled(&mut next, false, false);
         assert!(next.installs_pending);
         let mut copied = EnvState::fresh(2, None);
-        filled(&mut copied, false);
+        filled(&mut copied, false, false);
         assert!(!copied.installs_pending);
         let old: EnvState =
             serde_json::from_str(r#"{"octet":3,"home":null,"vault_token":"t","seeded":true}"#)
                 .unwrap();
         assert!(!old.installs_pending);
+    }
+
+    #[test]
+    fn a_folder_copied_in_is_never_mounted_later_nor_the_other_way() {
+        let folder = |mount: bool| crate::config::Workspace {
+            dir: Some("/home/me/site".into()),
+            mount,
+            ..Default::default()
+        };
+        let mut copied = EnvState::fresh(1, None);
+        assert!(
+            fill_agrees("site", &copied, &folder(true)).is_ok(),
+            "not filled yet"
+        );
+        filled(&mut copied, false, false);
+        assert!(fill_agrees("site", &copied, &folder(false)).is_ok());
+        let e = fill_agrees("site", &copied, &folder(true)).unwrap_err();
+        assert!(format!("{e}").contains("then `umpio pull -e site`"), "{e}");
+
+        let mut mounted = EnvState::fresh(2, None);
+        filled(&mut mounted, false, true);
+        assert!(fill_agrees("site", &mounted, &folder(true)).is_ok());
+        let e = fill_agrees("site", &mounted, &folder(false)).unwrap_err();
+        assert!(
+            format!("{e}").contains("`umpio rm -e site` (the folder stays)"),
+            "{e}"
+        );
+        // What an older umpio filled was copied in.
+        let old: EnvState =
+            serde_json::from_str(r#"{"octet":3,"home":null,"vault_token":"t","seeded":true}"#)
+                .unwrap();
+        assert!(fill_agrees("site", &old, &folder(true)).is_err());
     }
 
     #[test]

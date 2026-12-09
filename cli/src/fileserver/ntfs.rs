@@ -67,7 +67,7 @@ pub fn lx_mode(kind: Kind, perm: u32) -> u32 {
         Kind::Socket => 0o140_000,
         Kind::File | Kind::Other => 0o100_000,
     };
-    format | (perm & 0o7777)
+    format | (perm & 0o777)
 }
 
 /// The extended attribute WSL keeps a file's mode in.
@@ -284,6 +284,7 @@ mod tests {
         assert_eq!(perm(Kind::File, 0, None), 0o644);
         assert_eq!(perm(Kind::Dir, ATTRIBUTE_DIRECTORY, None), 0o755);
         assert_eq!(lx_mode(Kind::File, 0o640), 0o100_640);
+        assert_eq!(lx_mode(Kind::Dir, 0o1777), 0o040_777);
         let ea = lxmod_ea(0o100_755);
         assert_eq!(&ea[..8], &[0, 0, 0, 0, 0, 6, 4, 0]);
         assert_eq!(&ea[8..15], b"$LXMOD\0");

@@ -747,6 +747,52 @@ mod tests {
     }
 
     #[test]
+    fn a_wrapper_setup_wrote_here_is_rewritten_once_and_the_users_own_runsc_never() {
+        use crate::paths::Paths;
+        use crate::runtime::{Flavor, Runtime};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = |name: &str| Paths {
+            config: tmp.path().join(name).join("config"),
+            data: tmp.path().join(name).join("data"),
+        };
+        let local = Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: None,
+            api: None,
+        };
+        let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
+                   --overlay2=none \"$@\"\n";
+        let ours = paths("ours");
+        std::fs::create_dir_all(&ours.data).unwrap();
+        let wrapper = ours.data.join(shared::identity::RUNSC_WRAPPER);
+        std::fs::write(&wrapper, old).unwrap();
+        let at = wrapper.to_str().unwrap();
+        super::current_wrapper(&ours, &local, at).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&wrapper).unwrap(),
+            super::runsc_wrapper("/usr/bin/runsc")
+        );
+        assert_eq!(
+            std::fs::read_to_string(super::wrapper_flags(&ours)).unwrap(),
+            super::RUNSC_FLAGS
+        );
+        // Once its flags are recorded, the wrapper isn't read again.
+        std::fs::write(&wrapper, old).unwrap();
+        super::current_wrapper(&ours, &local, at).unwrap();
+        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), old);
+
+        let theirs = paths("theirs");
+        let runsc = tmp.path().join("runsc");
+        std::fs::write(&runsc, old).unwrap();
+        for at in [runsc.to_str().unwrap(), &super::runsc_path()] {
+            super::current_wrapper(&theirs, &local, at).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&runsc).unwrap(), old);
+        assert!(!theirs.data.exists());
+    }
+
+    #[test]
     fn the_vm_gets_half_the_hosts_memory_from_4_to_16_gib() {
         let gib = |host: u64| super::half_memory_mib(host * 1024) / 1024;
         assert_eq!(gib(6), 4);

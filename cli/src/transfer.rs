@@ -1213,7 +1213,14 @@ fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig, mounted: bool) -> EnvSt
     EnvState {
         seeded: !mounted && (m.seeded || cfg.workspace.dir.is_some()),
         imported: true,
-        repos: m.repos.iter().cloned().chain(folders).collect(),
+        // A mounted folder's repos are in the folder, not the archive: cloned at `up`.
+        repos: m
+            .repos
+            .iter()
+            .filter(|_| !mounted)
+            .cloned()
+            .chain(folders)
+            .collect(),
         agent_servers,
         ..EnvState::fresh(octet, m.home.clone())
     }
@@ -1325,7 +1332,7 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
         "env `{name}` imported (subnet {})",
         names::addrs(octet).subnet
     );
-    for n in notes(&ctx, &name, &head, &cfg.cfg) {
+    for n in notes(&ctx, &name, &head, &cfg.cfg, mounted) {
         crate::progress::note(&n);
     }
     out!("`umpio up -e {name}` starts it, and asks for what it needs here");
@@ -1333,11 +1340,17 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
 }
 
 /// What the user should know of the imported env on this machine.
-fn notes(ctx: &Ctx, name: &str, head: &Head, cfg: &EnvConfig) -> Vec<String> {
+fn notes(ctx: &Ctx, name: &str, head: &Head, cfg: &EnvConfig, mounted: bool) -> Vec<String> {
     let mut out = Vec::new();
     let ws = &cfg.workspace;
     if let Some(d) = &ws.dir {
         match workspace::canonical(d) {
+            Err(_) if mounted => out.push(format!(
+                "its folder {} isn't on this machine, and was mounted, so its files aren't in \
+                 the archive: `umpio edit -e {name}` points `[workspace] dir` at a folder here \
+                 before `umpio up -e {name}`",
+                display(d)
+            )),
             Err(_) => out.push(format!(
                 "its folder {} isn't on this machine. The workspace came in the archive, so the \
                  env works without it; `umpio pull` needs `--to` until `[workspace] dir` names \
@@ -1692,7 +1705,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
         let text = "uses = [\"work\"]\n";
         let cfg = EnvFile::parse("web.toml".into(), text).unwrap().cfg;
         let h = head(text, None, Moved::default());
-        let said = notes(&ctx, "web", &h, &cfg).join("\n");
+        let said = notes(&ctx, "web", &h, &cfg, false).join("\n");
         for want in [
             "it uses `work`, which config.toml's [library] here doesn't have",
             "`umpio edit -e web` takes it out of `uses`",
@@ -1703,8 +1716,16 @@ NPM_TOKEN = "env:NPM_TOKEN"
             "[library.work.credentials.anthropic]\napi_key = \"env:WORK_KEY\"\n",
         )
         .unwrap();
-        let said = notes(&ctx, "web", &h, &cfg);
+        let said = notes(&ctx, "web", &h, &cfg, false);
         assert!(said.is_empty(), "{said:?}");
+
+        // A mounted folder that isn't here: its files never came in the archive.
+        let text = "[workspace]\ndir = \"/nonexistent/umpio-import/site\"\n";
+        let cfg = EnvFile::parse("site.toml".into(), text).unwrap().cfg;
+        let h = head(text, None, Moved::default());
+        let said = notes(&ctx, "site", &h, &cfg, true).join("\n");
+        assert!(!said.contains("came in the archive"), "{said}");
+        assert!(said.contains("`umpio edit -e site` points"), "{said}");
     }
 
     #[test]
@@ -1746,8 +1767,11 @@ NPM_TOKEN = "env:NPM_TOKEN"
             .unwrap()
             .cfg;
         assert!(!imported_state(9, &Moved::default(), &cloned, false).seeded);
-        // A mounted folder's files stayed in it: copied in at `up`, once the user says so.
-        assert!(!imported_state(9, &moved, &cfg, true).seeded);
+        // A mounted folder's files stayed in it, its repos too: copied in and cloned at
+        // `up`, once the user says so.
+        let mounted = imported_state(9, &moved, &cfg, true);
+        assert!(!mounted.seeded);
+        assert!(!mounted.repos.contains("gone"), "{:?}", mounted.repos);
     }
 
     #[test]
