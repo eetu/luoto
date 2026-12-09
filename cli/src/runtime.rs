@@ -102,7 +102,7 @@ pub struct States {
 }
 
 impl States {
-    fn parse(ps: &str) -> Self {
+    pub(crate) fn parse(ps: &str) -> Self {
         let by_name = ps
             .lines()
             .filter_map(|l| l.trim().split_once(' '))

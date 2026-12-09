@@ -269,11 +269,46 @@ fn real_folder(paths: &Paths, folder: &str, kind: Kind) -> Result<PathBuf> {
 
 /// Whether real folder `real` may be `kind` on this machine.
 fn judge(paths: &Paths, real: &Path, kind: Kind) -> Result<()> {
-    let home = directories::BaseDirs::new()
-        .map(|b| b.home_dir().to_path_buf())
-        .and_then(|h| h.canonicalize().ok());
     let own = [paths.config.clone(), paths.data.clone(), old_root()?];
-    shareable(real, home.as_deref(), &own, kind)
+    shareable(real, home().as_deref(), &own, kind)
+}
+
+/// The home folder, links resolved.
+fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with(|h| h.borrow().clone()) {
+        return Some(home);
+    }
+    directories::BaseDirs::new()
+        .map(|b| b.home_dir().to_path_buf())
+        .and_then(|h| h.canonicalize().ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While it lives, this thread's checks take a folder of the test's for the home folder.
+#[cfg(test)]
+#[must_use]
+pub(crate) struct TestHome;
+
+#[cfg(test)]
+impl TestHome {
+    pub(crate) fn at(home: &Path) -> TestHome {
+        let real = home.canonicalize().expect("a test's home folder exists");
+        TEST_HOME.with(|h| *h.borrow_mut() = Some(real));
+        TestHome
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        TEST_HOME.with(|h| h.borrow_mut().take());
+    }
 }
 
 /// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
@@ -1195,5 +1230,26 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_to_mount_not_made_yet_is_judged_where_its_parent_really_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("dev/plain")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("dev/keys")).unwrap();
+        let _home = TestHome::at(&home);
+        let p = Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        let mount = |f: &Path| mountable(&p, &f.to_string_lossy());
+        assert!(mount(&home.join("dev/keys/new")).is_err());
+        assert!(mount(&home).is_err());
+        let new = home.join("dev/plain/new");
+        assert_eq!(mount(&new).unwrap(), new);
     }
 }

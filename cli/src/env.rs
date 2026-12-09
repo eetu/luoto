@@ -2637,6 +2637,40 @@ mod tests {
         assert!(!sudo_off_enforced(&rt(Flavor::Apple)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_dev_container_gets_fuse_only_where_it_makes_its_mounts_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec_on = |rt: Runtime| {
+            let mut ctx = with_env(
+                dir.path(),
+                "[shares.code]\nfrom = '/srv/code'\nmount = true\n",
+            );
+            ctx.rt = rt;
+            let p = plan(&ctx, "web").unwrap();
+            dev_spec(&ctx, "web", &p, &EnvState::fresh(7, None), "tools").unwrap()
+        };
+        // umpio's VM, where the env's helper makes the mounts.
+        let podman = spec_on(Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: Some(crate::machine::name().into()),
+            api: None,
+        });
+        let sysbox = spec_on(crate::runtime::fake_docker(dir.path(), "sysbox-runc"));
+        let fuse = |s: &RunSpec| {
+            (
+                s.labels
+                    .contains(&(names::LABEL_MOUNTS.into(), "on".into())),
+                s.cap_add.contains(&"SYS_ADMIN".into()),
+                s.devices.contains(&"/dev/fuse".into()),
+                s.binds.contains(&("/dev/fuse".into(), "/dev/fuse".into())),
+            )
+        };
+        assert_eq!(fuse(&podman), (true, false, false, false));
+        assert_eq!(fuse(&sysbox), (true, true, true, true));
+    }
+
     #[test]
     fn init_starts_as_a_root_exec_does() {
         let a = crate::runtime::exec("d").root().argv(&INIT[3..]);

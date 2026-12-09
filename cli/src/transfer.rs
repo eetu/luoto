@@ -1486,6 +1486,28 @@ mod tests {
             "{}",
             cfg.doc
         );
+        let mut cfg = EnvFile::parse(
+            "web.toml".into(),
+            "[workspace]\ndir = \"/srv/web\"\nmount = true\n",
+        )
+        .unwrap();
+        assert!(cfg.cfg.workspace.mount);
+        keep_this_machines_own(&mut cfg);
+        assert!(!cfg.cfg.workspace.mount);
+        assert!(!cfg.doc.to_string().contains("mount"), "{}", cfg.doc);
+    }
+
+    #[test]
+    fn the_summary_says_a_mounted_folders_files_arent_in_the_archive() {
+        let text = "[workspace]\ndir = \"/srv/web\"\nmount = true\n";
+        let cfg = EnvFile::parse("web.toml".into(), text).unwrap().cfg;
+        let mut lines = Vec::new();
+        workspace_lines(&cfg, 0, &mut |key, said| {
+            lines.push(format!("{key}: {said}"))
+        });
+        let said = "folder: /srv/web, mounted: its files aren't in the archive, and `umpio up` \
+                    copies them in once you say so";
+        assert_eq!(lines, [said]);
     }
 
     #[test]

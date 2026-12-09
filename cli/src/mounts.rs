@@ -953,4 +953,137 @@ mod tests {
         assert!(!runc.sysbox() && runc.propagates_mounts());
         assert_eq!(Place::of(&runc), Some(Place::Helper));
     }
+
+    #[cfg(unix)]
+    fn ctx_on(dir: &std::path::Path, rt: Runtime) -> Ctx {
+        let paths = crate::paths::Paths {
+            config: dir.join("config"),
+            data: dir.join("data"),
+        };
+        Ctx::new(paths, crate::config::GlobalConfig::default(), rt)
+    }
+
+    /// The mounts env `web`, its file `text`, wants, by name.
+    #[cfg(unix)]
+    fn wanted_by_web(
+        ctx: &Ctx,
+        states: &crate::runtime::States,
+        text: &str,
+    ) -> BTreeMap<String, (Want, Blocked)> {
+        let cfg = crate::config::EnvFile::parse("web.toml".into(), text)
+            .unwrap()
+            .cfg;
+        let cfgs = [("web".to_string(), Some(cfg))].into();
+        let (wants, unread) = wanted_mounts(ctx, states, &["web".into()], &cfgs);
+        assert!(unread.is_empty(), "{unread:?}");
+        wants
+            .into_iter()
+            .map(|(w, b)| (w.name.clone(), (w, b)))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mounted_share_is_checked_each_time_its_mount_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let (keys, app, link) = (
+            home.join(".ssh"),
+            home.join("dev/app"),
+            home.join("dev/to-app"),
+        );
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        std::os::unix::fs::symlink(&app, &link).unwrap();
+        let _home = crate::shares::TestHome::at(&home);
+        let ctx = ctx_on(dir.path(), crate::runtime::fake_docker(dir.path(), "runc"));
+        let text: String = [("keys", &keys), ("home", &home), ("app", &link)]
+            .iter()
+            .map(|(n, f)| format!("[shares.{n}]\nfrom = '{}'\nmount = true\n\n", f.display()))
+            .collect();
+        let up = crate::runtime::States::parse(&format!(
+            "{} running\n{} running\n",
+            names::dev("web"),
+            names::mounts("web")
+        ));
+        let wants = wanted_by_web(&ctx, &up, &text);
+        for refused in ["keys", "home"] {
+            let blocked = &wants[refused].1;
+            assert!(
+                matches!(blocked, Some((State::Ended, Some(_)))),
+                "{refused}: {blocked:?}"
+            );
+        }
+        let (want, blocked) = &wants["app"];
+        assert_eq!(*blocked, None);
+        assert_eq!(want.folder, app.canonicalize().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_share_waits_for_its_dev_container_and_the_workspace_for_its_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let (site, app) = (home.join("dev/site"), home.join("dev/app"));
+        std::fs::create_dir_all(&site).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        let _home = crate::shares::TestHome::at(&home);
+        let ctx = ctx_on(dir.path(), crate::runtime::fake_docker(dir.path(), "runc"));
+        let text = format!(
+            "[workspace]\ndir = '{}'\nmount = true\n\n[shares.app]\nfrom = '{}'\nmount = true\n",
+            site.display(),
+            app.display()
+        );
+        let helper_only = crate::runtime::States::parse(&format!(
+            "{} running\n{} exited\n",
+            names::mounts("web"),
+            names::dev("web")
+        ));
+        let wants = wanted_by_web(&ctx, &helper_only, &text);
+        assert_eq!(wants.keys().collect::<Vec<_>>(), [WORKSPACE]);
+        assert_eq!(wants[WORKSPACE].1, None);
+        assert_eq!(wants[WORKSPACE].0.folder, site.canonicalize().unwrap());
+        let wants = wanted_by_web(&ctx, &crate::runtime::States::default(), &text);
+        assert_eq!(wants.keys().collect::<Vec<_>>(), [WORKSPACE]);
+        assert_eq!(wants[WORKSPACE].1, Some((State::Waiting, None)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_has_no_network_and_a_read_only_root_and_on_docker_binds_its_volumes() {
+        let dir = tempfile::tempdir().unwrap();
+        let volumes = [Passing {
+            volume: names::volume("web", "shares"),
+            folder: "/var/lib/v/_data".into(),
+            at: IN_HELPER,
+        }];
+        let podman = Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: None,
+            api: None,
+        };
+        let docker = crate::runtime::fake_docker(dir.path(), "runc");
+        let args = |rt: Runtime| {
+            let ctx = ctx_on(dir.path(), rt);
+            ctx.rt
+                .run_args(&helper_spec(&ctx, "web", &volumes), false)
+                .join(" ")
+        };
+        let (podman, docker) = (args(podman), args(docker));
+        for a in [&podman, &docker] {
+            assert!(a.contains("--network none"), "{a}");
+            assert!(
+                a.contains("--cap-drop ALL --cap-add SYS_ADMIN --cap-add DAC_OVERRIDE --"),
+                "{a}"
+            );
+            assert!(a.contains("--read-only"), "{a}");
+        }
+        let volume = format!("-v {}:{IN_HELPER}:rshared", volumes[0].volume);
+        assert!(podman.contains(&volume), "{podman}");
+        assert!(!docker.contains(&volumes[0].volume), "{docker}");
+        assert!(!podman.contains("type=bind"), "{podman}");
+        let bind = "type=bind,source=/var/lib/v/_data,target=/mnt/shares,bind-propagation=rshared";
+        assert!(docker.contains(bind), "{docker}");
+    }
 }
