@@ -24,6 +24,7 @@ node = "lts"
 
 [workspace]
 dir = "/Users/me/dev/web"     # the project folder, copied in on the first `up`
+# mount = true                # instead: `dir` is mounted at /workspace, both ways (`init --mount`)
 # url = "acme/web"            # instead of `dir`: a remote cloned into the env (`branch = "dev"`)
 # dangerously_pull_on_stop = true   # every stop pulls into the folder, unreviewed
 

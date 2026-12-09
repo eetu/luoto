@@ -306,7 +306,7 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
             .unwrap_or_default(),
     );
     egress_row(name, f, &baseline, &mut rows, &mut j)?;
-    workspace_rows(name, f, &mut rows, &mut j);
+    workspace_rows(&ctx, name, f, dev == "running", &mut rows, &mut j);
     let ca_dir = ctx.paths.env_state(name);
     if let Some(n) = crate::ca::notice(&ca_dir, name) {
         rows.push(("CA", n));
@@ -409,12 +409,17 @@ fn egress_row(
 
 /// Where its workspace comes from and goes back to.
 fn workspace_rows(
+    ctx: &Ctx,
     name: &str,
     f: &EnvConfig,
+    running: bool,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     let ws = &f.workspace;
+    let mounted = ws
+        .mount
+        .then(|| crate::shares::workspace_state(&ctx.paths, name, running));
     j.insert(
         "workspace".into(),
         serde_json::json!({
@@ -422,6 +427,7 @@ fn workspace_rows(
             "remote": ws.url,
             "branch": ws.branch,
             "repos": ws.repos.keys().collect::<Vec<_>>(),
+            "mount": mounted,
         }),
     );
     j.insert("pull_on_stop".into(), ws.dangerously_pull_on_stop.into());
@@ -455,10 +461,13 @@ fn workspace_rows(
                     .to_string()
             },
         ),
-        (Some(dir), _) => (
-            "folder",
-            format!("{dir} (copied in; `umpio pull -e {name}` brings changes back)"),
-        ),
+        (Some(dir), _) => match &mounted {
+            Some(state) => ("folder", format!("{dir} at /workspace: {state}")),
+            None => (
+                "folder",
+                format!("{dir} (copied in; `umpio pull -e {name}` brings changes back)"),
+            ),
+        },
     });
     if ws.dangerously_pull_on_stop {
         rows.push((

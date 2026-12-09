@@ -181,6 +181,8 @@ pub mod vars {
     pub const NET: &str = env_var!("NET");
     /// `startup`: init.sh closes the container's output once ready (Apple).
     pub const OUTPUT: &str = env_var!("OUTPUT");
+    /// `mount` on a dev container whose `/workspace` is a folder of this machine, mounted.
+    pub const WORKSPACE: &str = env_var!("WORKSPACE");
     /// Marks a process the product starts in the env, which its idle check passes over.
     pub const PROBE: &str = env_var!("PROBE");
     /// The names of the env's own variables, in its `env.sh`.

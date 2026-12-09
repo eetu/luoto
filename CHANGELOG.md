@@ -10,7 +10,9 @@ release may break.
 ### Added
 
 - `umpio share add --mount` gives an env a folder of this machine itself, every file, both
-  ways, on podman and Apple's container ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#a-folder-mounted)).
+  ways ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#a-folder-mounted)).
+- `umpio init --mount` mounts the env's folder at `/workspace` instead of copying it in
+  ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#the-envs-own-folder-mounted)).
 
 ### Changed
 

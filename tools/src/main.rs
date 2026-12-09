@@ -155,6 +155,9 @@ enum Cmd {
         gid: u32,
         #[arg(long)]
         read_only: bool,
+        /// Be the client that holds the mount (started by the first `sandbox mount`).
+        #[arg(long)]
+        serve: bool,
     },
     /// Link the umpio briefing and register the MCP server for an agent (used by `umpio agent add`).
     #[command(hide = true)]
@@ -275,7 +278,8 @@ fn main() -> ExitCode {
             uid,
             gid,
             read_only,
-        } => mount::run(&mountpoint, uid, gid, read_only).map(|()| ExitCode::SUCCESS),
+            serve,
+        } => mount::run(&mountpoint, uid, gid, read_only, serve).map(|()| ExitCode::SUCCESS),
         Cmd::Mounts { dir } => mount::list(&dir).map(|()| ExitCode::SUCCESS),
         Cmd::Unmount { dir, names } => mount::unmount(&dir, &names).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),

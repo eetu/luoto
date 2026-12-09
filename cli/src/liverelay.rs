@@ -96,6 +96,9 @@ pub struct LiveStatus {
     /// Why a side ended, as it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When a mount was last found ended: `up` waits past an end from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<DateTime<Utc>>,
 }
 
 /// What [`Check`] makes of a frame from the watching side.

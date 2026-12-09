@@ -332,6 +332,11 @@ pub struct Workspace {
     /// first `up`; `umpio pull` writes back to it. An env has this or `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// `dir` is mounted at `/workspace` instead of copied in (`umpio init --mount`): the env
+    /// reads and writes the folder itself, every file, and there is nothing to pull. Only this
+    /// file sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
     /// A remote cloned into `/workspace` inside the env, through the gate, on the first `up`
     /// (`repos::clone_workspace`): the env has nothing on the host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,13 +361,44 @@ impl Workspace {
     pub fn folder_of(&self, path: &str) -> bool {
         match path.strip_prefix("/workspace/") {
             Some(name) => self.repos.get(name).is_some_and(|r| r.dir.is_some()),
-            None => self.dir.is_some(),
+            None => self.copied().is_some(),
         }
     }
 
     /// Whether a pull has a folder of this machine to write: the env's own, or a repo's.
     pub fn has_folder(&self) -> bool {
-        self.dir.is_some() || self.repos.values().any(|r| r.dir.is_some())
+        self.copied().is_some() || self.repos.values().any(|r| r.dir.is_some())
+    }
+
+    /// The folder of this machine copied into `/workspace`: none when it is mounted there.
+    pub fn copied(&self) -> Option<&str> {
+        self.dir.as_deref().filter(|_| !self.mount)
+    }
+
+    /// `[workspace]` as written: a mounted one is a folder of this machine, with nothing to
+    /// pull and only remotes beside it (a folder there would be copied into it).
+    pub fn check(&self) -> Result<()> {
+        if !self.mount {
+            return Ok(());
+        }
+        if self.dir.is_none() {
+            bail!("[workspace] mount: only a folder of this machine (`dir`) is mounted");
+        }
+        if self.dangerously_pull_on_stop {
+            bail!("[workspace]: a mounted folder has nothing to pull on stop");
+        }
+        if let Some(name) = self
+            .repos
+            .iter()
+            .find_map(|(n, r)| r.dir.as_ref().map(|_| n))
+        {
+            bail!(
+                "[workspace.repos.{}]: beside a mounted folder a repo is a remote; a folder of \
+                 this machine is a share of its own (`umpio share add --mount`)",
+                crate::text::display(name)
+            );
+        }
+        Ok(())
     }
 }
 

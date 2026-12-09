@@ -1,16 +1,19 @@
-//! A mounted share end to end, against the container runtime this build's instance uses
-//! (`umpio-dev`), with its images built (`just images`): `just e2e`. It makes env
-//! `e2e-mount-<pid>` there and a folder of its own in the home folder, and removes both again.
+//! Mounted folders end to end, a share and an env's own folder, against the container runtime
+//! this build's instance uses (`umpio-dev`), with its images built (`just images`): `just
+//! e2e`. Each test makes an env `e2e-<what>-<pid>` there and a folder of its own in the home
+//! folder, and removes both again. The workspace's test sets this build's time to now, which
+//! hands every watcher running it over to a new one, as a rebuild does.
 //!
 //! What only a real env shows: the folder's own files in the env, owned by its user, writes
 //! from either side seen on the other, git agreeing with the index this machine wrote, the
-//! mount back after a stop, and nothing of the folder lost as the share or the env goes.
+//! mount back after a stop, a mount that outlives its watcher, and nothing of the folder lost
+//! as the share or the env goes.
 
 #![cfg(unix)]
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
@@ -71,6 +74,31 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// Its words, each run of space one space: a row wrapped by its table reads as one line.
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A folder of the test's own in the home folder (a mounted folder is in it), holding a git
+/// repository with an ignored `.env` and an ignored build folder.
+fn project(prefix: &str) -> tempfile::TempDir {
+    let home = std::env::var_os("HOME").expect("HOME");
+    let folder = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(home)
+        .unwrap();
+    let f = folder.path();
+    std::fs::write(f.join("a.txt"), "from here\n").unwrap();
+    std::fs::write(f.join(".env"), "TOKEN=x\n").unwrap();
+    std::fs::write(f.join(".gitignore"), "node_modules/\n.env\n").unwrap();
+    std::fs::create_dir_all(f.join("node_modules/dep")).unwrap();
+    std::fs::write(f.join("node_modules/dep/index.js"), "1\n").unwrap();
+    git(f, &["init", "-q"]);
+    git(f, &["add", "-A"]);
+    git(f, &["commit", "-q", "-m", "first"]);
+    folder
+}
+
 /// Removes the env however the test ends.
 struct Env(String);
 
@@ -83,20 +111,8 @@ impl Drop for Env {
 #[test]
 #[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
 fn a_mounted_folder_is_the_same_folder_on_both_sides() {
-    let home = std::env::var_os("HOME").expect("HOME");
-    let folder = tempfile::Builder::new()
-        .prefix("umpio-e2e-mount-")
-        .tempdir_in(home)
-        .unwrap();
+    let folder = project("umpio-e2e-mount-");
     let f = folder.path();
-    std::fs::write(f.join("a.txt"), "from here\n").unwrap();
-    std::fs::write(f.join(".env"), "TOKEN=x\n").unwrap();
-    std::fs::write(f.join(".gitignore"), "node_modules/\n").unwrap();
-    std::fs::create_dir_all(f.join("node_modules/dep")).unwrap();
-    std::fs::write(f.join("node_modules/dep/index.js"), "1\n").unwrap();
-    git(f, &["init", "-q"]);
-    git(f, &["add", "-A"]);
-    git(f, &["commit", "-q", "-m", "first"]);
 
     let env = Env(format!("e2e-mount-{}", std::process::id()));
     let e = env.0.as_str();
@@ -200,4 +216,110 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
     drop(env);
     assert!(f.join("a.txt").exists() && f.join(".git/HEAD").exists());
     assert!(f.join("node_modules/dep/index.js").exists());
+}
+
+#[test]
+#[ignore = "needs a container runtime and umpio's images; run with `just e2e`"]
+fn a_mounted_workspace_is_the_folder_itself_and_outlives_its_watcher() {
+    let folder = project("umpio-e2e-workspace-");
+    let f = folder.path();
+    let env = Env(format!("e2e-workspace-{}", std::process::id()));
+    let e = env.0.as_str();
+    said(
+        &[
+            "init",
+            &f.to_string_lossy(),
+            "--name",
+            e,
+            "--mount",
+            "--yes",
+        ],
+        0,
+    );
+
+    // In place once `up` returns: every file of the folder, owned by the env's user.
+    let listed = sh(
+        e,
+        "cd /workspace && cat a.txt .env node_modules/dep/index.js && stat -c %u a.txt",
+    );
+    assert!(
+        listed.contains("from here") && listed.contains("TOKEN=x") && listed.ends_with("1000\n"),
+        "{listed}"
+    );
+    eventually("status says it is mounted", || {
+        let status = flat(&said(&["status", "-e", e], 0));
+        (!status.contains("at /workspace: mounted")).then_some(status)
+    });
+
+    // git there agrees with the index written here; writes cross both ways, with no pull.
+    let porcelain = sh(e, "git -C /workspace status --porcelain");
+    assert_eq!(porcelain.trim(), "", "a clean tree reads as clean");
+    sh(e, "echo from the env > /workspace/b.txt");
+    assert_eq!(
+        std::fs::read_to_string(f.join("b.txt")).unwrap(),
+        "from the env\n"
+    );
+    std::fs::write(f.join("a.txt"), "edited here\n").unwrap();
+    eventually("an edit here shows there", || {
+        let seen = peek(e, "cat /workspace/a.txt");
+        (!seen.contains("edited here")).then_some(seen)
+    });
+    let pulled = flat(&said(&["pull", "-e", e], 0));
+    assert!(
+        pulled.contains("what it writes is there already"),
+        "{pulled}"
+    );
+
+    // A new watcher takes the mount over: what reads the folder meanwhile goes on.
+    let handovers = || {
+        said(&["logs", "watcher"], 0)
+            .matches("handing over to")
+            .count()
+    };
+    let before = handovers();
+    let reader = std::thread::spawn({
+        let e = e.to_string();
+        move || {
+            let script = "cd /workspace && i=0; while [ $i -lt 30 ]; do \
+                          cat a.txt > /dev/null || exit 1; i=$((i+1)); sleep 0.5; done; echo held";
+            let out = umpio(&["shell", "-e", &e, "--", "sh", "-c", script]);
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        }
+    });
+    std::fs::File::open(UMPIO)
+        .unwrap()
+        .set_modified(SystemTime::now())
+        .unwrap();
+    eventually("the watcher hands over", || {
+        let n = handovers();
+        (n <= before).then(|| format!("{n} handovers"))
+    });
+    sh(e, "echo after > /workspace/c.txt");
+    assert_eq!(std::fs::read_to_string(f.join("c.txt")).unwrap(), "after\n");
+    std::fs::write(f.join("a.txt"), "edited again\n").unwrap();
+    eventually("an edit here shows there through the new watcher", || {
+        let seen = peek(e, "cat /workspace/a.txt");
+        (!seen.contains("edited again")).then_some(seen)
+    });
+    let read = reader.join().unwrap();
+    assert!(read.contains("held"), "{read}");
+
+    // A stop ends the mount; `up` mounts it again before it returns.
+    said(&["down", "-e", e], 0);
+    said(&["up", "-e", e], 0);
+    let again = sh(e, "cat /workspace/a.txt");
+    assert!(again.contains("edited again"), "{again}");
+
+    // The env goes while it is mounted: the folder stays whole.
+    drop(env);
+    for kept in [
+        "a.txt",
+        "b.txt",
+        "c.txt",
+        ".env",
+        ".git/HEAD",
+        "node_modules/dep/index.js",
+    ] {
+        assert!(f.join(kept).exists(), "{kept}");
+    }
 }

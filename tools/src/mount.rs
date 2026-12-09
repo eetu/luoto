@@ -9,21 +9,31 @@
 //! names and attributes for [`TTL`] and nothing else. A file opened only to be read is opened
 //! on the server at its first read (gVisor opens each file it looks at, and reads few), and
 //! before a name of it is removed or replaced here. Every request waits at most [`DEADLINE`]
-//! for its answer, and the stream's end unmounts the folder.
+//! for a stream and as long for its answer.
+//!
+//! The mount outlives any one stream, so a new watcher (umpio upgraded, rebuilt) takes it over
+//! and nothing using the folder sees it go: the client is a process in a session of its own
+//! (`--serve`), and each `sandbox mount` hands it its stdin and stdout, the latest in place of
+//! the one before. A file open on an ended stream is opened again on the new one.
 
 use std::path::Path;
 
 use anyhow::Result;
 
-/// Mount the folder the server on stdin and stdout serves at `mountpoint`, until the stream
-/// ends.
+/// Mount the folder the server on stdin and stdout serves at `mountpoint`, or hand the
+/// stream to the client mounted there already, until the stream ends. With `serve`, be that
+/// client.
 #[cfg(target_os = "linux")]
-pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
-    linux::run(mountpoint, uid, gid, read_only)
+pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool, serve: bool) -> Result<()> {
+    if serve {
+        linux::serve(mountpoint, uid, gid, read_only)
+    } else {
+        linux::run(mountpoint, uid, gid, read_only)
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn run(_mountpoint: &Path, _uid: u32, _gid: u32, _read_only: bool) -> Result<()> {
+pub fn run(_mountpoint: &Path, _uid: u32, _gid: u32, _read_only: bool, _serve: bool) -> Result<()> {
     anyhow::bail!("a served mount is Linux's only")
 }
 
@@ -57,11 +67,17 @@ pub fn unmount(_dir: &Path, _names: &[String]) -> Result<()> {
 mod linux {
     use std::collections::{HashMap, HashSet};
     use std::ffi::{CString, OsStr};
+    use std::io::{BufReader, Read as _};
+    use std::net::Shutdown;
+    use std::os::fd::{AsFd as _, AsRawFd as _};
+    use std::os::linux::net::SocketAddrExt as _;
     use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
     use std::path::Path;
+    use std::process::Stdio;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use anyhow::{Context, Result, bail};
     use fuser::{
@@ -85,7 +101,8 @@ mod linux {
     /// The most names kept as not there: past it, one isn't kept.
     const NEGATIVES_MAX: usize = 1 << 16;
 
-    /// How long a request waits for its answer before the env gets an error.
+    /// How long a request waits for a stream to the server, and then for its answer, before
+    /// the env gets an error.
     const DEADLINE: Duration = Duration::from_secs(30);
 
     /// Threads taking the kernel's requests, each waiting on at most one answer.
@@ -94,39 +111,177 @@ mod linux {
     // Each thread waits on one answer, and `opendir` reads its listing on one of them.
     const _: () = assert!(THREADS < mount::IN_FLIGHT_MAX);
 
+    /// What the client says on stdout once it has mounted, before it closes it.
+    const READY: &str = "ready";
+
+    /// Whether a mount of type `kind` from `source`, as mountinfo names them, is one of this
+    /// client's: the kernel types a mount fuser makes `fuse`, its source the name it was
+    /// given (`fuse.<name>` comes only through fusermount).
+    fn ours(kind: &str, source: &str) -> bool {
+        let name = shared::identity::NAME;
+        kind.strip_prefix("fuse.") == Some(name) || (kind == "fuse" && source == name)
+    }
+
+    /// The abstract socket the client of `mountpoint` takes streams on: it needs no folder,
+    /// and goes with the client.
+    fn socket(mountpoint: &Path) -> Result<SocketAddr> {
+        use sha2::Digest as _;
+        let digest = sha2::Sha256::digest(mountpoint.as_os_str().as_bytes());
+        let name = format!(
+            "{}-mount-{}",
+            shared::identity::NAME,
+            hex::encode(&digest[..16])
+        );
+        SocketAddr::from_abstract_name(name).context("can't name the mount's socket")
+    }
+
     pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
-        // What an ended client left there answers nothing: this one takes its place.
-        detach(mountpoint);
+        let at = socket(mountpoint)?;
+        let conn = match UnixStream::connect_addr(&at) {
+            Ok(c) => c,
+            Err(_) => {
+                start(mountpoint, uid, gid, read_only)?;
+                UnixStream::connect_addr(&at).context("the mount's client took no stream")?
+            }
+        };
+        eprintln!("{}", mount::MOUNTED);
+        relay(&conn)
+    }
+
+    /// Start the client of `mountpoint` in a session of its own, so it outlives this stream,
+    /// and wait until it has mounted.
+    fn start(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
+        use std::os::unix::process::CommandExt as _;
+        let mut c = std::process::Command::new(std::env::current_exe()?);
+        c.arg("mount")
+            .arg(mountpoint)
+            .args([
+                "--uid",
+                &uid.to_string(),
+                "--gid",
+                &gid.to_string(),
+                "--serve",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if read_only {
+            c.arg("--read-only");
+        }
+        // SAFETY: only setsid, between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        let mut child = c.spawn().context("can't start the mount's client")?;
+        let mut said = String::new();
+        if let Some(mut out) = child.stdout.take() {
+            // Until it closes its stdout, once it has mounted, or ends.
+            let _ = out.read_to_string(&mut said);
+        }
+        match said.trim() {
+            READY => Ok(()),
+            "" => bail!("the mount's client ended ({})", child.wait()?),
+            why => {
+                let _ = child.wait();
+                bail!("{why}")
+            }
+        }
+    }
+
+    /// Join stdin and stdout to `conn` until the client ends this stream: once the server's
+    /// side ends, or the client takes another.
+    fn relay(conn: &UnixStream) -> Result<()> {
+        let up = conn.try_clone()?;
+        let stdin = std::fs::File::from(std::io::stdin().as_fd().try_clone_to_owned()?);
+        std::thread::spawn(move || {
+            let _ = pump(stdin, &up);
+            let _ = up.shutdown(Shutdown::Write);
+        });
+        let stdout = std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?);
+        let _ = pump(conn, stdout);
+        Ok(())
+    }
+
+    /// `from` into `to` until `from` ends, by reads and writes. Not `std::io::copy`: it
+    /// splices, and a splice from the stream's socket in a `podman exec`'s first second
+    /// gave 0, which it takes for the end, while the client still held the other end.
+    fn pump(mut from: impl std::io::Read, mut to: impl std::io::Write) -> std::io::Result<()> {
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = match from.read(&mut buf) {
+                Ok(0) => return Ok(()),
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            to.write_all(&buf[..n])?;
+        }
+    }
+
+    /// `sandbox mount --serve`: mount, say so on stdout and close it, then take each stream
+    /// to the server that `run` hands over, until the folder is unmounted.
+    pub fn serve(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
+        let session = match mount_at(mountpoint, uid, gid, read_only) {
+            Ok(s) => s,
+            Err(e) => {
+                println!("{e:#}");
+                return Err(e);
+            }
+        };
+        println!("{READY}");
+        // The process that started this one reads until stdout closes.
+        if let Ok(null) = std::fs::File::open("/dev/null") {
+            // SAFETY: two open descriptors.
+            unsafe { libc::dup2(null.as_raw_fd(), 1) };
+        }
+        match session {
+            Some(s) => s.run().context("the mount ended"),
+            // Another client took the mount point's socket first: that one serves it.
+            None => Ok(()),
+        }
+    }
+
+    /// The mount at `mountpoint`, with its socket taking streams; none when another client
+    /// holds that socket.
+    fn mount_at(
+        mountpoint: &Path,
+        uid: u32,
+        gid: u32,
+        read_only: bool,
+    ) -> Result<Option<fuser::Session<Fs>>> {
+        let listener = match UnixListener::bind_addr(&socket(mountpoint)?) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Ok(None),
+            Err(e) => return Err(e).context("can't take streams for the mount"),
+        };
+        // What an ended client left there answers nothing: this one takes its place. Only a
+        // mount of this client's kind: the folder may be a volume's own mount point.
+        for _ in 0..8 {
+            if !ours_at(mountpoint) || !detach(mountpoint) {
+                break;
+            }
+        }
         std::fs::create_dir_all(mountpoint)
             .with_context(|| format!("can't make {}", mountpoint.display()))?;
-        let rpc = Arc::new(Rpc::default());
         let (notices, told) = mpsc::channel();
-        {
-            let rpc = rpc.clone();
-            let at = mountpoint.to_path_buf();
-            std::thread::spawn(move || read_answers(&rpc, &at, &notices));
-        }
-        let watched = match rpc.call(Op::Hello { v: mount::VERSION }, &[]) {
-            Ok((Reply::Hello { v, watching }, _)) if v >= 1 => watching,
-            Ok((other, _)) => bail!("the server answered hello with {other:?}"),
-            Err(e) => bail!("the server didn't answer hello: {e:?}"),
-        };
+        let rpc = Arc::new(Rpc::new(notices));
         let nodes = Arc::new(Mutex::new(Nodes::default()));
         let fs = Fs {
-            rpc,
+            rpc: rpc.clone(),
             uid,
             gid,
             nodes: nodes.clone(),
             dirs: Mutex::new(HashMap::new()),
             next_dir: AtomicU64::new(1),
             files: Mutex::new(Files::default()),
-            watched,
-            ttl: if watched { WATCHED_TTL } else { TTL },
         };
         let mut config = Config::default();
         config.mount_options = vec![
-            MountOption::FSName("umpio".into()),
-            MountOption::Subtype("umpio".into()),
+            MountOption::FSName(shared::identity::NAME.into()),
+            MountOption::Subtype(shared::identity::NAME.into()),
             MountOption::DefaultPermissions,
             MountOption::NoDev,
             MountOption::NoSuid,
@@ -142,12 +297,45 @@ mod linux {
         config.clone_fd = true;
         let session = fuser::Session::new(fs, mountpoint, &config)
             .with_context(|| format!("can't mount at {}", mountpoint.display()))?;
-        eprintln!("{}", mount::MOUNTED);
         let notifier = session.notifier();
-        // Its own thread: an invalidation may wait on a request the answers' reader completes.
+        // Its own thread: an invalidation may wait on a request a stream's reader completes.
         std::thread::spawn(move || drop_changed(&nodes, &notifier, &told));
-        session.run().context("the mount ended")?;
-        Ok(())
+        std::thread::spawn(move || take_streams(&rpc, &listener));
+        Ok(Some(session))
+    }
+
+    /// Each stream `run` hands over from a process of this client's own user, in place of
+    /// the one before.
+    fn take_streams(rpc: &Arc<Rpc>, listener: &UnixListener) {
+        // SAFETY: takes nothing, can't fail.
+        let me = unsafe { libc::geteuid() };
+        for conn in listener.incoming().flatten() {
+            if peer_uid(&conn) == Some(me) {
+                let rpc = rpc.clone();
+                std::thread::spawn(move || rpc.link(conn));
+            }
+        }
+    }
+
+    /// The user of the process at the other end of `conn`.
+    fn peer_uid(conn: &UnixStream) -> Option<u32> {
+        let mut cred = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+        // SAFETY: `cred` is a ucred and `len` its size.
+        let r = unsafe {
+            libc::getsockopt(
+                conn.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &raw mut len,
+            )
+        };
+        (r == 0).then_some(cred.uid)
     }
 
     /// What the server tells changed, dropped from what the kernel keeps.
@@ -182,71 +370,259 @@ mod linux {
         }
     }
 
-    // ----- the stream -----
+    // ----- the streams -----
 
     type Answer = (Reply, Vec<u8>);
 
-    #[derive(Default)]
+    /// A stream to the server, numbered in the order it came.
+    struct Link {
+        id: u64,
+        out: UnixStream,
+    }
+
+    struct Waiting {
+        link: u64,
+        tx: mpsc::SyncSender<Answer>,
+    }
+
+    /// A handle the server on stream `link` gave: no other stream's server knows it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct Handle {
+        link: u64,
+        h: u64,
+    }
+
+    /// Why a request has no answer.
+    #[derive(Debug)]
+    enum Fail {
+        Errno(Errno),
+        /// Not sent: the stream its handle is of has ended.
+        Moved,
+        /// Sent, and its stream ended before the answer came.
+        Lost,
+    }
+
+    impl From<Errno> for Fail {
+        fn from(e: Errno) -> Fail {
+            Fail::Errno(e)
+        }
+    }
+
+    impl From<Fail> for Errno {
+        fn from(f: Fail) -> Errno {
+            match f {
+                Fail::Errno(e) => e,
+                Fail::Moved | Fail::Lost => Errno::EIO,
+            }
+        }
+    }
+
+    /// Whether `op` may go again once the stream it went on ended before its answer: it
+    /// changes nothing that answer would tell of.
+    fn repeatable(op: &Op) -> bool {
+        matches!(
+            op,
+            Op::Stat { .. }
+                | Op::FStat { .. }
+                | Op::Readlink { .. }
+                | Op::StatFs
+                | Op::OpenDir { .. }
+                | Op::ReadDir { .. }
+                | Op::Read { .. }
+                | Op::Open {
+                    access: Access::Read,
+                    truncate: false,
+                    ..
+                }
+        )
+    }
+
     struct Rpc {
-        out: Mutex<Option<std::io::Stdout>>,
-        waiting: Mutex<HashMap<u64, mpsc::SyncSender<Answer>>>,
+        /// The stream requests go on, the latest handed over.
+        link: Mutex<Option<Link>>,
+        /// Told when a stream is taken.
+        linked: Condvar,
+        waiting: Mutex<HashMap<u64, Waiting>>,
         next: AtomicU64,
-        gone: AtomicBool,
+        links: AtomicU64,
+        /// The latest stream's server tells what changes on its side.
+        watched: AtomicBool,
+        notices: mpsc::Sender<Reply>,
     }
 
     impl Rpc {
+        fn new(notices: mpsc::Sender<Reply>) -> Rpc {
+            Rpc {
+                link: Mutex::new(None),
+                linked: Condvar::new(),
+                waiting: Mutex::new(HashMap::new()),
+                next: AtomicU64::new(0),
+                links: AtomicU64::new(0),
+                watched: AtomicBool::new(false),
+                notices,
+            }
+        }
+
+        fn watched(&self) -> bool {
+            self.watched.load(Ordering::SeqCst)
+        }
+
+        /// Whether stream `link` is the one requests go on.
+        fn current(&self, link: u64) -> bool {
+            lock(&self.link).as_ref().is_some_and(|l| l.id == link)
+        }
+
         /// `op`'s answer, a failure as its errno.
         fn call(&self, op: Op, data: &[u8]) -> Result<Answer, Errno> {
-            if self.gone.load(Ordering::SeqCst) {
-                return Err(Errno::ENOTCONN);
+            self.call_link(op, data).map(|(a, _)| a)
+        }
+
+        /// [`Rpc::call`], and the stream that answered.
+        fn call_link(&self, op: Op, data: &[u8]) -> Result<(Answer, u64), Errno> {
+            let again = repeatable(&op).then(|| op.clone());
+            match (self.send(None, op, data), again) {
+                (Err(Fail::Lost), Some(op)) => self.send(None, op, data),
+                (r, _) => r,
             }
+            .map_err(Errno::from)
+        }
+
+        /// `op` on `h`'s stream: [`Fail::Moved`] once that has ended.
+        fn call_on(&self, h: Handle, op: Op, data: &[u8]) -> Result<Answer, Fail> {
+            self.send(Some(h.link), op, data).map(|(a, _)| a)
+        }
+
+        /// Send `op` on the stream requests go on (only if that is `on`), waiting for one if
+        /// there is none, and wait for its answer.
+        fn send(&self, on: Option<u64>, op: Op, data: &[u8]) -> Result<(Answer, u64), Fail> {
             // From 1: id 0 is a notice's.
             let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
             let (tx, rx) = mpsc::sync_channel(1);
-            lock(&self.waiting).insert(id, tx);
-            let sent = {
-                let mut out = lock(&self.out);
-                let w = out.get_or_insert_with(std::io::stdout);
-                mount::write_frame(w, &mount::Request { id, op }, data)
+            let link = {
+                let deadline = Instant::now() + DEADLINE;
+                let mut held = lock(&self.link);
+                while held.is_none() && on.is_none() {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(Fail::Errno(Errno::ENOTCONN));
+                    }
+                    held = self
+                        .linked
+                        .wait_timeout(held, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+                let Some(l) = held.as_mut().filter(|l| on.is_none_or(|o| o == l.id)) else {
+                    return Err(Fail::Moved);
+                };
+                lock(&self.waiting).insert(id, Waiting { link: l.id, tx });
+                if mount::write_frame(&mut l.out, &mount::Request { id, op }, data).is_err() {
+                    lock(&self.waiting).remove(&id);
+                    // A stream that takes nothing ends, as its reader then sees.
+                    let _ = l.out.shutdown(Shutdown::Both);
+                    return Err(Fail::Lost);
+                }
+                l.id
             };
-            if sent.is_err() {
-                lock(&self.waiting).remove(&id);
-                return Err(Errno::ENOTCONN);
-            }
             match rx.recv_timeout(DEADLINE) {
-                Ok((Reply::Failed { e }, _)) => Err(errno(e)),
-                Ok(answer) => Ok(answer),
+                Ok((Reply::Failed { e }, _)) => Err(Fail::Errno(errno(e))),
+                Ok(answer) => Ok((answer, link)),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     lock(&self.waiting).remove(&id);
-                    Err(Errno::ETIMEDOUT)
+                    Err(Fail::Errno(Errno::ETIMEDOUT))
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => Err(Errno::ENOTCONN),
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(Fail::Lost),
             }
+        }
+
+        /// Take `conn` as the stream requests go on, once its server answered hello, in place
+        /// of the one before (unless a later one was taken meanwhile). What the kernel keeps
+        /// is dropped: changes between the two went untold.
+        fn link(self: Arc<Self>, conn: UnixStream) {
+            let id = self.links.fetch_add(1, Ordering::SeqCst) + 1;
+            let Ok(reader) = conn.try_clone() else {
+                return;
+            };
+            if conn.set_write_timeout(Some(DEADLINE)).is_err() {
+                return;
+            }
+            {
+                let rpc = self.clone();
+                std::thread::spawn(move || rpc.read(id, reader));
+            }
+            let mut out = conn;
+            let hello = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+            let (tx, rx) = mpsc::sync_channel(1);
+            lock(&self.waiting).insert(hello, Waiting { link: id, tx });
+            let request = mount::Request {
+                id: hello,
+                op: Op::Hello { v: mount::VERSION },
+            };
+            let answer = match mount::write_frame(&mut out, &request, &[]) {
+                Ok(()) => rx.recv_timeout(DEADLINE).ok(),
+                Err(_) => None,
+            };
+            let watching = match answer {
+                Some((Reply::Hello { v, watching }, _)) if v >= 1 => watching,
+                _ => {
+                    lock(&self.waiting).remove(&hello);
+                    let _ = out.shutdown(Shutdown::Both);
+                    return;
+                }
+            };
+            {
+                let mut held = lock(&self.link);
+                if held.as_ref().is_some_and(|l| l.id > id) {
+                    let _ = out.shutdown(Shutdown::Both);
+                    return;
+                }
+                self.watched.store(watching, Ordering::SeqCst);
+                if let Some(before) = held.replace(Link { id, out }) {
+                    let _ = before.out.shutdown(Shutdown::Both);
+                }
+            }
+            self.linked.notify_all();
+            let _ = self.notices.send(Reply::LostTrack);
+        }
+
+        /// Hand each answer on stream `link` to the request waiting for it, and each notice
+        /// on; at its end, fail what still waits on it.
+        fn read(&self, link: u64, from: UnixStream) {
+            let mut from = BufReader::with_capacity(1 << 16, from);
+            let mut buf = Vec::new();
+            while let Ok(Some(frame)) = mount::read_frame(&mut from, &mut buf) {
+                let Ok(resp) = frame.response() else { break };
+                if resp.id == mount::NOTICE {
+                    let _ = self.notices.send(resp.reply);
+                    continue;
+                }
+                let mut waiting = lock(&self.waiting);
+                if waiting.get(&resp.id).is_some_and(|w| w.link == link)
+                    && let Some(w) = waiting.remove(&resp.id)
+                {
+                    let _ = w.tx.try_send((resp.reply, frame.data.to_vec()));
+                }
+            }
+            // The process that handed it over ends with it.
+            let _ = from.get_ref().shutdown(Shutdown::Both);
+            {
+                let mut held = lock(&self.link);
+                if held.as_ref().is_some_and(|l| l.id == link) {
+                    held.take();
+                }
+            }
+            lock(&self.waiting).retain(|_, w| w.link != link);
         }
     }
 
-    /// Hand each answer to the request waiting for it, and each notice to `notices`; at the
-    /// stream's end, fail what still waits and unmount.
-    fn read_answers(rpc: &Rpc, mountpoint: &Path, notices: &mpsc::Sender<Reply>) {
-        let mut stdin = std::io::stdin().lock();
-        let mut buf = Vec::new();
-        while let Ok(Some(frame)) = mount::read_frame(&mut stdin, &mut buf) {
-            let Ok(resp) = frame.response() else { break };
-            if resp.id == mount::NOTICE {
-                let _ = notices.send(resp.reply);
-                continue;
-            }
-            let tx = lock(&rpc.waiting).remove(&resp.id);
-            if let Some(tx) = tx {
-                let _ = tx.try_send((resp.reply, frame.data.to_vec()));
-            }
-        }
-        rpc.gone.store(true, Ordering::SeqCst);
-        lock(&rpc.waiting).clear();
-        detach(mountpoint);
-        // Nothing answers the mount now: ending closes it for every process with a file
-        // open there, which a detach alone leaves waiting.
-        std::process::exit(0);
+    /// Whether the top mount at `at` is one of this client's.
+    fn ours_at(at: &Path) -> bool {
+        mounts().is_ok_and(|m| {
+            m.iter()
+                .rev()
+                .find(|(p, _)| p == at)
+                .is_some_and(|(_, o)| *o)
+        })
     }
 
     /// Detach what is mounted at `at`, if anything is.
@@ -258,14 +634,33 @@ mod linux {
         unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) == 0 }
     }
 
-    /// Where each mount this process sees is, as `/proc/self/mountinfo` lists them.
-    fn mount_points() -> Result<Vec<std::path::PathBuf>> {
+    /// Where each mount this process sees is and whether it is this client's, in the order
+    /// `/proc/self/mountinfo` lists them (one mounted over another after it).
+    fn mounts() -> Result<Vec<(std::path::PathBuf, bool)>> {
         let text = std::fs::read_to_string("/proc/self/mountinfo")
             .context("can't read /proc/self/mountinfo")?;
-        Ok(text
-            .lines()
-            .filter_map(|l| l.split(' ').nth(4))
-            .map(|p| std::path::PathBuf::from(unescape(p)))
+        Ok(text.lines().filter_map(mount_line).collect())
+    }
+
+    /// A mountinfo line's mount point, and whether the mount is this client's: its type and
+    /// source follow the `-` that ends the optional fields.
+    fn mount_line(line: &str) -> Option<(std::path::PathBuf, bool)> {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let at = fields.get(4)?;
+        let mut after = fields.iter().skip(6).skip_while(|f| **f != "-").skip(1);
+        let (kind, source) = (after.next()?, after.next()?);
+        Some((
+            std::path::PathBuf::from(unescape(at)),
+            ours(&unescape(kind), &unescape(source)),
+        ))
+    }
+
+    /// Where each of this client's mounts is.
+    fn mount_points() -> Result<Vec<std::path::PathBuf>> {
+        Ok(mounts()?
+            .into_iter()
+            .filter(|(_, o)| *o)
+            .map(|(p, _)| p)
             .collect())
     }
 
@@ -641,9 +1036,6 @@ mod linux {
         dirs: Mutex<HashMap<u64, OpenDir>>,
         next_dir: AtomicU64,
         files: Mutex<Files>,
-        /// The server tells what changes on its side.
-        watched: bool,
-        ttl: Duration,
     }
 
     struct OpenDir {
@@ -661,7 +1053,10 @@ mod linux {
     struct OpenFile {
         node: u64,
         /// The server's handle, once it has opened the file.
-        server: Option<u64>,
+        server: Option<Handle>,
+        /// How it was opened, to open it again on another stream.
+        access: Access,
+        append: bool,
     }
 
     struct Listing {
@@ -671,6 +1066,11 @@ mod linux {
     }
 
     impl Fs {
+        /// How long the kernel keeps what it is told.
+        fn ttl(&self) -> Duration {
+            if self.rpc.watched() { WATCHED_TTL } else { TTL }
+        }
+
         fn path(&self, id: INodeNo) -> Result<String, Errno> {
             lock(&self.nodes).path(id.0)
         }
@@ -722,13 +1122,13 @@ mod linux {
                 return reply.error(Errno::EINVAL);
             };
             let id = lock(&self.nodes).remember(parent.0, text, attr);
-            reply.entry(&self.ttl, &self.attr(id, attr), Generation(0));
+            reply.entry(&self.ttl(), &self.attr(id, attr), Generation(0));
         }
 
         /// What the kernel keeps open: a file's contents or a folder's listing, while the server
         /// tells what changes.
         fn kept(&self, dir: bool) -> FopenFlags {
-            match (self.watched, dir) {
+            match (self.rpc.watched(), dir) {
                 (false, _) => FopenFlags::empty(),
                 (true, false) => FopenFlags::FOPEN_KEEP_CACHE,
                 (true, true) => FopenFlags::FOPEN_KEEP_CACHE | FopenFlags::FOPEN_CACHE_DIR,
@@ -736,51 +1136,91 @@ mod linux {
         }
 
         /// This side's handle of an open of `node`: of the server's, or of none yet.
-        fn hold(&self, node: u64, server: Option<u64>) -> FileHandle {
+        fn hold(
+            &self,
+            node: u64,
+            server: Option<Handle>,
+            access: Access,
+            append: bool,
+        ) -> FileHandle {
             let fh = {
                 let mut files = lock(&self.files);
                 files.next += 1;
                 let fh = files.next;
-                files.at.insert(fh, OpenFile { node, server });
+                files.at.insert(
+                    fh,
+                    OpenFile {
+                        node,
+                        server,
+                        access,
+                        append,
+                    },
+                );
                 fh
             };
             lock(&self.nodes).opened(node, fh);
             FileHandle(fh)
         }
 
-        /// The server's handle of `fh`, if it has one.
-        fn opened(&self, fh: u64) -> Option<u64> {
-            lock(&self.files).at.get(&fh).and_then(|f| f.server)
+        /// The server's handle of `fh`, if it has one on the stream requests go on.
+        fn opened(&self, fh: u64) -> Option<Handle> {
+            let h = lock(&self.files).at.get(&fh).and_then(|f| f.server)?;
+            self.rpc.current(h.link).then_some(h)
         }
 
-        /// The server's handle of `fh`, opened there to read if it has none yet.
-        fn server(&self, fh: FileHandle) -> Result<u64, Errno> {
-            let node = match lock(&self.files).at.get(&fh.0) {
-                Some(OpenFile {
-                    server: Some(h), ..
-                }) => return Ok(*h),
-                Some(f) => f.node,
+        /// The server's handle of `fh`, opened there if it has none on the stream requests go
+        /// on: to read, the first time, or again as it was opened (any truncation done).
+        fn server(&self, fh: FileHandle) -> Result<Handle, Errno> {
+            let (node, held, access, append) = match lock(&self.files).at.get(&fh.0) {
+                Some(f) => (f.node, f.server, f.access, f.append),
                 None => return Err(Errno::EBADF),
             };
+            if let Some(h) = held.filter(|h| self.rpc.current(h.link)) {
+                return Ok(h);
+            }
             let op = Op::Open {
                 path: self.path(INodeNo(node))?,
-                access: Access::Read,
-                append: false,
+                access,
+                append,
                 truncate: false,
             };
-            let h = match self.rpc.call(op, &[])? {
-                (Reply::Opened { h, .. }, _) => h,
+            let h = match self.rpc.call_link(op, &[])? {
+                ((Reply::Opened { h, .. }, _), link) => Handle { link, h },
                 _ => return Err(Errno::EIO),
             };
-            // Another read may have opened it meanwhile, or the env closed it.
-            let kept = lock(&self.files)
-                .at
-                .get_mut(&fh.0)
-                .map(|f| *f.server.get_or_insert(h));
+            // Another request may have opened it meanwhile, or the env closed it.
+            let kept = {
+                let mut files = lock(&self.files);
+                files.at.get_mut(&fh.0).map(|f| match f.server {
+                    Some(k) if k.link == h.link => k,
+                    _ => *f.server.insert(h),
+                })
+            };
             if kept != Some(h) {
-                let _ = self.rpc.call(Op::Close { h }, &[]);
+                let _ = self.rpc.call_on(h, Op::Close { h: h.h }, &[]);
             }
             kept.ok_or(Errno::EBADF)
+        }
+
+        /// `op` on the server's handle of `fh`, opened again on a new stream once its own has
+        /// ended.
+        fn on_file(
+            &self,
+            fh: FileHandle,
+            op: impl Fn(u64) -> Op,
+            data: &[u8],
+        ) -> Result<Answer, Errno> {
+            for _ in 0..2 {
+                let h = self.server(fh)?;
+                let op = op(h.h);
+                let again = repeatable(&op);
+                match self.rpc.call_on(h, op, data) {
+                    Err(Fail::Moved) => continue,
+                    Err(Fail::Lost) if again => continue,
+                    r => return r.map_err(Errno::from),
+                }
+            }
+            Err(Errno::EIO)
         }
 
         /// What `name` in `parent` leads to, as the kernel was told.
@@ -837,15 +1277,24 @@ mod linux {
         }
 
         fn list(&self, id: u64) -> Result<Listing, Errno> {
+            // A listing cut short by a new stream is read again on it.
+            match self.list_once(id) {
+                Err(Fail::Moved | Fail::Lost) => self.list_once(id),
+                r => r,
+            }
+            .map_err(Errno::from)
+        }
+
+        fn list_once(&self, id: u64) -> Result<Listing, Fail> {
             let path = self.path(INodeNo(id))?;
-            let h = match self.rpc.call(Op::OpenDir { path }, &[])? {
-                (Reply::Opened { h, .. }, _) => h,
-                _ => return Err(Errno::EIO),
+            let h = match self.rpc.call_link(Op::OpenDir { path }, &[])? {
+                ((Reply::Opened { h, .. }, _), link) => Handle { link, h },
+                _ => return Err(Fail::Errno(Errno::EIO)),
             };
             let mut entries = Vec::new();
             let read = loop {
                 let from = entries.len() as u64;
-                match self.rpc.call(Op::ReadDir { h, from }, &[]) {
+                match self.rpc.call_on(h, Op::ReadDir { h: h.h, from }, &[]) {
                     Ok((Reply::Entries { entries: page, end }, _)) => {
                         let none = page.is_empty();
                         entries.extend(page);
@@ -853,11 +1302,11 @@ mod linux {
                             break Ok(());
                         }
                     }
-                    Ok(_) => break Err(Errno::EIO),
+                    Ok(_) => break Err(Fail::Errno(Errno::EIO)),
                     Err(e) => break Err(e),
                 }
             };
-            let _ = self.rpc.call(Op::Close { h }, &[]);
+            let _ = self.rpc.call_on(h, Op::Close { h: h.h }, &[]);
             read?;
             let parent = lock(&self.nodes).at.get(&id).map_or(ROOT, |n| n.parent);
             Ok(Listing {
@@ -968,11 +1417,11 @@ mod linux {
                 // Node 0: the kernel keeps that the name isn't there.
                 Err(e)
                     if e == Errno::ENOENT
-                        && self.watched
+                        && self.rpc.watched()
                         && lock(&self.nodes)
                             .not_there(parent.0, name_of(name).unwrap_or_default()) =>
                 {
-                    reply.entry(&self.ttl, &self.attr(0, &blank()), Generation(0));
+                    reply.entry(&self.ttl(), &self.attr(0, &blank()), Generation(0));
                 }
                 Err(e) => reply.error(e),
             }
@@ -983,10 +1432,10 @@ mod linux {
         }
 
         fn getattr(&self, _req: &Request, ino: INodeNo, fh: Option<FileHandle>, reply: ReplyAttr) {
-            let fstat = |h: u64| match self.rpc.call(Op::FStat { h }, &[]) {
+            let fstat = |h: Handle| match self.rpc.call_on(h, Op::FStat { h: h.h }, &[]) {
                 Ok((Reply::Attr { attr }, _)) => Ok(attr),
                 Ok(_) => Err(Errno::EIO),
-                Err(e) => Err(e),
+                Err(e) => Err(Errno::from(e)),
             };
             // `fstat` comes without its handle: a file no name leads to answers by one it has.
             let attr = match fh.and_then(|h| self.opened(h.0)) {
@@ -998,7 +1447,7 @@ mod linux {
                 }),
             };
             match attr {
-                Ok(attr) => reply.attr(&self.ttl, &self.attr(ino.0, &attr)),
+                Ok(attr) => reply.attr(&self.ttl(), &self.attr(ino.0, &attr)),
                 Err(e) => reply.error(e),
             }
         }
@@ -1029,28 +1478,31 @@ mod linux {
                 Err(_) => String::new(),
             };
             let (atime, mtime) = (set_time(atime), set_time(mtime));
-            let h = match fh.map(|h| self.server(h)).transpose() {
-                Ok(h) => h,
-                Err(e) => return reply.error(e),
-            };
             // An owner change alone changes nothing here.
-            let op = if mode.is_none() && size.is_none() && atime.is_none() && mtime.is_none() {
-                match h {
-                    Some(h) => Op::FStat { h },
-                    None => Op::Stat { path },
-                }
-            } else {
-                Op::SetAttr {
-                    path,
-                    h,
-                    mode,
-                    size,
-                    atime,
-                    mtime,
+            let only_owner = mode.is_none() && size.is_none() && atime.is_none() && mtime.is_none();
+            let op = |h: Option<u64>| {
+                if only_owner {
+                    match h {
+                        Some(h) => Op::FStat { h },
+                        None => Op::Stat { path: path.clone() },
+                    }
+                } else {
+                    Op::SetAttr {
+                        path: path.clone(),
+                        h,
+                        mode,
+                        size,
+                        atime,
+                        mtime,
+                    }
                 }
             };
-            match self.rpc.call(op, &[]) {
-                Ok((Reply::Attr { attr }, _)) => reply.attr(&self.ttl, &self.attr(ino.0, &attr)),
+            let answer = match fh {
+                Some(fh) => self.on_file(fh, |h| op(Some(h)), &[]),
+                None => self.rpc.call(op(None), &[]),
+            };
+            match answer {
+                Ok((Reply::Attr { attr }, _)) => reply.attr(&self.ttl(), &self.attr(ino.0, &attr)),
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
             }
@@ -1086,7 +1538,7 @@ mod linux {
                 Ok(p) => p,
                 Err(e) => return reply.error(e),
             };
-            let made = self.rpc.call(
+            let made = self.rpc.call_link(
                 Op::Create {
                     path,
                     mode: mode & !umask & 0o7777,
@@ -1098,8 +1550,8 @@ mod linux {
                 &[],
             );
             match made {
-                Ok((Reply::Opened { h, attr }, _)) => {
-                    let _ = self.rpc.call(Op::Close { h }, &[]);
+                Ok(((Reply::Opened { h, attr }, _), link)) => {
+                    let _ = self.rpc.call_on(Handle { link, h }, Op::Close { h }, &[]);
                     self.entry(parent, name, &attr, reply);
                 }
                 Ok(_) => reply.error(Errno::EIO),
@@ -1232,18 +1684,20 @@ mod linux {
             };
             let access = access_of(flags.0);
             let truncate = flags.0 & libc::O_TRUNC != 0;
+            let append = flags.0 & libc::O_APPEND != 0;
             if !access.writes() && !truncate {
-                return reply.opened(self.hold(ino.0, None), self.kept(false));
+                return reply.opened(self.hold(ino.0, None, access, append), self.kept(false));
             }
             let op = Op::Open {
                 path,
                 access,
-                append: flags.0 & libc::O_APPEND != 0,
+                append,
                 truncate,
             };
-            match self.rpc.call(op, &[]) {
-                Ok((Reply::Opened { h, .. }, _)) => {
-                    reply.opened(self.hold(ino.0, Some(h)), self.kept(false));
+            match self.rpc.call_link(op, &[]) {
+                Ok(((Reply::Opened { h, .. }, _), link)) => {
+                    let h = Some(Handle { link, h });
+                    reply.opened(self.hold(ino.0, h, access, append), self.kept(false));
                 }
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
@@ -1261,16 +1715,8 @@ mod linux {
             _lock_owner: Option<fuser::LockOwner>,
             reply: ReplyData,
         ) {
-            let h = match self.server(fh) {
-                Ok(h) => h,
-                Err(e) => return reply.error(e),
-            };
-            let op = Op::Read {
-                h,
-                offset,
-                len: size.min(mount::IO_MAX),
-            };
-            match self.rpc.call(op, &[]) {
+            let len = size.min(mount::IO_MAX);
+            match self.on_file(fh, |h| Op::Read { h, offset, len }, &[]) {
                 Ok((Reply::Data, bytes)) => reply.data(&bytes),
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
@@ -1292,11 +1738,7 @@ mod linux {
             if data.len() > mount::IO_MAX as usize {
                 return reply.error(Errno::EFBIG);
             }
-            let h = match self.server(fh) {
-                Ok(h) => h,
-                Err(e) => return reply.error(e),
-            };
-            match self.rpc.call(Op::Write { h, offset }, data) {
+            match self.on_file(fh, |h| Op::Write { h, offset }, data) {
                 Ok((Reply::Written { n }, _)) => reply.written(n),
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
@@ -1327,8 +1769,9 @@ mod linux {
         ) {
             let open = lock(&self.files).at.remove(&fh.0);
             lock(&self.nodes).closed(ino.0, fh.0);
+            // A handle of an ended stream went with its server.
             if let Some(h) = open.and_then(|f| f.server) {
-                let _ = self.rpc.call(Op::Close { h }, &[]);
+                let _ = self.rpc.call_on(h, Op::Close { h: h.h }, &[]);
             }
             reply.ok();
         }
@@ -1341,12 +1784,15 @@ mod linux {
             _datasync: bool,
             reply: ReplyEmpty,
         ) {
-            match lock(&self.files).at.get(&fh.0).map(|f| f.server) {
-                Some(Some(h)) => {
-                    self.done(Op::Sync { h }, reply);
-                }
+            let held = lock(&self.files).at.get(&fh.0).map(|f| f.server.is_some());
+            match held {
+                // On the stream requests go on: a file's sync covers what any handle wrote.
+                Some(true) => match self.on_file(fh, |h| Op::Sync { h }, &[]) {
+                    Ok(_) => reply.ok(),
+                    Err(e) => reply.error(e),
+                },
                 // Opened to read and not read yet: nothing to sync.
-                Some(None) => reply.ok(),
+                Some(false) => reply.ok(),
                 None => reply.error(Errno::EBADF),
             }
         }
@@ -1420,7 +1866,7 @@ mod linux {
                     INodeNo(*id),
                     i as u64 + 1,
                     name,
-                    &self.ttl,
+                    &self.ttl(),
                     &attr,
                     Generation(0),
                 ) {
@@ -1432,7 +1878,14 @@ mod linux {
                 let next = (i + dots.len()) as u64 + 1;
                 let id = node_id(e.attr.ino);
                 let attr = self.attr(id, &e.attr);
-                if reply.add(INodeNo(id), next, &e.name, &self.ttl, &attr, Generation(0)) {
+                if reply.add(
+                    INodeNo(id),
+                    next,
+                    &e.name,
+                    &self.ttl(),
+                    &attr,
+                    Generation(0),
+                ) {
                     break;
                 }
                 // Each entry added is a lookup the kernel holds.
@@ -1480,23 +1933,25 @@ mod linux {
                 Ok(p) => p,
                 Err(e) => return reply.error(e),
             };
+            let (access, append) = (access_of(flags), flags & libc::O_APPEND != 0);
             let op = Op::Create {
                 path,
                 mode: mode & !umask & 0o7777,
-                access: access_of(flags),
+                access,
                 exclusive: flags & libc::O_EXCL != 0,
-                append: flags & libc::O_APPEND != 0,
+                append,
                 truncate: flags & libc::O_TRUNC != 0,
             };
-            match self.rpc.call(op, &[]) {
-                Ok((Reply::Opened { h, attr }, _)) => {
+            match self.rpc.call_link(op, &[]) {
+                Ok(((Reply::Opened { h, attr }, _), link)) => {
                     let name = name_of(name).unwrap_or_default();
                     let id = lock(&self.nodes).remember(parent.0, name, &attr);
+                    let h = Some(Handle { link, h });
                     reply.created(
-                        &self.ttl,
+                        &self.ttl(),
                         &self.attr(id, &attr),
                         Generation(0),
-                        self.hold(id, Some(h)),
+                        self.hold(id, h, access, append),
                         self.kept(false),
                     );
                 }
@@ -1671,6 +2126,89 @@ mod linux {
                 let back = set_time(Some(TimeOrNow::SpecificTime(system_time(t))));
                 assert_eq!(back, Some(SetTime::At(t)), "{t:?}");
             }
+        }
+
+        #[test]
+        fn a_mountinfo_line_gives_its_mount_point_and_whose_it_is() {
+            let name = shared::identity::NAME;
+            // As the kernel lists a mount fuser made.
+            let made = format!(
+                "805 753 0:100 / /mnt/a\\040b rw,nosuid shared:380 - fuse {name} rw,user_id=0"
+            );
+            assert_eq!(mount_line(&made), Some(("/mnt/a b".into(), true)));
+            let typed = format!("36 35 0:52 / /mnt/c rw master:1 - fuse.{name} x rw");
+            assert_eq!(mount_line(&typed), Some(("/mnt/c".into(), true)));
+            let other = "37 35 0:53 / /mnt/d rw - fuse sshfs rw";
+            assert_eq!(mount_line(other), Some(("/mnt/d".into(), false)));
+            let plain = "40 1 254:1 / /workspace rw - ext4 /dev/vdb rw";
+            assert_eq!(mount_line(plain), Some(("/workspace".into(), false)));
+            assert_eq!(mount_line("36 35 0:52"), None);
+        }
+
+        #[test]
+        fn only_what_changes_nothing_goes_again_on_a_new_stream() {
+            assert!(repeatable(&Op::Read {
+                h: 1,
+                offset: 0,
+                len: 1
+            }));
+            assert!(!repeatable(&Op::Write { h: 1, offset: 0 }));
+            assert!(!repeatable(&Op::Open {
+                path: "a".into(),
+                access: Access::Read,
+                append: false,
+                truncate: true
+            }));
+        }
+
+        /// A server on `conn` that answers hello, and every other request with `ino`'s attr.
+        fn fake_server(conn: UnixStream, ino: u64) {
+            std::thread::spawn(move || {
+                let mut from = BufReader::new(conn.try_clone().unwrap());
+                let mut to = conn;
+                let mut buf = Vec::new();
+                while let Ok(Some(frame)) = mount::read_frame(&mut from, &mut buf) {
+                    let req = frame.request().unwrap();
+                    let reply = match req.op {
+                        Op::Hello { v } => Reply::Hello { v, watching: true },
+                        _ => Reply::Attr { attr: attr(ino) },
+                    };
+                    let resp = mount::Response { id: req.id, reply };
+                    if mount::write_frame(&mut to, &resp, &[]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        #[test]
+        fn a_request_made_between_streams_is_answered_on_the_next() {
+            let (notices, told) = mpsc::channel();
+            let rpc = Arc::new(Rpc::new(notices));
+            let stat = |rpc: &Rpc| match rpc.call(Op::Stat { path: "a".into() }, &[]) {
+                Ok((Reply::Attr { attr }, _)) => attr.ino,
+                other => panic!("{other:?}"),
+            };
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let first = theirs.try_clone().unwrap();
+            fake_server(theirs, 7);
+            rpc.clone().link(ours);
+            assert_eq!(stat(&rpc), 7);
+            assert!(rpc.watched());
+            first.shutdown(Shutdown::Both).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let waiting = {
+                let rpc = rpc.clone();
+                std::thread::spawn(move || stat(&rpc))
+            };
+            std::thread::sleep(Duration::from_millis(100));
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            fake_server(theirs, 8);
+            rpc.link(ours);
+            assert_eq!(waiting.join().unwrap(), 8);
+            // Each stream taken drops what the kernel kept.
+            let lost = told.try_iter().filter(|r| *r == Reply::LostTrack).count();
+            assert_eq!(lost, 2);
         }
     }
 }

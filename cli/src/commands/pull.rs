@@ -52,6 +52,13 @@ pub fn pull(name: &str, o: PullOpts) -> Result<ExitCode> {
     };
     let ctx = Ctx::load()?;
     let ws = EnvFile::load(&ctx.paths, name)?.cfg.workspace;
+    if let Some(dir) = ws.dir.as_deref().filter(|_| ws.mount) {
+        out!(
+            "env `{name}` mounts {}: what it writes is there already",
+            crate::ssh::tilde(&workspace::expand(dir))
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
     if let (None, Some(url)) = (&ws.dir, &ws.url)
         && to.is_none()
     {
@@ -235,6 +242,11 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     let ws = &f.cfg.workspace;
+    if ws.mount {
+        bail!(
+            "env `{name}` mounts its folder: what it writes is there already, with nothing to pull"
+        );
+    }
     if !ws.has_folder() {
         bail!(
             "env `{name}` has no folder on this machine to pull into ({}): its work leaves by \
@@ -297,7 +309,7 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
 /// each folder with something, what. Nothing for an env with no folder here.
 pub fn unpulled(ctx: &Ctx, name: &str) -> Result<Vec<workspace::Unpulled>> {
     let ws = env::workspace(ctx, name)?;
-    let targets = if ws.dir.is_some() {
+    let targets = if ws.copied().is_some() {
         pull_targets(ctx, name, None, None)?
     } else {
         // Without a folder of its own, only its repos copied in from one have a folder.

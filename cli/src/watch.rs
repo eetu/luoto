@@ -477,12 +477,13 @@ impl Watcher {
             Err(_) => return None,
         };
         self.failing = None;
+        let served = crate::mounts::served_envs(&envs, &states);
         let running = running_envs(envs, &states);
         self.recover(&ctx.paths, &running);
-        let cfgs = config::configs(&ctx.paths, &running);
+        let cfgs = config::configs(&ctx.paths, &served);
         // A mount and a relay never hold one folder: mounts no longer wanted go before the
         // relays act, and new ones start once the relays let go.
-        self.mounts.release(&ctx, &states, &running, &cfgs);
+        self.mounts.release(&ctx, &states, &served, &cfgs);
         self.live.keep(&ctx, &running, &cfgs, &self.mounts.seen());
         self.mounts.hold(&ctx);
         let t = Tick {
@@ -501,8 +502,13 @@ impl Watcher {
         }
         self.listeners.retain(|e| running.iter().any(|r| r == e));
         self.older.0.retain(|e, _| running.contains(e));
+        // An env whose helper mounts its folder before its dev container starts is served.
         if running.is_empty() {
-            return self.no_envs(&ctx);
+            return if served.is_empty() {
+                self.no_envs(&ctx)
+            } else {
+                None
+            };
         }
         self.no_env_since = None;
         self.follow(&t);

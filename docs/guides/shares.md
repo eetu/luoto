@@ -79,11 +79,28 @@ watcher in the env misses edits made here (use its polling mode), and git in the
 files by size and time, as the two sides number owners and inodes differently.
 
 The watcher serves the folder from this machine to umpio's client over the same `exec` stream
-as every other call into the env: on podman in the env's mount helper (a container of
-umpio's own, with no network), on Apple's `container` in the env's own VM. umpio's VM mounts
-none of your folders. A mount ends as its env stops and starts again with it. An env running
-before its first mount takes it after `umpio up --recreate` (volumes are kept). Docker can't
-mount one yet.
+as every other call into the env: on podman and Docker in the env's mount helper (a container
+of umpio's own, with no network), on Apple's `container` in the env's own VM. umpio's VM
+mounts none of your folders. A mount ends as its env stops and starts again with it; the
+client outlives a watcher that restarts, and what the env asks meanwhile waits for the next
+one. An env running before its first mount takes it after `umpio up --recreate` (volumes are
+kept).
+
+## The env's own folder, mounted
+
+`umpio init --mount` mounts the env's folder at `/workspace` instead of copying it in, as a
+share is mounted, with all the above:
+
+```console
+$ umpio init ~/dev/site --mount
+```
+
+There is nothing to pull: `umpio pull` says so, and pull-on-stop is refused. `umpio up`
+mounts the folder before the dev container starts and waits for it. A repo `umpio repo add`
+clones lands in the folder here; a folder of yours beside it is a share of its own (`umpio
+share add --mount`), not a repo. `umpio export` leaves the folder's files out: the env
+`umpio import` makes copies them in at its first `up`, once you say so. To mount a folder an
+env copies, `umpio pull` it, `umpio rm` the env and `umpio init --mount` again.
 
 ## Code an agent writes, run against data it must not see
 

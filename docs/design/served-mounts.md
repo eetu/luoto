@@ -1,9 +1,9 @@
 # Served mounts
 
-A design note for a planned feature ([ROADMAP.md](../../ROADMAP.md)): what was decided and
-measured on 2026-12-09, and what is still open. The stream (`shared/src/mount.rs`), the
-server (`cli/src/fileserver.rs`) and the client (`sandbox mount`, `tools/src/mount.rs`) are
-in the tree; no command makes a mount yet.
+A design note: what was decided and measured on 2026-12-09, and what is still open. The
+stream (`shared/src/mount.rs`), the server (`cli/src/fileserver.rs`), the client (`sandbox
+mount`, `tools/src/mount.rs`) and the mounts the watcher holds (`cli/src/mounts.rs`) are in
+the tree: `umpio share add --mount` and `umpio init --mount` make them.
 
 ## The plan
 
@@ -35,8 +35,9 @@ in the tree; no command makes a mount yet.
   privileged), or on Apple `container` in the dev container, which gets `SYS_ADMIN` and
   `/dev/fuse` for it. On podman the helper has no ID map of its own: a mount made in a child
   user namespace doesn't propagate back out. Its folder is made a shared mount once per VM or
-  host start: `podman unshare mount --make-rshared` on podman, a privileged container
-  (`nsenter -t 1 -m`) on Docker, a native Linux host's included. Each env has a folder of its
+  host start: `podman unshare mount --make-rshared` on podman, a privileged container on
+  Docker in the daemon's mount namespace (`nsenter -t 1 -m`, or on rootless Docker into the
+  `dockerd` that shares its user namespace, RootlessKit's). Each env has a folder of its
   own there, so no env sees another's mounts.
 - **Where FUSE can't run, a two-way sync** over `exec`, which the CLI names when it falls
   back.
@@ -53,6 +54,7 @@ itself does not work: after a reconnect it stays "Socket not connected".
 | podman on Linux | rootless podman's namespace | a pipe | gVisor, crun (Fedora 45) |
 | Docker: Colima | root in its VM | `colima ssh` | runc |
 | Docker: OrbStack, Docker Desktop | a helper container | `docker exec -i` | runc |
+| Docker: rootless on Linux | a helper container | `docker exec -i` | runc (Ubuntu 26.04) |
 | Apple `container` | the env's own VM | `exec` | its VM's kernel |
 
 - **Checked on each runtime:** reads and writes as the env user, a share added while the
@@ -65,6 +67,25 @@ itself does not work: after a reconnect it stays "Socket not connected".
 - **Docker's own binds can't be relied on.** On Colima a bind of a folder outside its file
   sharing silently mounts an empty folder made in the VM. Docker Desktop refuses it
   ("mounts denied").
+
+## The workspace mounted
+
+The folder is `/workspace` itself, so paths are the copy's. On podman and Docker the helper
+mounts it on a volume of its own (`served`), whose folder the dev container binds at
+`/workspace` (`rslave`) in place of the workspace volume, so the mount is in place before
+anything in the env starts; on Apple the dev container mounts it over `/workspace` once it
+runs. `up` waits for it either way.
+
+The client outlives the watcher that started it: a lost `/workspace` would take a restart of
+the dev container, and the watcher restarts on upgrades. The first `sandbox mount` starts the
+client (`--serve`) in a session of its own and relays its stream to it over an abstract unix
+socket named for the mount point (the peer's uid checked); every later one hands it a new
+stream. The newest stream wins, and the kernel drops what it kept (`LostTrack`), as the folder
+may have changed meanwhile. A request waits up to 30 s for a stream, then 30 s for its answer.
+A handle is tied to the stream it was opened on: on another, a file is opened again by its
+node with its access and append flags, never truncated. Only what changes nothing goes again
+on a new stream (stats, reads, listings, opens to read); a write or a rename that may have
+landed fails with `EIO`.
 
 ## What the client and server do, and why
 
@@ -191,8 +212,6 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
 
 - **Docker Business:** Enhanced Container Isolation may refuse the helper's capabilities,
   `--pid=host` and the mount it makes; it can't be tested without a Business subscription.
-- **Rootless Docker on Linux:** `nsenter -t 1 -m` doesn't reach dockerd's namespace
-  (RootlessKit's); the two-way sync unless another way is found.
 - **Windows hosts:** the server on NTFS (alternate data streams, reserved names, no exec bit,
   links that need Developer Mode, renames of open files).
 - **The server's paths:** a folder swapped for a link between check and open, macOS resource
@@ -210,9 +229,6 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
   answer the rest.
 - **Watching on a Linux host:** inotify needs a watch per folder (`max_user_watches`); a
   server that can't watch leaves the client its 1 s.
-- **The layout of `/workspace`:** decided: the folder is mounted at `/workspace` itself, so
-  paths are the copy's. The mount is in place before the dev container starts, and a lost one
-  takes a restart of it. A repo `umpio repo add` clones lands in the folder here.
-- **What this changes elsewhere:** SECURITY.md (the VM mounts none of your folders; nothing
-  the env writes reaches this machine unreviewed), `umpio doctor`'s check for host mounts in
-  the VM, and what `pull`, the pull on stop, export and pruning do with a mounted workspace.
+- **Sizes:** `system df -v` (`umpio list --size`, `umpio status --size`, `umpio prune`) walks
+  the shares and served volumes through their mounts, counting the folder here as the env's,
+  at the cost of a walk.

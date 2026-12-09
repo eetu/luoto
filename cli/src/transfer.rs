@@ -176,9 +176,9 @@ impl Drop for VolumeBox<'_> {
 }
 
 /// Drop from an imported config what only the machine it runs on says: which of its folders
-/// an env reads (`[shares]`), which of its files hold a CA to trust (`[cas]` with `file`), and
-/// whether an env's files land in a folder with nobody reviewing them
-/// (`dangerously_pull_on_stop`).
+/// an env reads (`[shares]`) or mounts (`[workspace] mount`), which of its files hold a CA to
+/// trust (`[cas]` with `file`), and whether an env's files land in a folder with nobody
+/// reviewing them (`dangerously_pull_on_stop`).
 fn keep_this_machines_own(cfg: &mut EnvFile) {
     cfg.doc.remove("shares");
     cfg.cfg.shares.clear();
@@ -201,8 +201,10 @@ fn keep_this_machines_own(cfg: &mut EnvFile) {
         .and_then(|w| w.as_table_like_mut())
     {
         ws.remove("dangerously_pull_on_stop");
+        ws.remove("mount");
     }
     cfg.cfg.workspace.dangerously_pull_on_stop = false;
+    cfg.cfg.workspace.mount = false;
 }
 
 /// Apple's helper for env's volume `what`: a `.` no env or container name of the CLI's has
@@ -851,6 +853,14 @@ fn summary(path: &Path, head: &Head, name: &str, cfg: &EnvConfig, shares: usize)
 fn workspace_lines(cfg: &EnvConfig, shares: usize, line: &mut impl FnMut(&str, String)) {
     let ws = &cfg.workspace;
     match (&ws.dir, &ws.url) {
+        (Some(d), _) if ws.mount => line(
+            "folder",
+            format!(
+                "{}, mounted: its files aren't in the archive, and `umpio up` copies them in \
+                 once you say so",
+                display(d)
+            ),
+        ),
         (Some(d), _) => line(
             "folder",
             format!(
@@ -1163,7 +1173,7 @@ fn clear_leftovers(ctx: &Ctx, name: &str) -> Result<()> {
         );
     }
     let vols = volumes(&ctx.rt)?;
-    if let Some(v) = ["work", "home", "tools", "gate", "shares"]
+    if let Some(v) = ["work", "home", "tools", "gate", "shares", "served"]
         .map(|w| names::volume(name, w))
         .into_iter()
         .find(|v| vols.contains(v))
@@ -1179,8 +1189,9 @@ fn clear_leftovers(ctx: &Ctx, name: &str) -> Result<()> {
 
 /// The imported env's state on subnet `octet`, with a vault token of its own. Its workspace
 /// and every folder repo count as copied in: their contents came in the archive, and `up`
-/// copies nothing from this machine's folders into an env the archive made.
-fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig) -> EnvState {
+/// copies nothing from this machine's folders into an env the archive made. A workspace the
+/// env `mounted` came without its files: `up` copies them in once the user says so.
+fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig, mounted: bool) -> EnvState {
     let folders = cfg
         .workspace
         .repos
@@ -1200,7 +1211,7 @@ fn imported_state(octet: u8, m: &Moved, cfg: &EnvConfig) -> EnvState {
         })
         .collect();
     EnvState {
-        seeded: m.seeded || cfg.workspace.dir.is_some(),
+        seeded: !mounted && (m.seeded || cfg.workspace.dir.is_some()),
         imported: true,
         repos: m.repos.iter().cloned().chain(folders).collect(),
         agent_servers,
@@ -1257,6 +1268,7 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
             &format!("umpio import {} --name {name} --yes", path.display()),
         ));
     }
+    let mounted = cfg.cfg.workspace.mount;
     keep_this_machines_own(&mut cfg);
     env::ensure_vm(&ctx)?;
     clear_leftovers(&ctx, &name)?;
@@ -1274,7 +1286,9 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
     let dir = ctx.paths.env_state(&name);
     write_private(&dir.join(PARTIAL), path.display().to_string().as_bytes())?;
     // The octet is the env's from here: its state holds it while the volumes are written.
-    let octet = match state::reserve(&ctx, &name, |o| imported_state(o, &head.state, &cfg.cfg)) {
+    let octet = match state::reserve(&ctx, &name, |o| {
+        imported_state(o, &head.state, &cfg.cfg, mounted)
+    }) {
         Ok(s) => s.octet,
         Err(e) => {
             let _ = env::remove(&ctx, &name);
@@ -1720,7 +1734,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             repos: ["gone".to_string()].into(),
             ..Default::default()
         };
-        let s = imported_state(9, &moved, &cfg);
+        let s = imported_state(9, &moved, &cfg, false);
         assert_eq!(s.octet, 9);
         assert!(s.seeded, "the workspace came in the archive");
         assert!(s.imported, "copied again only after a yes");
@@ -1731,7 +1745,9 @@ NPM_TOKEN = "env:NPM_TOKEN"
         let cloned = EnvFile::parse("web.toml".into(), "[workspace]\nurl = \"acme/web\"\n")
             .unwrap()
             .cfg;
-        assert!(!imported_state(9, &Moved::default(), &cloned).seeded);
+        assert!(!imported_state(9, &Moved::default(), &cloned, false).seeded);
+        // A mounted folder's files stayed in it: copied in at `up`, once the user says so.
+        assert!(!imported_state(9, &moved, &cfg, true).seeded);
     }
 
     #[test]

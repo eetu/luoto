@@ -448,6 +448,46 @@ fn a_folder_is_mounted_with_a_note_and_another_env_never_is() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn init_mounts_a_folder_with_a_note_and_leaves_nothing_to_pull() {
+    let h = Home::new();
+    let dir = h.home().join("site");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("README.md"), "site\n").unwrap();
+    let shown = dir.display().to_string();
+    let made = h.ok(&["init", &shown, "--mount", "--yes", "--no-up"]);
+    let said = flat(&made.stdout);
+    for want in [
+        "the env reads and writes this folder at /workspace",
+        "lands here unreviewed",
+        "(without --mount)",
+    ] {
+        assert!(said.contains(want), "{want}:\n{said}");
+    }
+    assert!(h.read_env("site").contains("mount = true"));
+    let status = flat(&h.ok(&["status", "-e", "site"]).stdout);
+    assert!(
+        status.contains("at /workspace: not mounted: the env isn't running"),
+        "{status}"
+    );
+    let pull = flat(&h.ok(&["pull", "-e", "site"]).stdout);
+    assert!(pull.contains("what it writes is there already"), "{pull}");
+    // Beside it a folder is a share of its own, and a remote is never mounted.
+    std::fs::create_dir_all(h.home().join("lib")).unwrap();
+    let repo = h.run(&["repo", "add", "-e", "site", "./lib"]);
+    assert_eq!(repo.code, 1, "{}", repo.all());
+    assert!(
+        flat(&repo.stderr).contains("`umpio share add -e site --mount ./lib`"),
+        "{}",
+        repo.stderr
+    );
+    assert!(!h.read_env("site").contains("lib"));
+    let remote = h.run(&["init", "acme/web", "--mount", "--yes", "--no-up"]);
+    assert_eq!(remote.code, 1, "{}", remote.all());
+    assert!(!h.env_file("web").exists());
+}
+
 #[test]
 fn a_share_refuses_a_key_folder_and_home_itself() {
     let h = Home::new();

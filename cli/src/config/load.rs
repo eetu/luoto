@@ -177,6 +177,9 @@ impl EnvConfig {
     fn finished(mut self, path: &Path) -> Result<Self> {
         self.drops = Drops::take(&mut self).with_context(|| path.display().to_string())?;
         crate::shares::check_config(&self.shares).with_context(|| path.display().to_string())?;
+        self.workspace
+            .check()
+            .with_context(|| path.display().to_string())?;
         Ok(self)
     }
 }
@@ -237,6 +240,7 @@ impl EnvFile {
             toml::from_str(&text).context("edited env config no longer parses")?;
         cfg.drops = Drops::take(&mut cfg).context("edited env config")?;
         crate::shares::check_config(&cfg.shares).context("edited env config")?;
+        cfg.workspace.check().context("edited env config")?;
         self.cfg = cfg;
         // Writing upgrades the file to the current format; an old one the upgrade changed stays
         // beside it.

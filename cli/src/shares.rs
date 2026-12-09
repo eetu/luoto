@@ -208,34 +208,85 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
     if !valid_name(name) {
         return Err(name_error(name));
     }
+    real_folder(paths, folder, Kind::Share)
+}
+
+/// The real folder `folder` names, if an env may mount it as its workspace: as a share's. A
+/// folder not made yet (`umpio init` makes it) is judged by where its parent really is.
+pub fn mountable(paths: &Paths, folder: &str) -> Result<PathBuf> {
+    let path = crate::workspace::expand(folder);
+    match (path.exists(), path.parent(), path.file_name()) {
+        (false, Some(parent), Some(last)) if !crate::workspace::network_path(folder) => {
+            let real = parent
+                .canonicalize()
+                .with_context(|| format!("{} does not exist", parent.display()))?
+                .join(last);
+            judge(paths, &real, Kind::Workspace)?;
+            Ok(real)
+        }
+        _ => real_folder(paths, folder, Kind::Workspace),
+    }
+}
+
+/// What a folder of this machine is to an env, as its checks say it.
+#[derive(Clone, Copy)]
+enum Kind {
+    Share,
+    Workspace,
+}
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Share => "a share",
+            Kind::Workspace => "a mounted workspace",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Kind::Share => "share",
+            Kind::Workspace => "mount",
+        }
+    }
+}
+
+fn real_folder(paths: &Paths, folder: &str, kind: Kind) -> Result<PathBuf> {
     if crate::workspace::network_path(folder) {
         bail!(
-            "{} is on another machine: share a local folder",
-            display(folder)
+            "{} is on another machine: {} a local folder",
+            display(folder),
+            kind.verb()
         );
     }
     let real = crate::workspace::canonical(folder)?;
     if !real.is_dir() {
         bail!("{} is not a folder", real.display());
     }
+    judge(paths, &real, kind)?;
+    Ok(real)
+}
+
+/// Whether real folder `real` may be `kind` on this machine.
+fn judge(paths: &Paths, real: &Path, kind: Kind) -> Result<()> {
     let home = directories::BaseDirs::new()
         .map(|b| b.home_dir().to_path_buf())
         .and_then(|h| h.canonicalize().ok());
     let own = [paths.config.clone(), paths.data.clone(), old_root()?];
-    shareable(&real, home.as_deref(), &own)?;
-    Ok(real)
+    shareable(real, home.as_deref(), &own, kind)
 }
 
 /// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
 /// and the CLI's own folders.
-fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
+fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf], kind: Kind) -> Result<()> {
     let inside = |root: &Path| real.starts_with(root) && real != root;
     let under_home = home.is_some_and(inside);
     let on_disk = DISKS.iter().any(|d| inside(Path::new(d)));
     if !under_home && !on_disk {
         bail!(
-            "{}: a share is a folder inside your home folder, or on a disk under {}",
+            "{}: {} is a folder inside your home folder, or on a disk under {}",
             real.display(),
+            kind.noun(),
             DISKS.join(", ")
         );
     }
@@ -252,8 +303,9 @@ fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
         .any(|c| KEYS.contains(&&*c.as_os_str().to_string_lossy()));
     if app_data || keys {
         bail!(
-            "{} holds keys or app data: share another folder",
-            real.display()
+            "{} holds keys or app data: {} another folder",
+            real.display(),
+            kind.verb()
         );
     }
     for own in own {
@@ -261,8 +313,9 @@ fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
             && (real.starts_with(&own) || own.starts_with(real))
         {
             bail!(
-                "{} holds umpio's own files: share another folder",
-                real.display()
+                "{} holds umpio's own files: {} another folder",
+                real.display(),
+                kind.verb()
             );
         }
     }
@@ -600,6 +653,20 @@ pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<L
             }
         })
         .collect()
+}
+
+/// How env `env`'s mount of its folder at `/workspace` is doing, as `status` shows it.
+pub fn workspace_state(paths: &Paths, env: &str, running: bool) -> String {
+    if !running {
+        return format!("not mounted: the env isn't running (`umpio up -e {env}`)");
+    }
+    match crate::liverelay::statuses(paths, env)
+        .iter()
+        .find(|s| s.name == crate::mounts::WORKSPACE)
+    {
+        Some(s) => mount_text(env, s),
+        None => "mounting".to_string(),
+    }
 }
 
 /// One line per share env `env` receives, as `status` and `share list` show them.
@@ -1081,7 +1148,10 @@ mod tests {
     fn a_disk_is_shared_by_a_folder_on_it_never_its_root_or_keys() {
         let home = Some(Path::new("/home/me"));
         for ok in ["/Volumes/Backup", "/mnt/data/audio", "/home/me/dev/app"] {
-            assert!(shareable(Path::new(ok), home, &[]).is_ok(), "{ok}");
+            assert!(
+                shareable(Path::new(ok), home, &[], Kind::Share).is_ok(),
+                "{ok}"
+            );
         }
         for bad in [
             "/Volumes",
@@ -1094,7 +1164,10 @@ mod tests {
             "/home/me/.config/app",
             "/home/me/Library/Mail",
         ] {
-            assert!(shareable(Path::new(bad), home, &[]).is_err(), "{bad}");
+            assert!(
+                shareable(Path::new(bad), home, &[], Kind::Share).is_err(),
+                "{bad}"
+            );
         }
     }
 }

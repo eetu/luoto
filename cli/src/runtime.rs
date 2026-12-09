@@ -320,6 +320,16 @@ fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)
 /// How much of a spawned command's stderr [`StderrHead`] keeps.
 const STDERR_HEAD: u64 = 4096;
 
+/// Run `$1` with `sh -c` in Docker's daemon's mount namespace, from a privileged container
+/// with the host's PIDs: the host's own (PID 1's), or, where the container's user namespace
+/// isn't the host's (rootless Docker, RootlessKit's), that of the `dockerd` sharing it.
+const DOCKER_NAMESPACE: &str = r#"me=$(readlink /proc/self/ns/user); t=1
+if [ "$(readlink /proc/1/ns/user 2>/dev/null)" != "$me" ]; then
+  t=; for p in $(pidof dockerd); do [ "$(readlink /proc/$p/ns/user)" = "$me" ] && t=$p; done
+  [ -n "$t" ] || { echo "no dockerd in this container's user namespace" >&2; exit 1; }
+fi
+exec nsenter -t "$t" -m -- sh -c "$1""#;
+
 /// What a spawned command writes to stderr: its first bytes kept, the rest read and dropped so
 /// it never waits on a full pipe. Enough for [`Runtime::older_helper_said`].
 pub struct StderrHead(std::thread::JoinHandle<String>);
@@ -1031,7 +1041,7 @@ impl Runtime {
 
     /// Whether this runtime's containers can take mounts made later in a volume's folder:
     /// podman in umpio's VM or on this machine (Linux), and Docker, whose daemon's mount
-    /// namespace a privileged container reaches (not rootless Docker's).
+    /// namespace a privileged container reaches, rootless Docker's included.
     pub fn propagates_mounts(&self) -> bool {
         match self.flavor {
             Flavor::Podman => {
@@ -1045,7 +1055,7 @@ impl Runtime {
 
     /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
     /// podman's own (where it runs rootless), or Docker's daemon's, from a privileged
-    /// container of `image` (which has `nsenter`); its stdout. Only where
+    /// container of `image` (which has `nsenter` and `pidof`); its stdout. Only where
     /// [`Runtime::propagates_mounts`].
     pub fn in_runtime_namespace(&self, script: &str, image: &str) -> Result<String> {
         if !self.propagates_mounts() {
@@ -1060,14 +1070,11 @@ impl Runtime {
                 "--network",
                 "none",
                 "--entrypoint",
-                "nsenter",
-                image,
-                "-t",
-                "1",
-                "-m",
-                "--",
                 "sh",
+                image,
                 "-c",
+                DOCKER_NAMESPACE,
+                "sh",
                 script,
             ]);
         }

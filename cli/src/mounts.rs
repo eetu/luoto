@@ -1,16 +1,24 @@
-//! Shares that are mounts (`[shares.<name>] mount = true`): the env reads and writes a folder
-//! of this machine itself. The watcher serves the folder (`fileserver.rs`) to its client
-//! (`sandbox mount`), which runs where the env's kernel is ([`Place`]): on podman in the env's
+//! Folders of this machine mounted in an env: shares that are mounts (`[shares.<name>] mount
+//! = true`) and a mounted workspace (`[workspace] mount = true`). The env reads and writes the
+//! folder itself. The watcher serves each folder (`fileserver.rs`) to its client (`sandbox
+//! mount`), which runs where the env's kernel is ([`Place`]): on podman and Docker in the env's
 //! mount helper, a container of the tools image with `SYS_ADMIN` and `/dev/fuse`, no network,
-//! and the env's shares volume, whose folder passes every mount made under it on to the dev
-//! container (shared in the runtime's own namespace, `rshared` in the helper, `rslave` in the
-//! env); on Apple in the dev container, a VM of its own, which gets `SYS_ADMIN` for it.
+//! and the env's shares and served volumes, whose folders pass every mount made in them on to
+//! the dev container (shared in the runtime's own namespace, `rshared` in the helper,
+//! `rslave` in the env); on Apple in the dev container, a VM of its own, which gets
+//! `SYS_ADMIN` for it. A client outlives the watcher that started it: the next one hands it a
+//! new stream (`tools/src/mount.rs`).
+//!
+//! A helper mounts the workspace before the dev container starts, which binds the served
+//! volume's folder, the mount on it, at `/workspace`; Apple's dev container mounts it once it
+//! runs. `up` waits for it either way, and restarts a running dev container with a helper
+//! made anew.
 //!
 //! What runs in the env doesn't see a mount go (gVisor keeps its own view), and a removal
 //! there goes through a mount to this machine's files. So nothing removes under `/shares`
 //! while a mount may be there: the helper, and every client with it, goes before the shares
-//! volume does; `up`'s prune keeps what is mounted; a relay never removes or writes a folder
-//! a mount holds.
+//! and served volumes do; `up`'s prune keeps what is mounted; a relay never removes or writes
+//! a folder a mount holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
@@ -31,8 +39,14 @@ use crate::shares::Source;
 
 /// Where the helper mounts the env's shares volume.
 const IN_HELPER: &str = "/mnt/shares";
+/// Where the helper mounts the env's served volume, and the workspace on it.
+const WORKSPACE_IN_HELPER: &str = "/mnt/workspace";
+/// The workspace's mount as the watcher and status name it: no share's name has a `/`.
+pub const WORKSPACE: &str = "/workspace";
 /// How long a mount that ended or couldn't start waits to try again.
 const RETRY: Duration = Duration::from_secs(10);
+/// How long `up` waits for the workspace's mount.
+const WORKSPACE_WAIT: Duration = Duration::from_secs(60);
 /// How much of what a client says is kept, from its end.
 const SAID_MAX: usize = 2048;
 /// The helper's only process of its own: it waits to be stopped.
@@ -41,7 +55,7 @@ const HOLD: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; do
 /// Where an env's mounts are made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Place {
-    /// The env's helper, whose mounts pass into the dev container (podman).
+    /// The env's helper, whose mounts pass into the dev container (podman, Docker).
     Helper,
     /// The dev container itself, a VM of its own (Apple).
     Dev,
@@ -67,11 +81,28 @@ impl Place {
         }
     }
 
-    /// The folder the mounts are made in.
+    /// The folder the shares' mounts are made in.
     fn dir(self) -> &'static str {
         match self {
             Place::Helper => IN_HELPER,
             Place::Dev => crate::shares::IN_ENV,
+        }
+    }
+
+    /// Where mount `name` (a share's, or [`WORKSPACE`]) is made, as the folder it is made in
+    /// and its name there.
+    fn at(self, name: &str) -> (&'static str, &str) {
+        match (self, name) {
+            (Place::Helper, WORKSPACE) => ("/mnt", "workspace"),
+            (Place::Dev, WORKSPACE) => ("/", "workspace"),
+            _ => (self.dir(), name),
+        }
+    }
+
+    fn mountpoint(self, name: &str) -> String {
+        match self.at(name) {
+            ("/", n) => format!("/{n}"),
+            (dir, n) => format!("{dir}/{n}"),
         }
     }
 
@@ -96,18 +127,34 @@ impl Place {
         };
         e.argv(std::iter::once(bin).chain(args))
     }
+
+    /// Whether a client mounts `name` there now.
+    fn holds(self, rt: &Runtime, env: &str, name: &str) -> bool {
+        let (dir, n) = self.at(name);
+        rt.run(self.sandbox(env, ["mounts", dir]))
+            .is_ok_and(|out| out.lines().any(|l| l == n))
+    }
 }
 
-/// Whether `cfg` names a share that is a mount.
+/// Whether `cfg` mounts its folder at `/workspace`.
+pub fn workspace(cfg: &EnvConfig) -> bool {
+    cfg.workspace.mount && cfg.workspace.dir.is_some()
+}
+
+/// Whether `cfg` names a mount: its workspace, or a share.
 pub fn wanted(cfg: &EnvConfig) -> bool {
-    cfg.shares.values().any(|s| s.mount)
+    workspace(cfg) || cfg.shares.values().any(|s| s.mount)
 }
 
-/// Why this machine's runtime can't mount a share, if it can't.
+/// Why this machine's runtime can't mount a folder in an env, if it can't.
 pub fn supported(rt: &Runtime) -> Result<()> {
     match Place::of(rt) {
         Some(_) => Ok(()),
-        None => bail!("a mounted share needs macOS or Linux, and podman or Docker on it"),
+        None if cfg!(unix) => bail!(
+            "a mounted folder needs a runtime umpio runs here (its own VM, Docker or Apple's \
+             container): `umpio setup`"
+        ),
+        None => bail!("a mounted folder needs macOS or Linux"),
     }
 }
 
@@ -115,6 +162,12 @@ pub fn supported(rt: &Runtime) -> Result<()> {
 /// passes them.
 pub fn takes(rt: &Runtime, cfg: &EnvConfig) -> bool {
     wanted(cfg) && Place::of(rt).is_some()
+}
+
+/// Whether the env's workspace is the served volume, the mount a helper made on it: then its
+/// dev container binds that at `/workspace` instead of the workspace volume.
+pub fn served(rt: &Runtime, cfg: &EnvConfig) -> bool {
+    workspace(cfg) && Place::of(rt) == Some(Place::Helper)
 }
 
 /// Whether mounts may have been made for env `env` since its state says so.
@@ -125,22 +178,50 @@ fn made(ctx: &Ctx, env: &str) -> bool {
         .is_some_and(|s| s.mounts)
 }
 
-/// Env `env`'s helper, its shares volume's folder (`folder`) shared with what it mounts there.
-fn helper_spec(ctx: &Ctx, env: &str, folder: &str) -> RunSpec {
+/// A volume the helper passes mounts on from: its name, its folder in the runtime's
+/// namespace, and where the helper has it.
+struct Passing {
+    volume: String,
+    folder: String,
+    at: &'static str,
+}
+
+/// The volumes env `env`'s helper passes mounts on from, as `cfg` mounts shares and its
+/// workspace.
+fn passing(rt: &Runtime, env: &str, cfg: &EnvConfig) -> Result<Vec<Passing>> {
+    let mut all = Vec::new();
+    let kinds = [
+        ("shares", IN_HELPER, cfg.shares.values().any(|s| s.mount)),
+        ("served", WORKSPACE_IN_HELPER, workspace(cfg)),
+    ];
+    for (kind, at, wanted) in kinds {
+        if wanted {
+            let volume = names::volume(env, kind);
+            let folder = rt.volume_folder(&volume)?;
+            all.push(Passing { volume, folder, at });
+        }
+    }
+    Ok(all)
+}
+
+/// Env `env`'s helper, each of `volumes` shared with what it mounts there.
+fn helper_spec(ctx: &Ctx, env: &str, volumes: &[Passing]) -> RunSpec {
     let docker = ctx.rt.flavor == Flavor::Docker;
     RunSpec {
         name: names::mounts(env),
         image: ctx.image("tools"),
         networks: vec![("none".into(), None)],
         // Docker passes mounts only in a bind.
-        mounts: (!docker)
-            .then(|| (names::volume(env, "shares"), IN_HELPER.into(), false))
-            .into_iter()
+        mounts: volumes
+            .iter()
+            .filter(|_| !docker)
+            .map(|v| (v.volume.clone(), v.at.into(), false))
             .collect(),
-        propagation: vec![(IN_HELPER.into(), "rshared")],
-        shared_binds: docker
-            .then(|| (folder.to_string(), IN_HELPER.into(), "rshared"))
-            .into_iter()
+        propagation: volumes.iter().map(|v| (v.at.into(), "rshared")).collect(),
+        shared_binds: volumes
+            .iter()
+            .filter(|_| docker)
+            .map(|v| (v.folder.clone(), v.at.into(), "rshared"))
             .collect(),
         devices: vec!["/dev/fuse".into()],
         cap_drop_all: true,
@@ -164,15 +245,23 @@ fn helper_spec(ctx: &Ctx, env: &str, folder: &str) -> RunSpec {
     }
 }
 
-/// Before env `env`'s dev container starts, when `cfg` names a mount: on podman its helper
-/// running from the tools image `tools_id` and its shares volume passing mounts on. Otherwise
-/// no helper.
-pub fn up(ctx: &Ctx, env: &str, cfg: &EnvConfig, tools_id: &str) -> Result<()> {
+/// Before env `env`'s dev container starts, when `cfg` names a mount: where a helper makes
+/// them, the helper running from the tools image `tools_id` and its volumes passing mounts
+/// on. Otherwise no helper. Whether a helper started now.
+pub fn up(ctx: &Ctx, env: &str, cfg: &EnvConfig, tools_id: &str) -> Result<bool> {
     if !wanted(cfg) {
-        return down(ctx, env);
+        down(ctx, env)?;
+        return Ok(false);
     }
     let rt = &ctx.rt;
     let Some(place) = Place::of(rt) else {
+        if workspace(cfg) {
+            let why = supported(rt)
+                .err()
+                .map(|e| e.to_string())
+                .unwrap_or_default();
+            bail!("env `{env}` mounts its folder, and {why}");
+        }
         let named: Vec<String> = cfg
             .shares
             .iter()
@@ -180,18 +269,18 @@ pub fn up(ctx: &Ctx, env: &str, cfg: &EnvConfig, tools_id: &str) -> Result<()> {
             .map(|(n, _)| format!("`{n}`"))
             .collect();
         crate::progress::warn(&format!(
-            "{} not mounted: a mounted share needs podman or Apple's container for now",
+            "{} not mounted: a mounted share needs podman, Docker or Apple's container for now",
             named.join(", ")
         ));
-        return Ok(());
+        return Ok(false);
     };
     crate::state::EnvState::update(&ctx.paths, env, |s| s.mounts = true)?;
     if place == Place::Dev {
-        return Ok(());
+        return Ok(false);
     }
     let helper = names::mounts(env);
-    let folder = rt.volume_folder(&names::volume(env, "shares"))?;
-    let mut spec = helper_spec(ctx, env, &folder);
+    let volumes = passing(rt, env, cfg)?;
+    let mut spec = helper_spec(ctx, env, &volumes);
     let hash = crate::env::spec_hash(rt, &spec, tools_id);
     spec.labels.push((names::LABEL_SPEC.into(), hash.clone()));
     let now = rt.container_state_label(&helper, names::LABEL_SPEC);
@@ -199,25 +288,68 @@ pub fn up(ctx: &Ctx, env: &str, cfg: &EnvConfig, tools_id: &str) -> Result<()> {
         .as_ref()
         .is_some_and(|(state, label)| state == "running" && *label == hash)
     {
-        return Ok(());
+        return Ok(false);
     }
     if now.is_some() {
         rt.remove_container(&helper)?;
     }
     // What an ended helper mounted answers nothing now: a new client takes its place.
-    rt.in_runtime_namespace(
-        &format!(
-            "{}; {}",
-            clear_script(&folder, false),
-            share_script(&folder)
-        ),
-        &ctx.image("tools"),
-    )
-    .context("can't pass mounts into the env")?;
-    rt.create_and_start(&spec)
+    let script: Vec<String> = volumes
+        .iter()
+        .map(|v| {
+            format!(
+                "({}) && ({})",
+                clear_script(&v.folder, true),
+                share_script(&v.folder)
+            )
+        })
+        .collect();
+    rt.in_runtime_namespace(&script.join(" && "), &ctx.image("tools"))
+        .context("can't pass mounts into the env")?;
+    rt.create_and_start(&spec)?;
+    Ok(true)
 }
 
-/// The script that makes `folder` pass every mount made under it, once.
+/// Wait until env `env`'s folder is mounted, when `cfg` mounts it there and then: `before`
+/// its dev container starts where a helper mounts it, after where the dev container does.
+pub fn workspace_ready(ctx: &Ctx, env: &str, cfg: &EnvConfig, before: bool) -> Result<()> {
+    let Some(place) = Place::of(&ctx.rt).filter(|_| workspace(cfg)) else {
+        return Ok(());
+    };
+    if (place == Place::Helper) != before {
+        return Ok(());
+    }
+    crate::watch::spawn(ctx);
+    let dir = cfg.workspace.dir.as_deref().unwrap_or_default();
+    let shown = crate::ssh::tilde(&crate::workspace::expand(dir));
+    // A mount that ended before this wait (the env stopping) is tried again meanwhile.
+    let since = Utc::now();
+    crate::progress::wait(&format!("mounting {shown} at /workspace"), || {
+        let start = Instant::now();
+        while start.elapsed() < WORKSPACE_WAIT {
+            if place.holds(&ctx.rt, env, WORKSPACE) {
+                return Ok(());
+            }
+            let said = crate::liverelay::statuses(&ctx.paths, env)
+                .into_iter()
+                .find(|s| {
+                    s.name == WORKSPACE
+                        && s.state == State::Ended
+                        && s.ended.is_some_and(|t| t >= since)
+                });
+            if let Some(e) = said.and_then(|s| s.error) {
+                bail!("{shown} can't be mounted in env `{env}`: {e}");
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        bail!(
+            "{shown} wasn't mounted in env `{env}` within {} s: `umpio up -e {env}` tries again",
+            WORKSPACE_WAIT.as_secs()
+        )
+    })
+}
+
+/// The script that makes `folder` pass every mount made in it, once.
 fn share_script(folder: &str) -> String {
     format!(
         "d={}; awk -v d=\"$d\" '$5 == d {{ f = 1 }} END {{ exit !f }}' /proc/self/mountinfo \
@@ -226,8 +358,8 @@ fn share_script(folder: &str) -> String {
     )
 }
 
-/// The script that detaches every mount under `folder`, deepest first, and with `all` the
-/// folder's own.
+/// The script that detaches every mount under `folder`, deepest first, and with `all` those
+/// on the folder itself.
 fn clear_script(folder: &str, all: bool) -> String {
     let mut s = format!(
         "d={}; awk -v d=\"$d\" 'index($5, d \"/\") == 1 {{ print $5 }}' /proc/self/mountinfo \
@@ -243,9 +375,10 @@ fn clear_script(folder: &str, all: bool) -> String {
     s
 }
 
-/// End env `env`'s mounts, its dev container stopped: on podman its helper goes, every client
-/// with it, and what they left in the runtime's namespace, the shares volume's folder no
-/// longer shared there. Nothing reaches this machine's folders through the env after it.
+/// End env `env`'s mounts, its dev container stopped: where a helper made them, the helper
+/// goes, every client with it, and what they left in the runtime's namespace, the volumes'
+/// folders no longer shared there. Nothing reaches this machine's folders through the env
+/// after it.
 pub fn down(ctx: &Ctx, env: &str) -> Result<()> {
     let rt = &ctx.rt;
     // On Apple the mounts went with the dev container's VM.
@@ -256,23 +389,27 @@ pub fn down(ctx: &Ctx, env: &str) -> Result<()> {
     if let Some(state) = rt.container_state(&helper) {
         if state == "running" {
             let _ = rt.run(Place::Helper.sandbox(env, ["unmount", IN_HELPER]));
+            let (dir, name) = Place::Helper.at(WORKSPACE);
+            let _ = rt.run(Place::Helper.sandbox(env, ["unmount", dir, name]));
         }
         rt.remove_container(&helper)?;
     }
-    if rt.propagates_mounts()
-        && let Ok(folder) = rt.volume_folder(&names::volume(env, "shares"))
-    {
-        rt.in_runtime_namespace(&clear_script(&folder, true), &ctx.image("tools"))?;
+    if rt.propagates_mounts() {
+        for kind in ["shares", "served"] {
+            if let Ok(folder) = rt.volume_folder(&names::volume(env, kind)) {
+                rt.in_runtime_namespace(&clear_script(&folder, true), &ctx.image("tools"))?;
+            }
+        }
     }
     crate::state::EnvState::update(&ctx.paths, env, |s| s.mounts = false)?;
     Ok(())
 }
 
-/// Remove volume `name`. A shares volume first loses what a helper made of its folder (shared,
-/// with mounts in it), run from the tools image `tools`: podman would forget the volume and
-/// keep the folder.
+/// Remove volume `name`. A volume a helper passed mounts on from first loses what it made of
+/// its folder (shared, with mounts in it), run from the tools image `tools`: podman would
+/// forget the volume and keep the folder.
 pub fn remove_volume(rt: &Runtime, name: &str, tools: &str) -> Result<()> {
-    if name.ends_with("-shares")
+    if (name.ends_with("-shares") || name.ends_with("-served"))
         && rt.propagates_mounts()
         && let Ok(folder) = rt.volume_folder(name)
     {
@@ -301,6 +438,7 @@ pub fn held(ctx: &Ctx, env: &str) -> Option<BTreeSet<String>> {
 #[derive(Debug, Clone, PartialEq)]
 struct Want {
     env: String,
+    /// The share's, or [`WORKSPACE`].
     name: String,
     /// The folder as checked: real, inside home, never a key folder.
     folder: PathBuf,
@@ -310,7 +448,7 @@ struct Want {
     uid: u32,
 }
 
-/// A client running, with its server.
+/// A client's stream, with its server.
 struct Held {
     want: Want,
     child: Child,
@@ -328,7 +466,7 @@ impl Drop for Held {
 impl Held {
     #[cfg(not(unix))]
     fn start(_rt: &Runtime, _want: &Want) -> Result<Held> {
-        bail!("a mounted share needs macOS or Linux")
+        bail!("a mounted folder needs macOS or Linux")
     }
 
     #[cfg(unix)]
@@ -337,7 +475,7 @@ impl Held {
             bail!("no runtime here to mount it");
         };
         let server = crate::fileserver::Server::open(&want.folder, false)?;
-        let mountpoint = format!("{}/{}", place.dir(), want.name);
+        let mountpoint = place.mountpoint(&want.name);
         let uid = want.uid.to_string();
         let argv = place.with_sandbox(
             place.exec(&want.env).stdin(),
@@ -390,10 +528,17 @@ impl Held {
         matches!(self.child.try_wait(), Ok(None))
     }
 
+    fn mounted(&self) -> bool {
+        self.said.lock().unwrap_or_else(|p| p.into_inner()).1
+    }
+
     fn status(&self) -> LiveStatus {
-        let s = self.said.lock().unwrap_or_else(|p| p.into_inner());
         LiveStatus {
-            state: if s.1 { State::Live } else { State::Starting },
+            state: if self.mounted() {
+                State::Live
+            } else {
+                State::Starting
+            },
             ..status_of(&self.want)
         }
     }
@@ -439,16 +584,18 @@ pub struct Seen {
     pub statuses: Vec<(String, LiveStatus)>,
 }
 
-/// The watcher's mounts: one client per mounted share of a running env, served here.
+/// The watcher's mounts: a stream to each mount the envs it serves want, served here.
 #[derive(Default)]
 pub struct Mounts {
     held: BTreeMap<Key, Held>,
-    /// A mount that ended or can't start yet: how it was, and when to try again.
+    /// A mount whose stream ended or can't start yet: how it was, and when to try again.
     waiting: BTreeMap<Key, (Want, LiveStatus, Instant)>,
-    /// Shares whose mount couldn't be undone while their helper runs: tried again each time.
+    /// Mounts that couldn't be undone while their helper runs: tried again each time.
     stuck: BTreeSet<Key>,
-    /// The mounts the running envs want, as [`Mounts::release`] found them.
+    /// The mounts the envs want, as [`Mounts::release`] found them.
     wants: Vec<(Want, Blocked)>,
+    /// The envs whose mounts this watcher has looked for, once each.
+    looked: BTreeSet<String>,
 }
 
 /// Why a wanted mount can't run yet, as status shows it.
@@ -456,15 +603,18 @@ type Blocked = Option<(State, Option<String>)>;
 
 impl Mounts {
     /// First of a tick: undo the mounts no longer wanted (their env stopped, the share gone
-    /// or changed) and note those that ended, before the relays act.
+    /// or changed) and note the streams that ended, before the relays act. `envs` are those
+    /// whose mounts are served: whose dev container runs, or whose helper does.
     pub fn release(
         &mut self,
         ctx: &Ctx,
         states: &crate::runtime::States,
-        running: &[String],
+        envs: &[String],
         cfgs: &crate::config::Configs,
     ) {
-        let (wants, unread) = wanted_mounts(ctx, states, running, cfgs);
+        let (wants, unread) = wanted_mounts(ctx, states, envs, cfgs);
+        self.looked.retain(|e| envs.contains(e));
+        self.clear_left(ctx, states, envs, &wants, &unread);
         let now = Instant::now();
         let keep = |k: &Key, w: &Want| {
             unread.contains(&k.0) || wants.iter().any(|(x, b)| b.is_none() && x == w)
@@ -478,21 +628,29 @@ impl Mounts {
             let Some(mut h) = self.held.remove(&k) else {
                 continue;
             };
-            let ended = !h.alive();
-            if !self.undo(&ctx.rt, states, &k) {
-                self.stuck.insert(k.clone());
-            }
-            if ended && keep(&k, &h.want) {
+            if !h.alive() && keep(&k, &h.want) {
+                // Its client keeps the mount and takes the next stream: at once after one that
+                // worked.
                 let st = LiveStatus {
                     state: State::Ended,
                     error: h.last_said(),
+                    ended: Some(Utc::now()),
                     ..status_of(&h.want)
                 };
-                out!("{} mount `{}` of `{}` ended", Utc::now(), k.1, k.0);
-                self.waiting.insert(k, (h.want.clone(), st, now + RETRY));
-            } else {
-                out!("{} mount `{}` of `{}` undone", Utc::now(), k.1, k.0);
+                out!(
+                    "{} mount `{}` of `{}` lost its stream",
+                    Utc::now(),
+                    k.1,
+                    k.0
+                );
+                let at = if h.mounted() { now } else { now + RETRY };
+                self.waiting.insert(k, (h.want.clone(), st, at));
+                continue;
             }
+            if !self.undo(&ctx.rt, states, &k) {
+                self.stuck.insert(k.clone());
+            }
+            out!("{} mount `{}` of `{}` undone", Utc::now(), k.1, k.0);
         }
         let stuck: Vec<Key> = self.stuck.iter().cloned().collect();
         for k in stuck {
@@ -505,15 +663,61 @@ impl Mounts {
         self.wants = wants;
     }
 
-    /// Undo share `key`'s mount where it was made; whether it is surely gone (nothing runs
-    /// there).
+    /// Once per env and watcher: undo the mounts its clients hold that nothing wants, which
+    /// a watcher before this one served and whose share went while none ran.
+    fn clear_left(
+        &mut self,
+        ctx: &Ctx,
+        states: &crate::runtime::States,
+        envs: &[String],
+        wants: &[(Want, Blocked)],
+        unread: &[String],
+    ) {
+        let Some(place) = Place::of(&ctx.rt) else {
+            return;
+        };
+        for env in envs {
+            if self.looked.contains(env)
+                || unread.contains(env)
+                || !states.running(&place.container(env))
+                || !made(ctx, env)
+            {
+                continue;
+            }
+            self.looked.insert(env.clone());
+            let (ws_dir, ws_name) = place.at(WORKSPACE);
+            let mut found: Vec<String> = Vec::new();
+            for (dir, workspace) in [(place.dir(), false), (ws_dir, true)] {
+                let Ok(out) = ctx.rt.run(place.sandbox(env, ["mounts", dir])) else {
+                    continue;
+                };
+                for name in out.lines() {
+                    match workspace {
+                        true if name == ws_name => found.push(WORKSPACE.into()),
+                        true => {}
+                        false => found.push(name.into()),
+                    }
+                }
+            }
+            for name in found {
+                let key = (env.clone(), name);
+                let wanted = wants.iter().any(|(w, _)| w.env == key.0 && w.name == key.1);
+                if !wanted && !self.undo(&ctx.rt, states, &key) {
+                    self.stuck.insert(key);
+                }
+            }
+        }
+    }
+
+    /// Undo mount `key` where it was made; whether it is surely gone (nothing runs there).
     fn undo(&self, rt: &Runtime, states: &crate::runtime::States, key: &Key) -> bool {
         let Some(place) = Place::of(rt) else {
             return true;
         };
+        let (dir, name) = place.at(&key.1);
         !states.running(&place.container(&key.0))
             || rt
-                .run(place.sandbox(&key.0, ["unmount", place.dir(), &key.1]))
+                .run(place.sandbox(&key.0, ["unmount", dir, name]))
                 .is_ok()
     }
 
@@ -538,6 +742,7 @@ impl Mounts {
                     LiveStatus {
                         state: *state,
                         error: error.clone(),
+                        ended: (*state == State::Ended).then(Utc::now),
                         ..status_of(w)
                     },
                 ));
@@ -549,7 +754,7 @@ impl Mounts {
         }
     }
 
-    /// Last of a tick, once the relays let go of their folders: start the mounts wanted and
+    /// Last of a tick, once the relays let go of their folders: start the streams wanted and
     /// not yet running, those that ended once they have waited.
     pub fn hold(&mut self, ctx: &Ctx) {
         let now = Instant::now();
@@ -563,11 +768,14 @@ impl Mounts {
             {
                 continue;
             }
-            // A dev container made before the env's first mount sees none of them.
-            if ctx
-                .rt
-                .container_state_label(&names::dev(&w.env), names::LABEL_MOUNTS)
-                .is_none()
+            // A dev container made before the env's first mount sees none of them, and on
+            // Apple can't make one; a helper mounts the workspace before there is one.
+            let helpers = w.name == WORKSPACE && w.place == Some(Place::Helper);
+            if !helpers
+                && ctx
+                    .rt
+                    .container_state_label(&names::dev(&w.env), names::LABEL_MOUNTS)
+                    .is_none()
             {
                 let st = LiveStatus {
                     state: State::NeedsRecreate,
@@ -586,6 +794,7 @@ impl Mounts {
                     let st = LiveStatus {
                         state: State::Ended,
                         error: Some(crate::text::display(&format!("{e:#}"))),
+                        ended: Some(Utc::now()),
                         ..status_of(w)
                     };
                     self.waiting.insert(key, (w.clone(), st, now + RETRY));
@@ -595,26 +804,36 @@ impl Mounts {
         self.wants = wants;
     }
 
-    /// No env runs: every client goes (their helpers went with their envs).
+    /// No env runs: every stream goes (the helpers went with their envs).
     pub fn clear(&mut self) {
         self.held.clear();
         self.waiting.clear();
         self.stuck.clear();
         self.wants.clear();
+        self.looked.clear();
     }
 }
 
-/// The mounts the running envs want, each with why it can't run yet, if it can't; and the
-/// running envs whose file couldn't be read, whose mounts are left as they are.
+/// The envs whose mounts the watcher serves: those whose dev container runs, and those whose
+/// helper runs, which mounts the workspace before the dev container starts.
+pub fn served_envs(envs: &[String], states: &crate::runtime::States) -> Vec<String> {
+    envs.iter()
+        .filter(|e| states.running(&names::dev(e)) || states.running(&names::mounts(e)))
+        .cloned()
+        .collect()
+}
+
+/// The mounts the envs in `envs` want, each with why it can't run yet, if it can't; and the
+/// envs whose file couldn't be read, whose mounts are left as they are.
 fn wanted_mounts(
     ctx: &Ctx,
     states: &crate::runtime::States,
-    running: &[String],
+    envs: &[String],
     cfgs: &crate::config::Configs,
 ) -> (Vec<(Want, Blocked)>, Vec<String>) {
     let mut wants = Vec::new();
     let mut unread = Vec::new();
-    for env in running {
+    for env in envs {
         let Some(Some(cfg)) = cfgs.get(env) else {
             unread.push(env.clone());
             continue;
@@ -632,28 +851,43 @@ fn wanted_mounts(
             _ => None,
         };
         let uid = mapped.unwrap_or(0) + crate::env::UID.parse::<u32>().unwrap_or(1000);
-        for (name, share) in cfg.shares.iter().filter(|(_, s)| s.mount) {
-            let Ok(Source::Folder(p)) = share.source() else {
-                continue;
-            };
+        let dev = states.running(&names::dev(env));
+        let runs = match place {
+            Some(Place::Helper) => states.running(&names::mounts(env)),
+            _ => dev,
+        };
+        let mut folders: Vec<(String, PathBuf)> = Vec::new();
+        if let Some(dir) = cfg.workspace.dir.as_deref().filter(|_| workspace(cfg)) {
+            folders.push((WORKSPACE.into(), crate::workspace::expand(dir)));
+        }
+        // A share's mount waits for the dev container: its folder is there only once it runs.
+        for (name, share) in cfg.shares.iter().filter(|(_, s)| s.mount && dev) {
+            if let Ok(Source::Folder(p)) = share.source() {
+                folders.push((name.clone(), p));
+            }
+        }
+        for (name, folder) in folders {
             let mut want = Want {
                 env: env.clone(),
                 name: name.clone(),
-                folder: p.clone(),
-                from: Source::Folder(p.clone()).shown(),
+                folder: folder.clone(),
+                from: Source::Folder(folder.clone()).shown(),
                 place,
                 uid,
             };
             let blocked = if place.is_none() {
-                Some((
-                    State::Ended,
-                    Some("a mounted share needs podman or Apple's container for now".into()),
-                ))
-            } else if place == Some(Place::Helper) && !states.running(&names::mounts(env)) {
+                let why = supported(&ctx.rt).err().map(|e| e.to_string());
+                Some((State::Ended, why))
+            } else if !runs {
                 Some((State::Waiting, None))
             } else {
                 // Checked at every start as a relayed share is: inside home, never a key folder.
-                match crate::shares::checked(&ctx.paths, name, &p.to_string_lossy()) {
+                let folder = folder.to_string_lossy();
+                let checked = match name.as_str() {
+                    WORKSPACE => crate::shares::mountable(&ctx.paths, &folder),
+                    _ => crate::shares::checked(&ctx.paths, &name, &folder),
+                };
+                match checked {
                     Ok(real) => {
                         want.folder = real;
                         None
@@ -688,5 +922,14 @@ mod tests {
         assert!(s.contains("umount -l \"$d\""));
         assert!(!clear_script("/v/_data", false).contains("umount -l \"$d\""));
         assert!(share_script("/v/_data").ends_with("mount --make-rshared \"$d\""));
+    }
+
+    #[test]
+    fn the_workspace_is_mounted_beside_the_shares_never_among_them() {
+        assert_eq!(Place::Helper.mountpoint(WORKSPACE), "/mnt/workspace");
+        assert_eq!(Place::Dev.mountpoint(WORKSPACE), "/workspace");
+        assert_eq!(Place::Helper.mountpoint("code"), "/mnt/shares/code");
+        assert_eq!(Place::Dev.at("code"), ("/shares", "code"));
+        assert!(!crate::shares::valid_name(WORKSPACE));
     }
 }

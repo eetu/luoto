@@ -1025,6 +1025,10 @@ fn ensure_volumes(
     if !p.cfg.shares.is_empty() {
         volumes.push(("shares", create_volume(ctx, env, "shares")?));
     }
+    // Where a helper mounts the env's folder for its `/workspace` (`mounts.rs`).
+    if crate::mounts::served(&ctx.rt, &p.cfg) {
+        volumes.push(("served", create_volume(ctx, env, "served")?));
+    }
     let fresh_tools = crate::progress::wait("copying umpio's tools into the env", || {
         populate_tools(ctx, env, state, &ids.tools, trust)
     })?;
@@ -1059,6 +1063,13 @@ fn fill_workspace(
     let copy_folders = !needs_yes || copy_imported(ctx, env, ws)?;
     if refill && !waits(ws) && (ws.dir.is_none() || copy_folders) {
         match (&ws.dir, &ws.url) {
+            // Mounted, not copied: the env's umpio.toml is the folder's.
+            (Some(dir), _) if ws.mount => {
+                let dir = workspace::canonical(dir)?;
+                if let Ok(Some(text)) = crate::project::read_host(&dir) {
+                    crate::project::set_taken(ctx, env, &text)?;
+                }
+            }
             (Some(dir), _) => {
                 let dir = workspace::canonical(dir)?;
                 let pushed = crate::progress::step(
@@ -1466,7 +1477,7 @@ fn copy_imported(ctx: &Ctx, env: &str, ws: &crate::config::Workspace) -> Result<
         EnvState::update(&ctx.paths, env, |s| s.imported = false)?;
     } else {
         // Its folder is still to copy: the next `up` asks for it again.
-        if ws.dir.is_some() {
+        if ws.copied().is_some() {
             EnvState::update(&ctx.paths, env, |s| s.seeded = false)?;
         }
         crate::progress::warn(&format!(
@@ -1497,7 +1508,7 @@ fn fill(state: &EnvState, fresh_work: bool, ws: &crate::config::Workspace) -> Fi
     } else {
         state.repos.clone()
     };
-    let from_folders = (refill && ws.dir.is_some())
+    let from_folders = (refill && ws.copied().is_some())
         || ws
             .repos
             .iter()
@@ -1819,18 +1830,13 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         ..Default::default()
     };
     let takes_mounts = crate::mounts::takes(rt, cfg);
-    let base = if takes_mounts {
-        RunSpec {
-            labels: [
-                base.labels.clone(),
-                vec![(names::LABEL_MOUNTS.into(), "on".into())],
-            ]
-            .concat(),
-            ..base
-        }
-    } else {
-        base
-    };
+    let mut base = base;
+    if takes_mounts {
+        base.labels.push((names::LABEL_MOUNTS.into(), "on".into()));
+    }
+    if crate::mounts::workspace(cfg) {
+        base.env.push((vars::WORKSPACE.into(), "mount".into()));
+    }
     if rt.flavor == Flavor::Apple {
         let mut spec = apple_dev_spec(ctx, env, cfg, base);
         // Its mounts' client runs in its own VM (`mounts.rs`).
@@ -1839,29 +1845,32 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         }
         return Ok(spec);
     }
-    // Mounts the helper makes later in the shares volume pass in (`mounts.rs`); on Docker
-    // only through a bind of its folder.
-    let base = match (takes_mounts, rt.flavor) {
-        (false, _) => base,
-        (true, Flavor::Docker) => {
-            let shares = names::volume(env, "shares");
-            let folder = rt.volume_folder(&shares)?;
-            RunSpec {
-                mounts: base
-                    .mounts
-                    .iter()
-                    .filter(|(v, _, _)| *v != shares)
-                    .cloned()
-                    .collect(),
-                shared_binds: vec![(folder, crate::shares::IN_ENV.into(), "rslave")],
-                ..base
+    // Mounts the helper makes later in the shares volume pass in (`mounts.rs`), and its mount
+    // of the workspace on the served volume, which is `/workspace` in place of the workspace
+    // volume; on Docker only through a bind of each one's folder.
+    if takes_mounts {
+        let mut passing = Vec::new();
+        if !cfg.shares.is_empty() {
+            passing.push((names::volume(env, "shares"), crate::shares::IN_ENV));
+        }
+        if crate::mounts::served(rt, cfg) {
+            let work = names::volume(env, "work");
+            base.mounts.retain(|(v, _, _)| *v != work);
+            let served = names::volume(env, "served");
+            base.mounts
+                .push((served.clone(), "/workspace".into(), false));
+            passing.push((served, "/workspace"));
+        }
+        for (volume, at) in passing {
+            if rt.flavor == Flavor::Docker {
+                let folder = rt.volume_folder(&volume)?;
+                base.mounts.retain(|(v, _, _)| *v != volume);
+                base.shared_binds.push((folder, at.into(), "rslave"));
+            } else {
+                base.propagation.push((at.into(), "rslave"));
             }
         }
-        (true, _) => RunSpec {
-            propagation: vec![(crate::shares::IN_ENV.into(), "rslave")],
-            ..base
-        },
-    };
+    }
     let a = names::addrs(state.octet);
     let gvisor = cfg.isolation(&ctx.global) == Isolation::Gvisor;
     let runsc = if gvisor {
@@ -2027,9 +2036,18 @@ fn start_dev(
     restart: Restart,
 ) -> Result<Launch> {
     let rt = &ctx.rt;
-    crate::progress::wait("starting the env's mounts", || {
+    let helper_new = crate::progress::wait("starting the env's mounts", || {
         crate::mounts::up(ctx, env, &p.cfg, &ids.tools)
     })?;
+    // A helper's mount of the env's folder is in place before the dev container binds it.
+    if let Err(e) = crate::mounts::workspace_ready(ctx, env, &p.cfg, true) {
+        if !rt.is_running(&names::dev(env)) {
+            let _ = crate::mounts::down(ctx, env);
+        }
+        return Err(e);
+    }
+    // A dev container running binds the mount the helper before held, which answers nothing.
+    let remount = helper_new && crate::mounts::served(rt, &p.cfg);
     let _waiting = crate::progress::waiting("starting the dev container");
     let spec = dev_spec(ctx, env, p, state, &ids.tools)?;
     let mut launch = start_or_create(ctx, &spec, &ids.dev, Some(env))?;
@@ -2038,14 +2056,16 @@ fn start_dev(
     if rt.flavor == Flavor::Apple {
         crate::watch::spawn(ctx);
     }
-    if launch == Launch::AlreadyRunning && restart != Restart::No {
+    if launch == Launch::AlreadyRunning && (restart != Restart::No || remount) {
         crate::progress::say(|| {
             eprintln!(
                 "{} (what runs in it stops)",
-                if restart == Restart::Gate {
-                    "the gate restarted, so the dev container restarts too"
-                } else {
-                    "the dev container restarts to trust the new CA"
+                match restart {
+                    Restart::Gate => "the gate restarted, so the dev container restarts too",
+                    Restart::Ca => "the dev container restarts to trust the new CA",
+                    Restart::No =>
+                        "the env's folder was mounted anew, so the dev container \
+                                    restarts too",
                 }
             )
         });
@@ -2087,6 +2107,8 @@ fn start_dev(
             names::dev(env)
         )
     })?;
+    // Where the dev container mounts the env's folder itself, once it runs.
+    crate::mounts::workspace_ready(ctx, env, &p.cfg, false)?;
     Ok(launch)
 }
 
@@ -2299,7 +2321,7 @@ pub fn remove(ctx: &Ctx, env: &str) -> Result<()> {
             ctx.rt.run(["network", "rm", &n])?;
         }
     }
-    for v in ["tools", "gate", "work", "home", "shares"] {
+    for v in ["tools", "gate", "work", "home", "shares", "served"] {
         let name = names::volume(env, v);
         if ctx.rt.volume_exists(&name) {
             crate::mounts::remove_volume(&ctx.rt, &name, &ctx.image("tools"))?;

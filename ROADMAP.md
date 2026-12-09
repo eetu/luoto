@@ -44,13 +44,9 @@ the same field.
 
 ## Workflow
 
-- **Served mounts:** a folder of this machine live in an env without a copy, through umpio's
-  own file server here and FUSE client beside the env, on every runtime (a two-way sync
-  where FUSE can't run). Host shares choose the mount or the relay; a workspace mount, beside
-  the copy, shares everything the folder holds, `.git` and build folders included, at the
-  developer's choice, which the CLI states as weaker. Env-to-env shares keep the relay.
-  Unknown: Docker Business's Enhanced Container Isolation, which may refuse the client's
-  helper container. Decisions, measurements and open questions:
+- **Mounts where FUSE can't run:** a two-way sync for a mounted folder on Windows hosts,
+  which the CLI names as it falls back. Unknown: Docker Business's Enhanced Container
+  Isolation, which may refuse the mount helper. Open questions:
   [docs/design/served-mounts.md](docs/design/served-mounts.md).
 - **Turn an env virtual in place,** its folder moved beside its repos inside the volume: a
   marker every command finishes or refuses on, refused while stopped once seeded, dotfiles
