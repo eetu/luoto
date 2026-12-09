@@ -1,0 +1,1531 @@
+//! `sandbox mount`: the FUSE client of a served mount, run by umpio beside an env. It mounts a
+//! folder of the user's machine at a folder here and asks umpio's server there, over stdin and
+//! stdout ([`shared::mount`]), for what the kernel asks of it.
+//!
+//! Every file shows as `--uid`/`--gid`'s and an owner change is taken as done. Inode numbers are
+//! the server's own, so they stay as long as the file does. When the server tells what changes
+//! on its side, the kernel keeps names (those that aren't there too), attributes, listings and
+//! file contents for [`WATCHED_TTL`] and drops each as its change is told; otherwise it keeps
+//! names and attributes for [`TTL`] and nothing else. A file opened only to be read is opened
+//! on the server at its first read (gVisor opens each file it looks at, and reads few), and
+//! before a name of it is removed or replaced here. Every request waits at most [`DEADLINE`]
+//! for its answer, and the stream's end unmounts the folder.
+
+use std::path::Path;
+
+use anyhow::Result;
+
+/// Mount the folder the server on stdin and stdout serves at `mountpoint`, until the stream
+/// ends.
+#[cfg(target_os = "linux")]
+pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
+    linux::run(mountpoint, uid, gid, read_only)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn run(_mountpoint: &Path, _uid: u32, _gid: u32, _read_only: bool) -> Result<()> {
+    anyhow::bail!("a served mount is Linux's only")
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::collections::{HashMap, HashSet};
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use anyhow::{Context, Result, bail};
+    use fuser::{
+        Config, FileAttr, FileHandle, FileType, Filesystem, FopenFlags, Generation, INodeNo,
+        InitFlags, KernelConfig, MountOption, Notifier, OpenAccMode, OpenFlags, RenameFlags,
+        ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyDirectoryPlus, ReplyEmpty,
+        ReplyEntry, ReplyOpen, ReplyStatfs, ReplyWrite, Request, SessionACL, TimeOrNow, WriteFlags,
+    };
+    use shared::mount::{self, Access, Attr, Entry, Kind, Op, Reply, SetTime, Time};
+
+    type Errno = fuser::Errno;
+
+    /// How long the kernel keeps what it was told of a name or a file when nothing tells of
+    /// changes: an edit on the user's machine shows within it.
+    const TTL: Duration = Duration::from_secs(1);
+
+    /// How long the kernel keeps what it was told when the server tells of changes: what shows
+    /// a change the server missed telling.
+    const WATCHED_TTL: Duration = Duration::from_secs(60);
+
+    /// The most names kept as not there: past it, one isn't kept.
+    const NEGATIVES_MAX: usize = 1 << 16;
+
+    /// How long a request waits for its answer before the env gets an error.
+    const DEADLINE: Duration = Duration::from_secs(30);
+
+    /// Threads taking the kernel's requests, each waiting on at most one answer.
+    const THREADS: usize = 16;
+
+    // Each thread waits on one answer, and `opendir` reads its listing on one of them.
+    const _: () = assert!(THREADS < mount::IN_FLIGHT_MAX);
+
+    pub fn run(mountpoint: &Path, uid: u32, gid: u32, read_only: bool) -> Result<()> {
+        std::fs::create_dir_all(mountpoint)
+            .with_context(|| format!("can't make {}", mountpoint.display()))?;
+        let rpc = Arc::new(Rpc::default());
+        let (notices, told) = mpsc::channel();
+        {
+            let rpc = rpc.clone();
+            let at = mountpoint.to_path_buf();
+            std::thread::spawn(move || read_answers(&rpc, &at, &notices));
+        }
+        let watched = match rpc.call(Op::Hello { v: mount::VERSION }, &[]) {
+            Ok((Reply::Hello { v, watching }, _)) if v >= 1 => watching,
+            Ok((other, _)) => bail!("the server answered hello with {other:?}"),
+            Err(e) => bail!("the server didn't answer hello: {e:?}"),
+        };
+        let nodes = Arc::new(Mutex::new(Nodes::default()));
+        let fs = Fs {
+            rpc,
+            uid,
+            gid,
+            nodes: nodes.clone(),
+            dirs: Mutex::new(HashMap::new()),
+            next_dir: AtomicU64::new(1),
+            files: Mutex::new(Files::default()),
+            watched,
+            ttl: if watched { WATCHED_TTL } else { TTL },
+        };
+        let mut config = Config::default();
+        config.mount_options = vec![
+            MountOption::FSName("umpio".into()),
+            MountOption::Subtype("umpio".into()),
+            MountOption::DefaultPermissions,
+            MountOption::NoDev,
+            MountOption::NoSuid,
+            MountOption::NoAtime,
+            if read_only {
+                MountOption::RO
+            } else {
+                MountOption::RW
+            },
+        ];
+        config.acl = SessionACL::All;
+        config.n_threads = Some(THREADS);
+        config.clone_fd = true;
+        let session = fuser::Session::new(fs, mountpoint, &config)
+            .with_context(|| format!("can't mount at {}", mountpoint.display()))?;
+        let notifier = session.notifier();
+        // Its own thread: an invalidation may wait on a request the answers' reader completes.
+        std::thread::spawn(move || drop_changed(&nodes, &notifier, &told));
+        session.run().context("the mount ended")?;
+        Ok(())
+    }
+
+    /// What the server tells changed, dropped from what the kernel keeps.
+    fn drop_changed(nodes: &Mutex<Nodes>, notifier: &Notifier, told: &mpsc::Receiver<Reply>) {
+        for notice in told {
+            let drops = {
+                let mut nodes = lock(nodes);
+                match notice {
+                    Reply::Changed { paths } => {
+                        paths.iter().flat_map(|p| nodes.changed(p)).collect()
+                    }
+                    Reply::LostTrack => nodes.lost_track(),
+                    _ => Vec::new(),
+                }
+            };
+            for d in drops {
+                // What the kernel no longer keeps needs no dropping.
+                let _ = match d {
+                    Stale::Entry { parent, name, dir } => notifier
+                        .expire_entry(INodeNo(parent), OsStr::new(&name))
+                        .or_else(|e| match e.raw_os_error() {
+                            // Without expiring, a folder's name is left to its TTL: dropping
+                            // it would leave a shell inside it in a deleted folder.
+                            Some(libc::ENOTSUP) if !dir => {
+                                notifier.inval_entry(INodeNo(parent), OsStr::new(&name))
+                            }
+                            _ => Err(e),
+                        }),
+                    Stale::Inode(id) => notifier.inval_inode(INodeNo(id), 0, 0),
+                };
+            }
+        }
+    }
+
+    // ----- the stream -----
+
+    type Answer = (Reply, Vec<u8>);
+
+    #[derive(Default)]
+    struct Rpc {
+        out: Mutex<Option<std::io::Stdout>>,
+        waiting: Mutex<HashMap<u64, mpsc::SyncSender<Answer>>>,
+        next: AtomicU64,
+        gone: AtomicBool,
+    }
+
+    impl Rpc {
+        /// `op`'s answer, a failure as its errno.
+        fn call(&self, op: Op, data: &[u8]) -> Result<Answer, Errno> {
+            if self.gone.load(Ordering::SeqCst) {
+                return Err(Errno::ENOTCONN);
+            }
+            // From 1: id 0 is a notice's.
+            let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+            let (tx, rx) = mpsc::sync_channel(1);
+            lock(&self.waiting).insert(id, tx);
+            let sent = {
+                let mut out = lock(&self.out);
+                let w = out.get_or_insert_with(std::io::stdout);
+                mount::write_frame(w, &mount::Request { id, op }, data)
+            };
+            if sent.is_err() {
+                lock(&self.waiting).remove(&id);
+                return Err(Errno::ENOTCONN);
+            }
+            match rx.recv_timeout(DEADLINE) {
+                Ok((Reply::Failed { e }, _)) => Err(errno(e)),
+                Ok(answer) => Ok(answer),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    lock(&self.waiting).remove(&id);
+                    Err(Errno::ETIMEDOUT)
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(Errno::ENOTCONN),
+            }
+        }
+    }
+
+    /// Hand each answer to the request waiting for it, and each notice to `notices`; at the
+    /// stream's end, fail what still waits and unmount.
+    fn read_answers(rpc: &Rpc, mountpoint: &Path, notices: &mpsc::Sender<Reply>) {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = Vec::new();
+        while let Ok(Some(frame)) = mount::read_frame(&mut stdin, &mut buf) {
+            let Ok(resp) = frame.response() else { break };
+            if resp.id == mount::NOTICE {
+                let _ = notices.send(resp.reply);
+                continue;
+            }
+            let tx = lock(&rpc.waiting).remove(&resp.id);
+            if let Some(tx) = tx {
+                let _ = tx.try_send((resp.reply, frame.data.to_vec()));
+            }
+        }
+        rpc.gone.store(true, Ordering::SeqCst);
+        lock(&rpc.waiting).clear();
+        if let Ok(c) = CString::new(mountpoint.as_os_str().as_bytes()) {
+            // SAFETY: a valid C string. The session ends as the kernel lets go of the mount.
+            unsafe { libc::umount2(c.as_ptr(), libc::MNT_DETACH) };
+        }
+    }
+
+    fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn errno(e: mount::Errno) -> Errno {
+        use mount::Errno as E;
+        Errno::from_i32(match e {
+            E::Perm => libc::EPERM,
+            E::NoEnt => libc::ENOENT,
+            E::Io => libc::EIO,
+            E::BadF => libc::EBADF,
+            E::Access => libc::EACCES,
+            E::Busy => libc::EBUSY,
+            E::Exist => libc::EEXIST,
+            E::XDev => libc::EXDEV,
+            E::NotDir => libc::ENOTDIR,
+            E::IsDir => libc::EISDIR,
+            E::Inval => libc::EINVAL,
+            E::MFile => libc::EMFILE,
+            E::TxtBsy => libc::ETXTBSY,
+            E::FBig => libc::EFBIG,
+            E::NoSpc => libc::ENOSPC,
+            E::RoFs => libc::EROFS,
+            E::MLink => libc::EMLINK,
+            E::NameTooLong => libc::ENAMETOOLONG,
+            E::NotEmpty => libc::ENOTEMPTY,
+            E::Loop => libc::ELOOP,
+            E::NotSup => libc::ENOTSUP,
+            E::NxIo => libc::ENXIO,
+            E::Overflow => libc::EOVERFLOW,
+            E::DQuot => libc::EDQUOT,
+            E::Again => libc::EAGAIN,
+            E::Stale => libc::ESTALE,
+            E::TimedOut => libc::ETIMEDOUT,
+        })
+    }
+
+    // ----- names -----
+
+    /// What the kernel holds of each inode: where it was last seen, and how many lookups it
+    /// hasn't forgotten; and the names it was told aren't there, by folder.
+    #[derive(Default)]
+    struct Nodes {
+        at: HashMap<u64, Node>,
+        by_name: HashMap<(u64, String), u64>,
+        negatives: HashMap<u64, HashSet<String>>,
+        negative_count: usize,
+    }
+
+    struct Node {
+        parent: u64,
+        name: String,
+        dir: bool,
+        lookups: u64,
+        /// No name leads to it any more (removed, or moved over).
+        detached: bool,
+        /// This side's handles of it the env has open: what a detached node still answers by.
+        open: Vec<u64>,
+    }
+
+    const ROOT: u64 = 1;
+
+    /// Something the kernel keeps, to be dropped.
+    #[derive(Debug, PartialEq, Eq)]
+    enum Stale {
+        /// A name in a folder, there or not.
+        Entry {
+            parent: u64,
+            name: String,
+            dir: bool,
+        },
+        /// A node's attributes, and its contents or listing.
+        Inode(u64),
+    }
+
+    /// The node id of what the server calls inode `ino`: its own number, which only the
+    /// served folder's id could clash with.
+    fn node_id(ino: u64) -> u64 {
+        if ino == ROOT { u64::MAX } else { ino }
+    }
+
+    impl Nodes {
+        fn path(&self, id: u64) -> Result<String, Errno> {
+            let mut names = Vec::new();
+            let mut at = id;
+            while at != ROOT {
+                let node = self.at.get(&at).ok_or(Errno::ESTALE)?;
+                if node.detached || names.len() > mount::PATH_MAX / 2 {
+                    return Err(Errno::ENOENT);
+                }
+                names.push(node.name.as_str());
+                at = node.parent;
+            }
+            names.reverse();
+            Ok(names.join("/"))
+        }
+
+        /// The kernel now holds one more lookup of `attr`'s inode, found as `name` in `parent`.
+        fn remember(&mut self, parent: u64, name: &str, attr: &Attr) -> u64 {
+            let id = node_id(attr.ino);
+            self.there(parent, name);
+            let dir = attr.kind == Kind::Dir;
+            let key = (parent, name.to_string());
+            if let Some(old) = self.by_name.insert(key.clone(), id)
+                && old != id
+                && let Some(n) = self.at.get_mut(&old)
+            {
+                n.detached = true;
+            }
+            match self.at.get_mut(&id) {
+                Some(node) => {
+                    let was = (node.parent, std::mem::take(&mut node.name));
+                    if was != key && self.by_name.get(&was) == Some(&id) {
+                        self.by_name.remove(&was);
+                    }
+                    node.parent = parent;
+                    node.name = key.1;
+                    node.dir = dir;
+                    node.lookups += 1;
+                    node.detached = false;
+                }
+                None => {
+                    self.at.insert(
+                        id,
+                        Node {
+                            parent,
+                            name: key.1,
+                            dir,
+                            lookups: 1,
+                            detached: false,
+                            open: Vec::new(),
+                        },
+                    );
+                }
+            }
+            id
+        }
+
+        fn forget(&mut self, id: u64, n: u64) {
+            let Some(node) = self.at.get_mut(&id) else {
+                return;
+            };
+            node.lookups = node.lookups.saturating_sub(n);
+            if node.lookups == 0 {
+                let key = (node.parent, std::mem::take(&mut node.name));
+                self.at.remove(&id);
+                if self.by_name.get(&key) == Some(&id) {
+                    self.by_name.remove(&key);
+                }
+                // A folder forgotten holds no name the kernel keeps.
+                if let Some(names) = self.negatives.remove(&id) {
+                    self.negative_count -= names.len();
+                }
+            }
+        }
+
+        /// The kernel is told `name` isn't in `parent`, and keeps that if this returns true.
+        fn not_there(&mut self, parent: u64, name: &str) -> bool {
+            if self.negative_count >= NEGATIVES_MAX {
+                return false;
+            }
+            if self
+                .negatives
+                .entry(parent)
+                .or_default()
+                .insert(name.to_string())
+            {
+                self.negative_count += 1;
+            }
+            true
+        }
+
+        fn there(&mut self, parent: u64, name: &str) {
+            if let Some(names) = self.negatives.get_mut(&parent)
+                && names.remove(name)
+            {
+                self.negative_count -= 1;
+                if names.is_empty() {
+                    self.negatives.remove(&parent);
+                }
+            }
+        }
+
+        /// What the kernel keeps that `path` changing changes: the name, its folder's
+        /// listing, and what the name led to.
+        fn changed(&mut self, path: &str) -> Vec<Stale> {
+            if path.is_empty() {
+                return vec![Stale::Inode(ROOT)];
+            }
+            let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let mut parent = ROOT;
+            for part in folder.split('/').filter(|p| !p.is_empty()) {
+                match self.by_name.get(&(parent, part.to_string())) {
+                    Some(id) => parent = *id,
+                    // The kernel keeps nothing under a folder it doesn't hold.
+                    None => return Vec::new(),
+                }
+            }
+            self.there(parent, name);
+            let node = self.by_name.get(&(parent, name.to_string())).copied();
+            let dir = node.and_then(|id| self.at.get(&id)).is_some_and(|n| n.dir);
+            let mut drops = vec![
+                Stale::Entry {
+                    parent,
+                    name: name.to_string(),
+                    dir,
+                },
+                Stale::Inode(parent),
+            ];
+            drops.extend(node.map(Stale::Inode));
+            drops
+        }
+
+        /// Everything the kernel keeps.
+        fn lost_track(&mut self) -> Vec<Stale> {
+            let mut drops = vec![Stale::Inode(ROOT)];
+            for (id, node) in &self.at {
+                drops.push(Stale::Inode(*id));
+                drops.push(Stale::Entry {
+                    parent: node.parent,
+                    name: node.name.clone(),
+                    dir: node.dir,
+                });
+            }
+            for (parent, names) in std::mem::take(&mut self.negatives) {
+                drops.extend(names.into_iter().map(|name| Stale::Entry {
+                    parent,
+                    name,
+                    dir: false,
+                }));
+            }
+            self.negative_count = 0;
+            drops
+        }
+
+        /// `name` in `parent` is gone.
+        fn removed(&mut self, parent: u64, name: &str) {
+            if let Some(id) = self.by_name.remove(&(parent, name.to_string()))
+                && let Some(node) = self.at.get_mut(&id)
+            {
+                node.detached = true;
+            }
+        }
+
+        fn opened(&mut self, id: u64, h: u64) {
+            if let Some(node) = self.at.get_mut(&id) {
+                node.open.push(h);
+            }
+        }
+
+        fn closed(&mut self, id: u64, h: u64) {
+            if let Some(node) = self.at.get_mut(&id) {
+                node.open.retain(|x| *x != h);
+            }
+        }
+
+        /// The handles of `id` the env has open.
+        fn handles(&self, id: u64) -> Vec<u64> {
+            self.at.get(&id).map(|n| n.open.clone()).unwrap_or_default()
+        }
+
+        fn moved(&mut self, from: (u64, &str), to: (u64, &str)) {
+            self.removed(to.0, to.1);
+            if let Some(id) = self.by_name.remove(&(from.0, from.1.to_string())) {
+                if let Some(node) = self.at.get_mut(&id) {
+                    node.parent = to.0;
+                    node.name = to.1.to_string();
+                }
+                self.by_name.insert((to.0, to.1.to_string()), id);
+            }
+        }
+    }
+
+    // ----- the file system -----
+
+    struct Fs {
+        rpc: Arc<Rpc>,
+        uid: u32,
+        gid: u32,
+        nodes: Arc<Mutex<Nodes>>,
+        /// Open folders by this side's handle, each with its listing as last read whole.
+        dirs: Mutex<HashMap<u64, OpenDir>>,
+        next_dir: AtomicU64,
+        files: Mutex<Files>,
+        /// The server tells what changes on its side.
+        watched: bool,
+        ttl: Duration,
+    }
+
+    struct OpenDir {
+        id: u64,
+        listing: Option<Arc<Listing>>,
+    }
+
+    /// Open files by this side's handle.
+    #[derive(Default)]
+    struct Files {
+        next: u64,
+        at: HashMap<u64, OpenFile>,
+    }
+
+    struct OpenFile {
+        node: u64,
+        /// The server's handle, once it has opened the file.
+        server: Option<u64>,
+    }
+
+    struct Listing {
+        id: u64,
+        parent: u64,
+        entries: Vec<Entry>,
+    }
+
+    impl Fs {
+        fn path(&self, id: INodeNo) -> Result<String, Errno> {
+            lock(&self.nodes).path(id.0)
+        }
+
+        fn child(&self, parent: INodeNo, name: &OsStr) -> Result<String, Errno> {
+            let name = name_of(name)?;
+            Ok(mount::join(&self.path(parent)?, name))
+        }
+
+        fn attr(&self, id: u64, a: &Attr) -> FileAttr {
+            let (kind, perm) = match a.kind {
+                Kind::File => (FileType::RegularFile, a.perm),
+                Kind::Dir => (FileType::Directory, a.perm),
+                Kind::Link => (FileType::Symlink, a.perm),
+                Kind::Fifo => (FileType::NamedPipe, a.perm),
+                Kind::Socket => (FileType::Socket, a.perm),
+                // A device is listed as a file nobody may open.
+                Kind::Other => (FileType::RegularFile, 0),
+            };
+            FileAttr {
+                ino: INodeNo(id),
+                size: a.size,
+                blocks: a.blocks,
+                atime: system_time(a.atime),
+                mtime: system_time(a.mtime),
+                ctime: system_time(a.ctime),
+                crtime: system_time(a.mtime),
+                kind,
+                perm: u16::try_from(perm & 0o7777).unwrap_or(0),
+                nlink: a.nlink,
+                uid: self.uid,
+                gid: self.gid,
+                rdev: 0,
+                blksize: 4096,
+                flags: 0,
+            }
+        }
+
+        fn stat(&self, path: String) -> Result<Attr, Errno> {
+            match self.rpc.call(Op::Stat { path }, &[])? {
+                (Reply::Attr { attr }, _) => Ok(attr),
+                _ => Err(Errno::EIO),
+            }
+        }
+
+        /// Answer `reply` with what `name` in `parent` now is, as the kernel holds it.
+        fn entry(&self, parent: INodeNo, name: &OsStr, attr: &Attr, reply: ReplyEntry) {
+            let Ok(text) = name_of(name) else {
+                return reply.error(Errno::EINVAL);
+            };
+            let id = lock(&self.nodes).remember(parent.0, text, attr);
+            reply.entry(&self.ttl, &self.attr(id, attr), Generation(0));
+        }
+
+        /// What the kernel keeps open: a file's contents or a folder's listing, while the server
+        /// tells what changes.
+        fn kept(&self, dir: bool) -> FopenFlags {
+            match (self.watched, dir) {
+                (false, _) => FopenFlags::empty(),
+                (true, false) => FopenFlags::FOPEN_KEEP_CACHE,
+                (true, true) => FopenFlags::FOPEN_KEEP_CACHE | FopenFlags::FOPEN_CACHE_DIR,
+            }
+        }
+
+        /// This side's handle of an open of `node`: of the server's, or of none yet.
+        fn hold(&self, node: u64, server: Option<u64>) -> FileHandle {
+            let fh = {
+                let mut files = lock(&self.files);
+                files.next += 1;
+                let fh = files.next;
+                files.at.insert(fh, OpenFile { node, server });
+                fh
+            };
+            lock(&self.nodes).opened(node, fh);
+            FileHandle(fh)
+        }
+
+        /// The server's handle of `fh`, if it has one.
+        fn opened(&self, fh: u64) -> Option<u64> {
+            lock(&self.files).at.get(&fh).and_then(|f| f.server)
+        }
+
+        /// The server's handle of `fh`, opened there to read if it has none yet.
+        fn server(&self, fh: FileHandle) -> Result<u64, Errno> {
+            let node = match lock(&self.files).at.get(&fh.0) {
+                Some(OpenFile {
+                    server: Some(h), ..
+                }) => return Ok(*h),
+                Some(f) => f.node,
+                None => return Err(Errno::EBADF),
+            };
+            let op = Op::Open {
+                path: self.path(INodeNo(node))?,
+                access: Access::Read,
+                append: false,
+                truncate: false,
+            };
+            let h = match self.rpc.call(op, &[])? {
+                (Reply::Opened { h, .. }, _) => h,
+                _ => return Err(Errno::EIO),
+            };
+            // Another read may have opened it meanwhile, or the env closed it.
+            let kept = lock(&self.files)
+                .at
+                .get_mut(&fh.0)
+                .map(|f| *f.server.get_or_insert(h));
+            if kept != Some(h) {
+                let _ = self.rpc.call(Op::Close { h }, &[]);
+            }
+            kept.ok_or(Errno::EBADF)
+        }
+
+        /// What `name` in `parent` leads to, as the kernel was told.
+        fn named(&self, parent: INodeNo, name: &OsStr) -> Option<u64> {
+            let name = name_of(name).ok()?.to_string();
+            lock(&self.nodes).by_name.get(&(parent.0, name)).copied()
+        }
+
+        /// Open on the server what the env holds open of `node`: before its name leads
+        /// elsewhere, while it still leads there.
+        fn pin(&self, node: Option<u64>) {
+            let handles = node.map(|n| lock(&self.nodes).handles(n));
+            for fh in handles.unwrap_or_default() {
+                let _ = self.server(FileHandle(fh));
+            }
+        }
+
+        fn made(&self, parent: INodeNo, name: &OsStr, op: Op, reply: ReplyEntry) {
+            match self.rpc.call(op, &[]) {
+                Ok((Reply::Attr { attr }, _)) => self.entry(parent, name, &attr, reply),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn done(&self, op: Op, reply: ReplyEmpty) -> bool {
+            match self.rpc.call(op, &[]) {
+                Ok(_) => {
+                    reply.ok();
+                    true
+                }
+                Err(e) => {
+                    reply.error(e);
+                    false
+                }
+            }
+        }
+
+        /// Open folder `fh`'s listing: read anew from its start, which a program reads first
+        /// and goes back to when it rewinds, and kept for the rest.
+        fn listing(&self, fh: FileHandle, offset: u64) -> Result<Arc<Listing>, Errno> {
+            let (id, kept) = match lock(&self.dirs).get(&fh.0) {
+                Some(d) => (d.id, d.listing.clone()),
+                None => return Err(Errno::EBADF),
+            };
+            if let Some(l) = kept.filter(|_| offset > 0) {
+                return Ok(l);
+            }
+            let l = Arc::new(self.list(id)?);
+            if let Some(d) = lock(&self.dirs).get_mut(&fh.0) {
+                d.listing = Some(l.clone());
+            }
+            Ok(l)
+        }
+
+        fn list(&self, id: u64) -> Result<Listing, Errno> {
+            let path = self.path(INodeNo(id))?;
+            let h = match self.rpc.call(Op::OpenDir { path }, &[])? {
+                (Reply::Opened { h, .. }, _) => h,
+                _ => return Err(Errno::EIO),
+            };
+            let mut entries = Vec::new();
+            let read = loop {
+                let from = entries.len() as u64;
+                match self.rpc.call(Op::ReadDir { h, from }, &[]) {
+                    Ok((Reply::Entries { entries: page, end }, _)) => {
+                        let none = page.is_empty();
+                        entries.extend(page);
+                        if end || none {
+                            break Ok(());
+                        }
+                    }
+                    Ok(_) => break Err(Errno::EIO),
+                    Err(e) => break Err(e),
+                }
+            };
+            let _ = self.rpc.call(Op::Close { h }, &[]);
+            read?;
+            let parent = lock(&self.nodes).at.get(&id).map_or(ROOT, |n| n.parent);
+            Ok(Listing {
+                id,
+                parent,
+                entries,
+            })
+        }
+    }
+
+    fn name_of(name: &OsStr) -> Result<&str, Errno> {
+        let text = name.to_str().ok_or(Errno::EINVAL)?;
+        if mount::name_ok(text) {
+            Ok(text)
+        } else if text.len() > mount::NAME_MAX {
+            Err(Errno::ENAMETOOLONG)
+        } else {
+            Err(Errno::EINVAL)
+        }
+    }
+
+    fn system_time(t: Time) -> SystemTime {
+        let ns = Duration::from_nanos(u64::from(t.ns));
+        if t.s >= 0 {
+            UNIX_EPOCH + Duration::from_secs(t.s.unsigned_abs()) + ns
+        } else {
+            UNIX_EPOCH - Duration::from_secs(t.s.unsigned_abs()) + ns
+        }
+    }
+
+    fn set_time(t: Option<TimeOrNow>) -> Option<SetTime> {
+        t.map(|t| match t {
+            TimeOrNow::Now => SetTime::Now,
+            TimeOrNow::SpecificTime(at) => SetTime::At(match at.duration_since(UNIX_EPOCH) {
+                Ok(d) => Time {
+                    s: i64::try_from(d.as_secs()).unwrap_or(i64::MAX),
+                    ns: d.subsec_nanos(),
+                },
+                Err(before) => {
+                    let d = before.duration();
+                    let s = -i64::try_from(d.as_secs()).unwrap_or(i64::MAX);
+                    match d.subsec_nanos() {
+                        0 => Time { s, ns: 0 },
+                        ns => Time {
+                            s: s - 1,
+                            ns: 1_000_000_000 - ns,
+                        },
+                    }
+                }
+            }),
+        })
+    }
+
+    fn access_of(flags: i32) -> Access {
+        match OpenFlags(flags).acc_mode() {
+            OpenAccMode::O_RDONLY => Access::Read,
+            OpenAccMode::O_WRONLY => Access::Write,
+            OpenAccMode::O_RDWR => Access::ReadWrite,
+        }
+    }
+
+    /// A folder's attr that tells nothing: for what the kernel takes no lookup of.
+    fn blank() -> Attr {
+        Attr {
+            ino: 0,
+            kind: Kind::Dir,
+            perm: 0o755,
+            size: 0,
+            blocks: 0,
+            nlink: 2,
+            atime: Time::default(),
+            mtime: Time::default(),
+            ctime: Time::default(),
+        }
+    }
+
+    fn kind_type(kind: Kind) -> FileType {
+        match kind {
+            Kind::Dir => FileType::Directory,
+            Kind::Link => FileType::Symlink,
+            Kind::Fifo => FileType::NamedPipe,
+            Kind::Socket => FileType::Socket,
+            Kind::File | Kind::Other => FileType::RegularFile,
+        }
+    }
+
+    impl Filesystem for Fs {
+        fn init(&mut self, _req: &Request, config: &mut KernelConfig) -> std::io::Result<()> {
+            for cap in [
+                InitFlags::FUSE_DO_READDIRPLUS,
+                InitFlags::FUSE_READDIRPLUS_AUTO,
+                InitFlags::FUSE_AUTO_INVAL_DATA,
+                InitFlags::FUSE_PARALLEL_DIROPS,
+                InitFlags::FUSE_ATOMIC_O_TRUNC,
+                InitFlags::FUSE_MAX_PAGES,
+            ] {
+                // What the kernel doesn't offer, it does without.
+                let _ = config.add_capabilities(cap);
+            }
+            let _ = config.set_max_write(mount::IO_MAX);
+            let _ = config.set_max_readahead(mount::IO_MAX);
+            Ok(())
+        }
+
+        fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+            match self.child(parent, name).and_then(|p| self.stat(p)) {
+                Ok(attr) => self.entry(parent, name, &attr, reply),
+                // Node 0: the kernel keeps that the name isn't there.
+                Err(e)
+                    if e == Errno::ENOENT
+                        && self.watched
+                        && lock(&self.nodes)
+                            .not_there(parent.0, name_of(name).unwrap_or_default()) =>
+                {
+                    reply.entry(&self.ttl, &self.attr(0, &blank()), Generation(0));
+                }
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn forget(&self, _req: &Request, ino: INodeNo, nlookup: u64) {
+            lock(&self.nodes).forget(ino.0, nlookup);
+        }
+
+        fn getattr(&self, _req: &Request, ino: INodeNo, fh: Option<FileHandle>, reply: ReplyAttr) {
+            let fstat = |h: u64| match self.rpc.call(Op::FStat { h }, &[]) {
+                Ok((Reply::Attr { attr }, _)) => Ok(attr),
+                Ok(_) => Err(Errno::EIO),
+                Err(e) => Err(e),
+            };
+            // `fstat` comes without its handle: a file no name leads to answers by one it has.
+            let attr = match fh.and_then(|h| self.opened(h.0)) {
+                Some(h) => fstat(h),
+                None => self.path(ino).and_then(|p| self.stat(p)).or_else(|e| {
+                    let handles = lock(&self.nodes).handles(ino.0);
+                    let open = handles.into_iter().find_map(|fh| self.opened(fh));
+                    open.map_or(Err(e), fstat)
+                }),
+            };
+            match attr {
+                Ok(attr) => reply.attr(&self.ttl, &self.attr(ino.0, &attr)),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn setattr(
+            &self,
+            _req: &Request,
+            ino: INodeNo,
+            mode: Option<u32>,
+            _uid: Option<u32>,
+            _gid: Option<u32>,
+            size: Option<u64>,
+            atime: Option<TimeOrNow>,
+            mtime: Option<TimeOrNow>,
+            _ctime: Option<SystemTime>,
+            fh: Option<FileHandle>,
+            _crtime: Option<SystemTime>,
+            _chgtime: Option<SystemTime>,
+            _bkuptime: Option<SystemTime>,
+            _flags: Option<fuser::BsdFileFlags>,
+            _kill_suid_gid: bool,
+            reply: ReplyAttr,
+        ) {
+            let path = match self.path(ino) {
+                Ok(p) => p,
+                Err(e) if fh.is_none() => return reply.error(e),
+                Err(_) => String::new(),
+            };
+            let (atime, mtime) = (set_time(atime), set_time(mtime));
+            let h = match fh.map(|h| self.server(h)).transpose() {
+                Ok(h) => h,
+                Err(e) => return reply.error(e),
+            };
+            // An owner change alone changes nothing here.
+            let op = if mode.is_none() && size.is_none() && atime.is_none() && mtime.is_none() {
+                match h {
+                    Some(h) => Op::FStat { h },
+                    None => Op::Stat { path },
+                }
+            } else {
+                Op::SetAttr {
+                    path,
+                    h,
+                    mode,
+                    size,
+                    atime,
+                    mtime,
+                }
+            };
+            match self.rpc.call(op, &[]) {
+                Ok((Reply::Attr { attr }, _)) => reply.attr(&self.ttl, &self.attr(ino.0, &attr)),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn readlink(&self, _req: &Request, ino: INodeNo, reply: ReplyData) {
+            let answer = self
+                .path(ino)
+                .and_then(|path| self.rpc.call(Op::Readlink { path }, &[]));
+            match answer {
+                Ok((Reply::Target { target }, _)) => reply.data(target.as_bytes()),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn mknod(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            _rdev: u32,
+            _owner: fuser::Owner,
+            reply: ReplyEntry,
+        ) {
+            // Only a regular file: a FIFO or a device is the env's own business.
+            if mode & libc::S_IFMT != libc::S_IFREG {
+                return reply.error(Errno::EPERM);
+            }
+            let path = match self.child(parent, name) {
+                Ok(p) => p,
+                Err(e) => return reply.error(e),
+            };
+            let made = self.rpc.call(
+                Op::Create {
+                    path,
+                    mode: mode & !umask & 0o7777,
+                    access: Access::Write,
+                    exclusive: true,
+                    append: false,
+                    truncate: false,
+                },
+                &[],
+            );
+            match made {
+                Ok((Reply::Opened { h, attr }, _)) => {
+                    let _ = self.rpc.call(Op::Close { h }, &[]);
+                    self.entry(parent, name, &attr, reply);
+                }
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn mkdir(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            _owner: fuser::Owner,
+            reply: ReplyEntry,
+        ) {
+            match self.child(parent, name) {
+                Ok(path) => {
+                    let mode = mode & !umask & 0o7777;
+                    self.made(parent, name, Op::Mkdir { path, mode }, reply);
+                }
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn unlink(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+            let Ok(path) = self.child(parent, name) else {
+                return reply.error(Errno::EINVAL);
+            };
+            self.pin(self.named(parent, name));
+            if self.done(Op::Unlink { path }, reply) {
+                lock(&self.nodes).removed(parent.0, name_of(name).unwrap_or_default());
+            }
+        }
+
+        fn rmdir(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+            let Ok(path) = self.child(parent, name) else {
+                return reply.error(Errno::EINVAL);
+            };
+            if self.done(Op::Rmdir { path }, reply) {
+                lock(&self.nodes).removed(parent.0, name_of(name).unwrap_or_default());
+            }
+        }
+
+        fn symlink(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            link_name: &OsStr,
+            target: &Path,
+            _owner: fuser::Owner,
+            reply: ReplyEntry,
+        ) {
+            let Some(target) = target.to_str().map(str::to_string) else {
+                return reply.error(Errno::EINVAL);
+            };
+            match self.child(parent, link_name) {
+                Ok(path) => self.made(parent, link_name, Op::Symlink { path, target }, reply),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn rename(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            name: &OsStr,
+            newparent: INodeNo,
+            newname: &OsStr,
+            flags: RenameFlags,
+            _owner: Option<fuser::Owner>,
+            reply: ReplyEmpty,
+        ) {
+            if flags.contains(RenameFlags::RENAME_EXCHANGE)
+                || flags.contains(RenameFlags::RENAME_WHITEOUT)
+            {
+                return reply.error(Errno::EINVAL);
+            }
+            let (Ok(from), Ok(to)) = (self.child(parent, name), self.child(newparent, newname))
+            else {
+                return reply.error(Errno::EINVAL);
+            };
+            let noreplace = flags.contains(RenameFlags::RENAME_NOREPLACE);
+            self.pin(self.named(parent, name));
+            if !noreplace {
+                self.pin(self.named(newparent, newname));
+            }
+            if self.done(
+                Op::Rename {
+                    from,
+                    to,
+                    noreplace,
+                },
+                reply,
+            ) {
+                let (a, b) = (
+                    name_of(name).unwrap_or_default(),
+                    name_of(newname).unwrap_or_default(),
+                );
+                lock(&self.nodes).moved((parent.0, a), (newparent.0, b));
+            }
+        }
+
+        fn link(
+            &self,
+            _req: &Request,
+            ino: INodeNo,
+            newparent: INodeNo,
+            newname: &OsStr,
+            reply: ReplyEntry,
+        ) {
+            match (self.path(ino), self.child(newparent, newname)) {
+                (Ok(from), Ok(to)) => self.made(newparent, newname, Op::Link { from, to }, reply),
+                (Err(e), _) | (_, Err(e)) => reply.error(e),
+            }
+        }
+
+        fn open(
+            &self,
+            _req: &Request,
+            ino: INodeNo,
+            flags: OpenFlags,
+            _kill_suid_gid: bool,
+            reply: ReplyOpen,
+        ) {
+            let path = match self.path(ino) {
+                Ok(p) => p,
+                Err(e) => return reply.error(e),
+            };
+            let access = access_of(flags.0);
+            let truncate = flags.0 & libc::O_TRUNC != 0;
+            if !access.writes() && !truncate {
+                return reply.opened(self.hold(ino.0, None), self.kept(false));
+            }
+            let op = Op::Open {
+                path,
+                access,
+                append: flags.0 & libc::O_APPEND != 0,
+                truncate,
+            };
+            match self.rpc.call(op, &[]) {
+                Ok((Reply::Opened { h, .. }, _)) => {
+                    reply.opened(self.hold(ino.0, Some(h)), self.kept(false));
+                }
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn read(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            offset: u64,
+            size: u32,
+            _flags: OpenFlags,
+            _lock_owner: Option<fuser::LockOwner>,
+            reply: ReplyData,
+        ) {
+            let h = match self.server(fh) {
+                Ok(h) => h,
+                Err(e) => return reply.error(e),
+            };
+            let op = Op::Read {
+                h,
+                offset,
+                len: size.min(mount::IO_MAX),
+            };
+            match self.rpc.call(op, &[]) {
+                Ok((Reply::Data, bytes)) => reply.data(&bytes),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn write(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            offset: u64,
+            data: &[u8],
+            _write_flags: WriteFlags,
+            _flags: OpenFlags,
+            _lock_owner: Option<fuser::LockOwner>,
+            reply: ReplyWrite,
+        ) {
+            if data.len() > mount::IO_MAX as usize {
+                return reply.error(Errno::EFBIG);
+            }
+            let h = match self.server(fh) {
+                Ok(h) => h,
+                Err(e) => return reply.error(e),
+            };
+            match self.rpc.call(Op::Write { h, offset }, data) {
+                Ok((Reply::Written { n }, _)) => reply.written(n),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn flush(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            _fh: FileHandle,
+            _lock_owner: fuser::LockOwner,
+            reply: ReplyEmpty,
+        ) {
+            // Every write went to the server as it came.
+            reply.ok();
+        }
+
+        fn release(
+            &self,
+            _req: &Request,
+            ino: INodeNo,
+            fh: FileHandle,
+            _flags: OpenFlags,
+            _lock_owner: Option<fuser::LockOwner>,
+            _flush: bool,
+            reply: ReplyEmpty,
+        ) {
+            let open = lock(&self.files).at.remove(&fh.0);
+            lock(&self.nodes).closed(ino.0, fh.0);
+            if let Some(h) = open.and_then(|f| f.server) {
+                let _ = self.rpc.call(Op::Close { h }, &[]);
+            }
+            reply.ok();
+        }
+
+        fn fsync(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            _datasync: bool,
+            reply: ReplyEmpty,
+        ) {
+            match lock(&self.files).at.get(&fh.0).map(|f| f.server) {
+                Some(Some(h)) => {
+                    self.done(Op::Sync { h }, reply);
+                }
+                // Opened to read and not read yet: nothing to sync.
+                Some(None) => reply.ok(),
+                None => reply.error(Errno::EBADF),
+            }
+        }
+
+        fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+            if let Err(e) = self.path(ino) {
+                return reply.error(e);
+            }
+            let fh = self.next_dir.fetch_add(1, Ordering::SeqCst);
+            lock(&self.dirs).insert(
+                fh,
+                OpenDir {
+                    id: ino.0,
+                    listing: None,
+                },
+            );
+            reply.opened(FileHandle(fh), self.kept(true));
+        }
+
+        fn readdir(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            offset: u64,
+            mut reply: ReplyDirectory,
+        ) {
+            let l = match self.listing(fh, offset) {
+                Ok(l) => l,
+                Err(e) => return reply.error(e),
+            };
+            let dots = [(l.id, "."), (l.parent, "..")];
+            for (i, (id, name)) in dots.iter().enumerate().skip(offset as usize) {
+                if reply.add(INodeNo(*id), i as u64 + 1, FileType::Directory, name) {
+                    return reply.ok();
+                }
+            }
+            let from = (offset as usize).saturating_sub(dots.len());
+            for (i, e) in l.entries.iter().enumerate().skip(from) {
+                let next = (i + dots.len()) as u64 + 1;
+                if reply.add(
+                    INodeNo(node_id(e.attr.ino)),
+                    next,
+                    kind_type(e.attr.kind),
+                    &e.name,
+                ) {
+                    break;
+                }
+            }
+            reply.ok();
+        }
+
+        fn readdirplus(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            offset: u64,
+            mut reply: ReplyDirectoryPlus,
+        ) {
+            let l = match self.listing(fh, offset) {
+                Ok(l) => l,
+                Err(e) => return reply.error(e),
+            };
+            // The kernel takes no lookup of `.` and `..`; an attr for each all the same.
+            let here = blank();
+            let dots = [(l.id, "."), (l.parent, "..")];
+            for (i, (id, name)) in dots.iter().enumerate().skip(offset as usize) {
+                let attr = self.attr(*id, &here);
+                if reply.add(
+                    INodeNo(*id),
+                    i as u64 + 1,
+                    name,
+                    &self.ttl,
+                    &attr,
+                    Generation(0),
+                ) {
+                    return reply.ok();
+                }
+            }
+            let from = (offset as usize).saturating_sub(dots.len());
+            for (i, e) in l.entries.iter().enumerate().skip(from) {
+                let next = (i + dots.len()) as u64 + 1;
+                let id = node_id(e.attr.ino);
+                let attr = self.attr(id, &e.attr);
+                if reply.add(INodeNo(id), next, &e.name, &self.ttl, &attr, Generation(0)) {
+                    break;
+                }
+                // Each entry added is a lookup the kernel holds.
+                lock(&self.nodes).remember(l.id, &e.name, &e.attr);
+            }
+            reply.ok();
+        }
+
+        fn releasedir(
+            &self,
+            _req: &Request,
+            _ino: INodeNo,
+            fh: FileHandle,
+            _flags: OpenFlags,
+            reply: ReplyEmpty,
+        ) {
+            lock(&self.dirs).remove(&fh.0);
+            reply.ok();
+        }
+
+        fn statfs(&self, _req: &Request, _ino: INodeNo, reply: ReplyStatfs) {
+            match self.rpc.call(Op::StatFs, &[]) {
+                Ok((Reply::StatFs { fs }, _)) => reply.statfs(
+                    fs.blocks, fs.bfree, fs.bavail, fs.files, fs.ffree, fs.bsize, fs.namelen,
+                    fs.frsize,
+                ),
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+
+        fn create(
+            &self,
+            _req: &Request,
+            parent: INodeNo,
+            name: &OsStr,
+            mode: u32,
+            umask: u32,
+            flags: i32,
+            _kill_suid_gid: bool,
+            _owner: fuser::Owner,
+            reply: ReplyCreate,
+        ) {
+            let path = match self.child(parent, name) {
+                Ok(p) => p,
+                Err(e) => return reply.error(e),
+            };
+            let op = Op::Create {
+                path,
+                mode: mode & !umask & 0o7777,
+                access: access_of(flags),
+                exclusive: flags & libc::O_EXCL != 0,
+                append: flags & libc::O_APPEND != 0,
+                truncate: flags & libc::O_TRUNC != 0,
+            };
+            match self.rpc.call(op, &[]) {
+                Ok((Reply::Opened { h, attr }, _)) => {
+                    let name = name_of(name).unwrap_or_default();
+                    let id = lock(&self.nodes).remember(parent.0, name, &attr);
+                    reply.created(
+                        &self.ttl,
+                        &self.attr(id, &attr),
+                        Generation(0),
+                        self.hold(id, Some(h)),
+                        self.kept(false),
+                    );
+                }
+                Ok(_) => reply.error(Errno::EIO),
+                Err(e) => reply.error(e),
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn attr(ino: u64) -> Attr {
+            Attr {
+                ino,
+                kind: Kind::File,
+                perm: 0o644,
+                size: 0,
+                blocks: 0,
+                nlink: 1,
+                atime: Time::default(),
+                mtime: Time::default(),
+                ctime: Time::default(),
+            }
+        }
+
+        #[test]
+        fn a_node_is_found_by_the_names_it_was_last_seen_under() {
+            let mut n = Nodes::default();
+            let dir = n.remember(ROOT, "src", &attr(10));
+            let file = n.remember(dir, "main.rs", &attr(11));
+            assert_eq!(n.path(file).unwrap(), "src/main.rs");
+            n.moved((dir, "main.rs"), (ROOT, "lib.rs"));
+            assert_eq!(n.path(file).unwrap(), "lib.rs");
+            n.removed(ROOT, "lib.rs");
+            assert_eq!(n.path(file), Err(Errno::ENOENT));
+            // Found again under a name, it is that name's.
+            n.remember(dir, "again.rs", &attr(11));
+            assert_eq!(n.path(file).unwrap(), "src/again.rs");
+            n.forget(file, 3);
+            assert_eq!(n.path(file), Err(Errno::ESTALE));
+            assert!(!n.by_name.contains_key(&(dir, "again.rs".into())));
+        }
+
+        fn dir(ino: u64) -> Attr {
+            Attr {
+                kind: Kind::Dir,
+                ..attr(ino)
+            }
+        }
+
+        fn entry(parent: u64, name: &str, dir: bool) -> Stale {
+            Stale::Entry {
+                parent,
+                name: name.into(),
+                dir,
+            }
+        }
+
+        #[test]
+        fn a_change_drops_the_name_its_folder_and_what_it_led_to() {
+            let mut n = Nodes::default();
+            let src = n.remember(ROOT, "src", &dir(10));
+            let main = n.remember(src, "main.rs", &attr(11));
+            assert_eq!(
+                n.changed("src/main.rs"),
+                [
+                    entry(src, "main.rs", false),
+                    Stale::Inode(src),
+                    Stale::Inode(main)
+                ]
+            );
+            assert_eq!(
+                n.changed("src"),
+                [
+                    entry(ROOT, "src", true),
+                    Stale::Inode(ROOT),
+                    Stale::Inode(src)
+                ]
+            );
+            // A name the kernel was told isn't there is there no longer.
+            assert!(n.not_there(src, "lib.rs"));
+            assert_eq!(
+                n.changed("src/lib.rs"),
+                [entry(src, "lib.rs", false), Stale::Inode(src)]
+            );
+            assert_eq!(n.negative_count, 0);
+            // The kernel keeps nothing under a folder it doesn't hold.
+            assert_eq!(n.changed("docs/a.md"), []);
+            assert_eq!(n.changed(""), [Stale::Inode(ROOT)]);
+        }
+
+        #[test]
+        fn losing_track_drops_every_name_and_node_kept() {
+            let mut n = Nodes::default();
+            let src = n.remember(ROOT, "src", &dir(10));
+            let main = n.remember(src, "main.rs", &attr(11));
+            n.not_there(ROOT, ".gitignore");
+            let drops = n.lost_track();
+            for d in [
+                Stale::Inode(ROOT),
+                Stale::Inode(src),
+                Stale::Inode(main),
+                entry(ROOT, "src", true),
+                entry(src, "main.rs", false),
+                entry(ROOT, ".gitignore", false),
+            ] {
+                assert!(drops.contains(&d), "{d:?}");
+            }
+            assert_eq!(n.negative_count, 0);
+        }
+
+        #[test]
+        fn names_kept_as_not_there_are_bounded_and_go_with_their_folder() {
+            let mut n = Nodes::default();
+            let src = n.remember(ROOT, "src", &dir(10));
+            assert!(n.not_there(src, "a"));
+            assert!(n.not_there(src, "a"));
+            assert_eq!(n.negative_count, 1);
+            n.remember(src, "a", &attr(12));
+            assert_eq!(n.negative_count, 0);
+            n.not_there(src, "b");
+            n.forget(src, 1);
+            assert_eq!(n.negative_count, 0);
+            n.negative_count = NEGATIVES_MAX;
+            assert!(!n.not_there(ROOT, "c"));
+        }
+
+        #[test]
+        fn a_removed_file_still_open_answers_by_its_handle() {
+            let mut n = Nodes::default();
+            let f = n.remember(ROOT, "a", &attr(30));
+            n.opened(f, 7);
+            n.removed(ROOT, "a");
+            assert_eq!(n.path(f), Err(Errno::ENOENT));
+            assert_eq!(n.handles(f), [7]);
+            n.closed(f, 7);
+            assert!(n.handles(f).is_empty());
+        }
+
+        #[test]
+        fn another_inode_under_a_known_name_leaves_the_old_one_nameless() {
+            let mut n = Nodes::default();
+            let old = n.remember(ROOT, "index", &attr(20));
+            let new = n.remember(ROOT, "index", &attr(21));
+            assert_ne!(old, new);
+            assert_eq!(n.path(old), Err(Errno::ENOENT));
+            assert_eq!(n.path(new).unwrap(), "index");
+            // The served folder's own number never names another node.
+            assert_ne!(node_id(ROOT), ROOT);
+        }
+
+        #[test]
+        fn times_before_the_epoch_keep_their_nanoseconds() {
+            for t in [
+                Time { s: 0, ns: 0 },
+                Time { s: 5, ns: 7 },
+                Time {
+                    s: -3,
+                    ns: 250_000_000,
+                },
+            ] {
+                let back = set_time(Some(TimeOrNow::SpecificTime(system_time(t))));
+                assert_eq!(back, Some(SetTime::At(t)), "{t:?}");
+            }
+        }
+    }
+}

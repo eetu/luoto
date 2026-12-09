@@ -1,7 +1,9 @@
 # Served mounts
 
 A design note for a planned feature ([ROADMAP.md](../../ROADMAP.md)): what was decided and
-measured on 2026-12-09, and what is still open. Nothing here has shipped.
+measured on 2026-12-09, and what is still open. The stream (`shared/src/mount.rs`), the
+server (`cli/src/fileserver.rs`) and the client (`sandbox mount`, `tools/src/mount.rs`) are
+in the tree; no command makes a mount yet.
 
 ## The plan
 
@@ -27,13 +29,15 @@ measured on 2026-12-09, and what is still open. Nothing here has shipped.
 - **umpio's own server here and its own FUSE client in the `sandbox` helper,** on a protocol
   of its own over an `exec` stream: no system sshfs, nanosecond times, stable inode numbers,
   a deadline on every request. The server is confined to the folder, never follows a link and
-  takes an owner change as a no-op. sshfs and macOS's `sftp-server` stood in for both in the
-  measurements below.
-- **The client runs in a helper container of the env's** (podman, Docker: `SYS_ADMIN` and
-  `/dev/fuse`, not privileged), or on Apple `container` in the dev container, which gets
-  `SYS_ADMIN` and `/dev/fuse` for it. The helper's folder is made a shared mount by a
-  privileged container (`nsenter -t 1 -m`) once per VM or host start, on a native Linux
-  Docker host too. Each env has a folder of its own there, so no env sees another's mounts.
+  takes an owner change as a no-op. It tells the client what changes here, so the env's
+  kernel keeps names, listings and contents until told.
+- **The client runs in a helper container of the env's** (`SYS_ADMIN` and `/dev/fuse`, not
+  privileged), or on Apple `container` in the dev container, which gets `SYS_ADMIN` and
+  `/dev/fuse` for it. On podman the helper has no ID map of its own: a mount made in a child
+  user namespace doesn't propagate back out. Its folder is made a shared mount once per VM or
+  host start: `podman unshare mount --make-rshared` on podman, a privileged container
+  (`nsenter -t 1 -m`) on Docker, a native Linux host's included. Each env has a folder of its
+  own there, so no env sees another's mounts.
 - **Where FUSE can't run, a two-way sync** over `exec`, which the CLI names when it falls
   back.
 
@@ -45,7 +49,7 @@ itself does not work: after a reconnect it stays "Socket not connected".
 
 | Runtime | Client in the measurements | Channel | Checked |
 | --- | --- | --- | --- |
-| podman, umpio's VM (macOS) | rootless podman's namespace (`podman unshare`) | `podman machine ssh` | gVisor, crun |
+| podman, umpio's VM (macOS) | umpio's: a container in rootless podman's namespace | `podman exec -i` | gVisor, crun |
 | podman on Linux | rootless podman's namespace | a pipe | gVisor, crun (Fedora 45) |
 | Docker: Colima | root in its VM | `colima ssh` | runc |
 | Docker: OrbStack, Docker Desktop | a helper container | `docker exec -i` | runc |
@@ -62,11 +66,30 @@ itself does not work: after a reconnect it stays "Socket not connected".
   sharing silently mounts an empty folder made in the VM. Docker Desktop refuses it
   ("mounts denied").
 
-## What sshfs taught the client
+## What the client and server do, and why
 
-- **No directory cache.** With `dir_cache=yes,dcache_timeout=1`, a crun container read the
-  repo's top folder as empty for up to 2 s after a gVisor container ran git in it (3 runs of
-  3; none of 3 with `dir_cache=no`).
+- **The kernel keeps what it was told until the server says it changed.** The server
+  watches the folder (FSEvents, inotify) and sends what changed, gathered over 10 ms; the
+  client drops it from the kernel (`FUSE_NOTIFY_INVAL_*`) on a thread of its own, as an
+  invalidation waits for a folder's lock that a request holds until its answer is read. Names,
+  attributes, listings (`FOPEN_CACHE_DIR`), contents (`FOPEN_KEEP_CACHE`) and names that
+  aren't there (git looks for `.gitignore` in every folder) are kept for 60 s otherwise. A
+  folder's name is expired, not dropped: dropping it leaves a shell inside it in a deleted
+  folder. A server that can't watch gets 1 s and nothing kept; sshfs's own directory cache
+  showed why (`dir_cache=yes,dcache_timeout=1`: a crun container read the repo's top folder
+  as empty for up to 2 s after a gVisor container ran git in it).
+- **gVisor reaches the mount through the VM's kernel** (its gofer), so the kernel's caches
+  serve it too. It numbers inodes its own way, so an index it writes differs from here in
+  every inode.
+- **gVisor opens each file it walks, to read, and keeps it open** for as long as it keeps the
+  file's dentry (up to `--dcache`), long after the program closed it. The client opens a file
+  to read on the server only at its first read, and before the env removes or replaces it;
+  until then a file removed or replaced here reads as gone or as the new one. The server
+  keeps at most 256 descriptors and opens again by path, checking the inode, what it closed.
+- **A listing is read anew from its start.** gVisor keeps folders open and rewinds them; a
+  listing kept from the open left `rm -rf` of a just-unpacked tree "Directory not empty".
+- **`fstat` reaches the client without its handle,** so a file the env removed while open
+  answers by a handle of it.
 - **Links as they are.** sshfs 3.7.6 by default refuses (EPERM) every link whose target
   leaves the mount, absolute ones into the folder included. With `no_contain_symlinks` a link
   reads back as its target text and resolves inside the env, as the copy and the share relay
@@ -107,15 +130,44 @@ after a warm-up.
 | Write 64 MB | 0.02 | | | 0.009 | 0.17 |
 | `git log -n 200 --stat` | 0.37 | 0.80 | | 0.27 | 0.89 |
 
-- **Each file opened costs 1.2 ms (crun) to 2 ms (gVisor),** a round trip to the Mac.
-  gVisor keeps contents and folder entries it has seen, so a small repo reads at copy speed.
-- **A host edit is seen in 1.5 to 2 s** on every setting measured.
+- **Each file opened through sshfs costs 1.2 ms (crun) to 2 ms (gVisor),** a round trip to
+  the Mac. gVisor keeps contents and folder entries it has seen, so a small repo reads at
+  copy speed.
+- **A host edit is seen through sshfs in 1.5 to 2 s** on every setting measured.
 - **`core.checkStat=minimal` and `core.trustctime=false`** in the env's git config
   (`/run/umpio/gitconfig`, not the repo's) skip the re-read a new mount causes: 23.5 against
   5.1 s after a remount.
 - **git here** was untouched by the env's (0.02 s) while the env could not write the index;
   the first status here after the env rewrote it is not measured (each side's stat data,
   owners included, differs).
+
+### umpio's client
+
+The same Mac, VM, repos and runs, umpio's server here and its client in a helper container,
+against sshfs from the table above. Seconds.
+
+| | gVisor `--dcache`, sshfs | gVisor `--dcache`, umpio | crun, sshfs | crun, umpio |
+| --- | --- | --- | --- | --- |
+| `git status`, 526 files | 0.042 | 0.021 | 0.26 | 0.015 |
+| `git status`, 10,000 files | 0.14 | 0.066 | 0.40 | 0.018 |
+| First `git status`, 10,000 files, nothing kept | | 1.6 | | 0.85 |
+| Read every file again, 10,000 files | 4.8 | 0.68 | 12.0 | 1.2 |
+| Create 1,000 files of 1 KB | 4.3 | 5.2 | 1.6 | 2.0 |
+| Host edit seen after | 1.5 | 0.008 | 1.5 to 2 | 0.027 |
+
+- **A warm `git status` asks the server about 10 things,** against 630 for the small repo
+  when the kernel kept names and attributes for 1 s and no listing; a request is a round trip
+  of 0.4 to 0.7 ms.
+- **The first status** is with `core.checkStat=minimal`, after the env's container restarted
+  and the VM's caches were dropped, nothing else holding the mount's files: git checks each
+  file before it lists the folder, a lookup each (10,000 requests). With git's default checks
+  it re-reads every file too, as each owner differs from the index's.
+- **A host edit** is timed on the env's clock: the env writes a file through the mount, a
+  watcher here answers by editing another, and the env reads that until it changes.
+- **Creating files** costs a create, a write, the times, a close and a lookup each (5 path
+  lookups each on gVisor, which looks again after each notice of its own writes).
+- **Without `--dcache`** gVisor walks a large tree again on every status: 0.88 s for 10,000
+  files.
 
 ### gVisor options
 
@@ -149,11 +201,15 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
 - **File watchers on a mount:** polling (`CHOKIDAR_USEPOLLING`, `WATCHPACK_POLLING`) or a
   touch inside setting the time the host saw (it fires `IN_MODIFY`, never a create or a
   delete).
-- **git on both sides:** the cost of the status here after the env's, and the reverse.
+- **git on both sides:** the cost of the status here after the env wrote the index (gVisor's
+  inode numbers, the env user's owner), and the reverse.
 - **gVisor's `--dcache`:** its size, and its cost in memory and descriptors.
-- **`rm -rf` under gVisor** of a tree just unpacked reported "Directory not empty" in
-  repeated unpack-and-delete runs on sshfs (once in each of four), not in a single run on a
-  fresh mount. Not explained.
+- **Writing many small files:** notices of the env's own writes drop what the kernel kept of
+  them, and each close waits for its answer.
+- **The first status:** a lookup per file; listing a folder at its first missed name would
+  answer the rest.
+- **Watching on a Linux host:** inotify needs a watch per folder (`max_user_watches`); a
+  server that can't watch leaves the client its 1 s.
 - **The layout of `/workspace`:** the env binds the folder above the mount, so the mounted
   folder sits beside the env's repos, or the mount is in place before the dev container is
   made and a lost one makes it anew.

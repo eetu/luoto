@@ -29,6 +29,10 @@ mod egress;
 mod env;
 mod events;
 mod feeds;
+// Nothing serves a mount yet: the watcher will.
+#[cfg(unix)]
+#[allow(dead_code)]
+mod fileserver;
 mod format;
 mod from_luoto;
 mod history;

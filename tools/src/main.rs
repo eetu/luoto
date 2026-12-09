@@ -7,6 +7,7 @@ mod from_luoto;
 mod gate;
 mod live;
 mod mcp;
+mod mount;
 mod net;
 mod provision;
 mod pty;
@@ -134,6 +135,18 @@ enum Cmd {
     /// Write what a live share sends under a folder (run by umpio's watcher).
     #[command(hide = true)]
     LiveApply { root: std::path::PathBuf },
+    /// Mount the folder umpio serves on stdin and stdout (run by umpio's watcher).
+    #[command(hide = true)]
+    Mount {
+        mountpoint: std::path::PathBuf,
+        /// The owner every file shows, as this side numbers the env's user.
+        #[arg(long)]
+        uid: u32,
+        #[arg(long)]
+        gid: u32,
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Link the umpio briefing and register the MCP server for an agent (used by `umpio agent add`).
     #[command(hide = true)]
     AgentSetup {
@@ -248,6 +261,12 @@ fn main() -> ExitCode {
             include,
         } => live::watch(&root, &exclude, &include).map(|()| ExitCode::SUCCESS),
         Cmd::LiveApply { root } => live::apply(&root).map(|()| ExitCode::SUCCESS),
+        Cmd::Mount {
+            mountpoint,
+            uid,
+            gid,
+            read_only,
+        } => mount::run(&mountpoint, uid, gid, read_only).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());
