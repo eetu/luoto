@@ -174,9 +174,11 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
     let left = peek(e, "mv /shares/code /shares/moved; ls -A /shares");
     assert!(left.contains("code") && !left.contains("moved"), "{left}");
 
-    // git there agrees with the index written here.
+    // git there agrees with the index written here, judging a file by its size and time.
     let status = sh(e, "git -C /shares/code status --porcelain");
     assert_eq!(status.trim(), "", "a clean tree reads as clean");
+    let check = sh(e, "git -C /shares/code config core.checkStat");
+    assert_eq!(check.trim(), "minimal");
 
     // Writes cross both ways.
     sh(
@@ -276,6 +278,8 @@ fn a_mounted_workspace_is_the_folder_itself_and_outlives_its_watcher() {
     // git there agrees with the index written here; writes cross both ways, with no pull.
     let porcelain = sh(e, "git -C /workspace status --porcelain");
     assert_eq!(porcelain.trim(), "", "a clean tree reads as clean");
+    let check = sh(e, "git -C /workspace config core.checkStat");
+    assert_eq!(check.trim(), "minimal");
     sh(e, "echo from the env > /workspace/b.txt");
     assert_eq!(
         std::fs::read_to_string(f.join("b.txt")).unwrap(),

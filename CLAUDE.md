@@ -24,7 +24,7 @@ frontend/    SvelteKit SPA embedded into `umpio` (rust-embed of frontend/dist)
 image/       umpio-base dev image
 docs/        first-session.md, configuration.md, projects.md, how-it-works.md, install.md
              (the reference), agents.md (per-agent facts), guides/ (task by task), examples/,
-             screenshots/,
+             design/ (designs and their measurements), screenshots/,
              logo/ (README header; its Inter is a subset of the letters it uses, so new text
              needs a new subset)
 packaging/   Homebrew/Scoop templates + render.sh (release steps in its README)
@@ -210,9 +210,23 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   removes a folder only once empty. Nothing is read back for the source. A removed share's
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
-  (`liverelay::prune_step`).
+  (`liverelay::prune_step`, which renames a folder before removing it: a mount point can't
+  be renamed). A mounted share (`mount = true`) has no relay: see `mounts.rs`.
   `/run/umpio/live.json` (`shared::live::View`) tells `sandbox status` what an env
-  receives and sends.
+  receives and sends, and which of its folders are the user's own, mounted.
+- `mounts.rs` owns served mounts: a folder of this machine (a share with `mount = true`, or
+  `[workspace] mount`) that the env reads and writes itself. The watcher serves each from
+  `fileserver/` (the core decides what a request means; `unix.rs` and `windows.rs` make the
+  calls, relative to the folder's handle, never through a link or out of the folder) over an
+  `exec` to `sandbox mount`, the FUSE client (`tools/src/mount.rs`), which reaches its mount
+  point without following a link. The client runs in a mount helper (`Place::Helper`:
+  podman, Docker; root, no network, its mounts passing into the env's volumes) or in the dev
+  container (`Place::Dev`: Apple, and Docker under Sysbox, with `SYS_ADMIN` and
+  `/dev/fuse`). Only the env's own file mounts; `shares::checked` and `shares::mountable`
+  judge the folder whenever a mount starts. Nothing removes a volume (`remove_volume`) or a
+  share's folder while a mount holds it (`Mounts::busy`, `mounts::held`); the helper goes
+  before the env's volumes. A workspace filled by copying is never mounted later, nor the
+  other way (`env::fill_agrees`).
 - `archive.rs` is the file `umpio export` writes and `umpio import` reads (`transfer.rs`):
   untrusted input, so every entry is decoded, checked and written anew. Volume contents move
   only through a container in the env's user namespace (`env::dev_id_map`), never onto the
@@ -440,8 +454,8 @@ to one of these changes the test named for it, on purpose, and this list with it
 - `just types` regenerates the UI's API types (`frontend/src/lib/generated/api.ts`) from the
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
-- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, servers
-  on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
+- `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, mounts,
+  servers on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
   envs made and removed in the `umpio-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'

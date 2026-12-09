@@ -247,7 +247,8 @@ pub fn pull_on_stop(name: &str, on: bool) -> Result<ExitCode> {
     let ws = &f.cfg.workspace;
     if ws.mount {
         bail!(
-            "env `{name}` mounts its folder: what it writes is there already, with nothing to pull"
+            "env `{name}` mounts its folder: what it writes is there already, so nothing pulls \
+             when it stops (`umpio status -e {name}` shows the mount)"
         );
     }
     if !ws.has_folder() {

@@ -508,6 +508,17 @@ fn init_mounts_a_folder_with_a_note_and_leaves_nothing_to_pull() {
     );
     let pull = flat(&h.ok(&["pull", "-e", "site"]).stdout);
     assert!(pull.contains("what it writes is there already"), "{pull}");
+    // JSON's strings don't wrap.
+    let json = h
+        .command(&["status", "-e", "site", "--json"])
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    let mount = json["workspace"]["mount"].as_str().unwrap_or_default();
+    assert!(mount.starts_with("not mounted"), "{json}");
+    let on_stop = h.run(&["pull", "-e", "site", "--on-stop", "on"]);
+    assert_eq!(on_stop.code, 1, "{}", on_stop.all());
+    assert!(!h.read_env("site").contains("pull_on_stop"));
     // Beside it a folder is a share of its own, and a remote is never mounted.
     std::fs::create_dir_all(h.home().join("lib")).unwrap();
     let repo = h.run(&["repo", "add", "-e", "site", "./lib"]);
@@ -521,6 +532,66 @@ fn init_mounts_a_folder_with_a_note_and_leaves_nothing_to_pull() {
     let remote = h.run(&["init", "acme/web", "--mount", "--yes", "--no-up"]);
     assert_eq!(remote.code, 1, "{}", remote.all());
     assert!(!h.env_file("web").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn init_never_mounts_a_folder_an_env_copies_nor_a_folder_repo_beside_one() {
+    let h = Home::new();
+    let dir = h.home().join("site");
+    std::fs::create_dir_all(&dir).unwrap();
+    let shown = dir.display().to_string();
+    h.ok(&["init", &shown, "--yes", "--no-up"]);
+    let before = h.read_env("site");
+    let again = h.run(&["init", &shown, "--mount", "--yes", "--no-up"]);
+    assert_eq!(again.code, 1, "{}", again.all());
+    let said = flat(&again.stderr);
+    for want in [
+        "`umpio pull -e site`",
+        "`umpio rm -e site`",
+        "`umpio init --mount`",
+    ] {
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert_eq!(h.read_env("site"), before);
+
+    let blog = h.home().join("blog");
+    std::fs::create_dir_all(&blog).unwrap();
+    std::fs::create_dir_all(h.home().join("lib")).unwrap();
+    let blog = blog.display().to_string();
+    let repo = h.run(&[
+        "init", &blog, "--mount", "--repo", "./lib", "--yes", "--no-up",
+    ]);
+    assert_eq!(repo.code, 1, "{}", repo.all());
+    assert!(
+        flat(&repo.stderr).contains("`umpio share add -e blog --mount ./lib`"),
+        "{}",
+        repo.stderr
+    );
+    assert!(!h.env_file("blog").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn init_mounts_neither_home_nor_a_folder_inside_a_key_folder() {
+    let h = Home::new();
+    std::fs::create_dir_all(h.home().join(".ssh")).unwrap();
+    std::fs::create_dir_all(h.home().join("dev")).unwrap();
+    std::os::unix::fs::symlink(h.home().join(".ssh"), h.home().join("dev/keys")).unwrap();
+    let home = h.home().display().to_string();
+    let inside = h.home().join(".ssh/new").display().to_string();
+    let linked = h.home().join("dev/keys/new").display().to_string();
+    for (folder, name) in [(&home, "home"), (&inside, "new"), (&linked, "new")] {
+        let refused = h.run(&["init", folder, "--mount", "--yes", "--no-up"]);
+        assert_eq!(refused.code, 1, "{folder}: {}", refused.all());
+        assert!(
+            flat(&refused.stderr).contains("`umpio init <another folder> --mount`"),
+            "{folder}: {}",
+            refused.stderr
+        );
+        assert!(!h.env_file(name).exists(), "{folder}");
+    }
+    assert!(!h.home().join(".ssh/new").exists());
 }
 
 #[test]
