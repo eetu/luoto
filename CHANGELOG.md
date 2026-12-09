@@ -7,6 +7,8 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-10
+
 ### Added
 
 - `umpio share add --mount` gives an env a folder of this machine itself, every file, both
@@ -975,7 +977,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/umpio/umpio/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6
