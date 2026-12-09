@@ -144,6 +144,12 @@ enum Cmd {
         dir: std::path::PathBuf,
         names: Vec<String>,
     },
+    /// Remove what is right under a folder but the names given, never a mount (run by umpio).
+    #[command(hide = true)]
+    Prune {
+        dir: std::path::PathBuf,
+        keep: Vec<String>,
+    },
     /// Mount the folder umpio serves on stdin and stdout (run by umpio's watcher).
     #[command(hide = true)]
     Mount {
@@ -282,6 +288,7 @@ fn main() -> ExitCode {
         } => mount::run(&mountpoint, uid, gid, read_only, serve).map(|()| ExitCode::SUCCESS),
         Cmd::Mounts { dir } => mount::list(&dir).map(|()| ExitCode::SUCCESS),
         Cmd::Unmount { dir, names } => mount::unmount(&dir, &names).map(|()| ExitCode::SUCCESS),
+        Cmd::Prune { dir, keep } => mount::prune(&dir, &keep).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());

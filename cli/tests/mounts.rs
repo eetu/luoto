@@ -148,7 +148,7 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
     said(&["up", "-e", e], 0);
     eventually("status names the recreate", || {
         let st = flat(&said(&["status", "-e", e], 0));
-        (!st.contains(&format!("needs `{recreate}`"))).then_some(st)
+        (!st.contains(&format!("mounted after `{recreate}`"))).then_some(st)
     });
     said(&["up", "-e", e, "--recreate"], 0);
 
@@ -169,10 +169,6 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
         let st = said(&["status", "-e", e], 0);
         (!st.contains("code from") || !st.contains(": mounted")).then_some(st)
     });
-
-    // A mount point can't be moved away, which `up`'s prune of /shares relies on.
-    let left = peek(e, "mv /shares/code /shares/moved; ls -A /shares");
-    assert!(left.contains("code") && !left.contains("moved"), "{left}");
 
     // git there agrees with the index written here, judging a file by its size and time.
     let status = sh(e, "git -C /shares/code status --porcelain");
@@ -208,6 +204,16 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
         let seen = peek(e, "cat /shares/code/a.txt");
         (!seen.contains("edited here")).then_some(seen)
     });
+
+    // `up` removes a folder no share names, never a mount.
+    sh(e, "mkdir -p /shares/stray/deep && touch /shares/stray/deep/f");
+    said(&["up", "-e", e], 0);
+    let left = peek(e, "ls -A /shares; cat /shares/code/a.txt");
+    assert!(
+        !left.contains("stray") && left.contains("edited here"),
+        "{left}"
+    );
+    assert!(f.join("a.txt").exists() && f.join(".git/HEAD").exists());
 
     // The share goes, and its folder in the env with it; nothing of this machine's.
     said(&["share", "rm", "-e", e, "code"], 0);

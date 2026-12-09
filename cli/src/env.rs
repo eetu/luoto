@@ -1871,11 +1871,15 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     if takes_mounts {
         base.labels.push((names::LABEL_MOUNTS.into(), "on".into()));
     }
-    if crate::mounts::workspace(cfg) {
-        base.env.push((vars::WORKSPACE.into(), "mount".into()));
-    }
+    // init.sh has git judge a file there by its size and time, as under /shares.
+    let workspace_mounted = |spec: &mut RunSpec| {
+        if crate::mounts::workspace(cfg) {
+            spec.env.push((vars::WORKSPACE.into(), "mount".into()));
+        }
+    };
     if rt.flavor == Flavor::Apple {
         let mut spec = apple_dev_spec(ctx, env, cfg, base);
+        workspace_mounted(&mut spec);
         // Its mounts' client runs in its own VM (`mounts.rs`).
         if takes_mounts {
             spec.cap_add.push("SYS_ADMIN".into());
@@ -1950,6 +1954,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         ..base
     })
     .map(|mut spec| {
+        workspace_mounted(&mut spec);
         if in_dev {
             spec.cap_add.push("SYS_ADMIN".into());
             spec.devices.push("/dev/fuse".into());
@@ -2202,7 +2207,9 @@ fn after_start(
     let ssh = ssh::authorize_step(ctx).map(|(s, key)| b.add_input(s.after(runtime_env), key));
     // Shares removed while the env was stopped: their folders go (best effort), but never one
     // a mount may still hold.
-    if let Some(held) = crate::mounts::held(ctx, env) {
+    if let Some(held) = crate::mounts::held(ctx, env)
+        && !crate::mounts::prune(ctx, env, &crate::liverelay::pruned_but(&p.cfg, &held))
+    {
         b.add(crate::liverelay::prune_step(&p.cfg, &held).after(runtime_env));
     }
     sync::forget_runtime_env(ctx, env)?;
@@ -2669,6 +2676,30 @@ mod tests {
         };
         assert_eq!(fuse(&podman), (true, false, false, false));
         assert_eq!(fuse(&sysbox), (true, true, true, true));
+    }
+
+    #[test]
+    fn a_mounted_workspace_is_named_to_init() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("site");
+        let spec_of = |mount: bool| {
+            let text = format!(
+                "[workspace]\ndir = '{}'\nmount = {mount}\n",
+                folder.display()
+            );
+            let mut ctx = with_env(dir.path(), &text);
+            ctx.rt = Runtime {
+                bin: "podman".into(),
+                flavor: Flavor::Podman,
+                connection: Some(crate::machine::name().into()),
+                api: None,
+            };
+            let p = plan(&ctx, "web").unwrap();
+            dev_spec(&ctx, "web", &p, &EnvState::fresh(7, None), "tools").unwrap()
+        };
+        let named = |s: &RunSpec| s.env.contains(&(vars::WORKSPACE.into(), "mount".into()));
+        assert!(named(&spec_of(true)));
+        assert!(!named(&spec_of(false)));
     }
 
     #[test]

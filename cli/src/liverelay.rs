@@ -1292,8 +1292,9 @@ fn prune_script(keep: &[&str]) -> String {
     } else {
         format!(r#"case "$d" in {}) continue ;; esac; "#, keep.join("|"))
     };
-    // A folder goes by a name of its own: a mount point can't be renamed, so a share mounted
-    // since `held` was read stays, and one mounted later is made on a new folder.
+    // A folder goes by a name of its own: a mount point the env's kernel sees can't be renamed,
+    // so a share mounted since `held` was read stays, and one mounted later is made on a new
+    // folder. gVisor sees none: there a helper prunes (`mounts::prune`).
     format!(
         r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; n=0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {skip}n=$((n+1)); t=".pruned-$$-$n"; mv -- "$d" "$t" 2>/dev/null && rm -rf -- "$t"; done"#
     )
@@ -1314,7 +1315,7 @@ pub fn prune_step(
 }
 
 /// The folders of `/shares` that stay: the config's shares and those `mounted`.
-fn pruned_but<'a>(
+pub fn pruned_but<'a>(
     cfg: &'a crate::config::EnvConfig,
     mounted: &'a std::collections::BTreeSet<String>,
 ) -> Vec<&'a str> {

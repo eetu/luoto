@@ -53,6 +53,17 @@ pub fn unmount(dir: &Path, names: &[String]) -> Result<()> {
     linux::unmount(dir, names)
 }
 
+/// `sandbox prune`: remove what is right under `dir` but the names in `keep`.
+#[cfg(target_os = "linux")]
+pub fn prune(dir: &Path, keep: &[String]) -> Result<()> {
+    linux::prune(dir, keep)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn prune(_dir: &Path, _keep: &[String]) -> Result<()> {
+    anyhow::bail!("mounts are Linux's only")
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn list(_dir: &Path) -> Result<()> {
     anyhow::bail!("mounts are Linux's only")
@@ -846,6 +857,33 @@ mod linux {
             }
         }
         String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Each name right under `dir` but those in `keep` goes by a name of its own first: a
+    /// mount point can't be renamed, so one mounted meanwhile stays, and one mounted later is
+    /// made on a new folder. What was renamed is removed without following a link.
+    pub fn prune(dir: &Path, keep: &[String]) -> Result<()> {
+        let at =
+            std::fs::File::open(dir).with_context(|| format!("can't open {}", dir.display()))?;
+        let names: Vec<std::ffi::OsString> = std::fs::read_dir(dir)?
+            .filter_map(|e| Some(e.ok()?.file_name()))
+            .filter(|n| !keep.iter().any(|k| OsStr::new(k) == n))
+            .collect();
+        for (n, name) in names.iter().enumerate() {
+            let gone = format!(".pruned-{}-{n}", std::process::id());
+            let (from, to) = (CString::new(name.as_bytes())?, CString::new(gone.as_str())?);
+            let (fd, from, to) = (at.as_raw_fd(), from.as_ptr(), to.as_ptr());
+            // SAFETY: an open folder and C strings.
+            if unsafe { libc::renameat(fd, from, fd, to) } != 0 {
+                continue;
+            }
+            let path = dir.join(&gone);
+            let _ = match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.is_dir() => std::fs::remove_dir_all(&path),
+                _ => std::fs::remove_file(&path),
+            };
+        }
+        Ok(())
     }
 
     pub fn mounted(dir: &Path) -> Result<std::collections::BTreeSet<String>> {
@@ -2360,6 +2398,28 @@ mod linux {
                 mtime: Time::default(),
                 ctime: Time::default(),
             }
+        }
+
+        #[test]
+        fn a_prune_removes_all_but_what_it_keeps_and_never_through_a_link() {
+            let tmp = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("keep.txt"), "x").unwrap();
+            let dir = tmp.path();
+            std::fs::create_dir_all(dir.join("code/src")).unwrap();
+            std::fs::create_dir_all(dir.join("gone/deep")).unwrap();
+            std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+            std::fs::write(dir.join("stray"), "x").unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.join("link")).unwrap();
+            std::os::unix::fs::symlink(outside.path(), dir.join("gone/deep/link")).unwrap();
+            prune(dir, &["code".into()]).unwrap();
+            let left: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(left, ["code"]);
+            assert!(dir.join("code/src").is_dir());
+            assert!(outside.path().join("keep.txt").exists());
         }
 
         #[test]

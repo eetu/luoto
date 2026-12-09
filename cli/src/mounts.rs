@@ -165,6 +165,25 @@ pub fn takes(rt: &Runtime, cfg: &EnvConfig) -> bool {
     wanted(cfg) && Place::of(rt).is_some()
 }
 
+/// Remove the folders of env `env`'s `/shares` but `keep` in its helper, which sees its own
+/// mounts (gVisor shows a dev container none, so a share mounted meanwhile could be emptied
+/// from there); false where no helper runs.
+pub fn prune(ctx: &Ctx, env: &str, keep: &[&str]) -> bool {
+    let place = Place::Helper;
+    if Place::of(&ctx.rt) != Some(place)
+        || !made(ctx, env)
+        || !ctx.rt.is_running(&place.container(env))
+    {
+        return false;
+    }
+    let args = ["prune", place.dir()]
+        .into_iter()
+        .chain(keep.iter().copied());
+    // Best effort, as the dev container's own prune.
+    let _ = ctx.rt.run(place.sandbox(env, args));
+    true
+}
+
 /// Whether env `env`'s dev container was made to take mounts; none when it isn't there.
 pub fn dev_takes(rt: &Runtime, env: &str) -> Option<bool> {
     rt.container_state_label(&names::dev(env), names::LABEL_MOUNTS)

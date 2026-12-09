@@ -210,8 +210,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   removes a folder only once empty. Nothing is read back for the source. A removed share's
   folder goes only after its relay is dropped (the watcher; an env whose file doesn't read
   keeps its shares as they are), and `up` prunes what the config no longer names
-  (`liverelay::prune_step`, which renames a folder before removing it: a mount point can't
-  be renamed). A mounted share (`mount = true`) has no relay: see `mounts.rs`.
+  (`liverelay::prune_step`, or `sandbox prune` in a mount helper, where one runs: each renames
+  a folder before removing it, and a mount point can't be renamed where its mount is seen,
+  which under gVisor the env isn't). A mounted share (`mount = true`) has no relay: see
+  `mounts.rs`.
   `/run/umpio/live.json` (`shared::live::View`) tells `sandbox status` what an env
   receives and sends, and which of its folders are the user's own, mounted.
 - `mounts.rs` owns served mounts: a folder of this machine (a share with `mount = true`, or
