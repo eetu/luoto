@@ -2,10 +2,11 @@
 //! keeps the per-runtime differences in one place. Everything the CLI needs is expressed as a
 //! [`RunSpec`] or a network/volume call; nothing else talks to the runtime.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -1041,16 +1042,35 @@ impl Runtime {
 
     /// Whether this runtime's containers can take mounts made later in a volume's folder:
     /// podman in umpio's VM or on this machine (Linux), and Docker, whose daemon's mount
-    /// namespace a privileged container reaches, rootless Docker's included.
+    /// namespace a privileged container reaches, rootless Docker's included, unless
+    /// [`Runtime::sysbox`].
     pub fn propagates_mounts(&self) -> bool {
         match self.flavor {
             Flavor::Podman => {
                 crate::machine::is_umpio(self.connection.as_deref())
                     || (self.connection.is_none() && cfg!(target_os = "linux"))
             }
-            Flavor::Docker => true,
+            Flavor::Docker => !self.sysbox(),
             Flavor::Apple => false,
         }
+    }
+
+    /// Whether Docker runs its containers under Sysbox (its default runtime `sysbox-runc`, as
+    /// Docker Desktop's Enhanced Container Isolation sets): each in a user namespace of its
+    /// own, none sharing the VM's (`--pid=host` is refused).
+    pub fn sysbox(&self) -> bool {
+        static SYSBOX: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+        if self.flavor != Flavor::Docker {
+            return false;
+        }
+        if let Some(known) = SYSBOX.lock().unwrap().get(&self.bin) {
+            return *known;
+        }
+        let sysbox = self
+            .run(["info", "--format", "{{.DefaultRuntime}}"])
+            .is_ok_and(|r| r.trim() == "sysbox-runc");
+        SYSBOX.lock().unwrap().insert(self.bin.clone(), sysbox);
+        sysbox
     }
 
     /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
@@ -1385,6 +1405,18 @@ impl Runtime {
         }
         for s in &spec.sysctls {
             a.extend(["--sysctl".into(), s.clone()]);
+        }
+        // Sysbox mounts a tmpfs of its own on a read-only container's `/run`, over one under
+        // it, unless the container has a `/run` of its own.
+        if spec.read_only
+            && spec.tmpfs.iter().any(|t| t.starts_with("/run/"))
+            && !spec
+                .tmpfs
+                .iter()
+                .any(|t| t.split(':').next() == Some("/run"))
+            && self.sysbox()
+        {
+            a.extend(["--tmpfs".into(), "/run:rw,mode=755,size=1m".into()]);
         }
         for t in &spec.tmpfs {
             a.extend(["--tmpfs".into(), t.clone()]);
@@ -1955,6 +1987,22 @@ pub fn calls(dir: &std::path::Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// Docker in `dir` whose default runtime is `runtime`, as `info` answers.
+#[cfg(all(test, unix))]
+pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join(runtime);
+    let script = format!("#!/bin/sh\n[ \"$1\" = info ] && echo {runtime}\nexit 0\n");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        bin: bin.display().to_string(),
+        flavor: Flavor::Docker,
+        connection: None,
+        api: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2319,6 +2367,26 @@ mod tests {
         assert!(a.contains("--network umpio-t:ip=10.213.1.2 --network umpio-t-out"));
         assert!(a.contains("-p 127.0.0.1:5173:5173"));
         assert!(a.contains("--cap-drop ALL --cap-add NET_ADMIN"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn under_sysbox_a_read_only_container_keeps_its_tmpfs_under_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = RunSpec {
+            read_only: true,
+            tmpfs: vec!["/run/umpio:rw,mode=1777,size=1m".into()],
+            ..spec()
+        };
+        let a = fake_docker(dir.path(), "sysbox-runc")
+            .run_args(&s, true)
+            .join(" ");
+        assert!(
+            a.contains("--tmpfs /run:rw,mode=755,size=1m --tmpfs /run/umpio:"),
+            "{a}"
+        );
+        let a = fake_docker(dir.path(), "runc").run_args(&s, true).join(" ");
+        assert!(!a.contains("--tmpfs /run:"), "{a}");
     }
 
     #[test]

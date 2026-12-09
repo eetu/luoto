@@ -81,7 +81,8 @@ time, as the two sides number owners and inodes differently.
 
 The watcher serves the folder from this machine to umpio's client over the same `exec` stream
 as every other call into the env: on podman and Docker in the env's mount helper (a container
-of umpio's own, with no network), on Apple's `container` in the env's own VM. umpio's VM
+of umpio's own, with no network), on Apple's `container` in the env's own VM, and under
+Docker Desktop's Enhanced Container Isolation (Sysbox) in the dev container. umpio's VM
 mounts none of your folders. A mount ends as its env stops and starts again with it; the
 client outlives a watcher that restarts, and what the env asks meanwhile waits for the next
 one. An env running before its first mount takes it after `umpio up --recreate` (volumes are

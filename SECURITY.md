@@ -286,7 +286,9 @@ Host malware is out of scope: anything that can run as the user can `exec` into 
   --mount`). The watcher serves the folder, checked as a relayed one is, to umpio's client over
   `exec`: on podman and Docker in the env's mount helper, a container of the tools image with
   no network, `SYS_ADMIN` and `/dev/fuse` only, whose mounts pass into the env's `/shares` and
-  its `/workspace`; on Apple's `container` in the env's own VM, which gets `SYS_ADMIN` for it.
+  its `/workspace`; on Apple's `container` in the env's own VM, which gets `SYS_ADMIN` for it,
+  and under Sysbox (Docker Desktop's Enhanced Container Isolation) in the dev container, which
+  gets `SYS_ADMIN` in its own user namespace and `/dev/fuse`.
   On Docker a privileged container of the tools image makes the volumes' folder a shared mount
   in the daemon's namespace, once per daemon start. The server takes only plain relative paths, never follows a link (each
   folder of a path is opened without following one), never leaves the folder, takes an owner

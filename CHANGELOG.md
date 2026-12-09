@@ -22,6 +22,8 @@ release may break.
 
 ### Fixed
 
+- With Docker running containers under Sysbox, as Docker Desktop's Enhanced Container
+  Isolation does, the vault never came up.
 - `umpio setup --build` failed on Docker without buildx at the tools image.
 - `umpio upgrade`, `prune`, `doctor` and `setup` printed lines past 80 columns: they wrap
   now, and image digests are shortened (`doctor --report` keeps them whole).

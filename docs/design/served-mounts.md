@@ -56,12 +56,21 @@ itself does not work: after a reconnect it stays "Socket not connected".
 | Docker: OrbStack, Docker Desktop | a helper container | `docker exec -i` | runc |
 | Docker: rootless on Linux | a helper container | `docker exec -i` | runc (Ubuntu 26.04) |
 | Apple `container` | the env's own VM | `exec` | its VM's kernel |
+| Docker under Sysbox | the dev container | `docker exec -i` | Sysbox CE 0.7.2 (Ubuntu 24.04) |
 
 - **Checked on each runtime:** reads and writes as the env user, a share added while the
   env runs, a host edit seen within 2 s, and a killed server leaving an empty folder (no
   hang) that a new mount fills again.
 - **The helper container** worked with `SYS_ADMIN`, `/dev/fuse` and AppArmor unconfined, not
   `--privileged`.
+- **Under Sysbox** (Docker's default runtime `sysbox-runc`, as Docker Desktop's Enhanced
+  Container Isolation sets it) no container shares the VM's namespaces (`--pid=host` is
+  refused), so nothing can make a volume's folder a shared mount. The client runs in the dev
+  container, as on Apple, with `SYS_ADMIN` in the container's own user namespace and
+  `/dev/fuse`, also bound: Sysbox makes a device only as a container is made, not as it starts
+  again, and refuses `mknod`. Sysbox also mounts a tmpfs on a read-only container's `/run`
+  over one under it (the vault's `/run/umpio`) unless the container has a `/run` of its own,
+  which umpio gives it.
 - **A lost mount** left the env user an empty folder owned by the VM's user, so a write there
   failed with EACCES instead of landing in the VM.
 - **Docker's own binds can't be relied on.** On Colima a bind of a folder outside its file
@@ -308,12 +317,10 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
 
 ## Open
 
-- **Docker Business:** Enhanced Container Isolation refuses `--pid=host` (Sysbox containers
-  share no namespace with the VM, [Docker's
-  docs](https://docs.docker.com/enterprise/security/hardened-desktop/enhanced-container-isolation/enable-eci/)),
-  so the container that makes the volumes' folder a shared mount can't run there. The client
-  in the dev container, as on Apple (`SYS_ADMIN` and `/dev/fuse` inside Sysbox's user
-  namespace), may work if Sysbox lets a container mount FUSE; otherwise the two-way sync.
-  Untested: it needs a Business subscription.
+- **Docker Desktop's Enhanced Container Isolation:** checked with Sysbox CE only (ECI needs a
+  Business subscription). ECI refuses binds of its VM's folders ([Docker's
+  FAQ](https://docs.docker.com/desktop/enterprise/hardened-desktop/enhanced-container-isolation/faq/)),
+  and may refuse the bind of `/dev/fuse`; without it a mount works until the dev container
+  first starts again.
 - **Writing many small files:** the folder's attributes could come with the create's answer,
   one of its 5 requests. A removal's open and the removal could be one request.

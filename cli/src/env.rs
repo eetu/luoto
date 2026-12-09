@@ -1847,8 +1847,10 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     }
     // Mounts the helper makes later in the shares volume pass in (`mounts.rs`), and its mount
     // of the workspace on the served volume, which is `/workspace` in place of the workspace
-    // volume; on Docker only through a bind of each one's folder.
-    if takes_mounts {
+    // volume; on Docker only through a bind of each one's folder. Under Sysbox the dev
+    // container makes them itself.
+    let in_dev = crate::mounts::in_dev(rt, cfg);
+    if takes_mounts && !in_dev {
         let mut passing = Vec::new();
         if !cfg.shares.is_empty() {
             passing.push((names::volume(env, "shares"), crate::shares::IN_ENV));
@@ -1911,6 +1913,13 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         ..base
     })
     .map(|mut spec| {
+        if in_dev {
+            spec.cap_add.push("SYS_ADMIN".into());
+            spec.devices.push("/dev/fuse".into());
+            // Sysbox makes a device only as the container is made, not as it starts again;
+            // a bind of the node stays (a device opens to write on a read-only mount).
+            spec.binds.push(("/dev/fuse".into(), "/dev/fuse".into()));
+        }
         if !cfg.sudo(&ctx.global) {
             no_root(&mut spec);
         }

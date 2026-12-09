@@ -6,8 +6,10 @@
 //! and the env's shares and served volumes, whose folders pass every mount made in them on to
 //! the dev container (shared in the runtime's own namespace, `rshared` in the helper,
 //! `rslave` in the env); on Apple in the dev container, a VM of its own, which gets
-//! `SYS_ADMIN` for it. A client outlives the watcher that started it: the next one hands it a
-//! new stream (`tools/src/mount.rs`).
+//! `SYS_ADMIN` for it, and so under Sysbox (Docker's Enhanced Container Isolation), where no
+//! container reaches the VM's namespaces and each has a user namespace of its own. A client
+//! outlives the watcher that started it: the next one hands it a new stream
+//! (`tools/src/mount.rs`).
 //!
 //! A helper mounts the workspace before the dev container starts, which binds the served
 //! volume's folder, the mount on it, at `/workspace`; Apple's dev container mounts it once it
@@ -57,7 +59,8 @@ const HOLD: &str = "trap 'exit 0' TERM INT; while :; do sleep 3600 & wait $!; do
 enum Place {
     /// The env's helper, whose mounts pass into the dev container (podman, Docker).
     Helper,
-    /// The dev container itself, a VM of its own (Apple).
+    /// The dev container itself: a VM of its own (Apple), or a user namespace of its own
+    /// (Sysbox).
     Dev,
 }
 
@@ -67,7 +70,9 @@ impl Place {
         match rt.flavor {
             Flavor::Apple => Some(Place::Dev),
             _ if rt.propagates_mounts() => Some(Place::Helper),
-            _ => None,
+            // Under Sysbox: no container shares the VM's mount namespace.
+            Flavor::Docker => Some(Place::Dev),
+            Flavor::Podman => None,
         }
     }
 
@@ -158,6 +163,12 @@ pub fn supported(rt: &Runtime) -> Result<()> {
 /// passes them.
 pub fn takes(rt: &Runtime, cfg: &EnvConfig) -> bool {
     wanted(cfg) && Place::of(rt).is_some()
+}
+
+/// Whether env `env`'s dev container makes its mounts itself, which needs `SYS_ADMIN` and
+/// `/dev/fuse` there: on Apple, and under Sysbox.
+pub fn in_dev(rt: &Runtime, cfg: &EnvConfig) -> bool {
+    wanted(cfg) && Place::of(rt) == Some(Place::Dev)
 }
 
 /// Whether the env's workspace is the served volume, the mount a helper made on it: then its
@@ -384,8 +395,8 @@ fn clear_script(folder: &str, all: bool) -> String {
 /// after it.
 pub fn down(ctx: &Ctx, env: &str) -> Result<()> {
     let rt = &ctx.rt;
-    // On Apple the mounts went with the dev container's VM.
-    if rt.flavor == Flavor::Apple || !made(ctx, env) {
+    // Made in the dev container, the mounts went with it.
+    if !made(ctx, env) || Place::of(rt) == Some(Place::Dev) {
         return Ok(());
     }
     let helper = names::mounts(env);
@@ -928,5 +939,17 @@ mod tests {
         assert_eq!(Place::Helper.mountpoint("code"), "/mnt/shares/code");
         assert_eq!(Place::Dev.at("code"), ("/shares", "code"));
         assert!(!crate::shares::valid_name(WORKSPACE));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn under_sysbox_the_dev_container_makes_its_mounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let sysbox = crate::runtime::fake_docker(dir.path(), "sysbox-runc");
+        assert!(sysbox.sysbox() && !sysbox.propagates_mounts());
+        assert_eq!(Place::of(&sysbox), Some(Place::Dev));
+        let runc = crate::runtime::fake_docker(dir.path(), "runc");
+        assert!(!runc.sysbox() && runc.propagates_mounts());
+        assert_eq!(Place::of(&runc), Some(Place::Helper));
     }
 }

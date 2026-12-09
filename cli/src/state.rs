@@ -303,6 +303,11 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{at}: {e:#}"))
                 .unwrap();
             assert!(state.seeded && state.repos.contains("api"), "{at}");
+            // Whether mounts may have been made for it (0.9.2 on).
+            let kept = std::fs::read_to_string(paths.env_state("web").join("state.json"));
+            if kept.is_ok_and(|s| s.contains("\"mounts\"")) {
+                assert!(state.mounts, "{at}");
+            }
             assert_eq!(
                 state.agent_servers["claude"].default.as_deref(),
                 Some("local")
