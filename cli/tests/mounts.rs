@@ -9,8 +9,6 @@
 //! mount back after a stop, a mount that outlives its watcher, and nothing of the folder lost
 //! as the share or the env goes.
 
-#![cfg(unix)]
-
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime};
@@ -74,6 +72,18 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ok, "git {args:?}");
 }
 
+/// `exe`, running, made new: a watcher hands over to it.
+fn touch(exe: &str) {
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    open.read(true);
+    // FILE_WRITE_ATTRIBUTES: Windows opens a running program for nothing that writes it.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::access_mode(&mut open, 0x100);
+    let file = open.open(exe).unwrap();
+    file.set_modified(SystemTime::now()).unwrap();
+}
+
 /// Its words, each run of space one space: a row wrapped by its table reads as one line.
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -82,7 +92,7 @@ fn flat(text: &str) -> String {
 /// A folder of the test's own in the home folder (a mounted folder is in it), holding a git
 /// repository with an ignored `.env` and an ignored build folder.
 fn project(prefix: &str) -> tempfile::TempDir {
-    let home = std::env::var_os("HOME").expect("HOME");
+    let home = std::env::home_dir().expect("a home folder");
     let folder = tempfile::Builder::new()
         .prefix(prefix)
         .tempdir_in(home)
@@ -286,10 +296,7 @@ fn a_mounted_workspace_is_the_folder_itself_and_outlives_its_watcher() {
             String::from_utf8_lossy(&out.stdout).into_owned()
         }
     });
-    std::fs::File::open(UMPIO)
-        .unwrap()
-        .set_modified(SystemTime::now())
-        .unwrap();
+    touch(UMPIO);
     eventually("the watcher hands over", || {
         let n = handovers();
         (n <= before).then(|| format!("{n} handovers"))

@@ -2050,6 +2050,13 @@ fn start_dev(
     let remount = helper_new && crate::mounts::served(rt, &p.cfg);
     let _waiting = crate::progress::waiting("starting the dev container");
     let spec = dev_spec(ctx, env, p, state, &ids.tools)?;
+    if let Some(runtime) = spec.oci_runtime.as_deref()
+        && let Err(e) = crate::machine::current_wrapper(&ctx.paths, rt, runtime)
+    {
+        crate::progress::warn(&format!(
+            "gVisor's wrapper keeps an older umpio's flags ({e:#}); `umpio setup` writes it"
+        ));
+    }
     let mut launch = start_or_create(ctx, &spec, &ids.dev, Some(env))?;
     // On Apple the watcher joins the dev container's tun link to the gate: init.sh needs it
     // before it can finish.

@@ -329,12 +329,57 @@ pub fn runsc_path() -> String {
 /// root-filesystem overlay would drop writes (`sudo apt install …`) on every stop and leave a
 /// backing file that blocks the next start, so the container keeps its own writable layer; and
 /// its default dentry cache is too small for a repo's tree, which a mounted share's
-/// `git status` would then walk anew each time.
-pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=20000";
+/// `git status` would then walk anew each time. A tree of up to 100,000 files stays cached, at
+/// about 3 to 5 KB of the sandbox's memory and a descriptor for each file it walked.
+pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=100000";
 
 /// The wrapper script around `runsc` at `runsc`.
 pub fn runsc_wrapper(runsc: &str) -> String {
     format!("#!/bin/sh\nexec {runsc} {RUNSC_FLAGS} \"$@\"\n")
+}
+
+/// Where the flags the runsc wrapper was last written with are kept.
+fn wrapper_flags(paths: &crate::paths::Paths) -> PathBuf {
+    paths.data.join("runsc-flags")
+}
+
+/// Record that the runsc wrapper now carries [`RUNSC_FLAGS`].
+pub fn wrapper_written(paths: &crate::paths::Paths) -> Result<()> {
+    std::fs::create_dir_all(&paths.data)?;
+    std::fs::write(wrapper_flags(paths), RUNSC_FLAGS)?;
+    Ok(())
+}
+
+/// Write the runsc wrapper at `runtime` again where it is umpio's own (in umpio's VM, or
+/// setup's in this machine's data folder) and an older umpio wrote it: podman keeps a
+/// container's runtime path, so the next start of a gVisor container takes the flags. A call
+/// into the VM once per change of [`RUNSC_FLAGS`].
+pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str) -> Result<()> {
+    if std::fs::read_to_string(wrapper_flags(paths)).is_ok_and(|f| f == RUNSC_FLAGS) {
+        return Ok(());
+    }
+    let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
+    if is_umpio(rt.connection.as_deref()) && runtime == runsc_path() {
+        write_wrapper(&rt.bin)?;
+    } else if Path::new(runtime) == local {
+        if let Some(want) = rewritten(&std::fs::read_to_string(&local)?) {
+            std::fs::write(&local, want)?;
+        }
+    } else {
+        return Ok(());
+    }
+    wrapper_written(paths)
+}
+
+/// Wrapper `script` as [`runsc_wrapper`] writes it now, around the same `runsc`, if it isn't.
+fn rewritten(script: &str) -> Option<String> {
+    let runsc = script
+        .lines()
+        .find_map(|l| l.strip_prefix("exec "))?
+        .split(' ')
+        .next()?;
+    let want = runsc_wrapper(runsc);
+    (want != script).then_some(want)
 }
 
 /// Intermediate ID where the dev container of env `octet` starts its user namespace: each env
@@ -689,6 +734,18 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wrapper_an_older_umpio_wrote_gets_todays_flags_around_its_runsc() {
+        let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
+                   --overlay2=none \"$@\"\n";
+        assert_eq!(
+            super::rewritten(old),
+            Some(super::runsc_wrapper("/usr/bin/runsc"))
+        );
+        assert_eq!(super::rewritten(&super::runsc_wrapper("/opt/runsc")), None);
+        assert_eq!(super::rewritten("#!/bin/sh\necho mine\n"), None);
+    }
+
     #[test]
     fn the_vm_gets_half_the_hosts_memory_from_4_to_16_gib() {
         let gib = |host: u64| super::half_memory_mib(host * 1024) / 1024;

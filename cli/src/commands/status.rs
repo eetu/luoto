@@ -28,7 +28,7 @@ pub fn list(size: bool, json: bool) -> Result<ExitCode> {
         out!("umpio's VM is stopped; `umpio up` starts it with the env\n");
     }
     let sizes = if size && !states.vm_stopped {
-        crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt))
+        crate::progress::wait("measuring every volume", || disk::sizes(&ctx))
             .map_err(|e| crate::progress::warn(&format!("sizes not read: {e:#}")))
             .ok()
     } else {
@@ -599,7 +599,7 @@ fn disk_row(
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
-    let disk = match crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt)) {
+    let disk = match crate::progress::wait("measuring every volume", || disk::sizes(ctx)) {
         Ok(s) => {
             j.insert("size".into(), s.env(name).total.into());
             s.env(name).describe()

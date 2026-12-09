@@ -67,6 +67,11 @@ itself does not work: after a reconnect it stays "Socket not connected".
 - **Docker's own binds can't be relied on.** On Colima a bind of a folder outside its file
   sharing silently mounts an empty folder made in the VM. Docker Desktop refuses it
   ("mounts denied").
+- **The runtime's own walks go through a mount in a volume's folder.** podman's and Docker's
+  `system df` count it as the volume's, walking it through the client (2.2 s for 20,000
+  files). While a helper may have made mounts, sizes come from `ps --size` and a `du` in the
+  runtime's namespace that never touches a FUSE mount mountinfo lists (`disk::du_script`):
+  0.3 s, the env's own bytes; `doctor` then sums no images.
 
 ## The workspace mounted
 
@@ -98,7 +103,42 @@ landed fails with `EIO`.
   folder's name is expired, not dropped: dropping it leaves a shell inside it in a deleted
   folder. A server that can't watch gets 1 s and nothing kept; sshfs's own directory cache
   showed why (`dir_cache=yes,dcache_timeout=1`: a crun container read the repo's top folder
-  as empty for up to 2 s after a gVisor container ran git in it).
+  as empty for up to 2 s after a gVisor container ran git in it). One whose watcher lost a
+  folder (on Linux, one made past inotify's `max_user_watches`) tells the client it lost
+  track every second for the rest of the stream.
+- **What the env changes isn't told back to it.** The server keeps what each of the env's
+  changes left at the paths it touched (their folders too) for 5 s, and drops a file event
+  for a path that still stats the same, access time and blocks aside. A change here in the
+  few system calls between the env's and that stat goes untold until the kernel's 60 s run
+  out. FSEvents tells of a write as the file closes.
+- **The kernel asking again at once is answered by the client.** gVisor checks a file it just
+  made and sets its owner (`GETATTR`, `SETATTR`), and Linux looks a name up again before it
+  makes it exclusively (`LOOKUP_EXCL`). The client gives the server's answer again for up to
+  1 s while nothing may have changed the folder since it was asked: a request that may
+  change it, as it goes and as it is answered, a notice and a new stream each move an era
+  (`Recent` in `tools/src/mount.rs`). An exclusive create still fails on the server if the
+  name appeared meanwhile.
+- **A folder is listed at its second missed name.** Once the kernel's 60 s ran out, git looks
+  up each file before it lists the folder. At the second name in a folder the client no
+  longer kept, it lists the folder (up to 8,192 entries) and answers the names in it from
+  that for up to 5 s in the same era. A name the listing lacks goes to the server, which finds
+  it in another case or form where the disk does. `Recent` keeps 4,096 answers and 131,072
+  listed names; when full, what no longer holds goes, and everything when that leaves it over
+  three quarters full: answers from listings come by the thousand a second and all hold, and
+  a scan apiece stalled every lookup for 0.9 s at a time.
+- **A file watcher in the env sees only what the env writes.** On gVisor and on Apple's
+  kernel alike, inotify there gets no event for a create, append, rename or removal here: a
+  notice drops what the kernel kept, which raises none. A watcher that polls every 50 ms sees
+  an edit here 0.07 s (gVisor) to 0.2 s (Apple) after it, each poll answered from the kernel's
+  cache.
+- **A path is walked a name at a time** from folder descriptors, each opened `O_DIRECTORY |
+  O_NOFOLLOW`; the last name opens `O_NOFOLLOW | O_NONBLOCK` and must be the file it was
+  stat'ed as. A folder swapped for a link mid-walk fails the walk, and a FIFO is listed, never
+  opened (tests in `fileserver/tests.rs`). A macOS resource fork opens only as one path
+  (`f/..namedfork/rsrc`) or through a file's descriptor, neither of which the server uses, and
+  only by that name in lower case, which the stream refuses. A folder's checks (`shares.rs`)
+  read names as the disk keeps them: `realpath` gives a case-insensitive disk's own case
+  (`~/library/keychains` is `~/Library/Keychains`).
 - **gVisor reaches the mount through the VM's kernel** (its gofer), so the kernel's caches
   serve it too. It numbers inodes its own way, so an index it writes differs from here in
   every inode.
@@ -121,6 +161,35 @@ landed fails with `EIO`.
   can't save its index and re-reads every file on every status.
 - **Times to the nanosecond, inodes that stay.** SFTP v3 times have whole seconds and a
   mount numbers inodes anew, so the first `git status` on a mount reads every file.
+
+## A Windows host
+
+The server decides what a request means in `fileserver/mod.rs` and makes this system's calls
+in `unix.rs` or `windows.rs`; its tests (`fileserver/tests.rs`) speak only the stream, so CI
+runs one suite on Linux, macOS and Windows.
+
+- **Each name opens relative to its folder's handle** (`NtCreateFile` with a root
+  directory, as `openat`), always with `FILE_OPEN_REPARSE_POINT`: a link, a junction or a
+  WSL link is an entry, never followed. Names keep each folder's case rule (no
+  `OBJ_CASE_INSENSITIVE`), so a folder marked case-sensitive stays so.
+- **Removal and rename are POSIX's** (`FileDispositionInfoEx`, `FileRenameInfoEx`; NTFS
+  since Windows 10 1607), and the server opens every file sharing delete, so the env can
+  remove or replace a file open here. A folder with a file open under it still refuses a
+  rename: the server closes what it holds there and tries once more, but a file the env
+  holds open keeps the folder where it is.
+- **Modes live in WSL's `$LXMOD` attribute,** read with the file's stat
+  (`FileStatLxInformation`) and written only where they differ from what a file (0644), a
+  folder (0755) or a read-only file (0444) would be: git's exec bit stays, and WSL reads the
+  same bits. Inodes are file IDs; a listing stats only the entries with extended attributes.
+- **Names Windows tools can't open are never made:** a `:` (a stream), `\ * ? " < > |`,
+  control characters, a trailing dot or space, a device name (`CON`, `NUL`, `COM1`…) with any
+  extension. Looking one up finds nothing.
+- **A link made in the env is refused** (`EPERM`): Windows makes one only in Developer Mode
+  or for an administrator, and git on Windows writes a link as a file (`core.symlinks`). A
+  link made here reads back as its target, `/` between names.
+- **Untested:** a cloud file not on disk (OneDrive's) is listed as a file, and reading it is
+  the cloud filter's to answer. The end-to-end test runs on GitHub's `windows-2025` (WSL2
+  through nested virtualization), by hand and weekly (`windows-e2e.yaml`).
 
 ## SELinux
 
@@ -158,9 +227,10 @@ after a warm-up.
 - **`core.checkStat=minimal` and `core.trustctime=false`** in the env's git config
   (`/run/umpio/gitconfig`, not the repo's) skip the re-read a new mount causes: 23.5 against
   5.1 s after a remount.
-- **git here** was untouched by the env's (0.02 s) while the env could not write the index;
-  the first status here after the env rewrote it is not measured (each side's stat data,
-  owners included, differs).
+- **git here** was untouched by the env's (0.02 s) while the env could not write the index.
+  With umpio's client it stays so after the env wrote it (0.03 s, 20,000 files): under
+  `core.checkStat=minimal` the env keeps this side's stat data for each file it didn't change,
+  so git here reads again only the files the env changed.
 
 ### umpio's client
 
@@ -183,12 +253,39 @@ against sshfs from the table above. Seconds.
   and the VM's caches were dropped, nothing else holding the mount's files: git checks each
   file before it lists the folder, a lookup each (10,000 requests). With git's default checks
   it re-reads every file too, as each owner differs from the index's.
+- **After a minute idle** the kernel's names have run out and a status looks each file up
+  again (10,091 lookups): 0.41 to 0.52 s on gVisor answered from listings, 1.3 s from the
+  server.
 - **A host edit** is timed on the env's clock: the env writes a file through the mount, a
   watcher here answers by editing another, and the env reads that until it changes.
-- **Creating files** costs a create, a write, the times, a close and a lookup each (5 path
-  lookups each on gVisor, which looks again after each notice of its own writes).
+- **Creating files** on gVisor (a mounted workspace, `--dcache=100000`, a shell writing 1,000
+  files of 1 KB) took 3.84 s at 8 requests a file, 1,100 notices of its own writes told back.
+  With neither told back nor asked again, 2.4 s at 5: the folder's attributes (each create
+  changed them), the name's lookup, the create, the write and a close the kernel doesn't
+  wait for. Removing them takes 1.9 s at 4 a file: what gVisor holds open of a file is
+  opened on the server before its name goes, then the removal, a lookup and that close.
 - **Without `--dcache`** gVisor walks a large tree again on every status: 0.88 s for 10,000
   files.
+
+### Larger trees
+
+The same Mac and VM, umpio's client, repos of 20,000 and 50,000 files of 900 bytes in
+folders of 200, one commit; the env's container started anew. Seconds, and the gVisor
+sandbox's memory and descriptors once both repos were walked.
+
+| | gVisor | gVisor `--dcache=20000` | gVisor `--dcache=100000` | Apple |
+| --- | --- | --- | --- | --- |
+| First `git status`, 20,000 files | 10.5 | 3.8 | 3.7 | 0.89 |
+| `git status`, 20,000 files | 1.78 | 0.13 | 0.12 | 0.02 |
+| First `git status`, 50,000 files | 26.9 | 27.3 | 10.5 | |
+| `git status`, 50,000 files | 4.5 | 4.6 | 0.27 | |
+| Sandbox memory | 62 MiB | 162 MiB | 266 MiB | |
+| Sandbox descriptors | 2,341 | 21,030 | 71,816 | |
+
+- **A tree larger than the cache** is walked anew on every status, as without it. Each file
+  cached costs the sandbox 3 to 5 KB and a descriptor, only once something walked it, so
+  `RUNSC_FLAGS` has 100,000.
+- **Apple's kernel keeps everything** a walk saw; the first status is the lookups.
 
 ### gVisor options
 
@@ -204,31 +301,19 @@ The same mount and repo (10,000 files), each in a container of its own runsc fla
 
 - **`--dcache`** sets the sentry's dentry cache, and with it the host descriptors it keeps
   open; by default each mount keeps few, so a large tree is reopened on every walk. It is a
-  flag of the VM's runsc wrapper (`RUNSC_FLAGS`), so it covers every env's volumes too.
+  flag of the VM's runsc wrapper (`RUNSC_FLAGS`), so it covers every env's volumes too, and
+  the first `up` after an upgrade writes the wrapper again (`machine::current_wrapper`).
 - **`exclusive`** assumes nothing else changes the mount; files the env wrote didn't appear
   in it.
 
 ## Open
 
-- **Docker Business:** Enhanced Container Isolation may refuse the helper's capabilities,
-  `--pid=host` and the mount it makes; it can't be tested without a Business subscription.
-- **Windows hosts:** the server on NTFS (alternate data streams, reserved names, no exec bit,
-  links that need Developer Mode, renames of open files).
-- **The server's paths:** a folder swapped for a link between check and open, macOS resource
-  forks (`name/..namedfork/rsrc`), names that fold together (`.GIT`), and a FIFO that blocks
-  an open.
-- **File watchers on a mount:** polling (`CHOKIDAR_USEPOLLING`, `WATCHPACK_POLLING`) or a
-  touch inside setting the time the host saw (it fires `IN_MODIFY`, never a create or a
-  delete).
-- **git on both sides:** the cost of the status here after the env wrote the index (gVisor's
-  inode numbers, the env user's owner), and the reverse.
-- **gVisor's `--dcache`:** its size, and its cost in memory and descriptors.
-- **Writing many small files:** notices of the env's own writes drop what the kernel kept of
-  them, and each close waits for its answer.
-- **The first status:** a lookup per file; listing a folder at its first missed name would
-  answer the rest.
-- **Watching on a Linux host:** inotify needs a watch per folder (`max_user_watches`); a
-  server that can't watch leaves the client its 1 s.
-- **Sizes:** `system df -v` (`umpio list --size`, `umpio status --size`, `umpio prune`) walks
-  the shares and served volumes through their mounts, counting the folder here as the env's,
-  at the cost of a walk.
+- **Docker Business:** Enhanced Container Isolation refuses `--pid=host` (Sysbox containers
+  share no namespace with the VM, [Docker's
+  docs](https://docs.docker.com/enterprise/security/hardened-desktop/enhanced-container-isolation/enable-eci/)),
+  so the container that makes the volumes' folder a shared mount can't run there. The client
+  in the dev container, as on Apple (`SYS_ADMIN` and `/dev/fuse` inside Sysbox's user
+  namespace), may work if Sysbox lets a container mount FUSE; otherwise the two-way sync.
+  Untested: it needs a Business subscription.
+- **Writing many small files:** the folder's attributes could come with the create's answer,
+  one of its 5 requests. A removal's open and the removal could be one request.

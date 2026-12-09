@@ -44,9 +44,9 @@ the same field.
 
 ## Workflow
 
-- **Mounts where FUSE can't run:** a two-way sync for a mounted folder on Windows hosts,
-  which the CLI names as it falls back. Unknown: Docker Business's Enhanced Container
-  Isolation, which may refuse the mount helper. Open questions:
+- **Mounts where FUSE can't run:** a two-way sync for a mounted folder under
+  Docker's Enhanced Container Isolation (which refuses the `--pid=host` the mount helper
+  needs), which the CLI names as it falls back. Open questions:
   [docs/design/served-mounts.md](docs/design/served-mounts.md).
 - **Turn an env virtual in place,** its folder moved beside its repos inside the volume: a
   marker every command finishes or refuses on, refused while stopped once seeded, dotfiles

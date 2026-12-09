@@ -64,9 +64,6 @@ enum Place {
 impl Place {
     /// Where this machine and its runtime make mounts, if they can.
     fn of(rt: &Runtime) -> Option<Place> {
-        if !cfg!(unix) {
-            return None;
-        }
         match rt.flavor {
             Flavor::Apple => Some(Place::Dev),
             _ if rt.propagates_mounts() => Some(Place::Helper),
@@ -150,11 +147,10 @@ pub fn wanted(cfg: &EnvConfig) -> bool {
 pub fn supported(rt: &Runtime) -> Result<()> {
     match Place::of(rt) {
         Some(_) => Ok(()),
-        None if cfg!(unix) => bail!(
+        None => bail!(
             "a mounted folder needs a runtime umpio runs here (its own VM, Docker or Apple's \
              container): `umpio setup`"
         ),
-        None => bail!("a mounted folder needs macOS or Linux"),
     }
 }
 
@@ -168,6 +164,13 @@ pub fn takes(rt: &Runtime, cfg: &EnvConfig) -> bool {
 /// dev container binds that at `/workspace` instead of the workspace volume.
 pub fn served(rt: &Runtime, cfg: &EnvConfig) -> bool {
     workspace(cfg) && Place::of(rt) == Some(Place::Helper)
+}
+
+/// Whether a helper may have made a mount in a volume's folder, through which the runtime's
+/// own walks of its volumes (`system df`) would go.
+pub fn in_volumes(ctx: &Ctx) -> bool {
+    Place::of(&ctx.rt) == Some(Place::Helper)
+        && crate::config::list_envs(&ctx.paths).is_ok_and(|e| e.iter().any(|e| made(ctx, e)))
 }
 
 /// Whether mounts may have been made for env `env` since its state says so.
@@ -464,12 +467,6 @@ impl Drop for Held {
 }
 
 impl Held {
-    #[cfg(not(unix))]
-    fn start(_rt: &Runtime, _want: &Want) -> Result<Held> {
-        bail!("a mounted folder needs macOS or Linux")
-    }
-
-    #[cfg(unix)]
     fn start(rt: &Runtime, want: &Want) -> Result<Held> {
         let Some(place) = want.place else {
             bail!("no runtime here to mount it");

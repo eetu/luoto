@@ -101,6 +101,23 @@ mod linux {
     /// The most names kept as not there: past it, one isn't kept.
     const NEGATIVES_MAX: usize = 1 << 16;
 
+    /// How long an answer is given again here when the kernel asks again ([`Recent`]).
+    const RECENT_FOR: Duration = Duration::from_secs(1);
+
+    /// The most answers [`Recent`] keeps.
+    const RECENT_MAX: usize = 4096;
+
+    /// How long a folder's listing answers lookups in it ([`Recent::listed`]), and how close
+    /// two missed names in a folder must come for the second to list it.
+    const LISTED_FOR: Duration = Duration::from_secs(5);
+
+    /// The most entries a folder is listed with to answer lookups: past it, each goes to the
+    /// server.
+    const LISTED_ENTRIES: usize = 8 * mount::PAGE_MAX;
+
+    /// The most entries [`Recent`] keeps of listings.
+    const LISTED_MAX: usize = 1 << 17;
+
     /// How long a request waits for a stream to the server, and then for its answer, before
     /// the env gets an error.
     const DEADLINE: Duration = Duration::from_secs(30);
@@ -277,6 +294,7 @@ mod linux {
             dirs: Mutex::new(HashMap::new()),
             next_dir: AtomicU64::new(1),
             files: Mutex::new(Files::default()),
+            recent: Mutex::new(Recent::default()),
         };
         let mut config = Config::default();
         config.mount_options = vec![
@@ -448,6 +466,9 @@ mod linux {
         /// The latest stream's server tells what changes on its side.
         watched: AtomicBool,
         notices: mpsc::Sender<Reply>,
+        /// Counts what may have changed the folder: each request that may, as it goes and as
+        /// it is answered, each notice and each new stream ([`Recent`]).
+        era: AtomicU64,
     }
 
     impl Rpc {
@@ -460,7 +481,16 @@ mod linux {
                 links: AtomicU64::new(0),
                 watched: AtomicBool::new(false),
                 notices,
+                era: AtomicU64::new(0),
             }
+        }
+
+        fn era(&self) -> u64 {
+            self.era.load(Ordering::SeqCst)
+        }
+
+        fn changed(&self) {
+            self.era.fetch_add(1, Ordering::SeqCst);
         }
 
         fn watched(&self) -> bool {
@@ -495,6 +525,18 @@ mod linux {
         /// Send `op` on the stream requests go on (only if that is `on`), waiting for one if
         /// there is none, and wait for its answer.
         fn send(&self, on: Option<u64>, op: Op, data: &[u8]) -> Result<(Answer, u64), Fail> {
+            let changes = op.changes();
+            if changes {
+                self.changed();
+            }
+            let answer = self.send_now(on, op, data);
+            if changes {
+                self.changed();
+            }
+            answer
+        }
+
+        fn send_now(&self, on: Option<u64>, op: Op, data: &[u8]) -> Result<(Answer, u64), Fail> {
             // From 1: id 0 is a notice's.
             let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
             let (tx, rx) = mpsc::sync_channel(1);
@@ -582,6 +624,7 @@ mod linux {
                 }
             }
             self.linked.notify_all();
+            self.changed();
             let _ = self.notices.send(Reply::LostTrack);
         }
 
@@ -593,6 +636,7 @@ mod linux {
             while let Ok(Some(frame)) = mount::read_frame(&mut from, &mut buf) {
                 let Ok(resp) = frame.response() else { break };
                 if resp.id == mount::NOTICE {
+                    self.changed();
                     let _ = self.notices.send(resp.reply);
                     continue;
                 }
@@ -1025,6 +1069,136 @@ mod linux {
         }
     }
 
+    /// What the server answered lately, given again when the kernel asks again: gVisor checks
+    /// a file it just made and sets its owner, and Linux looks a name up again before it makes
+    /// it exclusively. An answer holds for [`RECENT_FOR`], and only while nothing may have
+    /// changed the folder since it was asked ([`Rpc::era`]).
+    ///
+    /// A folder is listed at the second name the kernel looks up in it that it no longer kept,
+    /// and the listing answers the names in it: a `git status` checks every file before it
+    /// lists a folder, once the kernel's [`WATCHED_TTL`] has run out as on its first run. A
+    /// name the listing lacks goes to the server, which finds it in another case or form where
+    /// the disk does.
+    #[derive(Default)]
+    struct Recent {
+        attrs: HashMap<u64, (Attr, Instant, u64)>,
+        missing: HashMap<(u64, String), (Instant, u64)>,
+        /// By folder.
+        listed: HashMap<u64, Listed>,
+        listed_entries: usize,
+        /// Folders a name was looked up in, by when.
+        missed: HashMap<u64, (Instant, u64)>,
+    }
+
+    /// A folder's names as listed in an era: none when it has more than [`LISTED_ENTRIES`].
+    struct Listed {
+        names: Option<HashMap<String, Attr>>,
+        at: Instant,
+        era: u64,
+    }
+
+    impl Listed {
+        fn holds(&self, era: u64) -> bool {
+            self.era == era && self.at.elapsed() < LISTED_FOR
+        }
+
+        /// What it counts for in [`LISTED_MAX`]: its names, and itself.
+        fn weight(&self) -> usize {
+            self.names.as_ref().map_or(0, HashMap::len) + 1
+        }
+    }
+
+    impl Recent {
+        fn attr(&self, id: u64, era: u64) -> Option<Attr> {
+            let (attr, at, e) = self.attrs.get(&id)?;
+            (*e == era && at.elapsed() < RECENT_FOR).then_some(*attr)
+        }
+
+        fn missing(&self, parent: u64, name: &str, era: u64) -> bool {
+            self.missing
+                .get(&(parent, name.to_string()))
+                .is_some_and(|(at, e)| *e == era && at.elapsed() < RECENT_FOR)
+        }
+
+        fn said_attr(&mut self, id: u64, attr: Attr, era: u64) {
+            self.room(era);
+            self.attrs.insert(id, (attr, Instant::now(), era));
+        }
+
+        fn said_missing(&mut self, parent: u64, name: &str, era: u64) {
+            self.room(era);
+            self.missing
+                .insert((parent, name.to_string()), (Instant::now(), era));
+        }
+
+        /// Room for one more: when full, what no longer holds goes, and everything when that
+        /// leaves it over three quarters full. Lookups answered from listings come by the
+        /// thousand a second and all hold: a scan apiece would hold every lookup up.
+        fn room(&mut self, era: u64) {
+            let len = |r: &Self| r.attrs.len() + r.missing.len() + r.missed.len();
+            if len(self) < RECENT_MAX {
+                return;
+            }
+            self.attrs
+                .retain(|_, (_, at, e)| *e == era && at.elapsed() < RECENT_FOR);
+            self.missing
+                .retain(|_, (at, e)| *e == era && at.elapsed() < RECENT_FOR);
+            self.missed
+                .retain(|_, (at, e)| *e == era && at.elapsed() < LISTED_FOR);
+            if len(self) > RECENT_MAX / 4 * 3 {
+                self.attrs.clear();
+                self.missing.clear();
+                self.missed.clear();
+            }
+        }
+
+        /// What folder `parent`'s listing holds as `name`: `None` without a listing that holds.
+        fn listed(&self, parent: u64, name: &str, era: u64) -> Option<Option<Attr>> {
+            let l = self.listed.get(&parent).filter(|l| l.holds(era))?;
+            Some(l.names.as_ref().and_then(|n| n.get(name).copied()))
+        }
+
+        /// Whether folder `parent` is to be listed now: a name was looked up in it before,
+        /// and it has no listing that holds. Otherwise this lookup is kept as that name.
+        fn list_now(&mut self, parent: u64, era: u64) -> bool {
+            if self.listed.get(&parent).is_some_and(|l| l.holds(era)) {
+                return false;
+            }
+            let again = self
+                .missed
+                .get(&parent)
+                .is_some_and(|(at, e)| *e == era && at.elapsed() < LISTED_FOR);
+            if !again {
+                self.room(era);
+                self.missed.insert(parent, (Instant::now(), era));
+            }
+            again
+        }
+
+        /// Keeps folder `parent`'s listing, making room as [`Recent::room`] does.
+        fn said_listing(&mut self, parent: u64, entries: Option<Vec<Entry>>, era: u64) {
+            let listed = Listed {
+                names: entries.map(|es| es.into_iter().map(|e| (e.name, e.attr)).collect()),
+                at: Instant::now(),
+                era,
+            };
+            if let Some(gone) = self.listed.remove(&parent) {
+                self.listed_entries -= gone.weight();
+            }
+            if self.listed_entries + listed.weight() > LISTED_MAX {
+                self.listed.retain(|_, l| l.holds(era));
+                self.listed_entries = self.listed.values().map(Listed::weight).sum();
+                if self.listed_entries + listed.weight() > LISTED_MAX / 4 * 3 {
+                    self.listed.clear();
+                    self.listed_entries = 0;
+                }
+            }
+            self.listed_entries += listed.weight();
+            self.listed.insert(parent, listed);
+            self.missed.remove(&parent);
+        }
+    }
+
     // ----- the file system -----
 
     struct Fs {
@@ -1036,6 +1210,7 @@ mod linux {
         dirs: Mutex<HashMap<u64, OpenDir>>,
         next_dir: AtomicU64,
         files: Mutex<Files>,
+        recent: Mutex<Recent>,
     }
 
     struct OpenDir {
@@ -1116,13 +1291,41 @@ mod linux {
             }
         }
 
-        /// Answer `reply` with what `name` in `parent` now is, as the kernel holds it.
-        fn entry(&self, parent: INodeNo, name: &OsStr, attr: &Attr, reply: ReplyEntry) {
+        /// Answer `reply` with what `name` in `parent` now is, as the kernel holds it, and
+        /// that era's answer for its node when the era still holds ([`Fs::still`]).
+        fn entry(
+            &self,
+            parent: INodeNo,
+            name: &OsStr,
+            attr: &Attr,
+            era: Option<u64>,
+            reply: ReplyEntry,
+        ) {
             let Ok(text) = name_of(name) else {
                 return reply.error(Errno::EINVAL);
             };
             let id = lock(&self.nodes).remember(parent.0, text, attr);
+            if let Some(era) = era {
+                lock(&self.recent).said_attr(id, *attr, era);
+            }
             reply.entry(&self.ttl(), &self.attr(id, attr), Generation(0));
+        }
+
+        /// The era an answer asked for at era `before` holds in: the server tells of changes,
+        /// and nothing but the request itself (`changes`, as it went and as it was answered)
+        /// may have changed the folder since.
+        fn still(&self, before: u64, changes: bool) -> Option<u64> {
+            let now = self.rpc.era();
+            (self.rpc.watched() && now == before + if changes { 2 } else { 0 }).then_some(now)
+        }
+
+        /// The attributes the server gave node `id` lately, when they still hold.
+        fn recent_attr(&self, id: u64) -> Option<Attr> {
+            let era = self.rpc.era();
+            self.rpc
+                .watched()
+                .then(|| lock(&self.recent).attr(id, era))
+                .flatten()
         }
 
         /// What the kernel keeps open: a file's contents or a folder's listing, while the server
@@ -1239,8 +1442,12 @@ mod linux {
         }
 
         fn made(&self, parent: INodeNo, name: &OsStr, op: Op, reply: ReplyEntry) {
+            let before = self.rpc.era();
             match self.rpc.call(op, &[]) {
-                Ok((Reply::Attr { attr }, _)) => self.entry(parent, name, &attr, reply),
+                Ok((Reply::Attr { attr }, _)) => {
+                    let era = self.still(before, true);
+                    self.entry(parent, name, &attr, era, reply);
+                }
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
             }
@@ -1277,15 +1484,20 @@ mod linux {
         }
 
         fn list(&self, id: u64) -> Result<Listing, Errno> {
+            self.list_upto(id, usize::MAX)
+        }
+
+        /// Folder `id`'s listing, `E2BIG` past `max` entries.
+        fn list_upto(&self, id: u64, max: usize) -> Result<Listing, Errno> {
             // A listing cut short by a new stream is read again on it.
-            match self.list_once(id) {
-                Err(Fail::Moved | Fail::Lost) => self.list_once(id),
+            match self.list_once(id, max) {
+                Err(Fail::Moved | Fail::Lost) => self.list_once(id, max),
                 r => r,
             }
             .map_err(Errno::from)
         }
 
-        fn list_once(&self, id: u64) -> Result<Listing, Fail> {
+        fn list_once(&self, id: u64, max: usize) -> Result<Listing, Fail> {
             let path = self.path(INodeNo(id))?;
             let h = match self.rpc.call_link(Op::OpenDir { path }, &[])? {
                 ((Reply::Opened { h, .. }, _), link) => Handle { link, h },
@@ -1300,6 +1512,9 @@ mod linux {
                         entries.extend(page);
                         if end || none {
                             break Ok(());
+                        }
+                        if entries.len() >= max {
+                            break Err(Fail::Errno(Errno::E2BIG));
                         }
                     }
                     Ok(_) => break Err(Fail::Errno(Errno::EIO)),
@@ -1412,16 +1627,53 @@ mod linux {
         }
 
         fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+            let text = name_of(name).unwrap_or_default();
+            let before = self.rpc.era();
+            // Node 0: the kernel keeps that the name isn't there.
+            let missing = |reply: ReplyEntry| {
+                reply.entry(&self.ttl(), &self.attr(0, &blank()), Generation(0))
+            };
+            if self.rpc.watched() {
+                let mut recent = lock(&self.recent);
+                if recent.missing(parent.0, text, before) {
+                    drop(recent);
+                    return missing(reply);
+                }
+                if let Some(Some(attr)) = recent.listed(parent.0, text, before) {
+                    drop(recent);
+                    return self.entry(parent, name, &attr, Some(before), reply);
+                }
+                if recent.list_now(parent.0, before) {
+                    drop(recent);
+                    let listing = match self.list_upto(parent.0, LISTED_ENTRIES) {
+                        Ok(l) => Some(Some(l.entries)),
+                        Err(e) if e == Errno::E2BIG => Some(None),
+                        Err(_) => None,
+                    };
+                    if let (Some(entries), Some(era)) = (listing, self.still(before, false)) {
+                        let mut recent = lock(&self.recent);
+                        recent.said_listing(parent.0, entries, era);
+                        if let Some(Some(attr)) = recent.listed(parent.0, text, era) {
+                            drop(recent);
+                            return self.entry(parent, name, &attr, Some(era), reply);
+                        }
+                    }
+                }
+            }
             match self.child(parent, name).and_then(|p| self.stat(p)) {
-                Ok(attr) => self.entry(parent, name, &attr, reply),
-                // Node 0: the kernel keeps that the name isn't there.
+                Ok(attr) => {
+                    let era = self.still(before, false);
+                    self.entry(parent, name, &attr, era, reply);
+                }
                 Err(e)
                     if e == Errno::ENOENT
                         && self.rpc.watched()
-                        && lock(&self.nodes)
-                            .not_there(parent.0, name_of(name).unwrap_or_default()) =>
+                        && lock(&self.nodes).not_there(parent.0, text) =>
                 {
-                    reply.entry(&self.ttl(), &self.attr(0, &blank()), Generation(0));
+                    if let Some(era) = self.still(before, false) {
+                        lock(&self.recent).said_missing(parent.0, text, era);
+                    }
+                    missing(reply);
                 }
                 Err(e) => reply.error(e),
             }
@@ -1437,6 +1689,10 @@ mod linux {
                 Ok(_) => Err(Errno::EIO),
                 Err(e) => Err(Errno::from(e)),
             };
+            if let Some(attr) = self.recent_attr(ino.0) {
+                return reply.attr(&self.ttl(), &self.attr(ino.0, &attr));
+            }
+            let before = self.rpc.era();
             // `fstat` comes without its handle: a file no name leads to answers by one it has.
             let attr = match fh.and_then(|h| self.opened(h.0)) {
                 Some(h) => fstat(h),
@@ -1447,7 +1703,12 @@ mod linux {
                 }),
             };
             match attr {
-                Ok(attr) => reply.attr(&self.ttl(), &self.attr(ino.0, &attr)),
+                Ok(attr) => {
+                    if let Some(era) = self.still(before, false) {
+                        lock(&self.recent).said_attr(ino.0, attr, era);
+                    }
+                    reply.attr(&self.ttl(), &self.attr(ino.0, &attr));
+                }
                 Err(e) => reply.error(e),
             }
         }
@@ -1480,6 +1741,9 @@ mod linux {
             let (atime, mtime) = (set_time(atime), set_time(mtime));
             // An owner change alone changes nothing here.
             let only_owner = mode.is_none() && size.is_none() && atime.is_none() && mtime.is_none();
+            if only_owner && let Some(attr) = self.recent_attr(ino.0) {
+                return reply.attr(&self.ttl(), &self.attr(ino.0, &attr));
+            }
             let op = |h: Option<u64>| {
                 if only_owner {
                     match h {
@@ -1552,7 +1816,7 @@ mod linux {
             match made {
                 Ok(((Reply::Opened { h, attr }, _), link)) => {
                     let _ = self.rpc.call_on(Handle { link, h }, Op::Close { h }, &[]);
-                    self.entry(parent, name, &attr, reply);
+                    self.entry(parent, name, &attr, None, reply);
                 }
                 Ok(_) => reply.error(Errno::EIO),
                 Err(e) => reply.error(e),
@@ -1942,10 +2206,14 @@ mod linux {
                 append,
                 truncate: flags & libc::O_TRUNC != 0,
             };
+            let before = self.rpc.era();
             match self.rpc.call_link(op, &[]) {
                 Ok(((Reply::Opened { h, attr }, _), link)) => {
                     let name = name_of(name).unwrap_or_default();
                     let id = lock(&self.nodes).remember(parent.0, name, &attr);
+                    if let Some(era) = self.still(before, true) {
+                        lock(&self.recent).said_attr(id, attr, era);
+                    }
                     let h = Some(Handle { link, h });
                     reply.created(
                         &self.ttl(),
@@ -1977,6 +2245,75 @@ mod linux {
                 mtime: Time::default(),
                 ctime: Time::default(),
             }
+        }
+
+        #[test]
+        fn an_answer_is_given_again_only_in_its_era_and_briefly() {
+            let mut r = Recent::default();
+            r.said_attr(5, attr(5), 3);
+            r.said_missing(ROOT, "x", 3);
+            assert_eq!(r.attr(5, 3), Some(attr(5)));
+            assert!(r.missing(ROOT, "x", 3));
+            assert_eq!(r.attr(5, 4), None);
+            assert!(!r.missing(ROOT, "x", 4));
+            assert!(!r.missing(ROOT, "y", 3));
+            let old = Instant::now().checked_sub(RECENT_FOR).unwrap();
+            r.attrs.insert(6, (attr(6), old, 3));
+            assert_eq!(r.attr(6, 3), None);
+        }
+
+        #[test]
+        fn a_folder_is_listed_at_its_second_miss_and_answers_only_names_it_holds() {
+            let mut r = Recent::default();
+            assert!(!r.list_now(ROOT, 3));
+            assert!(!r.list_now(7, 3));
+            assert!(r.list_now(ROOT, 3));
+            let listing = vec![Entry {
+                name: "a".into(),
+                attr: attr(5),
+            }];
+            r.said_listing(ROOT, Some(listing), 3);
+            assert!(!r.list_now(ROOT, 3));
+            assert_eq!(r.listed(ROOT, "a", 3), Some(Some(attr(5))));
+            assert_eq!(r.listed(ROOT, "b", 3), Some(None));
+            assert_eq!(r.listed(ROOT, "a", 4), None);
+            assert!(!r.list_now(ROOT, 4));
+            // Too many entries: no name is answered, and none is listed again.
+            r.said_listing(7, None, 3);
+            assert_eq!(r.listed(7, "a", 3), Some(None));
+            assert!(!r.list_now(7, 3));
+            let old = Instant::now().checked_sub(LISTED_FOR).unwrap();
+            r.listed.get_mut(&ROOT).unwrap().at = old;
+            assert_eq!(r.listed(ROOT, "a", 3), None);
+        }
+
+        #[test]
+        fn answers_that_all_hold_past_the_most_kept_make_room_for_the_next() {
+            let mut r = Recent::default();
+            for id in 0..=RECENT_MAX as u64 * 2 {
+                r.said_attr(id, attr(id), 3);
+                assert!(r.attrs.len() <= RECENT_MAX);
+                assert_eq!(r.attr(id, 3), Some(attr(id)));
+            }
+            for folder in 0..=LISTED_MAX as u64 {
+                r.said_listing(folder, Some(Vec::new()), 3);
+                assert!(r.listed.len() <= LISTED_MAX);
+                assert_eq!(r.listed(folder, "a", 3), Some(None));
+            }
+        }
+
+        #[test]
+        fn a_request_that_may_change_the_folder_moves_the_era_as_it_goes_and_ends() {
+            let (tx, _rx) = mpsc::channel();
+            let rpc = Rpc::new(tx);
+            let gone = Handle { link: 9, h: 1 };
+            assert!(rpc.call_on(gone, Op::FStat { h: 1 }, &[]).is_err());
+            assert_eq!(rpc.era(), 0);
+            assert!(
+                rpc.call_on(gone, Op::Write { h: 1, offset: 0 }, b"x")
+                    .is_err()
+            );
+            assert_eq!(rpc.era(), 2);
         }
 
         #[test]

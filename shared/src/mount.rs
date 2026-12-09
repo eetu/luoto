@@ -197,6 +197,34 @@ impl Op {
             | Op::StatFs => Vec::new(),
         }
     }
+
+    /// Whether the request may change the folder.
+    pub fn changes(&self) -> bool {
+        match self {
+            Op::Open {
+                access, truncate, ..
+            } => access.writes() || *truncate,
+            Op::Create { .. }
+            | Op::Write { .. }
+            | Op::SetAttr { .. }
+            | Op::Mkdir { .. }
+            | Op::Unlink { .. }
+            | Op::Rmdir { .. }
+            | Op::Rename { .. }
+            | Op::Symlink { .. }
+            | Op::Link { .. } => true,
+            Op::Hello { .. }
+            | Op::Stat { .. }
+            | Op::FStat { .. }
+            | Op::OpenDir { .. }
+            | Op::ReadDir { .. }
+            | Op::Read { .. }
+            | Op::Sync { .. }
+            | Op::Close { .. }
+            | Op::Readlink { .. }
+            | Op::StatFs => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

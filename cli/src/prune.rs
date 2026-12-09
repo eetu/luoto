@@ -419,7 +419,7 @@ pub fn envs(o: Opts) -> Result<ExitCode> {
     }
     let sizes = match vm_gone {
         true => None,
-        false => crate::progress::wait("measuring every volume", || disk::sizes(&ctx.rt))
+        false => crate::progress::wait("measuring every volume", || disk::sizes(&ctx))
             .map_err(|e| crate::progress::warn(&format!("sizes not read: {e:#}")))
             .ok(),
     };

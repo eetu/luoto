@@ -29,7 +29,6 @@ mod egress;
 mod env;
 mod events;
 mod feeds;
-#[cfg(unix)]
 mod fileserver;
 mod format;
 mod from_luoto;

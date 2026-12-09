@@ -1,0 +1,65 @@
+name: Windows E2E
+
+# Mounted folders on a Windows host: umpio's podman VM under WSL2, an NTFS folder served to an
+# env in it. GitHub runs WSL2 on windows-2025 through nested virtualization, which it doesn't
+# promise, so this is no pull request's check: it runs by hand, weekly, and when it changes.
+on:
+  pull_request:
+    branches: [main]
+    paths: [.github/workflows/windows-e2e.yaml]
+  schedule:
+    - cron: "41 5 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mounts:
+    name: Mounts (windows-2025)
+    runs-on: windows-2025
+    # The images build in the VM, the workspace among them, from scratch.
+    timeout-minutes: 150
+    env:
+      UMPIO_HOME: ${{ github.workspace }}\.umpio-ci
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: WSL
+        run: |
+          wsl --update
+          wsl --version
+      - name: Podman
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo containers/podman `
+            --pattern podman-installer-windows-amd64.msi --output podman.msi
+          $p = Start-Process msiexec -ArgumentList '/i', 'podman.msi', '/qn', '/norestart' `
+            -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "podman's installer: $($p.ExitCode)" }
+          $exe = Get-ChildItem $env:ProgramFiles -Recurse -Filter podman.exe `
+            -ErrorAction SilentlyContinue | Select-Object -First 1
+          Split-Path $exe.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: cargo build -p cli
+      - run: podman --version
+      # umpio's own VM, gVisor in it, and the images built there from this checkout.
+      - run: ./target/debug/umpio setup --runtime podman --build --yes
+      - run: ./target/debug/umpio doctor
+      - name: Mounted folders
+        run: cargo test -p cli --test mounts -- --ignored --nocapture --test-threads=1
+      - name: What the watcher said, when a check failed
+        if: failure()
+        run: |
+          ./target/debug/umpio logs watcher
+          ./target/debug/umpio doctor

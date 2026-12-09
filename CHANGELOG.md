@@ -17,9 +17,12 @@ release may break.
 ### Changed
 
 - `umpio list` and `umpio rules` use a wide terminal's whole width.
+- gVisor envs keep the files of a tree up to 100,000 cached, so `git status` in a large repo
+  stays fast; the first `up` after an upgrade brings umpio's gVisor settings up to date.
 
 ### Fixed
 
+- `umpio setup --build` failed on Docker without buildx at the tools image.
 - `umpio upgrade`, `prune`, `doctor` and `setup` printed lines past 80 columns: they wrap
   now, and image digests are shortened (`doctor --report` keeps them whole).
 

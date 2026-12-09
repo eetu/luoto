@@ -75,8 +75,9 @@ The env sees every file of the folder, `.env`, `.git` and ignored folders includ
 its own user. What it writes needs no `umpio pull`, and nothing checks it first: a changed
 `.git/config`, a hook or an `.envrc` runs on your next command here. So mount only for an env
 you trust with the folder; where the env only reads it, a relay serves as well. A file
-watcher in the env misses edits made here (use its polling mode), and git in the env judges
-files by size and time, as the two sides number owners and inodes differently.
+watcher in the env misses edits made here; in its polling mode it sees them within a fraction
+of a second, each poll answered from the env's cache. git in the env judges files by size and
+time, as the two sides number owners and inodes differently.
 
 The watcher serves the folder from this machine to umpio's client over the same `exec` stream
 as every other call into the env: on podman and Docker in the env's mount helper (a container
@@ -85,6 +86,11 @@ mounts none of your folders. A mount ends as its env stops and starts again with
 client outlives a watcher that restarts, and what the env asks meanwhile waits for the next
 one. An env running before its first mount takes it after `umpio up --recreate` (volumes are
 kept).
+
+On Windows the folder keeps the env's modes where WSL keeps them, so an executable stays
+executable. The env can't make a link there (git on Windows writes one as a file) or a name
+Windows tools can't open (`CON`, `a:b`, a trailing dot), and a folder holding a file the env
+has open can't be renamed.
 
 ## The env's own folder, mounted
 
