@@ -27,6 +27,8 @@ release may break.
 - With Docker running containers under Sysbox, as Docker Desktop's Enhanced Container
   Isolation does, the vault never came up.
 - `umpio setup --build` failed on Docker without buildx at the tools image.
+- On Windows, `umpio setup` refused umpio's VM under WSL2, which WSL gives your drives: it
+  turns them off in it now, with Windows programs and the GPU.
 - `umpio upgrade`, `prune`, `doctor` and `setup` printed lines past 80 columns: they wrap
   now, and image digests are shortened (`doctor --report` keeps them whole).
 

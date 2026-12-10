@@ -611,6 +611,87 @@ pub fn ssh(bin: &str, script: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// What WSL gives every distro unless its `/etc/wsl.conf` says otherwise: the drives
+/// (`/mnt/c`), fstab's mounts, Windows programs and the GPU's drivers. Off, each, in umpio's VM.
+const WSL_SEALED: [(&str, &[&str]); 3] = [
+    ("automount", &["enabled = false", "mountFsTab = false"]),
+    ("interop", &["enabled = false", "appendWindowsPath = false"]),
+    ("gpu", &["enabled = false"]),
+];
+
+/// `current`, an `/etc/wsl.conf`, with [`WSL_SEALED`]'s sections in place of its own.
+fn wsl_sealed(current: &str) -> String {
+    let mut kept = String::new();
+    let mut ours = false;
+    for line in current.lines() {
+        if let Some(section) = line
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            let section = section.trim().to_ascii_lowercase();
+            ours = WSL_SEALED.iter().any(|(s, _)| *s == section);
+        }
+        if !ours {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    let mut out = kept.trim_end().to_string();
+    for (section, keys) in WSL_SEALED {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[{section}]"));
+        for key in keys {
+            out.push('\n');
+            out.push_str(key);
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Under WSL, turn off what WSL shares with umpio's VM ([`WSL_SEALED`]), and restart it where
+/// that changed anything: WSL reads `/etc/wsl.conf` as the distro starts.
+pub fn seal_wsl(bin: &str) -> Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let out = ssh(
+        bin,
+        "grep -qi microsoft /proc/sys/kernel/osrelease || exit 0; \
+         echo wsl; cat /etc/wsl.conf 2>/dev/null || true",
+    )
+    .context("read umpio's VM's WSL settings")?;
+    let Some(current) = out.strip_prefix("wsl\n") else {
+        return Ok(());
+    };
+    let sealed = wsl_sealed(current);
+    if sealed == current {
+        return Ok(());
+    }
+    crate::progress::step(
+        "turning off WSL's drives, Windows programs and GPU in umpio's VM",
+        || {
+            ssh(
+                bin,
+                &format!(
+                    "printf %s {} | sudo tee /etc/wsl.conf >/dev/null",
+                    crate::text::sh_quote(&sealed)
+                ),
+            )
+            .context("write umpio's VM's WSL settings")?;
+            let mut c = Command::new(bin);
+            c.args(["machine", "stop", name()]);
+            run(c, "podman machine stop")?;
+            let mut c = Command::new(bin);
+            c.args(["machine", "start", name()]);
+            run(c, "podman machine start")
+        },
+    )
+}
+
 /// Give the machine's user enough subordinate IDs for a range per env, and install gVisor.
 pub fn prepare(bin: &str) -> Result<()> {
     let count = ID_RANGE * ID_RANGES;
@@ -864,6 +945,23 @@ mod tests {
         assert_eq!(super::parse_machines(b"[]").unwrap(), []);
         assert!(super::parse_machines(b"").is_none());
         assert!(super::parse_machines(b"Error: cannot connect").is_none());
+    }
+
+    #[test]
+    fn wsl_keeps_podmans_settings_and_gives_umpios_vm_none_of_windows() {
+        let podman = "[user]\ndefault=user\n\n[automount]\noptions = \"metadata\"\n\
+                      [Interop]\nenabled=true\n[boot]\nsystemd=true\n";
+        let sealed = super::wsl_sealed(podman);
+        assert_eq!(
+            sealed,
+            "[user]\ndefault=user\n\n[boot]\nsystemd=true\n\n\
+             [automount]\nenabled = false\nmountFsTab = false\n\n\
+             [interop]\nenabled = false\nappendWindowsPath = false\n\n\
+             [gpu]\nenabled = false\n"
+        );
+        // Sealed once, it stays as it is: no restart on the next `setup`.
+        assert_eq!(super::wsl_sealed(&sealed), sealed);
+        assert!(super::wsl_sealed("").starts_with("[automount]\n"));
     }
 
     #[test]

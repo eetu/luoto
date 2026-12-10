@@ -620,6 +620,7 @@ fn podman_ready(
             machine::create(&rt.bin, cpus, memory)?;
         }
         machine::start(&rt.bin, o.yes)?;
+        machine::seal_wsl(&rt.bin)?;
         let mounts = crate::progress::wait("checking umpio's VM", || {
             machine::prepare(&rt.bin)?;
             machine::host_mounts(&rt.bin)

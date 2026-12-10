@@ -65,3 +65,4 @@ jobs:
         run: |
           ./target/debug/umpio logs watcher
           ./target/debug/umpio doctor
+          podman machine ssh umpio 'findmnt -rn -o TARGET,FSTYPE,SOURCE; cat /etc/wsl.conf'
