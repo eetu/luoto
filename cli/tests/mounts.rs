@@ -9,18 +9,83 @@
 //! mount back after a stop, a mount that outlives its watcher, and nothing of the folder lost
 //! as the share or the env goes.
 
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 
-fn umpio(args: &[&str]) -> Output {
-    Command::new(UMPIO)
+/// What one command may take: a hang fails its test, naming the command, not the whole job.
+const DEADLINE: Duration = Duration::from_secs(600);
+
+/// A run of `umpio`, or, past [`DEADLINE`], what it had said when it was killed. Its output is
+/// read as it comes and never waited for after it exits: a process it started may hold the
+/// pipe (on Windows, one that inherited it).
+fn try_umpio(args: &[&str]) -> Result<Output, String> {
+    let mut child = Command::new(UMPIO)
         .args(args)
         .stdin(Stdio::null())
-        .output()
-        .unwrap()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    /// What a pipe gave so far, and whether it has ended.
+    type Got = Arc<Mutex<(Vec<u8>, bool)>>;
+    let collect = |mut from: Box<dyn Read + Send>| -> Got {
+        let got: Got = Arc::default();
+        let to = got.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n @ 1..) = from.read(&mut buf) {
+                to.lock().unwrap().0.extend_from_slice(&buf[..n]);
+            }
+            to.lock().unwrap().1 = true;
+        });
+        got
+    };
+    let stdout = collect(Box::new(child.stdout.take().unwrap()));
+    let stderr = collect(Box::new(child.stderr.take().unwrap()));
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    // The pipes end as it exits, unless a process it started holds them.
+    let ended = Instant::now();
+    while !(stdout.lock().unwrap().1 && stderr.lock().unwrap().1)
+        && ended.elapsed() < Duration::from_secs(5)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let take = |b: &Got| std::mem::take(&mut b.lock().unwrap().0);
+    let (stdout, stderr) = (take(&stdout), take(&stderr));
+    status
+        .map(|status| Output {
+            status,
+            stdout: stdout.clone(),
+            stderr: stderr.clone(),
+        })
+        .ok_or_else(|| {
+            format!(
+                "umpio {args:?} didn't end in {} s:\n{}{}",
+                DEADLINE.as_secs(),
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr)
+            )
+        })
+}
+
+fn umpio(args: &[&str]) -> Output {
+    try_umpio(args).unwrap_or_else(|e| panic!("{e}"))
 }
 
 /// stdout and stderr of a run that must have exited with `code`.
@@ -114,7 +179,7 @@ struct Env(String);
 
 impl Drop for Env {
     fn drop(&mut self) {
-        let _ = umpio(&["rm", "-e", &self.0, "--yes"]);
+        let _ = try_umpio(&["rm", "-e", &self.0, "--yes"]);
     }
 }
 

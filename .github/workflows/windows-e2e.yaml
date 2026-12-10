@@ -53,8 +53,11 @@ jobs:
       - run: podman --version
       # umpio's own VM, gVisor in it, and the images built there from this checkout.
       - run: ./target/debug/umpio setup --runtime podman --build --yes
+        timeout-minutes: 45
       - run: ./target/debug/umpio doctor
+      # Each command the tests run has 10 minutes (`DEADLINE` in mounts.rs).
       - name: Mounted folders
+        timeout-minutes: 40
         run: cargo test -p cli --test mounts -- --ignored --nocapture --test-threads=1
       - name: What the watcher said, when a check failed
         if: failure()
@@ -62,3 +65,7 @@ jobs:
           ./target/debug/umpio logs watcher
           ./target/debug/umpio doctor
           podman machine ssh umpio 'findmnt -rn -o TARGET,FSTYPE,SOURCE; cat /etc/wsl.conf'
+          # Made inside the VM, used over the connection: both should list the same containers.
+          podman system connection list
+          podman --connection umpio ps -a --format '{{.Names}} {{.State}}'
+          podman machine ssh umpio "podman ps -a --format '{{.Names}} {{.State}}'"
