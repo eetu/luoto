@@ -1,7 +1,8 @@
 # site
 
 The landing page at <https://umpio.dev/>, published by
-`.github/workflows/pages.yaml`. No build step beyond `build.sh`, which copies the page and
+`.github/workflows/pages.yaml`, and a page for a larger feature, why and how, linked from
+nowhere on the site but shared as a link: `mounts.html` (<https://umpio.dev/mounts>). No build step beyond `build.sh`, which copies the page and
 what it shows from the rest of the repo (the hello cast, the screenshots, the UI's favicon)
 into one folder, the stylesheet named for its content (`style.<hash>.css`) so no browser
 pairs a new page with a stylesheet it kept.
