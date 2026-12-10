@@ -163,12 +163,15 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       # umpio's VM as `umpio setup` makes it (machine::create), so the images are in it before
-      # setup looks for them: it builds what it doesn't find.
+      # setup looks for them: it builds what it doesn't find. Its user's subordinate IDs start
+      # where setup puts them (machine::prepare) before anything is loaded: files stored under
+      # another start would show other owners once setup moves it.
       - name: umpio's VM, with the images
         timeout-minutes: 20
         run: |
           podman machine init umpio --volume= --cpus 2 --memory 8192
           podman machine start umpio
+          podman machine ssh umpio 'cat /etc/subuid; u=$(id -un); echo $u:100000:65536 | sudo tee /etc/subuid /etc/subgid; podman system migrate'
           podman --connection umpio load -i images/base.tar
           podman --connection umpio load -i images/services.tar
       # gVisor in the VM, WSL's drives, Windows programs and GPU off.
