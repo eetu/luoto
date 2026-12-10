@@ -1,2 +1,5 @@
+# Every text file checks out as it is stored, LF, on Windows too: scripts, the files images
+# take, and what the binary embeds (install.sh, the data in shared/) all run in Linux.
+* text=auto eol=lf
 # Files a released umpio wrote, compared byte for byte: LF on every checkout, as umpio writes.
 cli/tests/fixtures/** text eol=lf
