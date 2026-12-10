@@ -222,6 +222,50 @@ pub fn file_attr(f: &File) -> Result<Attr, Errno> {
     fstat(f.as_raw_fd()).map(|st| attr_of(&st))
 }
 
+/// What tells `f` from a file made later under its inode number, which a Linux disk hands
+/// out again at once: the handle NFS would give it, its inode's generation in it. `None`
+/// where the disk gives none.
+#[cfg(target_os = "linux")]
+pub fn identity(f: &File) -> Option<Vec<u8>> {
+    /// `MAX_HANDLE_SZ`.
+    const MAX: usize = 128;
+    #[repr(C)]
+    struct Handle {
+        bytes: u32,
+        kind: i32,
+        data: [u8; MAX],
+    }
+    let mut h = Handle {
+        bytes: MAX as u32,
+        kind: 0,
+        data: [0; MAX],
+    };
+    let mut mount: libc::c_int = 0;
+    // SAFETY: a valid fd, an empty path with `AT_EMPTY_PATH`, a handle of `bytes` bytes.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_name_to_handle_at,
+            f.as_raw_fd(),
+            c"".as_ptr(),
+            &raw mut h,
+            &raw mut mount,
+            libc::AT_EMPTY_PATH,
+        )
+    };
+    if r != 0 {
+        return None;
+    }
+    let mut id = h.kind.to_ne_bytes().to_vec();
+    id.extend_from_slice(&h.data[..(h.bytes as usize).min(MAX)]);
+    Some(id)
+}
+
+/// APFS never hands an inode number out again.
+#[cfg(not(target_os = "linux"))]
+pub fn identity(_f: &File) -> Option<Vec<u8>> {
+    None
+}
+
 pub fn set_file_perm(f: &File, perm: u32) -> Result<(), Errno> {
     // SAFETY: a valid fd.
     check(unsafe { libc::fchmod(f.as_raw_fd(), mode_t(perm)) })

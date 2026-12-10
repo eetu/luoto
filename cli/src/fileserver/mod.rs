@@ -98,6 +98,8 @@ enum Held {
 struct OpenFile {
     path: String,
     ino: u64,
+    /// What tells it from a file made later under its `ino` (`sys::identity`).
+    id: Option<Vec<u8>>,
     /// How it opens again: never a truncate or a create.
     how: How,
     fd: Option<Arc<File>>,
@@ -403,9 +405,11 @@ impl Server {
         let mut open = self.handles();
         open.tick += 1;
         let used = open.tick;
+        let id = sys::identity(&file);
         open.insert(Held::File(OpenFile {
             path: path.to_string(),
             ino: attr.ino,
+            id,
             how,
             fd: Some(Arc::new(file)),
             pinned: false,
@@ -416,7 +420,7 @@ impl Server {
     /// Open file `h`'s descriptor, opened again by its path if it was closed to keep within
     /// [`FD_BUDGET`], and only if that path still leads to the same file.
     fn file(&self, h: u64) -> std::result::Result<Arc<File>, Errno> {
-        let (path, ino, how) = {
+        let (path, ino, id, how) = {
             let mut open = self.handles();
             open.tick += 1;
             let used = open.tick;
@@ -426,7 +430,7 @@ impl Server {
                     if let Some(fd) = &f.fd {
                         return Ok(fd.clone());
                     }
-                    (f.path.clone(), f.ino, f.how)
+                    (f.path.clone(), f.ino, f.id.clone(), f.how)
                 }
                 Some(Held::Dir(_)) => return Err(Errno::IsDir),
                 None => return Err(Errno::BadF),
@@ -438,7 +442,7 @@ impl Server {
             return Err(Errno::Stale);
         }
         let reopened = dir.open(&name, how, false, None)?;
-        if sys::file_attr(&reopened)?.ino != ino {
+        if sys::file_attr(&reopened)?.ino != ino || sys::identity(&reopened) != id {
             return Err(Errno::Stale);
         }
         let file = Arc::new(reopened);

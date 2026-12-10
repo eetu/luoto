@@ -14,14 +14,14 @@ use std::path::Path;
 use shared::mount::{Access, Attr, Entry, Errno, FsStat, Kind, SetTime};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
-    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_LINK_INFORMATION, FILE_LINK_POSIX_SEMANTICS,
-    FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
-    FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, FILE_RENAME_POSIX_SEMANTICS,
+    FILE_CREATE, FILE_DIRECTORY_FILE, FILE_INFORMATION_CLASS, FILE_LINK_INFORMATION,
+    FILE_LINK_POSIX_SEMANTICS, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+    FILE_OPEN_REPARSE_POINT, FILE_RENAME_IGNORE_READONLY_ATTRIBUTE, FILE_RENAME_POSIX_SEMANTICS,
     FILE_RENAME_REPLACE_IF_EXISTS, FILE_STAT_INFORMATION, FILE_STAT_LX_INFORMATION,
     FILE_SYNCHRONOUS_IO_NONALERT, FileFsFullSizeInformation, FileLinkInformation,
-    FileLinkInformationEx, FileStatInformation, FileStatLxInformation, LX_FILE_METADATA_HAS_MODE,
-    NtCreateFile, NtQueryInformationFile, NtQueryVolumeInformationFile, NtSetEaFile,
-    NtSetInformationFile,
+    FileLinkInformationEx, FileRenameInformation, FileRenameInformationEx, FileStatInformation,
+    FileStatLxInformation, LX_FILE_METADATA_HAS_MODE, NtCreateFile, NtQueryInformationFile,
+    NtQueryVolumeInformationFile, NtSetEaFile, NtSetInformationFile,
 };
 use windows_sys::Wdk::System::SystemServices::FILE_FS_FULL_SIZE_INFORMATION;
 use windows_sys::Win32::Foundation::{
@@ -36,8 +36,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_EA,
     FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE,
     FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, FileBasicInfo, FileDispositionInfo,
-    FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FileRenameInfo,
-    FileRenameInfoEx, GetFileInformationByHandleEx, OPEN_EXISTING, ReOpenFile, SYNCHRONIZE,
+    FileDispositionInfoEx, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+    GetFileInformationByHandleEx, OPEN_EXISTING, ReOpenFile, SYNCHRONIZE,
     SetFileInformationByHandle,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
@@ -166,6 +166,21 @@ fn open_at(
         unsafe { OwnedHandle::from_raw_handle(handle) },
         io.Information == FILE_CREATED,
     ))
+}
+
+/// Folder `dir` itself, opened again with `access`: `ReOpenFile` refuses a folder.
+fn dir_again(dir: HANDLE, access: u32) -> Result<OwnedHandle, Errno> {
+    // An empty name relative to a handle names what it is open on.
+    open_at(dir, &[], access, FILE_OPEN, FILE_DIRECTORY_FILE).map(|(h, _)| h)
+}
+
+/// Set `class`'s `info` on `h` the NT way: `SetFileInformationByHandle` refuses a name
+/// relative to a folder's handle.
+fn set_nt(h: HANDLE, class: FILE_INFORMATION_CLASS, info: &[u64], len: u32) -> Result<(), Errno> {
+    // SAFETY: zeroed, filled by the call.
+    let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid handle and a buffer of at least `len` bytes.
+    nt(unsafe { NtSetInformationFile(h, &raw mut io, info.as_ptr().cast(), len, class) })
 }
 
 /// What the object behind `h` is opened again with `access`.
@@ -538,7 +553,7 @@ impl Dir {
     }
 
     pub fn set_perm(&self, perm: u32) -> Result<(), Errno> {
-        let h = again(raw(&self.0), STAT_ACCESS | FILE_WRITE_EA)?;
+        let h = dir_again(raw(&self.0), STAT_ACCESS | FILE_WRITE_EA)?;
         set_lxmod(raw(&h), Kind::Dir, perm)
     }
 
@@ -553,7 +568,7 @@ impl Dir {
     }
 
     pub fn set_times(&self, atime: Option<SetTime>, mtime: Option<SetTime>) -> Result<(), Errno> {
-        let h = again(raw(&self.0), FILE_WRITE_ATTRIBUTES)?;
+        let h = dir_again(raw(&self.0), FILE_WRITE_ATTRIBUTES)?;
         set_times(raw(&h), atime, mtime)
     }
 
@@ -617,15 +632,16 @@ impl Dir {
             flags |= FILE_RENAME_REPLACE_IF_EXISTS;
         }
         let root = raw(&to_dir.0);
-        let posix = named_info(Some(flags), false, root, &to.0);
-        let plain = named_info(None, !noreplace, root, &to.0);
         let len = (size_of::<FILE_RENAME_INFO>() + to.0.len() * 2) as u32;
-        set_info(
-            raw(&h),
-            (FileRenameInfoEx, &posix),
-            Some((FileRenameInfo, &plain)),
-            len,
-        )
+        let posix = named_info(Some(flags), false, root, &to.0);
+        match set_nt(raw(&h), FileRenameInformationEx, &posix, len) {
+            // A disk without POSIX semantics (FAT).
+            Err(Errno::Inval | Errno::NotSup) => {
+                let plain = named_info(None, !noreplace, root, &to.0);
+                set_nt(raw(&h), FileRenameInformation, &plain, len)
+            }
+            r => r,
+        }
     }
 
     /// Links made here would need a privilege, or Developer Mode, and a path walked through
@@ -670,14 +686,7 @@ impl Dir {
         )?;
         let root = raw(&to_dir.0);
         let len = (size_of::<FILE_LINK_INFORMATION>() + to.0.len() * 2) as u32;
-        let set = |class, info: &[u64]| {
-            // SAFETY: zeroed, filled by the call.
-            let mut io: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-            // SAFETY: a valid handle and a buffer of at least `len` bytes.
-            nt(unsafe {
-                NtSetInformationFile(raw(&h), &raw mut io, info.as_ptr().cast(), len, class)
-            })
-        };
+        let set = |class, info: &[u64]| set_nt(raw(&h), class, info, len);
         match set(
             FileLinkInformationEx,
             &named_info(Some(FILE_LINK_POSIX_SEMANTICS), false, root, &to.0),
@@ -725,6 +734,11 @@ impl Dir {
 
 pub fn file_attr(f: &File) -> Result<Attr, Errno> {
     stat(raw(f))
+}
+
+/// A file ID holds its record's sequence number, so `ino` alone tells a reused record apart.
+pub fn identity(_f: &File) -> Option<Vec<u8>> {
+    None
 }
 
 pub fn set_file_perm(f: &File, perm: u32) -> Result<(), Errno> {
