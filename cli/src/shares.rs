@@ -291,11 +291,11 @@ thread_local! {
 }
 
 /// While it lives, this thread's checks take a folder of the test's for the home folder.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[must_use]
 pub(crate) struct TestHome;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl TestHome {
     pub(crate) fn at(home: &Path) -> TestHome {
         let real = home.canonicalize().expect("a test's home folder exists");
@@ -304,7 +304,7 @@ impl TestHome {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 impl Drop for TestHome {
     fn drop(&mut self) {
         TEST_HOME.with(|h| h.borrow_mut().take());

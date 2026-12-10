@@ -451,6 +451,8 @@ fn timespec(t: Option<SetTime>) -> libc::timespec {
     libc::timespec { tv_sec, tv_nsec }
 }
 
+// `mode_t` is `u32` on Linux, `u16` on macOS.
+#[allow(clippy::useless_conversion)]
 fn kind_of(st: &libc::stat) -> Kind {
     let fmt = u32::from(st.st_mode) & u32::from(libc::S_IFMT);
     match fmt {
@@ -464,7 +466,11 @@ fn kind_of(st: &libc::stat) -> Kind {
 }
 
 /// What `st` says, the stream's way. The fields' types differ between systems.
-#[allow(clippy::unnecessary_cast, clippy::cast_possible_truncation)]
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::cast_possible_truncation,
+    clippy::useless_conversion
+)]
 fn attr_of(st: &libc::stat) -> Attr {
     let time = |s: libc::time_t, ns: libc::c_long| Time {
         s: s as i64,

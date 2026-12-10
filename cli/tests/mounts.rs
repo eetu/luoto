@@ -206,7 +206,10 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
     });
 
     // `up` removes a folder no share names, never a mount.
-    sh(e, "mkdir -p /shares/stray/deep && touch /shares/stray/deep/f");
+    sh(
+        e,
+        "mkdir -p /shares/stray/deep && touch /shares/stray/deep/f",
+    );
     said(&["up", "-e", e], 0);
     let left = peek(e, "ls -A /shares; cat /shares/code/a.txt");
     assert!(

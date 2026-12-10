@@ -45,12 +45,14 @@ jobs:
         run: |
           gh release download --repo containers/podman `
             --pattern podman-installer-windows-amd64.msi --output podman.msi
-          $p = Start-Process msiexec -ArgumentList '/i', 'podman.msi', '/qn', '/norestart' `
-            -Wait -PassThru
+          # Quiet, the MSI installs for this user alone unless told otherwise.
+          $p = Start-Process msiexec -Wait -PassThru `
+            -ArgumentList '/i', 'podman.msi', '/qn', '/norestart', 'ALLUSERS=1'
           if ($p.ExitCode -ne 0) { throw "podman's installer: $($p.ExitCode)" }
-          $exe = Get-ChildItem $env:ProgramFiles -Recurse -Filter podman.exe `
-            -ErrorAction SilentlyContinue | Select-Object -First 1
-          Split-Path $exe.FullName | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          $dir = "$env:ProgramFiles\Podman", "$env:LocalAppData\Programs\Podman" |
+            Where-Object { Test-Path "$_\podman.exe" } | Select-Object -First 1
+          if (-not $dir) { throw "podman.exe is in neither install folder" }
+          $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - run: cargo build -p cli
       - run: podman --version
       # umpio's own VM, gVisor in it, and the images built there from this checkout.
