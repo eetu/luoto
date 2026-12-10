@@ -30,6 +30,7 @@ Step by step, for a task; the reference is [configuration](../configuration.md),
 - [Servers](servers.md): any API code in an env calls (speech, OCR, a backend of yours), on
   this machine or elsewhere, its token added by the gate.
 - [Shares](shares.md): a folder of this machine or another env's kept up to date in an env as
-  it changes, its watchers firing; code an agent writes run against data it must not see.
+  it changes, its watchers firing, or a folder of this machine mounted, both ways; code an
+  agent writes run against data it must not see.
 - [Moving an env](moving-envs.md): to the release from a source build, or to another machine,
   with its workspace and home, and what stays behind.
