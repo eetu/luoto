@@ -163,15 +163,22 @@ jobs:
           enableCrossOsArchive: true
           fail-on-cache-miss: true
       # umpio's VM as `umpio setup` makes it (machine::create), so the images are in it before
-      # setup looks for them: it builds what it doesn't find. Its user's subordinate IDs start
-      # where setup puts them (machine::prepare) before anything is loaded: files stored under
-      # another start would show other owners once setup moves it.
+      # setup looks for them: it builds what it doesn't find. Its user's subordinate IDs are
+      # setup's (machine::prepare, ID_RANGE * ID_RANGES from 100000) before anything is loaded:
+      # files stored under other IDs would show other owners once setup changes them. The VM
+      # restarts so that no podman process keeps the old ones (`podman system migrate` leaves a
+      # running API service as it was).
       - name: umpio's VM, with the images
         timeout-minutes: 20
         run: |
           podman machine init umpio --volume= --cpus 2 --memory 8192
           podman machine start umpio
-          podman machine ssh umpio 'cat /etc/subuid; u=$(id -un); echo $u:100000:65536 | sudo tee /etc/subuid /etc/subgid; podman system migrate'
+          podman machine ssh umpio 'cat /etc/subuid; echo $(id -un):100000:33554432 | sudo tee /etc/subuid /etc/subgid; ps -eo pid,lstart,args | grep [s]ystem.service || true'
+          podman machine stop umpio
+          # Under WSL, stop returns before the VM has.
+          while ((podman machine ls --format json | ConvertFrom-Json | Where-Object { $_.Name.TrimEnd('*') -eq 'umpio' }).Running) { Start-Sleep 1 }
+          podman machine start umpio
+          podman machine ssh umpio 'podman unshare cat /proc/self/uid_map'
           podman --connection umpio load -i images/base.tar
           podman --connection umpio load -i images/services.tar
       # gVisor in the VM, WSL's drives, Windows programs and GPU off.
@@ -188,6 +195,8 @@ jobs:
           ./target/debug/umpio logs watcher
           ./target/debug/umpio doctor
           podman --connection umpio logs --tail 200 umpio-dev-vault
+          # Owners as the VM sees them: 165533 is the containers' 65534.
+          podman machine ssh umpio 'podman unshare cat /proc/self/uid_map; ls -lnd ~/.local/share/containers/storage/volumes/*/_data; ps -eo pid,lstart,args | grep [s]ystem.service || true'
           podman machine ssh umpio 'findmnt -rn -o TARGET,FSTYPE,SOURCE; cat /etc/wsl.conf'
           # Made inside the VM, used over the connection: both should list the same containers.
           podman system connection list
