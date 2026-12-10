@@ -15,6 +15,6 @@ cp docs/casts/hello.gif \
 hash=$({ sha256sum 2>/dev/null || shasum -a 256; } <site/style.css | cut -c1-10)
 rm -f "$out"/style*.css
 cp site/style.css "$out/style.$hash.css"
-for page in index.html 404.html; do
+for page in index.html 404.html mounts.html; do
   sed "s|style\.css\"|style.$hash.css\"|" "site/$page" >"$out/$page"
 done

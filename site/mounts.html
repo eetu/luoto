@@ -1,0 +1,385 @@
+<!doctype html>
+<!-- A feature page: why and how, for a link to share. Nothing on the site links here. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>umpio: mounted folders</title>
+    <meta
+      name="description"
+      content="umpio 0.9.2 mounts a folder of your machine into a sandboxed env, both ways, without sharing any of your folders into its VM: why, how, and what it costs."
+    />
+    <link rel="canonical" href="https://umpio.dev/mounts" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="umpio" />
+    <meta property="og:url" content="https://umpio.dev/mounts" />
+    <meta property="og:title" content="umpio: your folder in the env, both ways" />
+    <meta
+      property="og:description"
+      content="New in 0.9.2: an env reads and writes a folder of your machine itself, served over one exec stream. umpio's VM still mounts none of your folders."
+    />
+    <meta property="og:image" content="https://umpio.dev/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="627" />
+    <meta
+      property="og:image:alt"
+      content="A jar in large pixels with a firefly lit inside it, over the name umpio."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="umpio: your folder in the env, both ways" />
+    <meta
+      name="twitter:description"
+      content="New in 0.9.2: an env reads and writes a folder of your machine itself, served over one exec stream. umpio's VM still mounts none of your folders."
+    />
+    <meta name="twitter:image" content="https://umpio.dev/og.png" />
+
+    <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="page feature">
+      <header>
+        <a class="halo-wordmark" href="./" aria-label="umpio"
+          ><svg
+            class="glyph"
+            viewBox="0 0 64 64"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 9h22M21 14h22" stroke-width="3" />
+            <path
+              d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
+              stroke-width="3"
+            />
+            <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
+            <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" /></svg
+          >umpio<span class="accent">.</span></a
+        >
+        <nav aria-label="umpio elsewhere">
+          <a href="https://github.com/umpio/umpio#readme">Docs</a>
+          <a href="https://github.com/umpio/umpio/releases">Releases</a>
+          <a href="https://github.com/umpio/umpio">Source</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>Your folder in the env, both ways</h1>
+        <p class="lede">
+          New in umpio 0.9.2: <code>--mount</code> gives an env a folder of this machine itself
+          instead of a copy. Your editor and tools here and the env work on the same files, with
+          nothing to pull, and umpio's VM still mounts none of your folders.
+        </p>
+
+        <figure>
+          <div class="halo-card flow" role="img" aria-label="A folder on this machine, ~/dev/site, served by umpio's watcher over one exec stream to the mount helper inside umpio's VM, which mounts it as /workspace in the env: app.ts saved here is the same file there.">
+            <div aria-hidden="true">
+              <h3>This machine <small>~/dev/site</small></h3>
+              <ul class="tree">
+                <li>src/</li>
+                <li class="in hot">app.ts <span>saved in your editor</span></li>
+                <li>.git/</li>
+                <li>.env</li>
+                <li>package.json</li>
+              </ul>
+              <p class="aside">
+                umpio's watcher serves the folder, each call made relative to it, never through a
+                link or out of it.
+              </p>
+            </div>
+            <div class="pipe" aria-hidden="true">
+              <i class="fly"></i>
+              <b>one exec stream</b>
+              <span>the env asks, the watcher answers</span>
+            </div>
+            <div class="vm" aria-hidden="true">
+              <h3>umpio's VM <small>mounts none of your folders</small></h3>
+              <div class="box">
+                <h3>Mount helper</h3>
+                <p class="aside">umpio's FUSE client, in a container of its own with no network</p>
+              </div>
+              <div class="box">
+                <h3>env <small>/workspace</small></h3>
+                <ul class="tree">
+                  <li>src/</li>
+                  <li class="in hot">app.ts <span>the same file, at once</span></li>
+                  <li>.git/</li>
+                  <li>.env</li>
+                  <li>package.json</li>
+                </ul>
+              </div>
+            </div>
+          </div>
+          <figcaption>
+            On podman and Docker. On Apple's <code>container</code> the client runs in the env's
+            own VM, under Docker Desktop's Enhanced Container Isolation in the dev container; on
+            Windows the folder is an NTFS one, served into umpio's VM under WSL2.
+          </figcaption>
+        </figure>
+
+        <h2 id="why">Why</h2>
+        <div class="three">
+          <section class="halo-card">
+            <h3>One set of files.</h3>
+            <p>
+              An env normally works on a copy, and what it writes comes back through
+              <code>umpio pull</code>, which judges each file against what it last saw and keeps
+              your changes. That review is the point for an agent nobody watches. For an env you
+              trust, a mount drops the round trip: git, your editor and your tools here see each
+              write as it lands.
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>Not a bind mount.</h3>
+            <p>
+              A container VM usually shares your home folder into the VM for its bind mounts, so
+              every container in it is one escape from all of it. umpio's VM mounts none of your
+              folders: the watcher serves only the folder you named, over the same
+              <code>exec</code> stream as every other call into the env.
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>A server and client of its own.</h3>
+            <p>
+              The server here is confined to the folder, takes an owner change as a no-op and puts
+              a deadline on every request. It tells the env's client what changed here, so the
+              env's kernel keeps names, listings and contents until told: a save here is in the env
+              in 8 ms.
+            </p>
+          </section>
+        </div>
+
+        <h2 id="how">How</h2>
+        <div class="halo-card card-text">
+          <h3>A folder of yours, beside the project</h3>
+          <p>
+            It appears at <code>/shares/&lt;name&gt;</code> in the env named with <code>-e</code>,
+            and <code>umpio share rm</code> takes it away.
+          </p>
+          <pre><code>$ umpio share add -e web ~/dev/site --name site --mount
+share site
+  from         ~/dev/site
+  in the env   /shares/site
+  flows        both ways: web reads and writes the folder itself
+  remove it    umpio share rm -e web site</code></pre>
+          <h3>The project itself</h3>
+          <p>
+            <code>umpio init --mount</code> mounts the env's folder at <code>/workspace</code>
+            instead of copying it in. <code>umpio up</code> mounts it before the dev container
+            starts and waits for it; <code>umpio pull</code> has nothing to do.
+          </p>
+          <pre><code>$ umpio init ~/dev/site --mount</code></pre>
+          <p class="caution">
+            A mount is the deliberate, weaker choice. The env sees every file,
+            <code>.env</code> and <code>.git</code> included, and what it writes lands here
+            unreviewed: a changed <code>.git/config</code>, a hook or an <code>.envrc</code> runs
+            on your next command here. Mount only into an env you trust with the folder; where the
+            env only reads it, a relayed share serves as well.
+          </p>
+        </div>
+
+        <h2 id="choose">Copy or mount</h2>
+        <p>Copying stays the default; a mount is a choice per env or per share.</p>
+        <div class="halo-card wide">
+          <table class="compare">
+            <thead>
+              <tr><th></th><th>Copied (default)</th><th>Mounted</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The env sees</td>
+                <td data-l="Copied">a copy, in a volume of the env's own</td>
+                <td data-l="Mounted">the folder itself, ignored folders and secrets files included</td>
+              </tr>
+              <tr>
+                <td>What it writes</td>
+                <td data-l="Copied">
+                  stays in the env until <code>umpio pull</code>, which keeps your changes and
+                  shows conflicts
+                </td>
+                <td data-l="Mounted">is in your folder at once, checked by nothing</td>
+              </tr>
+              <tr>
+                <td>Your edits here</td>
+                <td data-l="Copied">stay here; a relayed share sends them in as they settle</td>
+                <td data-l="Mounted">are the env's at once; its file watchers need their polling mode</td>
+              </tr>
+              <tr>
+                <td>For</td>
+                <td data-l="Copied">agents with their prompts off, code you don't trust yet</td>
+                <td data-l="Mounted">an env you trust, worked on from here as well</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="aside">
+            To mount a folder an env copies: <code>umpio pull</code>, <code>umpio rm</code> the
+            env, then <code>umpio init --mount</code>. An env never changes between the two in
+            place.
+          </p>
+        </div>
+
+        <h2 id="where">Where it runs</h2>
+        <div class="halo-card wide">
+          <table class="compare">
+            <thead>
+              <tr><th>Runtime</th><th>umpio's client runs in</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>podman: umpio's VM on macOS and Windows, or Linux</td>
+                <td data-l="Client in">the env's mount helper, a container with no network</td>
+              </tr>
+              <tr>
+                <td>Docker: Desktop, OrbStack, Colima, Linux</td>
+                <td data-l="Client in">the env's mount helper</td>
+              </tr>
+              <tr>
+                <td>Docker under Enhanced Container Isolation</td>
+                <td data-l="Client in">the dev container</td>
+              </tr>
+              <tr>
+                <td>Apple's <code>container</code></td>
+                <td data-l="Client in">the env's own VM</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="aside">
+            CI runs the end-to-end tests on Linux (podman, Docker) and on Windows (WSL2) for every
+            pull request that changes them.
+          </p>
+        </div>
+
+        <h2 id="measured">Measured</h2>
+        <div class="measured">
+          <div>
+            <p class="big">8<small> ms</small></p>
+            <p>
+              from a save here to the env reading the new contents, against 1.5 s through sshfs,
+              the usual way to mount a folder over a stream. A warm <code>git status</code> asks
+              the watcher about 10 things.
+            </p>
+            <p class="aside">
+              Apple silicon Mac, umpio's VM (7 CPUs, 12 GiB), gVisor, the mean of 3 runs after a
+              warm-up. Each bar is scaled to the longer of its pair. From the
+              <a href="https://github.com/umpio/umpio/blob/main/docs/design/served-mounts.md#cost"
+                >design note</a
+              >.
+            </p>
+          </div>
+          <div>
+            <p class="key">
+              <span><i class="ours"></i>umpio's client</span>
+              <span><i></i>sshfs</span>
+              <span>seconds, lower is better</span>
+            </p>
+            <div class="bars">
+              <div>
+                <span class="what">A save here seen in the env</span>
+                <span class="bar ours" style="width: 1.5%"></span><span class="num">0.008 s</span>
+                <span class="bar" style="width: 100%"></span><span class="num">1.5 s</span>
+              </div>
+              <div>
+                <span class="what"><code>git status</code>, 526 files</span>
+                <span class="bar ours" style="width: 50%"></span><span class="num">0.021 s</span>
+                <span class="bar" style="width: 100%"></span><span class="num">0.042 s</span>
+              </div>
+              <div>
+                <span class="what"><code>git status</code>, 10,000 files</span>
+                <span class="bar ours" style="width: 47%"></span><span class="num">0.066 s</span>
+                <span class="bar" style="width: 100%"></span><span class="num">0.14 s</span>
+              </div>
+              <div>
+                <span class="what">Read every file again, 10,000 files</span>
+                <span class="bar ours" style="width: 14%"></span><span class="num">0.68 s</span>
+                <span class="bar" style="width: 100%"></span><span class="num">4.8 s</span>
+              </div>
+              <div>
+                <span class="what">Create 1,000 files of 1 KB</span>
+                <span class="bar ours" style="width: 100%"></span><span class="num">5.2 s</span>
+                <span class="bar" style="width: 83%"></span><span class="num">4.3 s</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <h2 id="know">Good to know</h2>
+        <ul class="know">
+          <li>
+            A file watcher in the env misses edits made here; in its polling mode it sees them
+            within a fraction of a second.
+          </li>
+          <li>
+            git in the env judges files by size and time, as the two sides number owners and
+            inodes differently.
+          </li>
+          <li>
+            Names follow the folder's case rule: on a Mac's usual disk, <code>Readme.md</code> in
+            the env is <code>README.md</code>.
+          </li>
+          <li>
+            A mount ends as its env stops and starts again with it. An env running before its
+            first mount takes it after <code>umpio up --recreate</code>.
+          </li>
+          <li>
+            On Windows, modes stay where WSL keeps them; the env can't make a link there or a name
+            Windows tools can't open.
+          </li>
+          <li>
+            <code>umpio export</code> leaves a mounted folder's files out; the imported env copies
+            them in at its first <code>up</code>, once you say so.
+          </li>
+        </ul>
+
+        <h2 id="get">Get it</h2>
+        <div class="halo-card card-text">
+          <p>New to umpio: <a href="./#install">install it</a>, then <code>umpio setup</code>. Already have it:</p>
+          <pre><code>umpio upgrade          <span class="note"># a script or tarball install</span>
+brew upgrade umpio     <span class="note"># Homebrew</span>
+scoop update umpio     <span class="note"># Scoop</span></code></pre>
+          <p>
+            The next <code>umpio up</code> moves an env's gate and the vault onto the new images;
+            <code>umpio up --recreate</code> moves its dev container too, keeping its volumes.
+          </p>
+        </div>
+
+        <ul class="links read">
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#a-folder-mounted"
+              >The guide</a
+            >
+            <span>both commands, step by step</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/design/served-mounts.md"
+              >Design note</a
+            >
+            <span>the protocol, each runtime, every measurement</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/SECURITY.md">Threat model</a>
+            <span>what a mount gives the env</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/releases/tag/v0.9.2">Release 0.9.2</a>
+            <span>everything else it changed</span>
+          </li>
+        </ul>
+      </main>
+
+      <footer>
+        <p>This is a personal hobby project in beta, maintained on a best-effort basis.</p>
+        <p>
+          MIT licensed. <a href="https://github.com/umpio/umpio">github.com/umpio/umpio</a>
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>

@@ -480,3 +480,384 @@ footer p {
     opacity: 0.5;
   }
 }
+
+/* mounts.html: a feature page, why and how */
+
+.feature h1 {
+  max-width: 16em;
+}
+
+.feature h3 small {
+  margin-left: 0.4rem;
+  color: var(--halo-text-muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+/* A command stays whole on its line. */
+.feature :not(pre) > code {
+  white-space: nowrap;
+}
+
+/* The picture: the folder here, the stream, the same files in the env. */
+.flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(7rem, 9rem) minmax(0, 1.25fr);
+  align-items: center;
+}
+
+.tree {
+  margin: 0.75rem 0;
+  padding: 0.5rem 0;
+  list-style: none;
+  border-block: 1px solid var(--halo-border);
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.9;
+}
+
+.tree li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0 0.5rem;
+  border-radius: var(--halo-radius-pill);
+}
+
+.tree .in {
+  padding-left: 1.6rem;
+}
+
+.tree .hot {
+  background: var(--halo-accent-soft);
+}
+
+.tree .hot span {
+  color: var(--halo-text-muted);
+  font-family: var(--halo-font-body);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+.aside {
+  margin: 0;
+  color: var(--halo-text-muted);
+  font-size: 0.9rem;
+}
+
+.vm {
+  padding: 1rem;
+  border: 1.5px dashed var(--halo-border);
+  border-radius: 10px;
+  background: var(--halo-bg-light);
+}
+
+.vm > h3 {
+  margin-bottom: 0.75rem;
+}
+
+.vm .box {
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--halo-border);
+  border-radius: var(--halo-radius);
+  background: var(--halo-bg-main);
+}
+
+.vm .box + .box {
+  margin-top: 0.6rem;
+}
+
+.vm .box .tree {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.pipe {
+  position: relative;
+  height: 7rem;
+}
+
+.pipe::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 0.4rem;
+  left: 0.4rem;
+  border-top: 2px solid var(--halo-text-muted);
+}
+
+.pipe b,
+.pipe span {
+  position: absolute;
+  right: 0;
+  left: 0;
+  padding: 0 0.4rem;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.pipe b {
+  bottom: calc(50% + 0.9rem);
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.pipe span {
+  top: calc(50% + 0.9rem);
+  color: var(--halo-text-muted);
+  font-size: 0.8rem;
+}
+
+/* The firefly carries the file across, as it hovers in the jar. */
+.pipe .fly {
+  position: absolute;
+  top: calc(50% - 0.45rem);
+  left: 0.4rem;
+  width: 0.9rem;
+  height: 0.9rem;
+  border-radius: 50%;
+  background: var(--halo-accent);
+  box-shadow: 0 0 0 0.45rem var(--halo-accent-soft);
+  animation: across 3.2s ease-in-out infinite alternate;
+}
+
+@keyframes across {
+  to {
+    left: calc(100% - 1.3rem);
+  }
+}
+
+@keyframes down {
+  to {
+    top: calc(100% - 1.3rem);
+  }
+}
+
+.caution {
+  margin: 1.25rem 0 0;
+  padding: 0.6rem 0.9rem;
+  border-left: 3px solid var(--halo-accent);
+  border-radius: 0 var(--halo-radius-pill) var(--halo-radius-pill) 0;
+  background: var(--halo-accent-soft);
+}
+
+.card-text h3 + p {
+  margin-top: 0;
+}
+
+.card-text pre + h3 {
+  margin-top: 1.5rem;
+}
+
+.wide {
+  overflow-x: auto;
+}
+
+.compare {
+  width: 100%;
+  margin-bottom: 1rem;
+  border-collapse: collapse;
+  font-size: 0.95rem;
+}
+
+.compare th,
+.compare td {
+  padding: 0.7rem 1rem 0.7rem 0;
+  border-bottom: 1px solid var(--halo-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.compare th {
+  font-family: var(--halo-font-heading);
+  font-weight: 500;
+}
+
+.compare td:first-child {
+  width: 24%;
+  color: var(--halo-text-muted);
+}
+
+.measured {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: 1.5rem 2.5rem;
+  align-items: start;
+}
+
+.big {
+  margin: 0.25rem 0 0.5rem;
+  font-family: var(--halo-font-heading);
+  font-size: clamp(3rem, 2rem + 4vw, 4.5rem);
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.big small {
+  color: var(--halo-text-muted);
+  font-size: 0.4em;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.2rem;
+  margin: 0 0 0.5rem;
+  color: var(--halo-text-muted);
+  font-size: 0.875rem;
+}
+
+.key i {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  margin-right: 0.4rem;
+  border-radius: 2px;
+  background: var(--halo-border);
+  vertical-align: -0.05rem;
+}
+
+.bars > div {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 1fr) 4.5rem;
+  gap: 0.3rem 0.75rem;
+  align-items: center;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--halo-border);
+  font-size: 0.875rem;
+}
+
+.bars .what {
+  grid-row: span 2;
+}
+
+.bar {
+  height: 0.75rem;
+  border-radius: 2px;
+  background: var(--halo-border);
+}
+
+.key i.ours,
+.bar.ours {
+  background: var(--halo-accent);
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.know {
+  max-width: none;
+  margin: 0;
+  padding-left: 1.25rem;
+  columns: 2;
+  column-gap: 2.5rem;
+}
+
+.know li {
+  margin-bottom: 0.6rem;
+  break-inside: avoid;
+}
+
+.read {
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  margin-top: 2.5rem;
+}
+
+@media (max-width: 760px) {
+  .measured {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .know {
+    columns: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pipe {
+    height: 6rem;
+  }
+
+  .pipe::before {
+    top: 0.4rem;
+    right: auto;
+    bottom: 0.4rem;
+    left: 50%;
+    border-top: 0;
+    border-left: 2px solid var(--halo-text-muted);
+  }
+
+  .pipe b,
+  .pipe span {
+    left: calc(50% + 1.2rem);
+    text-align: left;
+  }
+
+  .pipe b {
+    top: 1.4rem;
+    bottom: auto;
+  }
+
+  .pipe span {
+    top: 3rem;
+  }
+
+  .pipe .fly {
+    top: 0.4rem;
+    left: calc(50% - 0.45rem);
+    animation-name: down;
+  }
+
+  .bars > div {
+    grid-template-columns: minmax(0, 1fr) 4.5rem;
+  }
+
+  .bars .what {
+    grid-row: auto;
+    grid-column: 1 / -1;
+  }
+
+  .compare thead {
+    display: none;
+  }
+
+  .compare tr {
+    display: grid;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--halo-border);
+  }
+
+  .compare td {
+    width: auto;
+    padding: 0.15rem 0;
+    border: 0;
+  }
+
+  .compare td:first-child {
+    width: auto;
+    font-weight: 600;
+  }
+
+  .compare td + td::before {
+    content: attr(data-l) ": ";
+    font-weight: 500;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pipe .fly {
+    animation: none;
+    left: calc(50% - 0.45rem);
+  }
+}
