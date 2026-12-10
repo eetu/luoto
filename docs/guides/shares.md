@@ -93,6 +93,12 @@ executable. The env can't make a link there (git on Windows writes one as a file
 Windows tools can't open (`CON`, `a:b`, a trailing dot), and a folder holding a file the env
 has open can't be renamed.
 
+Names follow the folder's case rule, whatever the env's image. On a Mac's usual disk, which
+ignores case, `Readme.md` in the env is `README.md`: writing it writes that file, and creating
+it only if new fails as the file exists. A folder that keeps case (Linux, a case-sensitive
+volume, a Windows folder marked so) holds both. A copied folder can hold both too: `umpio
+pull` brings back the first and refuses the other.
+
 ## The env's own folder, mounted
 
 `umpio init --mount` mounts the env's folder at `/workspace` instead of copying it in, as a

@@ -148,6 +148,11 @@ landed fails with `EIO`.
   only by that name in lower case, which the stream refuses. A folder's checks (`shares.rs`)
   read names as the disk keeps them: `realpath` gives a case-insensitive disk's own case
   (`~/library/keychains` is `~/Library/Keychains`).
+- **A mount keeps the folder's case rule.** The server looks a name up as the env wrote it,
+  with the host's own calls, and the client knows a file by its inode: on a case-insensitive
+  disk `Readme.md` is `README.md` to the env, as a hard link would be, so writing it writes
+  that file and an exclusive create fails. Nothing in the env, its image included, folds case
+  on the mount (FUSE has no casefold), so a case-sensitive folder holds both names.
 - **gVisor reaches the mount through the VM's kernel** (its gofer), so the kernel's caches
   serve it too. It numbers inodes its own way, so an index it writes differs from here in
   every inode.
