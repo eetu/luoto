@@ -685,6 +685,13 @@ pub fn seal_wsl(bin: &str) -> Result<()> {
             let mut c = Command::new(bin);
             c.args(["machine", "stop", name()]);
             run(c, "podman machine stop")?;
+            // WSL ends a distro after its stop returns: a start before that is refused.
+            for _ in 0..60 {
+                if !running(bin) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
             let mut c = Command::new(bin);
             c.args(["machine", "start", name()]);
             run(c, "podman machine start")
