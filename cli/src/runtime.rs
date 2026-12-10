@@ -779,7 +779,16 @@ impl Runtime {
                 if let Some(o) = self.older_helper_said(&args, &err) {
                     return Err(o.into());
                 }
-                bail!("{} failed: {}", self.name(), err.trim());
+                // A control socket's refusal is a JSON body on stdout, which `ctl::call` reads
+                // from this message.
+                let out = String::from_utf8_lossy(&out);
+                let body = Some(out.trim()).filter(|o| o.starts_with('{'));
+                let said: Vec<&str> = [Some(err.trim()), body]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                bail!("{} failed: {}", self.name(), said.join(" "));
             }
             Ok(out)
         })
@@ -2344,6 +2353,16 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("no answer"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(10));
+        // A refusal's body, on stdout with a failed exit, is in the error for `ctl` to read.
+        let refused = br#"{"ok":false,"error":"no such env"}"#;
+        let e = sh
+            .run_stdin_limited(["-c", "cat; exit 1"], refused, limit, 100)
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .ends_with(r#": {"ok":false,"error":"no such env"}"#),
+            "{e}"
+        );
     }
 
     fn spec() -> RunSpec {

@@ -27,6 +27,7 @@ release may break.
 - With Docker running containers under Sysbox, as Docker Desktop's Enhanced Container
   Isolation does, the vault never came up.
 - `umpio setup --build` failed on Docker without buildx at the tools image.
+- When the vault or a gate refused a change, umpio said only `podman failed:`, not why.
 - On Windows, a script reading `umpio up`'s output waited for as long as the watcher it
   started ran.
 - On Windows, `umpio setup` refused umpio's VM under WSL2, which WSL gives your drives: it
