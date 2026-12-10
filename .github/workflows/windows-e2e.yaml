@@ -2,8 +2,7 @@ name: Windows E2E
 
 # Mounted folders on a Windows host: umpio's podman VM under WSL2, an NTFS folder served to an
 # env in it. GitHub runs WSL2 on windows-2025 through nested virtualization, which it doesn't
-# promise, and a run takes over an hour (the images build in the VM), so it runs by hand:
-# `gh workflow run windows-e2e.yaml --ref <branch>`.
+# promise, so it runs by hand: `gh workflow run windows-e2e.yaml --ref <branch>`.
 on:
   workflow_dispatch:
 
@@ -15,11 +14,111 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The images, built on Linux only when what they're made of changed, and kept as archives in
+  # GitHub's cache: base (image/), which rarely changes, apart from the rest. A change to `cli`
+  # alone builds nothing.
+  images:
+    name: Images
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.keys.outputs.base }}
+      services: ${{ steps.keys.outputs.services }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # What the Containerfiles copy in (the planner's `cli` only for its manifest).
+      - id: keys
+        env:
+          BASE: windows-e2e-base-${{ hashFiles('image/**') }}
+          SERVICES: >-
+            windows-e2e-services-${{ hashFiles('Containerfile', 'Cargo.toml', 'Cargo.lock',
+            'shared/**', 'gate/**', 'vault/**', 'tools/**', 'cli/Cargo.toml',
+            'integration/Cargo.toml') }}
+        run: |
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "services=$SERVICES" >> "$GITHUB_OUTPUT"
+      - id: base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ steps.keys.outputs.base }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - id: services
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ steps.keys.outputs.services }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - if: steps.base.outputs.cache-hit != 'true' || steps.services.outputs.cache-hit != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Layers from main's cache, as CI's E2E builds them.
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image gate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: gate
+          load: true
+          tags: localhost/umpio-gate:dev
+          cache-from: type=gha,scope=gate
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image vault
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: vault
+          load: true
+          tags: localhost/umpio-vault:dev
+          cache-from: type=gha,scope=vault
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: tools
+          load: true
+          tags: localhost/umpio-tools:dev
+          cache-from: type=gha,scope=tools
+      - if: steps.base.outputs.cache-hit != 'true'
+        name: Image base
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image
+          file: image/Containerfile
+          load: true
+          tags: localhost/umpio-base:dev
+          cache-from: type=gha,scope=base
+      - if: steps.services.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p images
+          docker save -o images/services.tar localhost/umpio-gate:dev \
+            localhost/umpio-vault:dev localhost/umpio-tools:dev
+      - if: steps.services.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ steps.keys.outputs.services }}
+          enableCrossOsArchive: true
+      - if: steps.base.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p images
+          docker save -o images/base.tar localhost/umpio-base:dev
+      - if: steps.base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ steps.keys.outputs.base }}
+          enableCrossOsArchive: true
+
   mounts:
     name: Mounts (windows-2025)
+    needs: images
     runs-on: windows-2025
-    # The images build in the VM, the workspace among them, from scratch.
-    timeout-minutes: 150
+    timeout-minutes: 60
     env:
       UMPIO_HOME: ${{ github.workspace }}\.umpio-ci
     defaults:
@@ -51,13 +150,34 @@ jobs:
           $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - run: cargo build -p cli
       - run: podman --version
-      # umpio's own VM, gVisor in it, and the images built there from this checkout.
-      - run: ./target/debug/umpio setup --runtime podman --build --yes
-        timeout-minutes: 45
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ needs.images.outputs.base }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ needs.images.outputs.services }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      # umpio's VM as `umpio setup` makes it (machine::create), so the images are in it before
+      # setup looks for them: it builds what it doesn't find.
+      - name: umpio's VM, with the images
+        timeout-minutes: 20
+        run: |
+          podman machine init umpio --volume= --cpus 2 --memory 8192
+          podman machine start umpio
+          podman --connection umpio load -i images/base.tar
+          podman --connection umpio load -i images/services.tar
+      # gVisor in the VM, WSL's drives, Windows programs and GPU off.
+      - run: ./target/debug/umpio setup --runtime podman --yes
+        timeout-minutes: 15
       - run: ./target/debug/umpio doctor
       # Each command the tests run has 10 minutes (`DEADLINE` in mounts.rs).
       - name: Mounted folders
-        timeout-minutes: 40
+        timeout-minutes: 30
         run: cargo test -p cli --test mounts -- --ignored --nocapture --test-threads=1
       - name: What the watcher said, when a check failed
         if: failure()

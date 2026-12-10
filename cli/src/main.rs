@@ -99,7 +99,31 @@ use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use commands as c;
 
+/// Windows hands a new process every handle its parent marked inheritable, not only those
+/// named for it: this process's own output, left so, would keep a caller's pipe open as long as
+/// the watcher it started runs. A child given this output (`Stdio::inherit`) gets a copy of its
+/// own.
+#[cfg(windows)]
+fn keep_own_handles() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: takes a constant, can't fail.
+        let h = unsafe { GetStdHandle(which) };
+        if !h.is_null() && h != INVALID_HANDLE_VALUE {
+            // SAFETY: a handle of this process; a failure leaves it as it was.
+            unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    keep_own_handles();
     // `COMPLETE=<shell> umpio` prints the shell hook; the hook calls back here to complete.
     // The hook calls `umpio` (`umpio-dev` for a source build, `just link-dev`) from PATH, not
     // argv[0], which in Homebrew is a versioned path.

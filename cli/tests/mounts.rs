@@ -20,9 +20,9 @@ const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");
 /// What one command may take: a hang fails its test, naming the command, not the whole job.
 const DEADLINE: Duration = Duration::from_secs(600);
 
-/// A run of `umpio`, or, past [`DEADLINE`], what it had said when it was killed. Its output is
-/// read as it comes and never waited for after it exits: a process it started may hold the
-/// pipe (on Windows, one that inherited it).
+/// A run of `umpio`, or, past [`DEADLINE`], what it had said when it was killed. Its output
+/// ends as it exits: a process it started that holds the pipe (on Windows, one that inherited
+/// it) would hang whoever reads it, so that fails too.
 fn try_umpio(args: &[&str]) -> Result<Output, String> {
     let mut child = Command::new(UMPIO)
         .args(args)
@@ -59,29 +59,37 @@ fn try_umpio(args: &[&str]) -> Result<Output, String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    // The pipes end as it exits, unless a process it started holds them.
     let ended = Instant::now();
-    while !(stdout.lock().unwrap().1 && stderr.lock().unwrap().1)
-        && ended.elapsed() < Duration::from_secs(5)
-    {
+    let closed = || stdout.lock().unwrap().1 && stderr.lock().unwrap().1;
+    while !closed() && ended.elapsed() < Duration::from_secs(5) {
         std::thread::sleep(Duration::from_millis(20));
     }
+    let held = !closed();
     let take = |b: &Got| std::mem::take(&mut b.lock().unwrap().0);
     let (stdout, stderr) = (take(&stdout), take(&stderr));
-    status
-        .map(|status| Output {
+    let said = || {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        )
+    };
+    match status {
+        None => Err(format!(
+            "umpio {args:?} didn't end in {} s:\n{}",
+            DEADLINE.as_secs(),
+            said()
+        )),
+        Some(_) if held => Err(format!(
+            "umpio {args:?} exited, but a process it started holds its output open:\n{}",
+            said()
+        )),
+        Some(status) => Ok(Output {
             status,
-            stdout: stdout.clone(),
-            stderr: stderr.clone(),
-        })
-        .ok_or_else(|| {
-            format!(
-                "umpio {args:?} didn't end in {} s:\n{}{}",
-                DEADLINE.as_secs(),
-                String::from_utf8_lossy(&stdout),
-                String::from_utf8_lossy(&stderr)
-            )
-        })
+            stdout,
+            stderr,
+        }),
+    }
 }
 
 fn umpio(args: &[&str]) -> Output {
@@ -108,6 +116,39 @@ fn sh(env: &str, script: &str) -> String {
 fn peek(env: &str, script: &str) -> String {
     let out = umpio(&["shell", "-e", env, "--", "sh", "-c", script]);
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// What podman says of env `env`'s dev container, through umpio's VM's connection and inside
+/// the VM, for a failure's message.
+fn podman_saw(env: &str) -> String {
+    let dev = format!("umpio-dev-{env}");
+    let run = |args: &[&str]| match Command::new("podman")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(o) => format!(
+            "$ podman {}\n{}{}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        ),
+        Err(e) => format!("$ podman {}: {e}\n", args.join(" ")),
+    };
+    let vm = !cfg!(target_os = "linux");
+    let conn: &[&str] = if vm { &["--connection", "umpio"] } else { &[] };
+    let format = "{{.State.Status}}\t{{index .Config.Labels \"umpio.spec\"}}";
+    let mut saw = run(&[conn, &["container", "inspect", "--format", format, &dev]].concat());
+    saw += &run(&[conn, &["ps", "-a", "--format", "{{.Names}} {{.State}}"]].concat());
+    if vm {
+        saw += &run(&[
+            "machine",
+            "ssh",
+            "umpio",
+            "podman ps -a --format '{{.Names}} {{.State}}'",
+        ]);
+    }
+    saw
 }
 
 /// Poll `check` until it holds, or fail with what it last saw.
@@ -209,7 +250,11 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
     assert!(added.contains("both ways"), "{added}");
     // Its dev container was made before the env's first mount: only a recreate mounts it.
     let recreate = format!("umpio up -e {e} --recreate");
-    assert!(flat(&added).contains(&recreate), "{added}");
+    assert!(
+        flat(&added).contains(&recreate),
+        "{added}\n{}",
+        podman_saw(e)
+    );
     said(&["up", "-e", e], 0);
     eventually("status names the recreate", || {
         let st = flat(&said(&["status", "-e", e], 0));
@@ -270,10 +315,12 @@ fn a_mounted_folder_is_the_same_folder_on_both_sides() {
         (!seen.contains("edited here")).then_some(seen)
     });
 
-    // `up` removes a folder no share names, never a mount.
+    // `up` removes a folder no share names, never a mount. Who owns /shares differs by
+    // runtime, so root plants it.
+    eprintln!("{}", sh(e, "ls -land /shares; id"));
     sh(
         e,
-        "mkdir -p /shares/stray/deep && touch /shares/stray/deep/f",
+        "sudo mkdir -p /shares/stray/deep && sudo touch /shares/stray/deep/f",
     );
     said(&["up", "-e", e], 0);
     let left = peek(e, "ls -A /shares; cat /shares/code/a.txt");
