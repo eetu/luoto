@@ -788,6 +788,9 @@ impl Runtime {
                     .flatten()
                     .filter(|s| !s.is_empty())
                     .collect();
+                if said.is_empty() {
+                    bail!("{} failed: {status}, saying nothing", self.name());
+                }
                 bail!("{} failed: {}", self.name(), said.join(" "));
             }
             Ok(out)
@@ -2363,6 +2366,11 @@ mod tests {
                 .ends_with(r#": {"ok":false,"error":"no such env"}"#),
             "{e}"
         );
+        // One that says nothing is named by how it ended.
+        let e = sh
+            .run_stdin_limited(["-c", "cat >/dev/null; exit 3"], b"{}", limit, 100)
+            .unwrap_err();
+        assert!(e.to_string().contains("exit status: 3"), "{e}");
     }
 
     fn spec() -> RunSpec {

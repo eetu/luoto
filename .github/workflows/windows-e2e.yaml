@@ -184,6 +184,7 @@ jobs:
         run: |
           ./target/debug/umpio logs watcher
           ./target/debug/umpio doctor
+          podman --connection umpio logs --tail 200 umpio-dev-vault
           podman machine ssh umpio 'findmnt -rn -o TARGET,FSTYPE,SOURCE; cat /etc/wsl.conf'
           # Made inside the VM, used over the connection: both should list the same containers.
           podman system connection list

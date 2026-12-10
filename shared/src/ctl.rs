@@ -348,11 +348,16 @@ pub fn client(bin: &str) -> std::process::ExitCode {
         .write_all(&payload)
         .and_then(|_| stream.write_all(b"\n"));
     drop(payload);
-    if sent.is_err() {
+    if let Err(e) = sent {
+        eprintln!("{bin} ctl: send to {socket}: {e}");
         return ExitCode::from(2);
     }
     let mut out = String::new();
-    let _ = stream.read_to_string(&mut out);
+    if let Err(e) = stream.read_to_string(&mut out) {
+        eprintln!("{bin} ctl: read from {socket}: {e}");
+    } else if out.is_empty() {
+        eprintln!("{bin} ctl: {socket} closed without an answer");
+    }
     print!("{out}");
     match serde_json::from_str::<CtlResponse>(&out) {
         Ok(r) if r.ok => ExitCode::SUCCESS,
