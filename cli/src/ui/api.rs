@@ -125,6 +125,8 @@ struct EnvRow {
     dev: String,
     gate: String,
     dir: Option<String>,
+    /// `dir` is mounted at `/workspace`: how that mount is doing, as `status` says it.
+    mount: Option<String>,
     /// The remote the workspace is cloned from, in the env, when the env has no folder.
     remote: Option<String>,
     /// The branch that clone checks out.
@@ -236,11 +238,15 @@ fn overview_of(
             needed = e.plan().map_or(true, |p| !p.compiled.bindings.is_empty());
         }
         drop(e);
+        let mount = ws
+            .mount
+            .then(|| crate::shares::workspace_state(&ctx.paths, &name, dev == "running"));
         envs.push(EnvRow {
             name,
             dev,
             gate,
             dir: ws.dir,
+            mount,
             remote: ws.url,
             branch: ws.branch,
             repos,

@@ -1003,7 +1003,7 @@ impl Report {
 /// copied in from one, as its own file names them.
 fn folders(ws: &Workspace, present: &BTreeSet<String>) -> Result<Vec<PullTarget>> {
     let mut all = Vec::new();
-    if ws.dir.is_some() {
+    if ws.copied().is_some() {
         all = workspace::pull_targets(ws, None, None, present)?;
     } else {
         for (name, r) in &ws.repos {

@@ -219,8 +219,10 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
              work unless pushed, goes with it"
         ));
     }
+    // A mounted folder is this machine's own, with its repos: none of it goes.
+    let mounted = ws.and_then(|w| w.dir.as_deref().filter(|_| w.mount));
     let repos = seeded_repos(&ctx, name);
-    if ctx.rt.is_running(&names::dev(name)) {
+    if mounted.is_none() && ctx.rt.is_running(&names::dev(name)) {
         match crate::repos::unpushed(&ctx, name, &repos) {
             Ok(found) if found.is_empty() => {}
             Ok(found) => {
@@ -234,18 +236,23 @@ pub fn rm(name: &str, yes: bool) -> Result<ExitCode> {
                 crate::text::lines(&format!("{e:#}"))
             ),
         }
-    } else if url.is_some() || !repos.is_empty() {
+    } else if mounted.is_none() && (url.is_some() || !repos.is_empty()) {
         say(format!(
             "env `{name}` is not running: after `umpio up -e {name}`, `umpio rm` names the repos \
              with work no remote has"
         ));
     }
-    if !yes
-        && !confirm(&format!(
-            "Delete env `{name}` with its workspace, home and config? \
-             Work not pushed or pulled (`umpio pull`) is lost"
-        ))
-    {
+    let question = match mounted {
+        Some(dir) => format!(
+            "Delete env `{name}` with its home and config? Its folder {} stays as it is",
+            crate::text::display(dir)
+        ),
+        None => format!(
+            "Delete env `{name}` with its workspace, home and config? Work not pushed or pulled \
+             (`umpio pull`) is lost"
+        ),
+    };
+    if !yes && !confirm(&question) {
         return Err(crate::prompt::declined(
             "removed",
             &format!("umpio rm -e {name} --yes"),

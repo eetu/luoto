@@ -5,7 +5,7 @@ default-members = ["shared", "gate", "vault", "tools", "cli"]
 
 [workspace.package]
 edition = "2024"
-version = "0.9.1"
+version = "0.9.2"
 license = "MIT"
 rust-version = "1.88"
 
@@ -54,6 +54,8 @@ rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
 hex = "0.4"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 libc = "0.2"
+# The served mount's FUSE client (`sandbox mount`): mounts itself, no libfuse or fusermount.
+fuser = { version = "0.19", default-features = false }
 time = "0.3"
 zeroize = { version = "1.9", features = ["derive", "serde"] }
 

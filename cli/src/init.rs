@@ -31,6 +31,10 @@ pub struct InitOpts {
     /// side by side (`--repo` now, or `umpio repo add` later). Needs `--name`.
     #[arg(long = "virtual", requires = "name", conflicts_with_all = ["dir", "branch"])]
     pub virtual_ws: bool,
+    /// Mount the folder at /workspace instead of copying it in: the env reads and writes the
+    /// folder here as it is, with no `umpio pull` to review what it changed.
+    #[arg(long, conflicts_with_all = ["virtual_ws", "branch"])]
+    pub mount: bool,
     /// With `--repo` for a folder that is a git repository: put the repos inside it anyway
     /// (kept out of its `git status`) rather than make a virtual workspace.
     #[arg(long, requires = "repos", conflicts_with = "virtual_ws")]
@@ -224,7 +228,19 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
                 if o.branch.is_some() {
                     bail!("--branch is for a remote; a folder is copied as it is");
                 }
-                new_workspace(paths, dir.as_deref(), o.name.as_deref())?
+                let (name, mut workspace) =
+                    new_workspace(paths, dir.as_deref(), o.name.as_deref())?;
+                if o.mount {
+                    crate::shares::mountable(paths, workspace.dir.as_deref().unwrap_or_default())
+                        .map_err(|e| {
+                        anyhow::anyhow!("{e:#} (`umpio init <another folder> --mount`)")
+                    })?;
+                    workspace.mount = true;
+                }
+                (name, workspace)
+            }
+            Source::Remote(_) if o.mount => {
+                bail!("a remote is cloned in the env, never mounted: leave out `--mount`")
             }
             Source::Remote(url) => {
                 if o.no_project {
@@ -269,6 +285,12 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
             )
         })?;
         let repo = match src {
+            repos::Source::Folder(_) if o.mount => bail!(
+                "--repo {}: beside a mounted folder a repo is a remote; `umpio share add -e \
+                 {name} --mount {}` mounts a folder of this machine once the env exists",
+                display(spec),
+                crate::text::sh_quote(spec)
+            ),
             repos::Source::Folder(d) => {
                 repos::check_folder(workspace.dir.as_deref(), &d)?;
                 config::Repo {
@@ -495,6 +517,20 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
                 .as_deref()
                 .map(|b| format!(" ({})", display(b)))
                 .unwrap_or_default()
+        );
+    } else if ws.mount {
+        row!(
+            "  workspace  mounted{}: the env reads and writes this folder at /workspace, .git and \
+             ignored files (.env) included",
+            if exists {
+                ""
+            } else {
+                ", a new folder created now"
+            }
+        );
+        row!(
+            "{INDENT}what it writes lands here unreviewed, hooks and .envrc too; a copy (without \
+             --mount) brings its changes back through `umpio pull`'s review"
         );
     } else if exists {
         row!(
@@ -806,6 +842,10 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
         // Nothing asks, `up` included: agents log in inside, repos get a hint.
         crate::prompt::never_ask();
     }
+    if o.mount {
+        crate::mounts::supported(&ctx.rt)
+            .map_err(|e| anyhow::anyhow!("{e} (without `--mount` the folder is copied in)"))?;
+    }
     // `init` again for an env's own folder or remote: detect anew and offer what is missing.
     if o.name.is_none() {
         match source(o.dir.as_deref(), &std::env::current_dir()?)? {
@@ -945,6 +985,15 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
 /// own copy while it runs (work happens there), else the folder; an env cloned from a remote
 /// (`dir` is `None`) has only the copy, so it is started first.
 fn redetect(ctx: &Ctx, name: &str, dir: Option<&Path>, o: &InitOpts) -> Result<ExitCode> {
+    if o.mount && dir.is_none() {
+        bail!("a remote is cloned in the env, never mounted: leave out `--mount`");
+    }
+    if o.mount && !EnvFile::load(&ctx.paths, name)?.cfg.workspace.mount {
+        bail!(
+            "env `{name}` copies this folder in; to mount it instead, `umpio pull -e {name}`, \
+             `umpio rm -e {name}`, then `umpio init --mount`"
+        );
+    }
     if o.no_sudo && env::layered(ctx, name)?.sudo(&ctx.global) {
         let _ = crate::commands::sudo(name, false)?;
     }

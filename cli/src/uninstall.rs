@@ -78,6 +78,8 @@ struct Plan {
 
 struct Inventory {
     rt: Runtime,
+    /// The tools image, which clears what a mount helper left of a shares volume.
+    tools: String,
     containers: Vec<String>,
     networks: Vec<String>,
     volumes: Vec<String>,
@@ -277,7 +279,7 @@ impl Plan {
                     rt.run(["network", "rm", n]).map(drop)
                 }),
                 ("volumes", &i.volumes, &|n| {
-                    rt.run(["volume", "rm", n]).map(drop)
+                    crate::mounts::remove_volume(rt, n, &i.tools)
                 }),
                 ("images", &i.images, &|n| remove_image(rt, n)),
             ] {
@@ -391,9 +393,11 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     let in_vm = rt.flavor == Flavor::Podman
         && machine::supported()
         && machine::is_umpio(rt.connection.as_deref());
+    let tools = crate::release::image(global.images.as_deref(), "tools");
     if in_vm && !machine::exists(&rt.bin) {
         return Ok(Inventory {
             rt,
+            tools,
             containers: Vec::new(),
             networks: Vec::new(),
             volumes: Vec::new(),
@@ -435,6 +439,7 @@ fn inventory(paths: &Paths, envs: &[String]) -> Result<Inventory, String> {
     };
     Ok(Inventory {
         rt,
+        tools,
         containers: containers.mine,
         networks: networks.mine,
         volumes: volumes.mine,
@@ -479,10 +484,11 @@ fn own_names(env: &str) -> Vec<String> {
     let mut v = vec![
         names::dev(env),
         names::gate(env),
+        names::mounts(env),
         names::internal_net(env),
         names::egress_net(env),
     ];
-    v.extend(["tools", "gate", "work", "home", "shares"].map(|w| names::volume(env, w)));
+    v.extend(["tools", "gate", "work", "home", "shares", "served"].map(|w| names::volume(env, w)));
     v
 }
 
@@ -974,7 +980,10 @@ service_account_token = 'keyring:umpio/op-sa'"#;
         for name in [
             names::dev("web"),
             names::gate("web"),
+            names::mounts("web"),
             names::volume("web", "home"),
+            names::volume("web", "shares"),
+            names::volume("web", "served"),
             names::egress_net("web"),
         ] {
             assert!(n.contains(&name), "{name}");
@@ -1000,6 +1009,7 @@ service_account_token = 'keyring:umpio/op-sa'"#;
             envs: vec!["web".into(), "api".into()],
             runtime: Ok(Inventory {
                 rt,
+                tools: "localhost/umpio-tools:dev".into(),
                 containers: vec![
                     "umpio-web".into(),
                     "umpio-web-gate".into(),

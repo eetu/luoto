@@ -51,6 +51,10 @@ const STOP_WAIT: Duration = Duration::from_secs(20);
 /// How long an idle env's stop may take, its files pulled first where its file says so,
 /// before the process doing it is ended.
 const STOP_LIMIT: Duration = Duration::from_secs(1800);
+/// How long a mount helper may run with no env's dev container running before it is taken for
+/// left over (an `up` that failed past it, a dev container that ended by itself) and stopped:
+/// past the slowest start of a dev container.
+const SERVED_ALONE: Duration = Duration::from_secs(300);
 /// How often at least the watcher looks for a stopped env with a pull owed.
 const RECOVER_EVERY: Duration = Duration::from_secs(30);
 /// How long the watcher's looks (its config, the runtime's containers) may fail before it
@@ -343,6 +347,7 @@ impl<'a> Tick<'a> {
 struct Watcher {
     forwards: HashMap<(String, u16), ports::Forward>,
     live: crate::liverelay::Relays,
+    mounts: crate::mounts::Mounts,
     /// One long-lived look at each running dev container's listening ports.
     listeners: ports::Listeners,
     /// Apple: each running dev container's tun link, joined to its gate.
@@ -378,6 +383,8 @@ struct Watcher {
     idle_since: HashMap<String, Instant>,
     idle_checked: Instant,
     no_env_since: Option<Instant>,
+    /// Since when mount helpers have run with no dev container.
+    served_alone: Option<Instant>,
     creds_checked: Instant,
     reread: HashMap<String, Instant>,
     azcli: Azcli,
@@ -400,6 +407,7 @@ impl Watcher {
         Watcher {
             forwards: HashMap::new(),
             live: crate::liverelay::Relays::default(),
+            mounts: crate::mounts::Mounts::default(),
             listeners: ports::Listeners::default(),
             links: HashMap::new(),
             #[cfg(unix)]
@@ -422,6 +430,7 @@ impl Watcher {
             idle_since: HashMap::new(),
             idle_checked: Instant::now(),
             no_env_since: None,
+            served_alone: None,
             creds_checked: Instant::now(),
             reread: HashMap::new(),
             azcli: Azcli::default(),
@@ -475,10 +484,15 @@ impl Watcher {
             Err(_) => return None,
         };
         self.failing = None;
+        let served = crate::mounts::served_envs(&envs, &states);
         let running = running_envs(envs, &states);
         self.recover(&ctx.paths, &running);
-        let cfgs = config::configs(&ctx.paths, &running);
-        self.live.keep(&ctx, &running, &cfgs);
+        let cfgs = config::configs(&ctx.paths, &served);
+        // A mount and a relay never hold one folder: mounts no longer wanted go before the
+        // relays act, and new ones start once the relays let go.
+        self.mounts.release(&ctx, &states, &served, &cfgs);
+        self.live.keep(&ctx, &running, &cfgs, &self.mounts.seen());
+        self.mounts.hold(&ctx);
         let t = Tick {
             ctx: &ctx,
             states: &states,
@@ -495,9 +509,24 @@ impl Watcher {
         }
         self.listeners.retain(|e| running.iter().any(|r| r == e));
         self.older.0.retain(|e, _| running.contains(e));
+        // An env whose helper mounts its folder before its dev container starts is served.
         if running.is_empty() {
-            return self.no_envs(&ctx);
+            if served.is_empty() {
+                self.served_alone = None;
+                return self.no_envs(&ctx);
+            }
+            let since = *self.served_alone.get_or_insert_with(Instant::now);
+            if since.elapsed() >= SERVED_ALONE {
+                for env in &served {
+                    if let Err(e) = crate::mounts::down(&ctx, env) {
+                        out!("{} `{env}`'s mounts left over: {e:#}", Utc::now());
+                    }
+                }
+                self.served_alone = None;
+            }
+            return None;
         }
+        self.served_alone = None;
         self.no_env_since = None;
         self.follow(&t);
         self.look_at_disk(&t);
@@ -583,6 +612,7 @@ impl Watcher {
     fn no_envs(&mut self, ctx: &Ctx) -> Option<Result<ExitCode>> {
         self.forwards.clear();
         self.live.clear();
+        self.mounts.clear();
         self.refused.clear();
         record(
             &ctx.paths,

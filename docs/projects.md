@@ -113,6 +113,12 @@ or installs before your yes. The UI lists these envs and reviews their `umpio.to
 created in a terminal. [A repository you don't trust](guides/untrusted-repo.md) walks through
 one.
 
+Or it mounts the folder instead of copying it (`umpio init --mount`): the env reads and writes
+the folder itself at `/workspace`, `.git` and ignored files included, and there is nothing to
+pull. What it writes lands here unreviewed, hooks and `.envrc` too, so mount only for an env
+you trust with the folder; [a folder mounted](guides/shares.md#the-envs-own-folder-mounted)
+has the rest.
+
 ## Several repositories
 
 An env can hold related repositories beside its folder, each at `/workspace/<name>`, so an

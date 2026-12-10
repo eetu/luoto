@@ -79,7 +79,9 @@ What only the old machine has stays there:
   copies them in. Where that folder doesn't exist, the env still works, but `umpio pull` needs `--to`
   until `umpio edit` points `dir` at a folder there. An env cloned from a remote has none.
   Pull-on-stop (`dangerously_pull_on_stop`) is left out, as the folders it writes are
-  another machine's to offer: `umpio pull --on-stop on` there, after one reviewed pull.
+  another machine's to offer: `umpio pull --on-stop on` there, after one reviewed pull. So is
+  a mount (`[workspace] mount`): its files aren't in the file, and the imported env copies
+  them in at its first `up`, once you say so.
 
 ## What moves
 

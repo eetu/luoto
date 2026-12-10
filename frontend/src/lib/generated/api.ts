@@ -225,6 +225,8 @@ export type EnvRow = {
   dev: string;
   gate: string;
   dir: string | null;
+  /** `dir` is mounted at `/workspace`: how that mount is doing, as `status` says it. */
+  mount: string | null;
   /** The remote the workspace is cloned from, in the env, when the env has no folder. */
   remote: string | null;
   /** The branch that clone checks out. */

@@ -3,8 +3,9 @@
 //! background watcher relays each change as it settles (`liverelay.rs`), so the receiving env's
 //! file watchers fire. It lands in a volume of the receiving env's own, mounted only while it
 //! has a share; nothing it writes there goes back, and what it changes is written over at the
-//! source's next change. Only the receiving env's own file names one; `umpio import` leaves an
-//! archive's out. A folder of this machine is checked whenever its relay starts ([`checked`]):
+//! source's next change. A folder of this machine may be mounted there instead (`mount`,
+//! `mounts.rs`): the env reads and writes the folder itself. Only the receiving env's own file
+//! names one; `umpio import` leaves an archive's out. A folder of this machine is checked whenever its relay starts ([`checked`]):
 //! inside the home folder (never home itself, a dot-folder or `~/Library`) or on a disk, never
 //! a key folder ([`KEYS`]) or one inside it.
 
@@ -48,6 +49,10 @@ const DISKS: [&str; 4] = ["/Volumes", "/mnt", "/media", "/srv"];
 pub struct Share {
     /// `<env>` or `<env>:/workspace/<folder>`, or a folder of this machine (`~/…`, `/…`).
     pub from: String,
+    /// A folder of this machine mounted instead of relayed: the env reads and writes the folder
+    /// itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
     /// Globs for files `.gitignore` leaves out that cross anyway (a generated client).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
@@ -161,8 +166,17 @@ pub fn check_config(shares: &BTreeMap<String, Share>) -> Result<()> {
         if !valid_name(name) {
             return Err(name_error(name).context("[shares]"));
         }
-        s.source()
+        let source = s
+            .source()
             .with_context(|| format!("[shares.{name}] from"))?;
+        if s.mount && matches!(source, Source::Env { .. }) {
+            bail!("[shares.{name}]: another env's folder is relayed, never mounted");
+        }
+        if s.mount && !(s.include.is_empty() && s.exclude.is_empty()) {
+            bail!(
+                "[shares.{name}]: a mount holds every file: `include` and `exclude` are a relay's"
+            );
+        }
         if let Some(g) = s
             .include
             .iter()
@@ -194,34 +208,120 @@ pub fn checked(paths: &Paths, name: &str, folder: &str) -> Result<PathBuf> {
     if !valid_name(name) {
         return Err(name_error(name));
     }
+    real_folder(paths, folder, Kind::Share)
+}
+
+/// The real folder `folder` names, if an env may mount it as its workspace: as a share's. A
+/// folder not made yet (`umpio init` makes it) is judged by where its parent really is.
+pub fn mountable(paths: &Paths, folder: &str) -> Result<PathBuf> {
+    let path = crate::workspace::expand(folder);
+    match (path.exists(), path.parent(), path.file_name()) {
+        (false, Some(parent), Some(last)) if !crate::workspace::network_path(folder) => {
+            let real = parent
+                .canonicalize()
+                .with_context(|| format!("{} does not exist", parent.display()))?
+                .join(last);
+            judge(paths, &real, Kind::Workspace)?;
+            Ok(real)
+        }
+        _ => real_folder(paths, folder, Kind::Workspace),
+    }
+}
+
+/// What a folder of this machine is to an env, as its checks say it.
+#[derive(Clone, Copy)]
+enum Kind {
+    Share,
+    Workspace,
+}
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Share => "a share",
+            Kind::Workspace => "a mounted workspace",
+        }
+    }
+
+    fn verb(self) -> &'static str {
+        match self {
+            Kind::Share => "share",
+            Kind::Workspace => "mount",
+        }
+    }
+}
+
+fn real_folder(paths: &Paths, folder: &str, kind: Kind) -> Result<PathBuf> {
     if crate::workspace::network_path(folder) {
         bail!(
-            "{} is on another machine: share a local folder",
-            display(folder)
+            "{} is on another machine: {} a local folder",
+            display(folder),
+            kind.verb()
         );
     }
     let real = crate::workspace::canonical(folder)?;
     if !real.is_dir() {
         bail!("{} is not a folder", real.display());
     }
-    let home = directories::BaseDirs::new()
-        .map(|b| b.home_dir().to_path_buf())
-        .and_then(|h| h.canonicalize().ok());
-    let own = [paths.config.clone(), paths.data.clone(), old_root()?];
-    shareable(&real, home.as_deref(), &own)?;
+    judge(paths, &real, kind)?;
     Ok(real)
+}
+
+/// Whether real folder `real` may be `kind` on this machine.
+fn judge(paths: &Paths, real: &Path, kind: Kind) -> Result<()> {
+    let own = [paths.config.clone(), paths.data.clone(), old_root()?];
+    shareable(real, home().as_deref(), &own, kind)
+}
+
+/// The home folder, links resolved.
+fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(home) = TEST_HOME.with(|h| h.borrow().clone()) {
+        return Some(home);
+    }
+    directories::BaseDirs::new()
+        .map(|b| b.home_dir().to_path_buf())
+        .and_then(|h| h.canonicalize().ok())
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// While it lives, this thread's checks take a folder of the test's for the home folder.
+#[cfg(all(test, unix))]
+#[must_use]
+pub(crate) struct TestHome;
+
+#[cfg(all(test, unix))]
+impl TestHome {
+    pub(crate) fn at(home: &Path) -> TestHome {
+        let real = home.canonicalize().expect("a test's home folder exists");
+        TEST_HOME.with(|h| *h.borrow_mut() = Some(real));
+        TestHome
+    }
+}
+
+#[cfg(all(test, unix))]
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        TEST_HOME.with(|h| h.borrow_mut().take());
+    }
 }
 
 /// Whether folder `real` (a real path, links resolved) may be shared, given the home folder
 /// and the CLI's own folders.
-fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
+fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf], kind: Kind) -> Result<()> {
     let inside = |root: &Path| real.starts_with(root) && real != root;
     let under_home = home.is_some_and(inside);
     let on_disk = DISKS.iter().any(|d| inside(Path::new(d)));
     if !under_home && !on_disk {
         bail!(
-            "{}: a share is a folder inside your home folder, or on a disk under {}",
+            "{}: {} is a folder inside your home folder, or on a disk under {}",
             real.display(),
+            kind.noun(),
             DISKS.join(", ")
         );
     }
@@ -238,8 +338,9 @@ fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
         .any(|c| KEYS.contains(&&*c.as_os_str().to_string_lossy()));
     if app_data || keys {
         bail!(
-            "{} holds keys or app data: share another folder",
-            real.display()
+            "{} holds keys or app data: {} another folder",
+            real.display(),
+            kind.verb()
         );
     }
     for own in own {
@@ -247,8 +348,9 @@ fn shareable(real: &Path, home: Option<&Path>, own: &[PathBuf]) -> Result<()> {
             && (real.starts_with(&own) || own.starts_with(real))
         {
             bail!(
-                "{} holds umpio's own files: share another folder",
-                real.display()
+                "{} holds umpio's own files: {} another folder",
+                real.display(),
+                kind.verb()
             );
         }
     }
@@ -322,19 +424,34 @@ fn given_source(paths: &Paths, given: &str) -> Result<Source> {
     Ok(Source::Folder(std::path::absolute(given)?))
 }
 
-/// `umpio share add`: keep `from` live in env `env` at `/shares/<name>`.
+/// `umpio share add`: keep `from` live in env `env` at `/shares/<name>`, relayed or mounted.
 pub fn add(
     env: &str,
     from: &str,
     name: Option<&str>,
     include: &[String],
     exclude: &[String],
+    mount: bool,
 ) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     let source = given_source(&ctx.paths, from)?;
     let name = name.map_or_else(|| default_name(&source), str::to_string);
     if !valid_name(&name) {
         return Err(name_error(&name));
+    }
+    if mount {
+        if source.env().is_some() {
+            bail!(
+                "another env's folder is relayed, never mounted (`umpio share add -e {env} {}`)",
+                display(from)
+            );
+        }
+        crate::mounts::supported(&ctx.rt).map_err(|e| {
+            anyhow::anyhow!(
+                "{e} (`umpio share add -e {env} {}` relays it)",
+                display(from)
+            )
+        })?;
     }
     let stored = match &source {
         Source::Env { env: src, path } => {
@@ -369,6 +486,9 @@ pub fn add(
         toml_edit::Value::Array(g.iter().map(String::as_str).collect::<toml_edit::Array>())
     };
     let mut values = vec![("from", toml_edit::Value::from(stored.as_str()))];
+    if mount {
+        values.push(("mount", toml_edit::Value::from(true)));
+    }
     if !include.is_empty() {
         values.push(("include", globs(include)));
     }
@@ -380,6 +500,9 @@ pub fn add(
     let flows = match &source {
         Source::Env { env: src, .. } => {
             format!("from {src} to {env}; nothing written at {IN_ENV} goes back")
+        }
+        Source::Folder(_) if mount => {
+            format!("both ways: {env} reads and writes the folder itself")
         }
         Source::Folder(_) => format!("from this machine to {env}; nothing goes back"),
     };
@@ -395,13 +518,25 @@ pub fn add(
             ],
         )
     );
+    if mount {
+        crate::progress::note(
+            "a mount shows the env every file of the folder, `.env` and ignored ones too, and \
+             lands what it writes unreviewed, `.git/config`, hooks and `.envrc` included; its \
+             file watchers miss edits made here. Where the env only reads the folder, a relay \
+             serves as well (the same command without `--mount`)",
+        );
+    }
     let dev = crate::names::dev(env);
-    // A dev container made before the env's first share has no /shares: only a recreate gives it.
+    // A dev container made before the env's first share has no /shares, and one made before its
+    // first mount doesn't take mounts: only a recreate gives it either.
     let made = ctx
         .rt
         .container_state_label(&dev, crate::names::LABEL_SPEC)
         .is_some();
-    if !ctx.rt.is_running(&dev) {
+    let takes_mounts = || crate::mounts::dev_takes(&ctx.rt, env) == Some(true);
+    if mount && made && !takes_mounts() {
+        out!("mounted after `umpio up -e {env} --recreate` (its volumes are kept)");
+    } else if !ctx.rt.is_running(&dev) {
         if made && !had_shares {
             out!(
                 "live from `umpio up -e {env} --recreate`, which gives it {IN_ENV} (its volumes \
@@ -477,9 +612,20 @@ pub fn rescan(env: &str, name: Option<&str>) -> Result<ExitCode> {
         out!("env `{env}` has no share (`umpio share add -e {env} <folder or env>`)");
         return Ok(ExitCode::SUCCESS);
     }
+    let (mounted, listed): (Vec<_>, Vec<_>) = cfg
+        .shares
+        .iter()
+        .filter(|(n, _)| name.is_none_or(|w| w == n.as_str()))
+        .partition(|(_, s)| s.mount);
+    for (n, _) in mounted {
+        out!("share `{n}` is mounted: the env reads the folder itself, nothing to list");
+    }
+    if listed.is_empty() {
+        return Ok(ExitCode::SUCCESS);
+    }
     // The watcher lists it: one runs from here on.
     crate::connect::ensure_running(&ctx, env)?;
-    for n in cfg.shares.keys().filter(|n| name.is_none_or(|w| w == *n)) {
+    for (n, _) in listed {
         crate::liverelay::request_rescan(&ctx.paths, env, n)?;
         out!("asked umpio's watcher to list share `{n}` again");
     }
@@ -529,10 +675,17 @@ pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<L
                     "no env `{}` (`umpio share rm -e {env} {name}`)",
                     source_env.unwrap_or_default()
                 ),
-                _ if !running => {
-                    format!("not syncing: the env isn't running (`umpio up -e {env}`)")
-                }
+                _ if !running => format!(
+                    "{}: the env isn't running (`umpio up -e {env}`)",
+                    if share.mount {
+                        "not mounted"
+                    } else {
+                        "not syncing"
+                    }
+                ),
+                None if share.mount => "mounting".to_string(),
                 None => "starting".to_string(),
+                Some(s) if share.mount => mount_text(env, s),
                 Some(s) => state_text(env, source_env, s),
             };
             Listed {
@@ -544,12 +697,44 @@ pub fn listed(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<L
         .collect()
 }
 
+/// How env `env`'s mount of its folder at `/workspace` is doing, as `status` shows it.
+pub fn workspace_state(paths: &Paths, env: &str, running: bool) -> String {
+    if !running {
+        return format!("not mounted: the env isn't running (`umpio up -e {env}`)");
+    }
+    match crate::liverelay::statuses(paths, env)
+        .iter()
+        .find(|s| s.name == crate::mounts::WORKSPACE)
+    {
+        Some(s) => mount_text(env, s),
+        None => "mounting".to_string(),
+    }
+}
+
 /// One line per share env `env` receives, as `status` and `share list` show them.
 pub fn lines(paths: &Paths, env: &str, cfg: &EnvConfig, running: bool) -> Vec<String> {
     listed(paths, env, cfg, running)
         .into_iter()
         .map(|l| format!("{} from {}: {}", l.name, l.from, l.state))
         .collect()
+}
+
+fn mount_text(env: &str, s: &LiveStatus) -> String {
+    match s.state {
+        State::Starting | State::Listing => "mounting".to_string(),
+        State::Live => "mounted".to_string(),
+        State::Waiting => format!("mounted from the next `umpio up -e {env}`"),
+        State::NeedsRecreate => {
+            format!("mounted after `umpio up -e {env} --recreate` (its volumes are kept)")
+        }
+        State::Ended => format!(
+            "not mounted{}; tried again shortly",
+            s.error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ),
+    }
 }
 
 fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
@@ -597,7 +782,9 @@ fn state_text(env: &str, source_env: Option<&str>, s: &LiveStatus) -> String {
 
 /// Env `env`'s [`shared::live::View`], as JSON for `/run/umpio/live.json`.
 pub fn view_json(paths: &Paths, env: &str) -> String {
-    let receives = EnvFile::load(paths, env)
+    let file = EnvFile::load(paths, env).ok();
+    let receives = file
+        .as_ref()
         .map(|f| {
             f.cfg
                 .shares
@@ -609,10 +796,12 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
                         .map(|s| s.shown())
                         .unwrap_or_else(|_| s.from.clone()),
                     path: in_env(name),
+                    mount: s.mount,
                 })
                 .collect()
         })
         .unwrap_or_default();
+    let workspace_mounted = file.is_some_and(|f| f.cfg.workspace.mount);
     let sends = sent_from(paths, env)
         .into_iter()
         .filter_map(|(to, name)| {
@@ -623,7 +812,11 @@ pub fn view_json(paths: &Paths, env: &str) -> String {
             }
         })
         .collect();
-    let view = shared::live::View { receives, sends };
+    let view = shared::live::View {
+        receives,
+        sends,
+        workspace_mounted,
+    };
     serde_json::to_string(&view).unwrap_or_default()
 }
 
@@ -759,6 +952,23 @@ mod tests {
         )]
         .into();
         assert!(check_config(&bad_name).is_err());
+        let mount = |from: &str, include: &[&str]| -> BTreeMap<String, Share> {
+            [(
+                "code".to_string(),
+                Share {
+                    from: from.into(),
+                    mount: true,
+                    include: include.iter().map(|s| s.to_string()).collect(),
+                    ..Default::default()
+                },
+            )]
+            .into()
+        };
+        assert!(check_config(&mount("/tmp/code", &[])).is_ok());
+        let env = check_config(&mount("pipeline", &[])).unwrap_err();
+        assert!(env.to_string().contains("never mounted"), "{env}");
+        let globs = check_config(&mount("/tmp/code", &["src/**"])).unwrap_err();
+        assert!(globs.to_string().contains("every file"), "{globs}");
         let typo = toml::from_str::<Share>("from = \"a\"\nexlude = [\"x\"]\n").unwrap_err();
         assert!(typo.to_string().contains("exlude"), "{typo}");
     }
@@ -819,6 +1029,37 @@ mod tests {
         assert!(checked(&own, "cfg", &config_shown).is_err());
         assert_eq!(folder_name(Path::new("/x/My Recordings")), "my-recordings");
         assert_eq!(folder_name(Path::new("/x/Äänitteet")), "aanitteet");
+    }
+
+    #[test]
+    fn a_mounts_state_reads_as_words_with_the_command_that_helps() {
+        let status = |state: State, error: Option<&str>| LiveStatus {
+            name: "code".into(),
+            state,
+            error: error.map(str::to_string),
+            ..LiveStatus::default()
+        };
+        for (state, error, said) in [
+            (State::Starting, None, "mounting"),
+            (State::Live, None, "mounted"),
+            (
+                State::Waiting,
+                None,
+                "mounted from the next `umpio up -e web`",
+            ),
+            (
+                State::NeedsRecreate,
+                None,
+                "mounted after `umpio up -e web --recreate` (its volumes are kept)",
+            ),
+            (
+                State::Ended,
+                Some("no /dev/fuse"),
+                "not mounted (no /dev/fuse); tried again shortly",
+            ),
+        ] {
+            assert_eq!(mount_text("web", &status(state, error)), said);
+        }
     }
 
     #[test]
@@ -951,13 +1192,27 @@ mod tests {
                 .all(|s| !s.folder.contains("/srv/data")),
             "a folder of this machine is never named to an env"
         );
+        assert!(!web.workspace_mounted && web.receives.iter().all(|r| !r.mount));
+
+        // The env learns which folders are the user's own, mounted.
+        std::fs::write(
+            paths.env_config("site"),
+            "[workspace]\ndir = \"/home/me/site\"\nmount = true\n\n\
+             [shares.data]\nfrom = \"/srv/data\"\nmount = true\n",
+        )
+        .unwrap();
+        let site = view("site");
+        assert!(site.workspace_mounted && site.receives[0].mount);
     }
 
     #[test]
     fn a_disk_is_shared_by_a_folder_on_it_never_its_root_or_keys() {
         let home = Some(Path::new("/home/me"));
         for ok in ["/Volumes/Backup", "/mnt/data/audio", "/home/me/dev/app"] {
-            assert!(shareable(Path::new(ok), home, &[]).is_ok(), "{ok}");
+            assert!(
+                shareable(Path::new(ok), home, &[], Kind::Share).is_ok(),
+                "{ok}"
+            );
         }
         for bad in [
             "/Volumes",
@@ -970,7 +1225,31 @@ mod tests {
             "/home/me/.config/app",
             "/home/me/Library/Mail",
         ] {
-            assert!(shareable(Path::new(bad), home, &[]).is_err(), "{bad}");
+            assert!(
+                shareable(Path::new(bad), home, &[], Kind::Share).is_err(),
+                "{bad}"
+            );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_to_mount_not_made_yet_is_judged_where_its_parent_really_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("dev/plain")).unwrap();
+        std::os::unix::fs::symlink(home.join(".ssh"), home.join("dev/keys")).unwrap();
+        let _home = TestHome::at(&home);
+        let p = Paths {
+            config: root.join("config"),
+            data: root.join("data"),
+        };
+        let mount = |f: &Path| mountable(&p, &f.to_string_lossy());
+        assert!(mount(&home.join("dev/keys/new")).is_err());
+        assert!(mount(&home).is_err());
+        let new = home.join("dev/plain/new");
+        assert_eq!(mount(&new).unwrap(), new);
     }
 }

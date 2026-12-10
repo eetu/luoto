@@ -1,0 +1,222 @@
+name: Windows E2E
+
+# Mounted folders on a Windows host: umpio's podman VM under WSL2, an NTFS folder served to an
+# env in it. CI calls it for a pull request that changes what it runs (`windows` in ci.yaml);
+# `gh workflow run windows-e2e.yaml --ref <branch>` runs it by hand. GitHub runs WSL2 on
+# windows-2025 through nested virtualization, which it doesn't promise: should that go, this is
+# the job to take out of CI.
+on:
+  workflow_call:
+    inputs:
+      passed-key:
+        description: The marker a pass saves, so CI skips these inputs next time.
+        type: string
+        default: ""
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # The images, built on Linux only when what they're made of changed, and kept as archives in
+  # GitHub's cache: base (image/), which rarely changes, apart from the rest. A change to `cli`
+  # alone builds nothing.
+  images:
+    name: Images
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.keys.outputs.base }}
+      services: ${{ steps.keys.outputs.services }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # What the Containerfiles copy in (the planner's `cli` only for its manifest).
+      - id: keys
+        env:
+          BASE: windows-e2e-base-${{ hashFiles('image/**') }}
+          SERVICES: >-
+            windows-e2e-services-${{ hashFiles('Containerfile', 'Cargo.toml', 'Cargo.lock',
+            'shared/**', 'gate/**', 'vault/**', 'tools/**', 'cli/Cargo.toml',
+            'integration/Cargo.toml') }}
+        run: |
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "services=$SERVICES" >> "$GITHUB_OUTPUT"
+      - id: base
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ steps.keys.outputs.base }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - id: services
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ steps.keys.outputs.services }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - if: steps.base.outputs.cache-hit != 'true' || steps.services.outputs.cache-hit != 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Layers from main's cache, as CI's E2E builds them.
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image gate
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: gate
+          load: true
+          tags: localhost/umpio-gate:dev
+          cache-from: type=gha,scope=gate
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image vault
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: vault
+          load: true
+          tags: localhost/umpio-vault:dev
+          cache-from: type=gha,scope=vault
+      - if: steps.services.outputs.cache-hit != 'true'
+        name: Image tools
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: tools
+          load: true
+          tags: localhost/umpio-tools:dev
+          cache-from: type=gha,scope=tools
+      - if: steps.base.outputs.cache-hit != 'true'
+        name: Image base
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image
+          file: image/Containerfile
+          load: true
+          tags: localhost/umpio-base:dev
+          cache-from: type=gha,scope=base
+      - if: steps.services.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p images
+          docker save -o images/services.tar localhost/umpio-gate:dev \
+            localhost/umpio-vault:dev localhost/umpio-tools:dev
+      - if: steps.services.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ steps.keys.outputs.services }}
+          enableCrossOsArchive: true
+      - if: steps.base.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p images
+          docker save -o images/base.tar localhost/umpio-base:dev
+      - if: steps.base.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ steps.keys.outputs.base }}
+          enableCrossOsArchive: true
+
+  mounts:
+    name: Mounts (windows-2025)
+    needs: images
+    runs-on: windows-2025
+    timeout-minutes: 60
+    # A newer run for the same ref supersedes one still going (CI's own does so for its call).
+    concurrency:
+      group: windows-e2e-${{ github.event_name }}-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      UMPIO_HOME: ${{ github.workspace }}\.umpio-ci
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: WSL
+        run: |
+          wsl --update
+          wsl --version
+      - name: Podman
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo containers/podman `
+            --pattern podman-installer-windows-amd64.msi --output podman.msi
+          # Quiet, the MSI installs for this user alone unless told otherwise.
+          $p = Start-Process msiexec -Wait -PassThru `
+            -ArgumentList '/i', 'podman.msi', '/qn', '/norestart', 'ALLUSERS=1'
+          if ($p.ExitCode -ne 0) { throw "podman's installer: $($p.ExitCode)" }
+          $dir = "$env:ProgramFiles\Podman", "$env:LocalAppData\Programs\Podman" |
+            Where-Object { Test-Path "$_\podman.exe" } | Select-Object -First 1
+          if (-not $dir) { throw "podman.exe is in neither install folder" }
+          $dir | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: cargo build -p cli
+      - run: podman --version
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/base.tar
+          key: ${{ needs.images.outputs.base }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: images/services.tar
+          key: ${{ needs.images.outputs.services }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      # umpio's VM as `umpio setup` makes it (machine::create), so the images are in it before
+      # setup looks for them: it builds what it doesn't find. Its user's subordinate IDs are
+      # setup's (machine::prepare, ID_RANGE * ID_RANGES from 100000) before anything is loaded:
+      # files stored under other IDs would show other owners once setup changes them. The VM
+      # restarts so that no podman process keeps the old ones (`podman system migrate` leaves a
+      # running API service as it was).
+      - name: umpio's VM, with the images
+        timeout-minutes: 20
+        run: |
+          podman machine init umpio --volume= --cpus 2 --memory 8192
+          podman machine start umpio
+          podman machine ssh umpio 'cat /etc/subuid; echo $(id -un):100000:33554432 | sudo tee /etc/subuid /etc/subgid; ps -eo pid,lstart,args | grep [s]ystem.service || true'
+          podman machine stop umpio
+          # Under WSL, stop returns before the VM has.
+          while ((podman machine ls --format json | ConvertFrom-Json | Where-Object { $_.Name.TrimEnd('*') -eq 'umpio' }).Running) { Start-Sleep 1 }
+          podman machine start umpio
+          podman machine ssh umpio 'podman unshare cat /proc/self/uid_map'
+          podman --connection umpio load -i images/base.tar
+          podman --connection umpio load -i images/services.tar
+      # gVisor in the VM, WSL's drives, Windows programs and GPU off.
+      - run: ./target/debug/umpio setup --runtime podman --yes
+        timeout-minutes: 15
+      - run: ./target/debug/umpio doctor
+      # Each command the tests run has 10 minutes (`DEADLINE` in mounts.rs).
+      - name: Mounted folders
+        timeout-minutes: 30
+        run: cargo test -p cli --test mounts -- --ignored --nocapture --test-threads=1
+      - name: Remember the pass
+        if: inputs.passed-key != ''
+        run: New-Item -ItemType Directory -Force .passed | Out-Null; 'ok' > .passed/ok
+      - if: inputs.passed-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ inputs.passed-key }}
+          # CI looks it up on Linux.
+          enableCrossOsArchive: true
+      - name: What the watcher said, when a check failed
+        if: failure()
+        run: |
+          ./target/debug/umpio logs watcher
+          ./target/debug/umpio doctor
+          podman --connection umpio logs --tail 200 umpio-dev-vault
+          # Owners as the VM sees them: 165533 is the containers' 65534.
+          podman machine ssh umpio 'podman unshare cat /proc/self/uid_map; ls -lnd ~/.local/share/containers/storage/volumes/*/_data; ps -eo pid,lstart,args | grep [s]ystem.service || true'
+          podman machine ssh umpio 'findmnt -rn -o TARGET,FSTYPE,SOURCE; cat /etc/wsl.conf'
+          # Made inside the VM, used over the connection: both should list the same containers.
+          podman system connection list
+          podman --connection umpio ps -a --format '{{.Names}} {{.State}}'
+          podman machine ssh umpio "podman ps -a --format '{{.Names}} {{.State}}'"

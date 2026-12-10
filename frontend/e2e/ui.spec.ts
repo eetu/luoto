@@ -14,7 +14,9 @@ test("a host a rule allows since it was blocked reads as allowed", async ({ page
     (url) => url.pathname === "/api/envs/web/egress",
     (route) =>
       route.fulfill({
-        json: [{ ...blocked, allowed: 1, last_rule: "r1", fix: { kind: "allowed_now", rule: "r1" } }],
+        json: [
+          { ...blocked, allowed: 1, last_rule: "r1", fix: { kind: "allowed_now", rule: "r1" } },
+        ],
       }),
   );
   await open(page);
@@ -1686,6 +1688,22 @@ test("an env that doesn't pull when it stops shows no pull of its own", async ({
   await expect(page.getByText("copied in: the sandbox never writes here")).toBeVisible();
   await expect(page.getByText(/pulls when it stops/)).toHaveCount(0);
   await expect(page.getByText(/last pull at a stop/)).toHaveCount(0);
+});
+
+test("a mounted folder is said as the env's own, with nothing to pull", async ({ page }) => {
+  const overview = fixture("overview");
+  const web = { ...overview.envs[0], mount: "mounted" };
+  await mockApi(page, [
+    { method: "GET", path: /^\/api\/overview$/, body: () => ({ ...overview, envs: [web] }) },
+  ]);
+  await open(page);
+  await page.getByRole("button", { name: /^web/ }).click();
+  await expect(
+    page.getByText("mounted at /workspace: the env reads and writes this folder"),
+  ).toBeVisible();
+  await expect(page.getByText("mount: mounted")).toBeVisible();
+  await expect(page.getByText("copied in: the sandbox never writes here")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Pull changes…" })).toHaveCount(0);
 });
 
 test("the self-test report lists each check, a failure flagged", async ({ page }) => {

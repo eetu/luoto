@@ -11,6 +11,8 @@
   const d = $derived(app.detail);
   const row = $derived(app.overview?.envs.find((e) => e.name === app.env));
   const dir = $derived(row?.dir ?? null);
+  // How the folder's mount at /workspace is doing: the env reads and writes the folder itself.
+  const mount = $derived(row?.mount ?? null);
   const remote = $derived(row?.remote ?? null);
   const repos = $derived(row?.repos ?? []);
 
@@ -68,6 +70,11 @@
     <p class="small muted">
       /workspace holds its repos side by side, each pulled to its own folder
     </p>
+  {:else if mount !== null}
+    <p class="label">folder</p>
+    <p class="small path">{dir}</p>
+    <p class="small muted">mounted at /workspace: the env reads and writes this folder</p>
+    <p class="small"><span class="muted">mount:</span> {mount}</p>
   {:else}
     <p class="label">folder</p>
     <p class="small path">{dir ?? "none"}</p>
@@ -102,7 +109,7 @@
     </p>
   {/if}
 
-  {#if dir}
+  {#if dir && mount === null}
     {#if !pull || stopped}
       <div class="actions">
         <button

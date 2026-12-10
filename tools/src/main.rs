@@ -7,6 +7,7 @@ mod from_luoto;
 mod gate;
 mod live;
 mod mcp;
+mod mount;
 mod net;
 mod provision;
 mod pty;
@@ -134,6 +135,36 @@ enum Cmd {
     /// Write what a live share sends under a folder (run by umpio's watcher).
     #[command(hide = true)]
     LiveApply { root: std::path::PathBuf },
+    /// The mounts right under a folder, a name a line (run by umpio).
+    #[command(hide = true)]
+    Mounts { dir: std::path::PathBuf },
+    /// Detach the mounts under a folder, or under its named folders (run by umpio).
+    #[command(hide = true)]
+    Unmount {
+        dir: std::path::PathBuf,
+        names: Vec<String>,
+    },
+    /// Remove what is right under a folder but the names given, never a mount (run by umpio).
+    #[command(hide = true)]
+    Prune {
+        dir: std::path::PathBuf,
+        keep: Vec<String>,
+    },
+    /// Mount the folder umpio serves on stdin and stdout (run by umpio's watcher).
+    #[command(hide = true)]
+    Mount {
+        mountpoint: std::path::PathBuf,
+        /// The owner every file shows, as this side numbers the env's user.
+        #[arg(long)]
+        uid: u32,
+        #[arg(long)]
+        gid: u32,
+        #[arg(long)]
+        read_only: bool,
+        /// Be the client that holds the mount (started by the first `sandbox mount`).
+        #[arg(long)]
+        serve: bool,
+    },
     /// Link the umpio briefing and register the MCP server for an agent (used by `umpio agent add`).
     #[command(hide = true)]
     AgentSetup {
@@ -248,6 +279,16 @@ fn main() -> ExitCode {
             include,
         } => live::watch(&root, &exclude, &include).map(|()| ExitCode::SUCCESS),
         Cmd::LiveApply { root } => live::apply(&root).map(|()| ExitCode::SUCCESS),
+        Cmd::Mount {
+            mountpoint,
+            uid,
+            gid,
+            read_only,
+            serve,
+        } => mount::run(&mountpoint, uid, gid, read_only, serve).map(|()| ExitCode::SUCCESS),
+        Cmd::Mounts { dir } => mount::list(&dir).map(|()| ExitCode::SUCCESS),
+        Cmd::Unmount { dir, names } => mount::unmount(&dir, &names).map(|()| ExitCode::SUCCESS),
+        Cmd::Prune { dir, keep } => mount::prune(&dir, &keep).map(|()| ExitCode::SUCCESS),
         Cmd::AgentSetup { mcp, briefing, set } => agent_setup::run(mcp.as_deref(), &briefing, &set),
         Cmd::State { state, app, .. } => {
             agent_setup::report_status(&state, app.as_deref());
@@ -327,9 +368,22 @@ fn live_view() -> shared::live::View {
 
 fn live_text(v: &shared::live::View) -> String {
     let mut out = String::new();
-    if !v.receives.is_empty() {
+    if v.workspace_mounted {
+        out.push_str(
+            "\n/workspace is the user's own folder, mounted: what you write or delete there is \
+             theirs at once\n",
+        );
+    }
+    let (mounted, kept): (Vec<_>, Vec<_>) = v.receives.iter().partition(|r| r.mount);
+    if !kept.is_empty() {
         out.push_str("\nshares (kept up to date as their source changes; what you write in one is overwritten and reaches nobody):\n");
-        for r in &v.receives {
+        for r in kept {
+            out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
+        }
+    }
+    if !mounted.is_empty() {
+        out.push_str("\nmounted shares (the user's own folders: what you write or delete in one is theirs at once):\n");
+        for r in mounted {
             out.push_str(&format!("  {:<24} from {}\n", r.path, r.from));
         }
     }
@@ -1102,11 +1156,13 @@ mod tests {
                 name: "code".into(),
                 from: "pipeline".into(),
                 path: "/shares/code".into(),
+                mount: false,
             }],
             sends: vec![Sent {
                 to: "prod".into(),
                 folder: "/workspace".into(),
             }],
+            workspace_mounted: false,
         });
         assert!(
             said.contains("/shares/code") && said.contains("from pipeline"),
@@ -1116,6 +1172,28 @@ mod tests {
         assert!(
             said.contains("/workspace is shared with env prod"),
             "{said}"
+        );
+        assert!(!said.contains("mounted"), "{said}");
+
+        let mounted = live_text(&View {
+            receives: vec![Received {
+                name: "site".into(),
+                from: "~/dev/site".into(),
+                path: "/shares/site".into(),
+                mount: true,
+            }],
+            sends: Vec::new(),
+            workspace_mounted: true,
+        });
+        assert!(!mounted.contains("reaches nobody"), "{mounted}");
+        assert!(
+            mounted.contains("/workspace is the user's own folder, mounted"),
+            "{mounted}"
+        );
+        assert!(
+            mounted.contains("mounted shares (the user's own folders")
+                && mounted.contains("/shares/site"),
+            "{mounted}"
         );
     }
 

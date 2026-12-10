@@ -7,12 +7,31 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-10
+
+### Added
+
+- `umpio share add --mount` gives an env a folder of this machine itself, every file, both
+  ways ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#a-folder-mounted)).
+- `umpio init --mount` mounts the env's folder at `/workspace` instead of copying it in
+  ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#the-envs-own-folder-mounted)).
+
 ### Changed
 
 - `umpio list` and `umpio rules` use a wide terminal's whole width.
+- gVisor envs keep the files of a tree up to 100,000 cached, so `git status` in a large repo
+  stays fast; the first `up` after an upgrade brings umpio's gVisor settings up to date.
 
 ### Fixed
 
+- With Docker running containers under Sysbox, as Docker Desktop's Enhanced Container
+  Isolation does, the vault never came up.
+- `umpio setup --build` failed on Docker without buildx at the tools image.
+- When the vault or a gate refused a change, umpio said only `podman failed:`, not why.
+- On Windows, a script reading `umpio up`'s output waited for as long as the watcher it
+  started ran.
+- On Windows, `umpio setup` refused umpio's VM under WSL2, which WSL gives your drives: it
+  turns them off in it now, with Windows programs and the GPU.
 - `umpio upgrade`, `prune`, `doctor` and `setup` printed lines past 80 columns: they wrap
   now, and image digests are shortened (`doctor --report` keeps them whole).
 
@@ -963,7 +982,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.1...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.2...HEAD
+[0.9.2]: https://github.com/umpio/umpio/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
 [0.8.6]: https://github.com/eetu/luoto/compare/v0.8.5...v0.8.6

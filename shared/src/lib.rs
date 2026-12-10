@@ -15,6 +15,7 @@ pub mod host;
 pub mod identity;
 pub mod ignore;
 pub mod live;
+pub mod mount;
 pub mod policy;
 pub mod presets;
 pub mod profiles;

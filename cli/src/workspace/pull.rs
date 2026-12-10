@@ -138,13 +138,17 @@ pub struct PullTarget {
 /// With `to`, all of it goes there instead, each repo at `<to>/<name>`. With `repo`, only that
 /// one, to its host folder or else the same name in the env's folder (or `to`). `present` are
 /// the repos in the workspace: a folder repo not copied in yet has nothing to pull, and one
-/// whose host folder is gone is left out with a warning.
+/// whose host folder is gone is left out with a warning. A mounted workspace, and the repos
+/// in it, are the folder itself: nothing to pull.
 pub fn pull_targets(
     ws: &Workspace,
     to: Option<PathBuf>,
     repo: Option<&str>,
     present: &BTreeSet<String>,
 ) -> Result<Vec<PullTarget>> {
+    if ws.mount {
+        return Ok(Vec::new());
+    }
     // Every folder a pull writes: a config from elsewhere (`umpio import`) names them too.
     let checked = |d: PathBuf| -> Result<PathBuf> {
         check_pull_dest(&d)?;

@@ -3,7 +3,8 @@
 //! removes this instance's superseded images and gives the VM's freed space back to the host.
 //! Podman and docker print sizes differently; the parsers here read both. Apple's volumes and
 //! containers are files on this machine, measured by their metadata. Sizes take a walk of
-//! every volume, so they are read when asked for, never on a poll.
+//! every volume (never through a folder mounted in one), so they are read when asked for,
+//! never on a poll.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::ExitCode;
@@ -120,11 +121,101 @@ impl Sizes {
 
 /// Every volume's and container's size, from one `system df -v`: both runtimes print it only
 /// as tables (podman refuses `--format` with `-v`; docker's JSON has the same rounded sizes).
-pub fn sizes(rt: &Runtime) -> Result<Sizes> {
+/// It walks every volume's folder, a folder mounted in one too: while a helper may have made
+/// mounts, containers come from `ps` and volumes from [`du_script`] instead.
+pub fn sizes(ctx: &Ctx) -> Result<Sizes> {
+    let rt = &ctx.rt;
     if rt.flavor == Flavor::Apple {
         return apple_sizes(rt);
     }
+    if crate::mounts::in_volumes(ctx) {
+        let ps = match rt.flavor {
+            Flavor::Docker => rt.run(["ps", "-a", "--size", "--format", "{{json .}}"])?,
+            _ => rt.run(["ps", "-a", "--size", "--format", "json"])?,
+        };
+        let listed = rt.run(["volume", "ls", "--format", "{{.Name}} {{.Mountpoint}}"])?;
+        let volumes: Vec<(&str, &str)> = lines(&listed)
+            .filter_map(|l| l.split_once(' '))
+            .filter(|(_, folder)| folder.starts_with('/'))
+            .collect();
+        let du = rt.in_runtime_namespace(&du_script(&volumes, MOUNTINFO), &ctx.image("tools"))?;
+        return Ok(Sizes {
+            volumes: parse_du(&du),
+            containers: parse_ps_sizes(&ps),
+        });
+    }
     Ok(parse_df(&rt.run(["system", "df", "-v"])?))
+}
+
+const MOUNTINFO: &str = "/proc/self/mountinfo";
+
+/// The script that prints `<KiB>\t<name>` for each of `volumes` (name, folder in the
+/// runtime's namespace): `du` of its folder on its own filesystem, less every FUSE mount
+/// `mountinfo` lists, none of them touched. A mount on the folder (a mounted workspace) leaves
+/// it 0, one in it (a mounted share) its entry out; the folder's path is resolved through its
+/// parent.
+fn du_script(volumes: &[(&str, &str)], mountinfo: &str) -> String {
+    let q = crate::text::sh_quote;
+    let mut s = format!(
+        "F=$(awk '{{ for (i = 7; $i != \"-\"; i++) ; if ($(i + 1) ~ /^fuse/) print $5 }}' {})
+N='
+'
+v() {{
+  d=$(cd \"${{2%/*}}\" 2>/dev/null && pwd -P) || return 0
+  d=$d/${{2##*/}}
+  case \"$N$F$N\" in *\"$N$d$N\"*) printf '0\\t%s\\n' \"$1\"; return 0;; esac
+  case \"$N$F\" in
+    *\"$N$d/\"*)
+      t=0
+      for e in \"$d\"/* \"$d\"/.[!.]* \"$d\"/..?*; do
+        case \"$N$F$N\" in *\"$N$e$N\"*) continue;; esac
+        [ -e \"$e\" ] || [ -L \"$e\" ] || continue
+        k=$(du -skx \"$e\" 2>/dev/null); k=${{k%%[!0-9]*}}; t=$((t + ${{k:-0}}))
+      done;;
+    *) t=$(du -skx \"$d\" 2>/dev/null); t=${{t%%[!0-9]*}};;
+  esac
+  printf '%s\\t%s\\n' \"${{t:-0}}\" \"$1\"
+}}
+",
+        q(mountinfo)
+    );
+    for (name, folder) in volumes {
+        s.push_str(&format!("v {} {}\n", q(name), q(folder)));
+    }
+    s
+}
+
+/// [`du_script`]'s lines: bytes by volume name.
+fn parse_du(text: &str) -> HashMap<String, u64> {
+    lines(text)
+        .filter_map(|l| {
+            let (kib, name) = l.split_once('\t')?;
+            Some((
+                name.to_string(),
+                kib.parse::<u64>().ok()?.checked_mul(1024)?,
+            ))
+        })
+        .collect()
+}
+
+/// `ps -a --size`: each container's writable layer by name, from podman's array
+/// (`Size.rwSize`) or docker's line per container (`4.1kB (virtual 9.33MB)`).
+fn parse_ps_sizes(text: &str) -> HashMap<String, u64> {
+    let mut out = HashMap::new();
+    for o in json_objects(text) {
+        let size = o["Size"]["rwSize"]
+            .as_u64()
+            .or_else(|| o["Size"].as_str().and_then(parse_size));
+        let names: Vec<&str> = match &o["Names"] {
+            Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
+            Value::String(s) => s.split(',').collect(),
+            _ => Vec::new(),
+        };
+        if let Some(size) = size {
+            out.extend(names.into_iter().map(|n| (n.to_string(), size)));
+        }
+    }
+    out
 }
 
 /// Apple's volumes and containers are disk images on this machine: each takes the blocks its
@@ -266,7 +357,7 @@ pub fn by_env(ctx: &Ctx) -> Result<BTreeMap<String, EnvDisk>> {
     if machine::stopped(&ctx.rt) {
         bail!("umpio's VM is stopped; sizes are read while it runs");
     }
-    let sizes = sizes(&ctx.rt)?;
+    let sizes = sizes(ctx)?;
     Ok(config::list_envs(&ctx.paths)?
         .into_iter()
         .map(|e| {
@@ -692,15 +783,27 @@ pub fn doctor_lines(ctx: &Ctx) -> Vec<String> {
         )),
         Err(e) => out.push(format!("disk: could not read {place}'s free space: {e:#}")),
     }
-    match usage(rt) {
-        Ok(u) => out.push(format!(
-            "disk: images {} ({} unused), containers {}, volumes {}",
-            human(u.images.size),
-            human(u.images.reclaimable),
-            human(u.containers.size),
-            human(u.volumes.size)
-        )),
-        Err(e) => out.push(format!("disk: could not read what is on it: {e:#}")),
+    if crate::mounts::in_volumes(ctx) {
+        // `system df` would walk the folders mounted in volumes.
+        out.push(match sizes(ctx) {
+            Ok(s) => format!(
+                "disk: containers {}, volumes {} (images go unsummed while a folder is mounted)",
+                human(s.containers.values().sum()),
+                human(s.volumes.values().sum())
+            ),
+            Err(e) => format!("disk: could not read what is on it: {e:#}"),
+        });
+    } else {
+        match usage(rt) {
+            Ok(u) => out.push(format!(
+                "disk: images {} ({} unused), containers {}, volumes {}",
+                human(u.images.size),
+                human(u.images.reclaimable),
+                human(u.containers.size),
+                human(u.volumes.size)
+            )),
+            Err(e) => out.push(format!("disk: could not read what is on it: {e:#}")),
+        }
     }
     match plan(ctx) {
         Ok(p) if p.remove.is_empty() => {}
@@ -901,6 +1004,17 @@ fn bare_id(id: &str) -> String {
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
     text.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
+/// Podman's JSON array, or docker's object per line.
+fn json_objects(text: &str) -> Vec<Value> {
+    match serde_json::from_str::<Value>(text.trim()) {
+        Ok(Value::Array(a)) => a,
+        Ok(v) => vec![v],
+        Err(_) => lines(text)
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect(),
+    }
 }
 
 /// Every image, podman's with its names' history and container count.
@@ -1272,15 +1386,8 @@ fn parse_df_pk(text: &str) -> Option<Space> {
 /// `system df --format json`: podman's array with raw byte counts, or docker's line per kind
 /// with sizes for people.
 fn parse_usage(text: &str) -> Usage {
-    let objs: Vec<Value> = match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Array(a)) => a,
-        Ok(v) => vec![v],
-        Err(_) => lines(text)
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect(),
-    };
     let mut u = Usage::default();
-    for o in objs {
+    for o in json_objects(text) {
         let bytes = |raw: &str, shown: &str| {
             o[raw]
                 .as_u64()
@@ -1576,6 +1683,85 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
         assert_eq!(s.containers["umpio-web-gate"], 8_190);
         assert_eq!(s.containers["umpio-web"], 1_200_000_000);
         assert_eq!(s.containers.len(), 2);
+    }
+
+    #[test]
+    fn ps_gives_each_containers_writable_layer() {
+        let podman = r#"[{"Names": ["umpio-web"], "Size": {"rootFsSize": 3838902, "rwSize": 25966}},
+            {"Names": ["umpio-web-gate"], "Size": {"rootFsSize": 9, "rwSize": 0}}]"#;
+        let s = parse_ps_sizes(podman);
+        assert_eq!(s["umpio-web"], 25_966);
+        assert_eq!(s["umpio-web-gate"], 0);
+        let docker = concat!(
+            r#"{"Names":"umpio-web","Size":"4.1kB (virtual 9.33MB)","State":"created"}"#,
+            "\n",
+            r#"{"Names":"umpio-web-gate","Size":"0B (virtual 9.33MB)"}"#,
+        );
+        let s = parse_ps_sizes(docker);
+        assert_eq!(s["umpio-web"], 4_100);
+        assert_eq!(s["umpio-web-gate"], 0);
+    }
+
+    /// A volume holding a mounted share, one that is a mounted workspace and one with neither,
+    /// the mounts named only in a mountinfo of the test's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_is_measured_without_the_folders_mounted_in_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let mb = vec![b'x'; 1 << 20];
+        let plain = root.join("plain/_data");
+        std::fs::create_dir_all(plain.join("sub")).unwrap();
+        std::fs::write(plain.join("sub/f"), &mb).unwrap();
+        let shares = root.join("shares/_data");
+        for d in ["copied", "mounted", ".dot"] {
+            std::fs::create_dir_all(shares.join(d)).unwrap();
+        }
+        std::fs::write(shares.join("copied/f"), &mb).unwrap();
+        std::fs::write(shares.join(".dot/f"), &mb).unwrap();
+        std::fs::write(shares.join("mounted/f"), vec![b'x'; 8 << 20]).unwrap();
+        let served = root.join("served/_data");
+        std::fs::create_dir_all(&served).unwrap();
+        std::fs::write(served.join("f"), vec![b'x'; 8 << 20]).unwrap();
+        let line = |id: u32, at: &std::path::Path, kind: &str| {
+            format!(
+                "{id} 1 0:{id} / {} rw master:1 - {kind} umpio rw\n",
+                at.display()
+            )
+        };
+        let info = root.join("mountinfo");
+        std::fs::write(
+            &info,
+            [
+                line(40, &shares, "ext4"),
+                line(41, &shares.join("mounted"), "fuse"),
+                line(42, &served, "fuse.umpio"),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let volumes = [
+            ("plain", plain.to_str().unwrap()),
+            ("shares", shares.to_str().unwrap()),
+            ("served", served.to_str().unwrap()),
+            ("gone", "/nowhere/at/all"),
+        ];
+        let script = du_script(&volumes, info.to_str().unwrap());
+        let out = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let s = parse_du(&String::from_utf8_lossy(&out.stdout));
+        let mib = |n: u64| n << 20;
+        assert!((mib(1)..mib(2)).contains(&s["plain"]), "{s:?}");
+        assert!((mib(2)..mib(3)).contains(&s["shares"]), "{s:?}");
+        assert_eq!(s["served"], 0);
+        assert!(!s.contains_key("gone"));
     }
 
     #[test]

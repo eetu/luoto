@@ -96,6 +96,9 @@ pub struct LiveStatus {
     /// Why a side ended, as it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// When a mount was last found ended: `up` waits past an end from before it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<DateTime<Utc>>,
 }
 
 /// What [`Check`] makes of a frame from the watching side.
@@ -1017,10 +1020,21 @@ impl Relays {
         self.waiting.clear();
     }
 
-    /// Run the shares `running` envs' configs (`cfgs`, read for this look) name.
-    pub fn keep(&mut self, ctx: &Ctx, running: &[String], cfgs: &crate::config::Configs) {
+    /// Run the shares `running` envs' configs (`cfgs`, read for this look) name, but none
+    /// whose folder a mount holds (`mounts.busy`), and record how each share is doing,
+    /// mounts' included.
+    pub fn keep(
+        &mut self,
+        ctx: &Ctx,
+        running: &[String],
+        cfgs: &crate::config::Configs,
+        mounts: &crate::mounts::Seen,
+    ) {
         let now = std::time::Instant::now();
-        let wanted = wanted(&ctx.paths, running, cfgs);
+        let mut wanted = wanted(&ctx.paths, running, cfgs);
+        wanted
+            .specs
+            .retain(|(s, _)| !mounts.busy.contains(&(s.env.clone(), s.name.clone())));
         for (env, name) in take_rescans(&ctx.paths) {
             if let Some((_, r)) = self.running.get(&(env, name)) {
                 r.rescan();
@@ -1029,6 +1043,10 @@ impl Relays {
         // A share removed from its env's config: its relay stops first (its helpers killed),
         // so nothing writes its folder after the folder goes.
         for (env, name) in self.drop_removed(&wanted, running) {
+            // Removed in the env, it would go from this machine through the mount.
+            if mounts.busy.contains(&(env.clone(), name.clone())) {
+                continue;
+            }
             let target = crate::shares::in_env(&name);
             let _ = ctx.rt.run(
                 exec(&crate::names::dev(&env))
@@ -1065,6 +1083,9 @@ impl Relays {
             by_env.entry(env.clone()).or_default().push(r.status());
         }
         for ((env, _), (_, st, _)) in &self.waiting {
+            by_env.entry(env.clone()).or_default().push(st.clone());
+        }
+        for (env, st) in &mounts.statuses {
             by_env.entry(env.clone()).or_default().push(st.clone());
         }
         for list in by_env.values_mut() {
@@ -1184,7 +1205,7 @@ pub fn wanted(paths: &Paths, running: &[String], cfgs: &crate::config::Configs) 
             out.unread.push(env.clone());
             continue;
         };
-        for (name, share) in &cfg.shares {
+        for (name, share) in cfg.shares.iter().filter(|(_, s)| !s.mount) {
             out.specs
                 .extend(wanted_share(paths, running, env, name, share));
         }
@@ -1266,33 +1287,44 @@ fn removed(
 /// share's name is lowercase letters, digits, `-` and `_`, so each is safe as a pattern. Links
 /// go as links; nothing is followed.
 fn prune_script(keep: &[&str]) -> String {
-    let case = if keep.is_empty() {
-        r#"rm -rf -- "$d""#.to_string()
+    let skip = if keep.is_empty() {
+        String::new()
     } else {
-        format!(
-            r#"case "$d" in {}) ;; *) rm -rf -- "$d" ;; esac"#,
-            keep.join("|")
-        )
+        format!(r#"case "$d" in {}) continue ;; esac; "#, keep.join("|"))
     };
+    // A folder goes by a name of its own: a mount point the env's kernel sees can't be renamed,
+    // so a share mounted since `held` was read stays, and one mounted later is made on a new
+    // folder. gVisor sees none: there a helper prunes (`mounts::prune`).
     format!(
-        r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {case}; done"#
+        r#"cd "$1" 2>/dev/null && [ -w . ] || exit 0; n=0; for d in * .[!.]* ..?*; do [ -e "$d" ] || [ -L "$d" ] || continue; {skip}n=$((n+1)); t=".pruned-$$-$n"; mv -- "$d" "$t" 2>/dev/null && rm -rf -- "$t"; done"#
     )
 }
 
 /// The step that removes the folders in an env's `/shares` its config `cfg` doesn't name (shares
 /// removed while it was stopped, or while no watcher ran), as the env's user. `up` runs it
 /// best effort.
-pub fn prune_step(cfg: &crate::config::EnvConfig) -> shared::provision::Step {
-    let keep: Vec<&str> = cfg
-        .shares
-        .keys()
-        .map(String::as_str)
-        .filter(|n| crate::shares::valid_name(n))
-        .collect();
+pub fn prune_step(
+    cfg: &crate::config::EnvConfig,
+    mounted: &std::collections::BTreeSet<String>,
+) -> shared::provision::Step {
+    let keep = pruned_but(cfg, mounted);
     shared::provision::Step::user(
         UID,
         shared::provision::sh_with(&prune_script(&keep), [crate::shares::IN_ENV]),
     )
+}
+
+/// The folders of `/shares` that stay: the config's shares and those `mounted`.
+pub fn pruned_but<'a>(
+    cfg: &'a crate::config::EnvConfig,
+    mounted: &'a std::collections::BTreeSet<String>,
+) -> Vec<&'a str> {
+    cfg.shares
+        .keys()
+        .chain(mounted)
+        .map(String::as_str)
+        .filter(|n| crate::shares::valid_name(n))
+        .collect()
 }
 
 fn status_path(paths: &Paths) -> std::path::PathBuf {
@@ -2041,6 +2073,23 @@ mod tests {
             status: Arc::default(),
             control: Control::new().0,
         }
+    }
+
+    #[test]
+    fn a_mounted_share_is_never_relayed_nor_pruned_while_mounted() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = temp_paths(dir.path());
+        let text = "[shares.code]\nfrom = \"/tmp/code\"\nmount = true\n";
+        std::fs::write(paths.env_config("web"), text).unwrap();
+        let running = vec!["web".to_string()];
+        let cfgs = crate::config::configs(&paths, &running);
+        let w = wanted(&paths, &running, &cfgs);
+        assert!(w.specs.is_empty() && w.unread.is_empty());
+        let Some(Some(cfg)) = cfgs.get("web") else {
+            panic!("web reads")
+        };
+        let mounted = ["gone".to_string()].into();
+        assert_eq!(pruned_but(cfg, &mounted), ["code", "gone"]);
     }
 
     #[test]

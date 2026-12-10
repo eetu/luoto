@@ -26,6 +26,7 @@ zeroize.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+fuser.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

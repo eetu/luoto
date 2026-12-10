@@ -72,9 +72,16 @@ USER 65534:65534
 ENTRYPOINT ["/umpio-vault"]
 CMD ["run"]
 
+# init.sh executable whatever mode the checkout kept: `COPY --chmod` needs BuildKit, which
+# Docker without buildx lacks.
+FROM docker.io/library/alpine:3.23 AS assets
+LABEL umpio.build=cache
+COPY tools/assets/init.sh /init.sh
+RUN chmod 755 /init.sh
+
 FROM docker.io/library/alpine:3.23 AS tools
 RUN apk add --no-cache e2fsprogs-extra
 COPY --from=build /out/sandbox /dist/bin/sandbox
-COPY --chmod=755 tools/assets/init.sh /dist/init.sh
+COPY --from=assets /init.sh /dist/init.sh
 COPY tools/assets/AGENTS.md /dist/AGENTS.md
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /dist/ca-bundle.base.pem

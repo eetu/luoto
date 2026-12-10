@@ -44,6 +44,9 @@ the same field.
 
 ## Workflow
 
+- **Mounts under Docker Desktop's Enhanced Container Isolation** checked there (Sysbox CE
+  works), and a two-way sync if it refuses the dev container's `/dev/fuse`. Open questions:
+  [docs/design/served-mounts.md](docs/design/served-mounts.md).
 - **Turn an env virtual in place,** its folder moved beside its repos inside the volume: a
   marker every command finishes or refuses on, refused while stopped once seeded, dotfiles
   and a planted symlink at the target handled, the accepted umpio.toml dropped, sessions

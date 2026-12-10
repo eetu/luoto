@@ -59,19 +59,23 @@ env's name and its current rules.
   `gh api -X PATCH repos/<owner>/<repo>/issues/<n> -f state=closed -f state_reason=completed`.
 - **Files.** This container is yours alone. The project is in `/workspace`: a copy of the user's
   folder made when the env was created, without what git ignores (`.env`, local state,
-  `node_modules`), or a clone of a remote that has no copy on their machine. A missing ignored
+  `node_modules`), a clone of a remote that has no copy on their machine, or, where `sandbox
+  status` says it is mounted, the user's folder itself, every file, where what you write or
+  delete is theirs at once. A missing ignored
   file is on the user's machine: ask for it (a secret through `umpio var set`, below), don't
   invent one. The user's later edits to their folder don't arrive here. Related repositories
   the user added are folders in `/workspace`; where it only holds them, work belongs in a
   repository's folder, as what is written beside them may never reach the user. Shares are
   under `/shares/<name>`: a folder of the user's machine or another env's, kept up to date as
   it changes there (`sandbox status` names them); what you write in one is overwritten and
-  reaches nobody, so work in `/workspace`. If `sandbox status` says this env's `/workspace` is
+  reaches nobody, so work in `/workspace`. A mounted share is the user's folder itself, as a
+  mounted `/workspace` is. If `sandbox status` says this env's `/workspace` is
   shared with another env, your files reach it as you save them.
   `/workspace` and your home directory persist; the rest of the container's filesystem is
   reset when the container is recreated.
 - **Getting work back.** Work leaves by `git push`, or by a pull that copies the env's files
-  into the user's folder; a commit reaches them only by push. A pull never deletes, and holds
+  into the user's folder (a mounted folder is theirs already, commits too); otherwise a commit
+  reaches them only by push. A pull never deletes, and holds
   back for the user's review what tools run by themselves: executable files, `.env*`, editor
   and agent settings, every agent's instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, …),
   `.mcp.json`, CI files, folders laid out as a git repository and `umpio.toml`.

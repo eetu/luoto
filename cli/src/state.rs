@@ -37,6 +37,13 @@ pub struct EnvState {
     /// Login user in the dev container (uid 1000).
     #[serde(default)]
     pub user: Option<String>,
+    /// Mounts may have been made for the env (`mounts.rs`): its stop, removal and prune look
+    /// for them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mounts: bool,
+    /// `/workspace` was filled by mounting the env's folder, not copying it in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub workspace_mounted: bool,
     /// What the tools volume was filled from: the tools image and the env's CA, hashed.
     #[serde(default)]
     pub tools: Option<String>,
@@ -148,6 +155,8 @@ impl EnvState {
             repos: BTreeSet::new(),
             installs_pending: false,
             user: None,
+            mounts: false,
+            workspace_mounted: false,
             tools: None,
             dev_ca: None,
             discard: BTreeSet::new(),
@@ -298,6 +307,11 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{at}: {e:#}"))
                 .unwrap();
             assert!(state.seeded && state.repos.contains("api"), "{at}");
+            // Whether mounts may have been made for it (0.9.2 on).
+            let kept = std::fs::read_to_string(paths.env_state("web").join("state.json"));
+            if kept.is_ok_and(|s| s.contains("\"mounts\"")) {
+                assert!(state.mounts, "{at}");
+            }
             assert_eq!(
                 state.agent_servers["claude"].default.as_deref(),
                 Some("local")

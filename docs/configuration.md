@@ -24,6 +24,7 @@ node = "lts"
 
 [workspace]
 dir = "/Users/me/dev/web"     # the project folder, copied in on the first `up`
+# mount = true                # instead: `dir` is mounted at /workspace, both ways (`init --mount`)
 # url = "acme/web"            # instead of `dir`: a remote cloned into the env (`branch = "dev"`)
 # dangerously_pull_on_stop = true   # every stop pulls into the folder, unreviewed
 
@@ -131,6 +132,10 @@ RUST_LOG = "debug"
 from = "pipeline"             # an env, `pipeline:/workspace/jobs`, or a folder of this machine
 exclude = [".envrc"]          # left out besides what .gitignore leaves out
 include = ["dist/client/**"]  # taken back from what .gitignore leaves out
+
+[shares.site]
+from = "~/dev/site"
+mount = true                  # the folder itself, both ways: `umpio share add --mount`
 
 [cas.corp]                    # an internal CA, trusted for these hosts only
 hosts = ["*.corp.example", "nexus.tools.example"]
@@ -248,6 +253,9 @@ removes one and its folder. Nothing written at `/shares` goes back. A folder of 
 is inside your home folder, never home itself, a dot-folder or `~/Library`, or on a disk
 (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder (`.ssh`, `.aws`, …) or one
 inside it. Only the env's own file names one; `umpio import` leaves an archive's out.
+`mount = true` (`umpio share add --mount`) gives the env a folder of this machine itself, every
+file of it, both ways and unreviewed, in place of a copy; it takes no `include` or `exclude`
+([a folder mounted](guides/shares.md#a-folder-mounted)).
 
 A GitHub App needs only repository permissions such as Contents and Pull requests;
 Workflows, Actions, Secrets and Administration are refused

@@ -620,6 +620,7 @@ fn podman_ready(
             machine::create(&rt.bin, cpus, memory)?;
         }
         machine::start(&rt.bin, o.yes)?;
+        machine::seal_wsl(&rt.bin)?;
         let mounts = crate::progress::wait("checking umpio's VM", || {
             machine::prepare(&rt.bin)?;
             machine::host_mounts(&rt.bin)
@@ -631,6 +632,7 @@ fn podman_ready(
                 machine::name()
             );
         }
+        machine::wrapper_written(paths)?;
         global.connection = Some(machine::name().into());
         global.gvisor = Some(machine::runsc_path());
         out!(
@@ -649,6 +651,7 @@ fn podman_ready(
                     use std::os::unix::fs::PermissionsExt;
                     std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
                 }
+                machine::wrapper_written(paths)?;
                 Some(wrapper.display().to_string())
             }
             None => None,
@@ -1387,6 +1390,32 @@ fn which(bin: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--build` on Docker without buildx goes through its legacy builder, which fails on what
+    /// only BuildKit reads, and leaves BuildKit's platform arguments empty.
+    #[test]
+    fn the_images_build_without_buildkit() {
+        let root = source_root().unwrap();
+        for file in ["Containerfile", "image/Containerfile"] {
+            let text = std::fs::read_to_string(root.join(file)).unwrap();
+            let lines = text.lines().filter(|l| !l.trim_start().starts_with('#'));
+            for line in lines {
+                for only in [
+                    "--chmod",
+                    "--link",
+                    "--mount=",
+                    "--parents",
+                    "--exclude",
+                    "<<",
+                ] {
+                    assert!(!line.contains(only), "{file}: {line}");
+                }
+                for arg in ["TARGETPLATFORM", "TARGETARCH", "BUILDPLATFORM"] {
+                    assert!(!line.contains(arg), "{file}: {line}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn doctor_shows_a_long_line_under_its_label_and_digests_short() {

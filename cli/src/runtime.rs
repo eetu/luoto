@@ -2,10 +2,11 @@
 //! keeps the per-runtime differences in one place. Everything the CLI needs is expressed as a
 //! [`RunSpec`] or a network/volume call; nothing else talks to the runtime.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -45,6 +46,15 @@ pub struct RunSpec {
     pub env: Vec<(String, String)>,
     /// (volume, target, read-only)
     pub mounts: Vec<(String, String, bool)>,
+    /// How mounts made later under a volume of `mounts` pass, by its target: `rshared` (both
+    /// ways) or `rslave` (into the container only); podman.
+    pub propagation: Vec<(String, &'static str)>,
+    /// Devices of the host the container may use, as `--device` takes them; podman and
+    /// Docker.
+    pub devices: Vec<String>,
+    /// Folders of the runtime's side, writable, as (folder, target, propagation): how mounts
+    /// made later under the folder pass (`rshared`, `rslave`); podman and Docker.
+    pub shared_binds: Vec<(String, String, &'static str)>,
     /// One folder of a volume, read-only, as (volume, folder, target); podman, and Docker 26 or
     /// later ([`Runtime::mounts_folders`]).
     pub folder_mounts: Vec<(String, String, String)>,
@@ -92,7 +102,7 @@ pub struct States {
 }
 
 impl States {
-    fn parse(ps: &str) -> Self {
+    pub(crate) fn parse(ps: &str) -> Self {
         let by_name = ps
             .lines()
             .filter_map(|l| l.trim().split_once(' '))
@@ -310,6 +320,16 @@ fn helper_call<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<(String, String)
 
 /// How much of a spawned command's stderr [`StderrHead`] keeps.
 const STDERR_HEAD: u64 = 4096;
+
+/// Run `$1` with `sh -c` in Docker's daemon's mount namespace, from a privileged container
+/// with the host's PIDs: the host's own (PID 1's), or, where the container's user namespace
+/// isn't the host's (rootless Docker, RootlessKit's), that of the `dockerd` sharing it.
+const DOCKER_NAMESPACE: &str = r#"me=$(readlink /proc/self/ns/user); t=1
+if [ "$(readlink /proc/1/ns/user 2>/dev/null)" != "$me" ]; then
+  t=; for p in $(pidof dockerd); do [ "$(readlink /proc/$p/ns/user)" = "$me" ] && t=$p; done
+  [ -n "$t" ] || { echo "no dockerd in this container's user namespace" >&2; exit 1; }
+fi
+exec nsenter -t "$t" -m -- sh -c "$1""#;
 
 /// What a spawned command writes to stderr: its first bytes kept, the rest read and dropped so
 /// it never waits on a full pipe. Enough for [`Runtime::older_helper_said`].
@@ -759,7 +779,19 @@ impl Runtime {
                 if let Some(o) = self.older_helper_said(&args, &err) {
                     return Err(o.into());
                 }
-                bail!("{} failed: {}", self.name(), err.trim());
+                // A control socket's refusal is a JSON body on stdout, which `ctl::call` reads
+                // from this message.
+                let out = String::from_utf8_lossy(&out);
+                let body = Some(out.trim()).filter(|o| o.starts_with('{'));
+                let said: Vec<&str> = [Some(err.trim()), body]
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if said.is_empty() {
+                    bail!("{} failed: {status}, saying nothing", self.name());
+                }
+                bail!("{} failed: {}", self.name(), said.join(" "));
             }
             Ok(out)
         })
@@ -1009,6 +1041,113 @@ impl Runtime {
         self.succeeds(["volume", "inspect", name])
     }
 
+    /// Where volume `name` keeps its files, as the runtime's own side sees it (in umpio's
+    /// VM, a folder of the VM).
+    pub fn volume_folder(&self, name: &str) -> Result<String> {
+        let out = self.run(["volume", "inspect", "--format", "{{.Mountpoint}}", name])?;
+        let folder = out.trim();
+        if !folder.starts_with('/') {
+            bail!("volume {name} has no folder");
+        }
+        Ok(folder.to_string())
+    }
+
+    /// Whether this runtime's containers can take mounts made later in a volume's folder:
+    /// podman in umpio's VM or on this machine (Linux), and Docker, whose daemon's mount
+    /// namespace a privileged container reaches, rootless Docker's included, unless
+    /// [`Runtime::sysbox`].
+    pub fn propagates_mounts(&self) -> bool {
+        match self.flavor {
+            Flavor::Podman => {
+                crate::machine::is_umpio(self.connection.as_deref())
+                    || (self.connection.is_none() && cfg!(target_os = "linux"))
+            }
+            Flavor::Docker => !self.sysbox(),
+            Flavor::Apple => false,
+        }
+    }
+
+    /// Whether Docker runs its containers under Sysbox (its default runtime `sysbox-runc`, as
+    /// Docker Desktop's Enhanced Container Isolation sets): each in a user namespace of its
+    /// own, none sharing the VM's (`--pid=host` is refused).
+    pub fn sysbox(&self) -> bool {
+        static SYSBOX: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+        if self.flavor != Flavor::Docker {
+            return false;
+        }
+        if let Some(known) = SYSBOX.lock().unwrap().get(&self.bin) {
+            return *known;
+        }
+        let sysbox = self
+            .run(["info", "--format", "{{.DefaultRuntime}}"])
+            .is_ok_and(|r| r.trim() == "sysbox-runc");
+        SYSBOX.lock().unwrap().insert(self.bin.clone(), sysbox);
+        sysbox
+    }
+
+    /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
+    /// podman's own (where it runs rootless), or Docker's daemon's, from a privileged
+    /// container of `image` (which has `nsenter` and `pidof`); its stdout. Only where
+    /// [`Runtime::propagates_mounts`].
+    pub fn in_runtime_namespace(&self, script: &str, image: &str) -> Result<String> {
+        if !self.propagates_mounts() {
+            bail!("{} can't pass a mount into a container", self.name());
+        }
+        if self.flavor == Flavor::Docker {
+            return self.run([
+                "run",
+                "--rm",
+                "--privileged",
+                "--pid=host",
+                "--network",
+                "none",
+                "--entrypoint",
+                "sh",
+                image,
+                "-c",
+                DOCKER_NAMESPACE,
+                "sh",
+                script,
+            ]);
+        }
+        if crate::machine::is_umpio(self.connection.as_deref()) {
+            let line = ["podman", "unshare", "sh", "-c", script]
+                .map(crate::text::sh_quote)
+                .join(" ");
+            return crate::machine::ssh(&self.bin, &line);
+        }
+        #[cfg(unix)]
+        // SAFETY: no arguments, no failure.
+        let root = unsafe { libc::geteuid() } == 0;
+        #[cfg(not(unix))]
+        let root = false;
+        let args: Vec<std::ffi::OsString> = if root {
+            vec!["sh".into(), "-c".into(), script.into()]
+        } else {
+            vec![
+                self.bin.clone().into(),
+                "unshare".into(),
+                "sh".into(),
+                "-c".into(),
+                script.into(),
+            ]
+        };
+        let out = traced(&args, || {
+            Command::new(&args[0])
+                .args(&args[1..])
+                .stdin(Stdio::null())
+                .output()
+        })
+        .context("podman unshare")?;
+        if !out.status.success() {
+            bail!(
+                "podman unshare failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     /// The labels the runtime takes: Apple's rejects one with an empty value, which reads the
     /// same as a missing one.
     fn kept<'a>(
@@ -1219,9 +1358,30 @@ impl Runtime {
             a.extend(["-e".into(), format!("{k}={v}")]);
         }
         for (volume, dst, ro) in &spec.mounts {
+            let options: Vec<&str> = ro
+                .then_some("ro")
+                .into_iter()
+                .chain(
+                    spec.propagation
+                        .iter()
+                        .filter(|(t, _)| t == dst)
+                        .map(|(_, p)| *p),
+                )
+                .collect();
+            let options = if options.is_empty() {
+                String::new()
+            } else {
+                format!(":{}", options.join(","))
+            };
+            a.extend(["-v".into(), format!("{volume}:{dst}{options}")]);
+        }
+        for d in &spec.devices {
+            a.extend(["--device".into(), d.clone()]);
+        }
+        for (src, dst, propagation) in &spec.shared_binds {
             a.extend([
-                "-v".into(),
-                format!("{volume}:{dst}{}", if *ro { ":ro" } else { "" }),
+                "--mount".into(),
+                format!("type=bind,source={src},target={dst},bind-propagation={propagation}"),
             ]);
         }
         let subpath = match self.flavor {
@@ -1257,6 +1417,18 @@ impl Runtime {
         }
         for s in &spec.sysctls {
             a.extend(["--sysctl".into(), s.clone()]);
+        }
+        // Sysbox mounts a tmpfs of its own on a read-only container's `/run`, over one under
+        // it, unless the container has a `/run` of its own.
+        if spec.read_only
+            && spec.tmpfs.iter().any(|t| t.starts_with("/run/"))
+            && !spec
+                .tmpfs
+                .iter()
+                .any(|t| t.split(':').next() == Some("/run"))
+            && self.sysbox()
+        {
+            a.extend(["--tmpfs".into(), "/run:rw,mode=755,size=1m".into()]);
         }
         for t in &spec.tmpfs {
             a.extend(["--tmpfs".into(), t.clone()]);
@@ -1827,6 +1999,22 @@ pub fn calls(dir: &std::path::Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// Docker in `dir` whose default runtime is `runtime`, as `info` answers.
+#[cfg(all(test, unix))]
+pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join(runtime);
+    let script = format!("#!/bin/sh\n[ \"$1\" = info ] && echo {runtime}\nexit 0\n");
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Runtime {
+        bin: bin.display().to_string(),
+        flavor: Flavor::Docker,
+        connection: None,
+        api: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2168,6 +2356,21 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("no answer"), "{e}");
         assert!(started.elapsed() < Duration::from_secs(10));
+        // A refusal's body, on stdout with a failed exit, is in the error for `ctl` to read.
+        let refused = br#"{"ok":false,"error":"no such env"}"#;
+        let e = sh
+            .run_stdin_limited(["-c", "cat; exit 1"], refused, limit, 100)
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .ends_with(r#": {"ok":false,"error":"no such env"}"#),
+            "{e}"
+        );
+        // One that says nothing is named by how it ended.
+        let e = sh
+            .run_stdin_limited(["-c", "cat >/dev/null; exit 3"], b"{}", limit, 100)
+            .unwrap_err();
+        assert!(e.to_string().contains("exit status: 3"), "{e}");
     }
 
     fn spec() -> RunSpec {
@@ -2193,6 +2396,26 @@ mod tests {
         assert!(a.contains("--cap-drop ALL --cap-add NET_ADMIN"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn under_sysbox_a_read_only_container_keeps_its_tmpfs_under_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = RunSpec {
+            read_only: true,
+            tmpfs: vec!["/run/umpio:rw,mode=1777,size=1m".into()],
+            ..spec()
+        };
+        let a = fake_docker(dir.path(), "sysbox-runc")
+            .run_args(&s, true)
+            .join(" ");
+        assert!(
+            a.contains("--tmpfs /run:rw,mode=755,size=1m --tmpfs /run/umpio:"),
+            "{a}"
+        );
+        let a = fake_docker(dir.path(), "runc").run_args(&s, true).join(" ");
+        assert!(!a.contains("--tmpfs /run:"), "{a}");
+    }
+
     #[test]
     fn docker_creates_with_primary_network_only() {
         let a = rt(Flavor::Docker).run_args(&spec(), true).join(" ");
@@ -2212,6 +2435,40 @@ mod tests {
         let docker = rt(Flavor::Docker).run_args(&s, true).join(" ");
         assert!(
             docker.contains("--mount type=volume,source=v,target=/run/x,volume-subpath=web,ro")
+        );
+    }
+
+    #[test]
+    fn a_volume_passes_later_mounts_as_its_propagation_says() {
+        let s = RunSpec {
+            mounts: vec![
+                ("v".into(), "/shares".into(), false),
+                ("t".into(), "/opt".into(), true),
+            ],
+            propagation: vec![("/shares".into(), "rslave")],
+            devices: vec!["/dev/fuse".into()],
+            ..spec()
+        };
+        let a = rt(Flavor::Podman).run_args(&s, false).join(" ");
+        assert!(
+            a.contains("-v v:/shares:rslave -v t:/opt:ro --device /dev/fuse"),
+            "{a}"
+        );
+        let docker = RunSpec {
+            shared_binds: vec![(
+                "/var/lib/docker/volumes/v/_data".into(),
+                "/shares".into(),
+                "rslave",
+            )],
+            ..spec()
+        };
+        let a = rt(Flavor::Docker).run_args(&docker, true).join(" ");
+        assert!(
+            a.contains(
+                "--mount type=bind,source=/var/lib/docker/volumes/v/_data,target=/shares,\
+                 bind-propagation=rslave"
+            ),
+            "{a}"
         );
     }
 

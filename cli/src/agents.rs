@@ -1617,10 +1617,12 @@ fn pull_and_end(ctx: &Ctx, env: &str, end: End) -> autopull::Report {
         // A repo copied in from a folder has its files there now, if they all landed.
         let pulled =
             |path: &str| ws.as_ref().is_some_and(|ws| ws.folder_of(path)) && !report.incomplete();
+        let here = |path: &str| ws.as_ref().is_some_and(|ws| ws.on_this_machine(path));
         let mut in_files_only = false;
         let lost: Vec<String> = match &git {
             Ok(found) => found
                 .iter()
+                .filter(|w| !here(&w.path))
                 .filter(|w| {
                     in_files_only |= pulled(&w.path) && w.commits > w.elsewhere;
                     w.only_here(pulled(&w.path))

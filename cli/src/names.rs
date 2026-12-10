@@ -68,6 +68,8 @@ pub const LABEL_ROLE: &str = shared::label!("role");
 pub const LABEL_SPEC: &str = shared::label!("spec");
 /// On a dev container made with `sudo = false`: `off`.
 pub const LABEL_SUDO: &str = shared::label!("sudo");
+/// On a dev container whose shares volume takes mounts made in it later: `on`.
+pub const LABEL_MOUNTS: &str = shared::label!("mounts");
 
 /// The env's dev container, and its ssh host alias.
 pub fn dev(env: &str) -> String {
@@ -84,6 +86,11 @@ pub fn env_of_dev(container: &str) -> Option<&str> {
 
 pub fn gate(env: &str) -> String {
     format!("{}-{env}-gate", instance())
+}
+
+/// Env `env`'s mount helper (`mounts.rs`).
+pub fn mounts(env: &str) -> String {
+    format!("{}-{env}-mounts", instance())
 }
 
 pub fn internal_net(env: &str) -> String {

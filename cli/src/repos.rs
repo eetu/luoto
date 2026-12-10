@@ -2131,6 +2131,11 @@ pub fn add(
         );
     }
     let repo = match &src {
+        Source::Folder(_) if f.cfg.workspace.mount => bail!(
+            "env `{env_name}` mounts its folder, and beside it a repo is a remote: `umpio share \
+             add -e {env_name} --mount {}` mounts a folder of this machine",
+            crate::text::sh_quote(spec)
+        ),
         Source::Folder(d) => {
             if branch.is_some() {
                 bail!("`--branch` is for a remote; a folder is copied as it is");
@@ -2171,6 +2176,18 @@ pub fn add(
     }
     f.set_repo(&name, &repo)?;
     out!("added repo `{name}` to env `{env_name}`, at /workspace/{name}");
+    if let Some(dir) = f
+        .cfg
+        .workspace
+        .dir
+        .as_deref()
+        .filter(|_| f.cfg.workspace.mount)
+    {
+        out!(
+            "  the env mounts {}, so its clone lands there, in `{name}`",
+            crate::ssh::tilde(&workspace::expand(dir))
+        );
+    }
     if project::accepted(&ctx, env_name).is_some_and(|(_, p)| p.repos.contains_key(&name)) {
         out!("  it replaces {PROJECT_FILE}'s repo `{name}` in this env");
     }

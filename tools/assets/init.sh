@@ -228,6 +228,13 @@ if have git; then
   git config --system http.sslCAInfo "$BUNDLE"
   git config --system safe.directory /workspace
   git config --system include.path /run/umpio/gitconfig
+  # A repo under /shares, or in a mounted /workspace, is also this machine's, whose index
+  # numbers owners and inodes its own way: git there judges a file by its size and time.
+  printf '[core]\n\tcheckStat = minimal\n\ttrustctime = false\n' >/etc/gitconfig-umpio-shares
+  git config --system includeIf.gitdir:/shares/.path /etc/gitconfig-umpio-shares
+  if [ "${UMPIO_WORKSPACE:-}" = mount ]; then
+    git config --system includeIf.gitdir:/workspace/.path /etc/gitconfig-umpio-shares
+  fi
 fi
 
 # --- ssh: logins signed by the vault's agent, to pinned host keys only ---------------------

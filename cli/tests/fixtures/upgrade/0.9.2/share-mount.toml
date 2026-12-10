@@ -1,0 +1,17 @@
+# umpio env `lib`. Edit freely; apply with `umpio up -e lib`.
+# Reference: presets ["debian", "ubuntu", "alpine", "npm", "pypi", "crates", "go", "github", "github-releases", "toolchains", "vscode", "docs", "maven", "gradle", "rubygems", "composer", "terraform", "opentofu", "huggingface"]
+
+version = 3
+presets = [
+    "debian",
+    "github",
+    "github-releases",
+    "toolchains",
+]
+
+[workspace]
+dir = "/Users/me/dev/lib"
+
+[shares.site]
+from = "/Users/me/dev/site"
+mount = true

@@ -325,14 +325,61 @@ pub fn runsc_path() -> String {
     format!("{GVISOR_DIR}/{}", shared::identity::RUNSC_WRAPPER)
 }
 
-/// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; and
-/// its root-filesystem overlay would drop writes (`sudo apt install …`) on every stop and leave
-/// a backing file that blocks the next start, so the container keeps its own writable layer.
-pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none";
+/// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; its
+/// root-filesystem overlay would drop writes (`sudo apt install …`) on every stop and leave a
+/// backing file that blocks the next start, so the container keeps its own writable layer; and
+/// its default dentry cache is too small for a repo's tree, which a mounted share's
+/// `git status` would then walk anew each time. A tree of up to 100,000 files stays cached, at
+/// about 3 to 5 KB of the sandbox's memory and a descriptor for each file it walked.
+pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=100000";
 
 /// The wrapper script around `runsc` at `runsc`.
 pub fn runsc_wrapper(runsc: &str) -> String {
     format!("#!/bin/sh\nexec {runsc} {RUNSC_FLAGS} \"$@\"\n")
+}
+
+/// Where the flags the runsc wrapper was last written with are kept.
+fn wrapper_flags(paths: &crate::paths::Paths) -> PathBuf {
+    paths.data.join("runsc-flags")
+}
+
+/// Record that the runsc wrapper now carries [`RUNSC_FLAGS`].
+pub fn wrapper_written(paths: &crate::paths::Paths) -> Result<()> {
+    std::fs::create_dir_all(&paths.data)?;
+    std::fs::write(wrapper_flags(paths), RUNSC_FLAGS)?;
+    Ok(())
+}
+
+/// Write the runsc wrapper at `runtime` again where it is umpio's own (in umpio's VM, or
+/// setup's in this machine's data folder) and an older umpio wrote it: podman keeps a
+/// container's runtime path, so the next start of a gVisor container takes the flags. A call
+/// into the VM once per change of [`RUNSC_FLAGS`].
+pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str) -> Result<()> {
+    if std::fs::read_to_string(wrapper_flags(paths)).is_ok_and(|f| f == RUNSC_FLAGS) {
+        return Ok(());
+    }
+    let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
+    if is_umpio(rt.connection.as_deref()) && runtime == runsc_path() {
+        write_wrapper(&rt.bin)?;
+    } else if Path::new(runtime) == local {
+        if let Some(want) = rewritten(&std::fs::read_to_string(&local)?) {
+            std::fs::write(&local, want)?;
+        }
+    } else {
+        return Ok(());
+    }
+    wrapper_written(paths)
+}
+
+/// Wrapper `script` as [`runsc_wrapper`] writes it now, around the same `runsc`, if it isn't.
+fn rewritten(script: &str) -> Option<String> {
+    let runsc = script
+        .lines()
+        .find_map(|l| l.strip_prefix("exec "))?
+        .split(' ')
+        .next()?;
+    let want = runsc_wrapper(runsc);
+    (want != script).then_some(want)
 }
 
 /// Intermediate ID where the dev container of env `octet` starts its user namespace: each env
@@ -564,6 +611,94 @@ pub fn ssh(bin: &str, script: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// What WSL gives every distro unless its `/etc/wsl.conf` says otherwise: the drives
+/// (`/mnt/c`), fstab's mounts, Windows programs and the GPU's drivers. Off, each, in umpio's VM.
+const WSL_SEALED: [(&str, &[&str]); 3] = [
+    ("automount", &["enabled = false", "mountFsTab = false"]),
+    ("interop", &["enabled = false", "appendWindowsPath = false"]),
+    ("gpu", &["enabled = false"]),
+];
+
+/// `current`, an `/etc/wsl.conf`, with [`WSL_SEALED`]'s sections in place of its own.
+fn wsl_sealed(current: &str) -> String {
+    let mut kept = String::new();
+    let mut ours = false;
+    for line in current.lines() {
+        if let Some(section) = line
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            let section = section.trim().to_ascii_lowercase();
+            ours = WSL_SEALED.iter().any(|(s, _)| *s == section);
+        }
+        if !ours {
+            kept.push_str(line);
+            kept.push('\n');
+        }
+    }
+    let mut out = kept.trim_end().to_string();
+    for (section, keys) in WSL_SEALED {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(&format!("[{section}]"));
+        for key in keys {
+            out.push('\n');
+            out.push_str(key);
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// Under WSL, turn off what WSL shares with umpio's VM ([`WSL_SEALED`]), and restart it where
+/// that changed anything: WSL reads `/etc/wsl.conf` as the distro starts.
+pub fn seal_wsl(bin: &str) -> Result<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let out = ssh(
+        bin,
+        "grep -qi microsoft /proc/sys/kernel/osrelease || exit 0; \
+         echo wsl; cat /etc/wsl.conf 2>/dev/null || true",
+    )
+    .context("read umpio's VM's WSL settings")?;
+    let Some(current) = out.strip_prefix("wsl\n") else {
+        return Ok(());
+    };
+    let sealed = wsl_sealed(current);
+    if sealed == current {
+        return Ok(());
+    }
+    crate::progress::step(
+        "turning off WSL's drives, Windows programs and GPU in umpio's VM",
+        || {
+            ssh(
+                bin,
+                &format!(
+                    "printf %s {} | sudo tee /etc/wsl.conf >/dev/null",
+                    crate::text::sh_quote(&sealed)
+                ),
+            )
+            .context("write umpio's VM's WSL settings")?;
+            let mut c = Command::new(bin);
+            c.args(["machine", "stop", name()]);
+            run(c, "podman machine stop")?;
+            // WSL ends a distro after its stop returns: a start before that is refused.
+            for _ in 0..60 {
+                if !running(bin) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            let mut c = Command::new(bin);
+            c.args(["machine", "start", name()]);
+            run(c, "podman machine start")
+        },
+    )
+}
+
 /// Give the machine's user enough subordinate IDs for a range per env, and install gVisor.
 pub fn prepare(bin: &str) -> Result<()> {
     let count = ID_RANGE * ID_RANGES;
@@ -688,6 +823,64 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_wrapper_an_older_umpio_wrote_gets_todays_flags_around_its_runsc() {
+        let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
+                   --overlay2=none \"$@\"\n";
+        assert_eq!(
+            super::rewritten(old),
+            Some(super::runsc_wrapper("/usr/bin/runsc"))
+        );
+        assert_eq!(super::rewritten(&super::runsc_wrapper("/opt/runsc")), None);
+        assert_eq!(super::rewritten("#!/bin/sh\necho mine\n"), None);
+    }
+
+    #[test]
+    fn a_wrapper_setup_wrote_here_is_rewritten_once_and_the_users_own_runsc_never() {
+        use crate::paths::Paths;
+        use crate::runtime::{Flavor, Runtime};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = |name: &str| Paths {
+            config: tmp.path().join(name).join("config"),
+            data: tmp.path().join(name).join("data"),
+        };
+        let local = Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: None,
+            api: None,
+        };
+        let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
+                   --overlay2=none \"$@\"\n";
+        let ours = paths("ours");
+        std::fs::create_dir_all(&ours.data).unwrap();
+        let wrapper = ours.data.join(shared::identity::RUNSC_WRAPPER);
+        std::fs::write(&wrapper, old).unwrap();
+        let at = wrapper.to_str().unwrap();
+        super::current_wrapper(&ours, &local, at).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&wrapper).unwrap(),
+            super::runsc_wrapper("/usr/bin/runsc")
+        );
+        assert_eq!(
+            std::fs::read_to_string(super::wrapper_flags(&ours)).unwrap(),
+            super::RUNSC_FLAGS
+        );
+        // Once its flags are recorded, the wrapper isn't read again.
+        std::fs::write(&wrapper, old).unwrap();
+        super::current_wrapper(&ours, &local, at).unwrap();
+        assert_eq!(std::fs::read_to_string(&wrapper).unwrap(), old);
+
+        let theirs = paths("theirs");
+        let runsc = tmp.path().join("runsc");
+        std::fs::write(&runsc, old).unwrap();
+        for at in [runsc.to_str().unwrap(), &super::runsc_path()] {
+            super::current_wrapper(&theirs, &local, at).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&runsc).unwrap(), old);
+        assert!(!theirs.data.exists());
+    }
+
+    #[test]
     fn the_vm_gets_half_the_hosts_memory_from_4_to_16_gib() {
         let gib = |host: u64| super::half_memory_mib(host * 1024) / 1024;
         assert_eq!(gib(6), 4);
@@ -759,6 +952,23 @@ mod tests {
         assert_eq!(super::parse_machines(b"[]").unwrap(), []);
         assert!(super::parse_machines(b"").is_none());
         assert!(super::parse_machines(b"Error: cannot connect").is_none());
+    }
+
+    #[test]
+    fn wsl_keeps_podmans_settings_and_gives_umpios_vm_none_of_windows() {
+        let podman = "[user]\ndefault=user\n\n[automount]\noptions = \"metadata\"\n\
+                      [Interop]\nenabled=true\n[boot]\nsystemd=true\n";
+        let sealed = super::wsl_sealed(podman);
+        assert_eq!(
+            sealed,
+            "[user]\ndefault=user\n\n[boot]\nsystemd=true\n\n\
+             [automount]\nenabled = false\nmountFsTab = false\n\n\
+             [interop]\nenabled = false\nappendWindowsPath = false\n\n\
+             [gpu]\nenabled = false\n"
+        );
+        // Sealed once, it stays as it is: no restart on the next `setup`.
+        assert_eq!(super::wsl_sealed(&sealed), sealed);
+        assert!(super::wsl_sealed("").starts_with("[automount]\n"));
     }
 
     #[test]

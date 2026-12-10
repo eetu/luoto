@@ -804,7 +804,8 @@ pub(super) enum ShareCmd {
     ///
     /// A folder of this machine, another env (its /workspace) or a folder under that
     /// (`api:/workspace/app`). Each change appears as it settles and the env's file watchers
-    /// see it; nothing written at /shares goes back.
+    /// see it; nothing written at /shares goes back. With `--mount`, the env reads and writes
+    /// a folder of this machine itself.
     Add {
         /// A folder (inside your home folder, not a secret one such as ~/.ssh, or on a disk),
         /// an env, or `<env>:/workspace/<folder>`.
@@ -819,6 +820,10 @@ pub(super) enum ShareCmd {
         /// Leave out what this glob names too (repeatable).
         #[arg(long, value_name = "GLOB")]
         exclude: Vec<String>,
+        /// Mount the folder instead: the env reads and writes it itself, nothing copied
+        /// and nothing held back (a folder of this machine).
+        #[arg(long, conflicts_with_all = ["include", "exclude"])]
+        mount: bool,
     },
     /// List each share's source again now.
     Sync {

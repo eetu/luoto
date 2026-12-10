@@ -20,12 +20,11 @@ pub async fn serve(vault: Arc<Vault>, channels: Arc<Channels>, listener: UnixLis
         let channels = channels.clone();
         tokio::spawn(async move {
             let (mut r, mut w) = stream.into_split();
-            let buf = match read_request(&mut r).await {
-                Ok(b) => b,
-                Err(_) => return,
-            };
-            let resp = match serde_json::from_slice::<VaultCtl>(&buf) {
-                Ok(op) => dispatch(&vault, &channels, op),
+            let resp = match read_request(&mut r).await {
+                Ok(buf) => match serde_json::from_slice::<VaultCtl>(&buf) {
+                    Ok(op) => dispatch(&vault, &channels, op),
+                    Err(e) => CtlResponse::err(format!("bad request: {e}")),
+                },
                 Err(e) => CtlResponse::err(format!("bad request: {e}")),
             };
             let mut out = serde_json::to_vec(&resp).unwrap_or_default();
