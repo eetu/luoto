@@ -26,7 +26,7 @@ jobs:
   # docs/, other markdown), LICENSE and packaging/ run nothing but ci-gate. A scheduled or
   # manual run runs every job.
   #
-  # Frontend, Integration and E2E also skip when they already passed on these very inputs:
+  # Frontend, Integration and each E2E also skip when they already passed on these very inputs:
   # each saves a marker keyed by a hash of the files its filter names, and a later push to
   # the pull request that leaves them as they were finds it. The weekly run ignores markers.
   changes:
@@ -49,9 +49,14 @@ jobs:
         || (steps.filter.outputs.e2e == 'true'
         && (steps.e2e-podman.outputs.cache-hit != 'true'
         || steps.e2e-docker.outputs.cache-hit != 'true')) }}
+      windows: >-
+        ${{ github.event_name != 'pull_request'
+        || (steps.filter.outputs.windows == 'true'
+        && steps.windows.outputs.cache-hit != 'true') }}
       frontend-key: ${{ steps.keys.outputs.frontend }}
       integration-key: ${{ steps.keys.outputs.integration }}
       e2e-key: ${{ steps.keys.outputs.e2e }}
+      windows-key: ${{ steps.keys.outputs.windows }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -93,6 +98,15 @@ jobs:
               - tools/**
               - image/**
               - Containerfile
+            windows:
+              - *workflow
+              - *cargo
+              - *boundary
+              - cli/**
+              - tools/**
+              - image/**
+              - Containerfile
+              - .github/workflows/windows-e2e.yaml
       # The same files as the filters above, hashed: a job's marker key.
       - id: keys
         if: github.event_name == 'pull_request'
@@ -101,6 +115,7 @@ jobs:
             echo "frontend=passed-frontend-$FRONTEND"
             echo "integration=passed-integration-$INTEGRATION"
             echo "e2e=passed-e2e-$E2E"
+            echo "windows=passed-windows-$WINDOWS"
           } >>"$GITHUB_OUTPUT"
         env:
           FRONTEND: ${{ hashFiles('.github/workflows/ci.yaml', 'frontend/**') }}
@@ -110,6 +125,10 @@ jobs:
           E2E: >-
             ${{ hashFiles('.github/workflows/ci.yaml', 'Cargo.toml', 'Cargo.lock', 'shared/**',
             'gate/**', 'vault/**', 'cli/**', 'tools/**', 'image/**', 'Containerfile') }}
+          WINDOWS: >-
+            ${{ hashFiles('.github/workflows/ci.yaml', 'Cargo.toml', 'Cargo.lock', 'shared/**',
+            'gate/**', 'vault/**', 'cli/**', 'tools/**', 'image/**', 'Containerfile',
+            '.github/workflows/windows-e2e.yaml') }}
       - id: frontend
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -138,6 +157,14 @@ jobs:
           path: .passed
           key: ${{ steps.keys.outputs.e2e }}-docker
           lookup-only: true
+      - id: windows
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .passed
+          key: ${{ steps.keys.outputs.windows }}
+          lookup-only: true
+          enableCrossOsArchive: true
 
   frontend:
     name: Frontend
@@ -373,6 +400,16 @@ jobs:
           $rt network inspect umpio-dev-ci-out || true
           $rt info 2>/dev/null | grep -i -E 'networkbackend|pasta|slirp|rootless' || true
 
+  # Mounted folders on Windows (windows-e2e.yaml), beside the Rust jobs rather than after
+  # them: it is the longest job.
+  windows:
+    name: E2E (windows)
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    uses: ./.github/workflows/windows-e2e.yaml
+    with:
+      passed-key: ${{ github.event_name == 'pull_request' && needs.changes.outputs.windows-key || '' }}
+
   # A branch named for a version is a release: what its tag's release reads agrees with it.
   release:
     name: Release check
@@ -409,7 +446,7 @@ jobs:
   ci-gate:
     name: CI gate
     if: always()
-    needs: [changes, frontend, rust, rust-macos, integration, e2e, release]
+    needs: [changes, frontend, rust, rust-macos, integration, e2e, windows, release]
     runs-on: ubuntu-latest
     steps:
       - name: Every job that ran passed

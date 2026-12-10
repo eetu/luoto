@@ -198,7 +198,7 @@ runs one suite on Linux, macOS and Windows.
   link made here reads back as its target, `/` between names.
 - **Untested:** a cloud file not on disk (OneDrive's) is listed as a file, and reading it is
   the cloud filter's to answer. The end-to-end test runs on GitHub's `windows-2025` (WSL2
-  through nested virtualization), by hand (`windows-e2e.yaml`).
+  through nested virtualization) in CI (`windows-e2e.yaml`).
 
 ## SELinux
 
