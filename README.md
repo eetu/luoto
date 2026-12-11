@@ -47,8 +47,10 @@ umpio pull                      # its changes back here, reviewed first
 - [Guides](docs/guides/README.md): one task at a time
 - [Commands](docs/commands.md): every command, by what you want to do
 - [How it works](docs/how-it-works.md): the gate, the vault, platforms and limits
-- [Agents](docs/agents.md): Claude Code, Codex, OpenCode, Copilot CLI and Antigravity CLI
+- [Agents](docs/agents.md): what each agent and provider reaches, is denied, and what is
+  verified
 - [Configuration](docs/configuration.md): the env's file and `config.toml`
+- [Projects](docs/projects.md): the team's `umpio.toml`, folders and remotes
 - [SECURITY.md](SECURITY.md): the threat model
 - [CLAUDE.md](CLAUDE.md): the repo's map, for working on umpio
 

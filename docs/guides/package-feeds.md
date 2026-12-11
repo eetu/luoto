@@ -50,7 +50,7 @@ as Code.
   feed's IDs, not their names.
 - A package the feed stores downloads from Azure Storage, at a signed URL on a host of its
   own. The gate lets the env reach only the URL the feed sent it to, for reads, for ten
-  minutes ([SECURITY.md](../../SECURITY.md#what-holds-the-line)).
+  minutes ([SECURITY.md](../../SECURITY.md#storage-redirects)).
 - A feed with upstream sources (PyPI, npm, NuGet, Maven, crates.io) passes their packages
   through. The first install of one the feed hasn't stored yet saves it into the feed, which
   takes the **Feed and Upstream Reader (Collaborator)** role on the feed; with Reader it
