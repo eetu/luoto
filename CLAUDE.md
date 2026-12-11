@@ -25,8 +25,8 @@ image/       umpio-base dev image
 docs/        first-session.md, configuration.md, projects.md, how-it-works.md, install.md
              (the reference), agents.md (per-agent facts), guides/ (task by task), examples/,
              design/ (designs and their measurements), screenshots/,
-             logo/ (README header; its Inter is a subset of the letters it uses, so new text
-             needs a new subset)
+             logo/ (README header, edited in nib with `just logo` and its `nib-local` MCP; its
+             Inter is a subset of the letters it uses, so new text needs a new subset)
 packaging/   Homebrew/Scoop templates + render.sh (release steps in its README)
 install.sh   curl-pipe installer
 integration/ spawned gate + vault against wiremock (`just it`)

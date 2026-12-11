@@ -214,3 +214,9 @@ shots *args: ui-build
     export UMPIO_BIN="$umpio" UMPIO_SHOT_ENV=demo
     mkdir -p docs/screenshots
     cd frontend && {{yarn}} shots {{args}}
+
+# A Claude Code session serves the folder too while it runs (`nib-local` in .mcp.json). The two
+# variants differ only in colours: an edit to one goes in the other too.
+# The README's logo in nib, an SVG editor, at http://127.0.0.1:3062/.
+logo:
+    npx -y @anarkisti/nib@^0.2.1 serve docs/logo

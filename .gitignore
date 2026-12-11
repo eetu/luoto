@@ -10,3 +10,6 @@ __pycache__/
 # Claude Code: worktrees and personal settings stay local; .claude/workflows is shared
 .claude/worktrees/
 .claude/settings.local.json
+
+# nib's state beside the logo (`just logo`, `nib-local`), rebuilt from the SVGs
+.nib/

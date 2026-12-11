@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "nib-local": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@anarkisti/nib@^0.2.1", "mcp", "docs/logo"]
+    }
+  }
+}
