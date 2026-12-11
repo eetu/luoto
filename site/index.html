@@ -7,7 +7,7 @@
     <title>umpio: a sandbox for dependencies and coding agents that feels local</title>
     <meta
       name="description"
-      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only the hosts you allowed, with your tokens in a vault outside it."
+      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only allowed hosts, with the tokens you give umpio in a vault outside it."
     />
     <link rel="canonical" href="https://umpio.dev/" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -24,7 +24,7 @@
     />
     <meta
       property="og:description"
-      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only the hosts you allowed, with your tokens in a vault outside it."
+      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only allowed hosts, with the tokens you give umpio in a vault outside it."
     />
     <meta property="og:image" content="https://umpio.dev/og.png" />
     <meta property="og:image:type" content="image/png" />
@@ -41,7 +41,7 @@
     />
     <meta
       name="twitter:description"
-      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only the hosts you allowed, with your tokens in a vault outside it."
+      content="Dev sandboxes that contain supply-chain attacks: each project runs in a container that reaches only allowed hosts, with the tokens you give umpio in a vault outside it."
     />
     <meta name="twitter:image" content="https://umpio.dev/og.png" />
     <meta
@@ -164,8 +164,8 @@
           <section class="halo-card">
             <h3>It sees only the project.</h3>
             <p>
-              The project is copied in, with any folder you share; your home folder, SSH keys and
-              other repositories stay on your machine.
+              The project is copied in, or mounted if you choose, with any folder you share; your
+              home folder, SSH keys and other repositories stay on your machine.
             </p>
           </section>
           <section class="halo-card">
@@ -179,11 +179,8 @@
           <section class="halo-card">
             <h3>Your tokens stay outside it.</h3>
             <p>
-              Agent, git and cloud tokens stay in a vault outside the sandbox; the gate adds them
-              to the requests you allowed, and code inside sees placeholders. A git token over
-              HTTPS clones and pushes only the repositories you named. A secret is inside only
-              where you put it there: a variable the code reads, an agent you log in inside, what
-              a cloud identity reads.
+              The agent, git and cloud tokens you give umpio stay in a vault outside the sandbox;
+              the gate adds them to the requests you allowed, and code inside sees placeholders.
             </p>
           </section>
         </div>
@@ -285,11 +282,15 @@ umpio down                      <span class="note"># stop it; `umpio up` brings 
         <ul class="links">
           <li>
             <a href="https://github.com/umpio/umpio#readme">README</a>
-            <span>the overview, day-to-day commands, agents</span>
+            <span>the overview and getting started</span>
           </li>
           <li>
-            <a href="https://github.com/umpio/umpio#guides">Guides</a>
+            <a href="https://github.com/umpio/umpio/tree/main/docs/guides">Guides</a>
             <span>step by step, for a task</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/commands.md">Commands</a>
+            <span>every command, by what you want to do</span>
           </li>
           <li>
             <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md">How it works</a>
@@ -310,7 +311,7 @@ umpio down                      <span class="note"># stop it; `umpio up` brings 
             <span>hosts, credentials and what is verified, per agent</span>
           </li>
           <li>
-            <a href="https://github.com/umpio/umpio#limits">Limits</a>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md#limits">Limits</a>
             <span>what it doesn't do</span>
           </li>
           <li>

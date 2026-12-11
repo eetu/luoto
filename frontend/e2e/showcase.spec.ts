@@ -9,7 +9,7 @@ import { Reel } from "./reel";
 // The docs' screenshots, taken from a real `umpio ui` and env (`just shots` provides both): a
 // request blocked, allowed from the UI and through on the retry; a credential the sandbox
 // never sees, injected by the gate from the vault; a shell in the env, where the gate's answer
-// to a host no rule allows names the request that works; and the README's animation, a tool
+// to a host no rule allows names the request that works; and the animation in commands.md, a tool
 // the shell asks for, approved and installed from the UI.
 const url = process.env.UMPIO_UI_URL;
 const bin = process.env.UMPIO_BIN ?? "umpio";
@@ -36,11 +36,11 @@ const fetchInside = (target: string) =>
     target,
   ]).toString();
 
-// The README shows the release: the page is told it is `umpio`, whichever build runs it, and
+// The docs show the release: the page is told it is `umpio`, whichever build runs it, and
 // the env's folder (a temporary one of this machine's) where a project's would be. The vault
 // is shared by every env on this machine, not just this UMPIO_HOME's: the page gets it (the
 // overview's and the vault view's) with only this env's rows and the demo secret's ref, so no
-// real env names or secret refs reach the README.
+// real env names or secret refs reach the docs.
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/overview", async (route) => {
     const response = await route.fetch();

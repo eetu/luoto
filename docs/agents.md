@@ -10,6 +10,14 @@ Status: run with a real account for Claude Code and Antigravity CLI (its login i
 Gemini API key is untested); installed only for OpenCode and Codex; untested for Copilot CLI
 ([ROADMAP.md](../ROADMAP.md)).
 
+| agent                         | command    | credential                                                  |
+| ----------------------------- | ---------- | ----------------------------------------------------------- |
+| Claude Code                   | `claude`   | Claude subscription token (`claude setup-token`) or API key |
+| OpenCode                      | `opencode` | Anthropic, OpenAI, OpenRouter or Gemini API key             |
+| Codex                         | `codex`    | OpenAI API key, or a ChatGPT login inside                   |
+| GitHub Copilot CLI (untested) | `copilot`  | fine-grained token with Copilot Requests                    |
+| Antigravity CLI               | `agy`      | Google account, signed in inside the env                    |
+
 ## How an agent is set up
 
 `umpio agent add <agent>` (or the first `umpio agent run <agent>`) adds the agent to the env's
@@ -38,6 +46,10 @@ Model and effort, credentials without the prompt and your own settings in every 
 
 `--yolo` maps to the agent's own flag for skipping permission prompts, where it has one. The
 sandbox is the boundary, so the prompts guard nothing it doesn't.
+
+After its first run the agent's command (`claude`, `codex`, …) works in any terminal of the
+env, an editor's included. When a session ends, as when a `umpio shell` does, what the gate
+denied meanwhile is listed. `umpio agent list --available` shows every agent and provider.
 
 ## Credentials
 

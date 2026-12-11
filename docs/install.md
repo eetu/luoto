@@ -2,6 +2,16 @@
 
 The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
 
+| platform                                     | install                                                                                            |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| macOS, Linux                                 | `curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh \| sh`                   |
+| macOS, Linux (Homebrew)                      | `brew install umpio/tap/umpio` (a full name trusts that formula only)                              |
+| Linux, no script                             | a `.tar.gz` from [Releases](https://github.com/umpio/umpio/releases), checked against `SHA256SUMS` |
+| from source                                  | `just link-dev`, then `umpio-dev setup --build` (a source build, below)                            |
+| Windows (Scoop; not yet verified end to end) | `scoop bucket add umpio https://github.com/umpio/scoop-umpio` then `scoop install umpio`           |
+
+Then `umpio setup`, once.
+
 The script installs into `~/.local/bin` without root, checks the download against the
 release's checksums and, with the GitHub CLI logged in, its build provenance. Every release
 carries checksums and build provenance (`gh attestation verify <file> --repo umpio/umpio`); its

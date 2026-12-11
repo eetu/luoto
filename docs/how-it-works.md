@@ -11,9 +11,9 @@ flowchart TB
       editor("editor and browser")
       cli("umpio CLI and UI<br/>secrets: 1Password,<br/>keyring, OpenBao")
     end
-    subgraph vm["umpio's VM (no host folders)"]
+    subgraph vm["umpio's VM with podman (no host folders)"]
       subgraph env["one env per project"]
-        dev("dev container<br/>gVisor, no route out<br/>tools, deps, agents")
+        dev("dev container<br/>no route out<br/>tools, deps, agents")
         gate("gate<br/>policy, inspection<br/>adds credentials")
       end
       vault("vault<br/>secrets in<br/>memory only")
@@ -34,16 +34,25 @@ flowchart TB
   class umpio canvas
 ```
 
+- **It sees only the project.** The project is copied in, or mounted if you choose
+  (`--mount`), with any folder you share; your home folder, SSH keys and other repositories
+  stay on your machine.
+- **Your tokens stay outside it.** The tokens you give umpio stay in the vault; the gate adds
+  them to the requests you allowed, and code inside sees placeholders. A git token goes only
+  to the repositories you named, but a GitHub token (not an App) on GraphQL reaches whatever
+  the token does. Secrets get inside as a variable the code reads, an agent logged in inside
+  (by default when it was added without a terminal), or what a cloud identity reads.
 - **Default deny.** The sandbox has no route out. HTTP(S) leaves only through the env's gate,
   which applies per-host, per-method, per-path rules; read-only is enforced (a `PUT` to a
-  registry you allowed for reads is refused). The other ways out pass through uninspected:
-  tunnels you grant (`umpio allow --tunnel`) and git over SSH to the hosts an SSH credential
-  names.
+  registry you allowed for reads is refused). A new env reads Debian's mirrors, GitHub,
+  GitHub's release downloads and toolchain servers (its default presets). The other ways out
+  pass through uninspected: tunnels you grant (`umpio allow --tunnel`) and git over SSH to the
+  hosts an SSH credential names. The gate inspects HTTP/2, gRPC included, as it does
+  HTTP/1.1, over TLS or without.
 - **Every attempt is visible.** The UI and `umpio egress` show each host the sandbox tried to
   reach (allowed, blocked, or only looked up) with a one-click scoped allow.
-- **Agents know where they are.** Claude Code, OpenCode, Codex, Copilot CLI and Antigravity
-  CLI get a briefing and an MCP server: they can see the policy and ask you for access instead
-  of guessing.
+- **Agents know where they are.** [Agents](agents.md) get a briefing and an MCP server: they
+  can see the policy and ask you for access instead of guessing.
 
 [SECURITY.md](../SECURITY.md) has the threat model: what holds and what doesn't.
 
@@ -91,7 +100,30 @@ the vault's published socket under the env's name. umpio picks the NAT networks'
 `container` would pick from 192.168.64.0/24 on, where your Mac's own network can be.
 Connections under a rule with private access (`umpio allow --private`) leave from your Mac
 the same way, through the watcher, public addresses too, so hosts behind a VPN on your Mac
-connect whenever it is up. What doesn't run there is under Limits in the [README](../README.md#limits).
+connect whenever it is up. What doesn't run there is under [Limits](#limits).
 
 With podman and Docker, each gate mounts one folder of the vault's socket volume, its env's,
 and asks the vault over the socket in it; gates share no network with each other or the vault.
+
+## Limits
+
+- Outside HTTP(S), only tunnel rules (`umpio allow --tunnel`) and git over SSH to
+  `[credentials.ssh]` hosts leave an env. Run databases inside the dev container. Open egress
+  covers HTTP(S) only.
+- No Docker-in-Docker.
+- The gate holds up to 1024 connections per env, and 100 streams on each HTTP/2 connection.
+  It closes a request whose response hasn't started 10 minutes after it was sent, a response
+  that sends nothing for 5 minutes, and a tunnel or websocket after an hour without traffic;
+  a gRPC call gets the hour for both. A rule's `idle`
+  (`umpio allow k8s.example.com --idle 2h`, at most 24h) gives its host that long instead, for
+  long polls such as `kubectl logs -f`.
+- With podman on macOS and Windows, the VM's disk is a file on yours (up to 100 GB, podman's
+  default) that grows as images, toolchains and workspaces fill it and doesn't shrink by
+  itself; a full one stops every env. On Apple's `container`, images and volumes are files on
+  your Mac's disk. `umpio doctor` shows how full it is, and `umpio prune` gives back what
+  superseded images take. `up` and the UI warn under 10 GB free and the background watcher
+  under 10 GB and 3 GB; each time the VM's disk has grown 10 GB (or a tenth of it), the
+  watcher, `up` and `down` say so, naming the env's biggest build folders.
+- On Apple's `container` ([Platforms](#platforms)): an env's egress history shows only while
+  its gate runs, and a volume attaches to one running container at a time, so refilling the
+  tools volume stops the dev container briefly.

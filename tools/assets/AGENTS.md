@@ -36,8 +36,8 @@ env's name and its current rules.
   placeholders that work nowhere; the gate adds the real one on the subscriptions, key vaults
   and storage accounts the user named. A 403 from Azure itself (`AuthorizationFailed`) is the
   identity's Azure role, which only the user can change. It reads only unless the user granted
-  write; role assignments and template deployments are refused even then (the gate's 403 says
-  so). terraform under read access needs `resource_provider_registrations = "none"` and
+  write; role assignments and template deployments need a grant of their own (the gate's 403
+  says so). terraform under read access needs `resource_provider_registrations = "none"` and
   `storage_use_azuread = true`, and `use_msi` with `use_azuread_auth` in an azurerm backend.
 - **Cloud APIs.** `HCLOUD_TOKEN`, `UPCLOUD_TOKEN`, `DIGITALOCEAN_*TOKEN` and
   `CLOUDFLARE_API_TOKEN` are placeholders too: use the CLIs and terraform as they are, never
@@ -45,10 +45,11 @@ env's name and its current rules.
   unless the user set `write = true` for that cloud; a write the gate refuses means asking the
   user, not working around it.
 - **Writes.** Remote writes only work where the user granted them (for example pushing
-  feature branches to one GitHub repository). Protected branches, tags, deleting a branch,
-  push options (`git push -o`), merging a pull request, releases, workflow files and starting,
-  rerunning or cancelling a GitHub Actions run are off-limits: a pull request you open waits
-  for the user. A branch whose commits change a workflow is pushed by the user from the host:
+  feature branches to one GitHub repository). Protected branches, deleting a branch, push
+  options (`git push -o`), merging a pull request, releases, workflow files and starting,
+  rerunning or cancelling a GitHub Actions run are off-limits, and so are tags and auto-merge
+  (`gh pr merge --auto`) unless the user allowed them: a pull request you open waits for the
+  user. A branch whose commits change a workflow is pushed by the user from the host:
   commit it on top of the remote's branch, if it has one (fetch first), then
   `sandbox request --push <branch> --reason "<why>" --wait`; they review it, and exactly that
   commit is pushed, never forced. Runs, their logs and artifacts are readable (`gh run view --log`,

@@ -1,8 +1,8 @@
 # Guides
 
-Step by step, for a task; the reference is [configuration](../configuration.md),
-[projects and repositories](../projects.md) and [agents.md](../agents.md), and the
-[README](../../README.md) has the overview.
+Step by step, for a task; the reference is [commands](../commands.md),
+[configuration](../configuration.md), [projects and repositories](../projects.md) and
+[agents.md](../agents.md), and the [README](../../README.md) has the overview.
 
 - [Changing an env](changing-an-env.md): another repo, for you or the team, a token the
   remote refused, a host, a variable, a folder, the container, each a command.
