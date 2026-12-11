@@ -143,8 +143,9 @@ controls the repository or account (`FORBIDDEN_GITHUB_PERMISSIONS` in
 
 A workflow change leaves only through you: `sandbox request --push` asks, umpio brings the
 commits here, shows what they change under `.github/` as computed here, and on your yes pushes
-exactly that commit with your own git, never forced, never to a protected branch. The env never
-holds a credential that writes workflows. The commit is the sandbox's, so read it as one.
+exactly that commit with your own git: one branch, never forced, never a tag, a protected branch
+or the remote's default ([Workflow changes](docs/guides/workflow-push.md)). The env never holds
+a credential that writes workflows. The commit is the sandbox's, so read it as one.
 
 The gate is a guard-rail: configure branch rulesets on GitHub too. GraphQL names no repository
 in its path, so with a token (not an App) it reaches what the token does, unlisted repositories
@@ -314,8 +315,8 @@ here, outside the sandbox. Mount a folder only into an env you trust with it; a 
 brings nothing back.
 
 The watcher serves the folder over `exec`. Its server never follows a link, never leaves the
-folder, ignores owner changes, makes no device, FIFO or socket, and answers within a deadline.
-The client that mounts it needs `SYS_ADMIN`: on podman and Docker in a helper container with no
+folder and makes no device, FIFO or socket. The client takes an owner change as done, so none
+reaches the server, and waits at most 30 seconds for any answer. The client that mounts it needs `SYS_ADMIN`: on podman and Docker in a helper container with no
 network and only `SYS_ADMIN` and `DAC_OVERRIDE`, on Apple's `container` in the env's own VM,
 under Sysbox in the dev container's user namespace. On Docker, starting a helper also runs a
 privileged container of umpio's tools image, with no network. A mount ends before the env's

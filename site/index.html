@@ -154,10 +154,10 @@
 
         <h2 id="why">Why</h2>
         <p>
-          A malicious package runs with everything you have. Its install script can read
-          <code>~/.ssh</code>, your cloud and registry tokens and your other repos, send them
-          anywhere, and use a token of yours to publish itself further. Coding agents run more
-          code, faster, often with their permission prompts off.
+          A malicious package runs with everything you have: its install script can read
+          <code>~/.ssh</code>, your tokens and your other repos, send them anywhere, and publish
+          itself further with your token. Coding agents run more code, faster, often with their
+          permission prompts off.
         </p>
         <p>umpio gives each project a sandbox where that doesn't work:</p>
         <div class="three">
@@ -186,17 +186,13 @@
         </div>
         <p>
           You keep working as usual: your editor attaches over SSH, dev servers answer at
-          localhost, agents run with their
-          permission prompts off because the sandbox is the boundary, and work leaves by
-          <code>git push</code> or a reviewed <code>umpio pull</code>. Agents know they're in a
-          sandbox: through an MCP server they ask for a host, an install or a variable, and
-          you approve.
+          localhost, and work leaves by <code>git push</code> or a reviewed
+          <code>umpio pull</code>. Agents ask you for a host, an install or a variable through an
+          MCP server.
         </p>
         <p>
-          Setting up takes no list of tools. <code>umpio init</code> reads the project's own
-          version files (<code>.node-version</code>, <code>rust-toolchain.toml</code>, a
-          <code>package.json</code>'s package manager, …) and proposes its toolchains and package
-          registries; <code>umpio up</code> installs them in the env, with the gate open to each
+          <code>umpio init</code> proposes toolchains and registries from the project's own
+          version files, and <code>umpio up</code> installs them with the gate open to each
           install's hosts only while it runs.
         </p>
 
@@ -215,46 +211,20 @@
             </picture>
           </div>
           <figcaption>
-            A shell in the env lacks a tool and asks for it with <code>sandbox request</code>, as
-            an agent would. You approve it in <code>umpio ui</code> and watch it install; the env's
-            config keeps it for every container after.
+            A shell in the env asks for a tool it lacks, and you approve it in
+            <code>umpio ui</code>.
           </figcaption>
         </figure>
 
         <h2 id="install">Install</h2>
         <div class="halo-card card-text">
-          <dl class="install">
-            <dt>macOS, Linux</dt>
-            <dd>
-              <pre><code>curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh | sh</code></pre>
-            </dd>
-            <dt>macOS, Linux <small>Homebrew</small></dt>
-            <dd>
-              <pre><code>brew install umpio/tap/umpio</code></pre>
-            </dd>
-            <dt>Linux, no script</dt>
-            <dd>
-              a <code>.tar.gz</code> from
-              <a href="https://github.com/umpio/umpio/releases">Releases</a>, checked against
-              <code>SHA256SUMS</code>
-            </dd>
-            <dt>Windows <small>Scoop; not yet verified end to end</small></dt>
-            <dd>
-              <pre><code>scoop bucket add umpio https://github.com/umpio/scoop-umpio
-scoop install umpio</code></pre>
-            </dd>
-            <dt>From source</dt>
-            <dd>
-              <a href="https://github.com/umpio/umpio/blob/main/docs/install.md">source builds</a>
-            </dd>
-          </dl>
-          <p>Then, once:</p>
+          <p>
+            It needs a container runtime: Apple's <code>container</code>, podman or Docker. Once
+            installed, run:
+          </p>
           <pre><code>umpio setup</code></pre>
           <p>
-            It finds the container runtime you have installed, asks which to use when there are
-            several, and gets the images. With none, it lists the ones it supports and their
-            install pages.
-            Updates, tab completion and checking a download:
+            Other ways to install, updates and checking a download:
             <a href="https://github.com/umpio/umpio/blob/main/docs/install.md">Install details</a>.
           </p>
         </div>
@@ -262,28 +232,21 @@ scoop install umpio</code></pre>
         <h2 id="start">Getting started</h2>
         <div class="halo-card card-text">
           <pre><code>cd ~/dev/my-app
-umpio init                      <span class="note"># an env for this folder, from the toolchains its files name</span>
-umpio agent add claude          <span class="note"># installs Claude Code; asks for its credential</span>
-umpio agent run claude --yolo   <span class="note"># it works inside; the sandbox is the boundary</span>
-umpio open                      <span class="note"># your editor over SSH (or `umpio shell`)</span>
-umpio ui                        <span class="note"># what the env reached and what the gate blocked</span>
-umpio pull                      <span class="note"># bring files back when you need them here</span>
-umpio down                      <span class="note"># stop it; `umpio up` brings it back</span></code></pre>
+umpio init                      <span class="note"># an env for this folder</span>
+umpio agent run claude --yolo   <span class="note"># Claude Code works inside; the sandbox is the boundary</span>
+umpio open                      <span class="note"># your editor over SSH</span>
+umpio ui                        <span class="note"># what it reached and what was blocked</span>
+umpio pull                      <span class="note"># its changes back here, reviewed first</span></code></pre>
           <p>
             <a href="https://github.com/umpio/umpio/blob/main/docs/first-session.md"
               >A first session</a
             >
-            goes through it step by step: credentials that stay outside the env, ports, what it
-            reached, a pull request.
+            goes from a folder to a pull request, step by step.
           </p>
         </div>
 
         <h2 id="more">Read more</h2>
         <ul class="links">
-          <li>
-            <a href="https://github.com/umpio/umpio#readme">README</a>
-            <span>the overview and getting started</span>
-          </li>
           <li>
             <a href="https://github.com/umpio/umpio/tree/main/docs/guides">Guides</a>
             <span>step by step, for a task</span>
@@ -294,21 +257,25 @@ umpio down                      <span class="note"># stop it; `umpio up` brings 
           </li>
           <li>
             <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md">How it works</a>
-            <span>the gate, the vault, the sandbox, platforms</span>
+            <span>the gate, the vault, platforms and limits</span>
           </li>
           <li>
-            <a href="https://github.com/umpio/umpio/blob/main/SECURITY.md">Threat model</a>
-            <span>what holds and what doesn't</span>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/agents.md">Agents</a>
+            <span>what each agent and provider reaches, is denied, and what is verified</span>
           </li>
           <li>
             <a href="https://github.com/umpio/umpio/blob/main/docs/configuration.md"
               >Configuration</a
             >
-            <span>credentials, rules, toolchains, shells and editors</span>
+            <span>the env's file and <code>config.toml</code></span>
           </li>
           <li>
-            <a href="https://github.com/umpio/umpio/blob/main/docs/agents.md">Agents</a>
-            <span>hosts, credentials and what is verified, per agent</span>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/projects.md">Projects</a>
+            <span>the team's <code>umpio.toml</code>, folders and remotes</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/SECURITY.md">Threat model</a>
+            <span>what holds and what doesn't</span>
           </li>
           <li>
             <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md#limits">Limits</a>

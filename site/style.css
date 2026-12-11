@@ -261,31 +261,6 @@ pre .note {
   color: var(--halo-text-muted);
 }
 
-.install {
-  display: grid;
-  grid-template-columns: 13rem minmax(0, 1fr);
-  gap: 0.75rem 1.5rem;
-  align-items: center;
-  margin: 0 0 1rem;
-}
-
-.install dt {
-  font-family: var(--halo-font-heading);
-  font-size: 0.95rem;
-}
-
-.install dt small {
-  display: block;
-  color: var(--halo-text-muted);
-  font-size: 0.85rem;
-}
-
-.install dd {
-  margin: 0;
-  min-width: 0;
-  font-size: 0.95rem;
-}
-
 .card-text > :last-child {
   margin-bottom: 0;
 }
@@ -342,15 +317,6 @@ footer p {
 }
 
 @media (max-width: 640px) {
-  .install {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 0.35rem;
-  }
-
-  .install dd {
-    margin-bottom: 0.75rem;
-  }
-
   .halo-card {
     padding: 1.1em;
   }

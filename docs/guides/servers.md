@@ -1,9 +1,8 @@
 # Servers
 
-Code in an env can call a server outside it: an API running on this machine (speech or OCR on
-its GPU, a backend you are developing), on your network, or on the internet. Name it once and
-the gate lets the env reach its address and the paths you give, adding its token on the way
-out; the env never holds the token.
+Code in an env can call an API outside it: on this machine (speech or OCR on its GPU, a backend
+you are developing), on your network or on the internet. The gate lets the env reach its address
+and the paths you give, and adds its token on the way out: the env never holds the token.
 
 ```console
 $ umpio server add -e stt http://localhost:9000 --name ocr --path '/v1/**' --token keyring:umpio/ocr
@@ -20,74 +19,46 @@ paths = ["/v1/**"]              # what code may call; default: all under the url
 # methods = ["POST"]            # default: every method on these paths
 token = "keyring:umpio/ocr"     # any secret reference; none for a keyless server
 # header = "x-api-key"          # where the token goes; default `authorization: Bearer`
-# param = "key"                 # or in the query instead (`?key=`)
-# ws = true                     # websockets too (realtime, streaming)
-# placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
 
 [servers.whisper]
 url = "http://localhost:8080"
-api = ["openai"]                # a known API's endpoints instead of paths
+api = ["openai"]                # a known API's inference endpoints instead of paths
 ```
 
-`umpio server rm -e stt ocr` removes one. A running env takes a change at once. The flags
-match the keys: `--path`, `--method`, `--token`, `--header`, `--param`, `--ws`,
-`--placeholder-env NAME=value`, `--api`, `--private`.
+A running env takes a change at once, and `umpio server rm -e stt ocr` removes one. The other
+keys: [configuration](../configuration.md).
 
 ## What the gate allows
 
-Only the server's exact host and port, its paths and their methods; websockets only with
-`ws`. With neither `paths` nor `api`, everything under the address's path opens
-(`https://internal.example/ocr` opens `/ocr` and below; an address without a path, every path).
-Each server's token goes only to its own port, so servers on one host, each on its own port,
-each have their own token, and a keyless one beside a tokened one keeps the auth its client
-sends. One host and port is one server: an entry names all it serves. A token never shares a
-host and port with another credential (`[credentials.openai]` and a server on
-`api.openai.com` with a token are refused together).
-
-A response that says the token back never reaches the env; that holds for a websocket's
-handshake, but its messages after it pass unread, so `ws` on a server with a token trusts the
-server not to echo it.
+Only the server's host and port, on its paths and methods, and websockets only with `ws`. Its
+token goes to that port alone, and one host and port is one server.
 
 - **This machine:** the env calls it as `host.docker.internal`, and its token may go over plain
   HTTP, since the request never leaves the machine. On Linux the server must listen on this
   machine's address, not only on 127.0.0.1.
 - **Your network:** a private address, or a host name with `--private`. A token goes only over
   HTTPS.
-- **The internet:** HTTPS with a token. A token on every port and path of an internet host,
-  with the placeholder its client reads, is a [`[credentials.custom]`](env-vars.md) one. A
-  server on a model provider's own host (`api.openai.com`, `api.anthropic.com`) keeps that
-  provider's guards: a request asking the provider's servers to fetch a URL or call an MCP
-  server is refused, and `ws` is too, as the gate can't read websocket messages. Those come
-  with the provider's credential and `server_tools = true` ([agent settings](agent-settings.md)).
+- **The internet:** HTTPS with a token. A token on every path of a host, with the placeholder
+  its client reads, is a [`[credentials.custom]`](env-vars.md#tokens-the-code-never-sees).
+
+A server on a model provider's own host (`api.openai.com`, `api.anthropic.com`) keeps that
+provider's guards: a request asking the provider to fetch a URL or call an MCP server is
+refused, and so is `ws`, as the gate can't read websocket messages. The provider's credential
+with `server_tools = true` allows them ([agents](../agents.md#credentials)).
 
 ## Known APIs
 
-`api` names known APIs, each its whole inference interface: every endpoint that runs a
-model on what it is sent, and nothing that stores data or acts on the account. Its endpoints
-take only the API's methods (`methods` narrows them, never widens them); `paths` beside it
-open too, with every method unless `methods` says. Any other API works with `paths` alone, so
-an unknown kind of server needs nothing new; a known one is a file in
-`shared/apis/`.
+`api` opens a known API's inference endpoints, never what stores data or acts on the account
+([which](../configuration.md#servers)): an Ollama pull would reach a registry from your machine,
+past the gate. `umpio server add` names what stays closed. Any other API works with `paths`.
 
-| `api`       | opens (GET and POST)                                                         | stays closed                                                              |
-| ----------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `anthropic` | models, messages, token counting                                             | batches, files, skills, the admin API                                     |
-| `openai`    | models, chat, completions, responses, embeddings, audio, images, moderations | files, uploads, batches, fine-tuning, assistants, vector stores, realtime |
-| `ollama`    | chat, generate, embeddings, listing and showing models                       | pull, push, create, copy, delete, blobs                                   |
-
-What stays closed is where a server acts for the env beyond inference: a model pull or push
-reaches a registry from your machine, past the gate, and a delete removes your models.
-`umpio server add` names what stays closed; `--path '/**'` opens everything anyway, beside the
-API.
-
-Agents start on a server with `anthropic` or `openai` ([model servers](model-servers.md));
-Ollama's agents use its OpenAI-compatible endpoints, so an Ollama server for both is
-`api = ["openai", "ollama"]`. `umpio agent auth` finds the ones on this machine. A speech
-server (whisper.cpp's, faster-whisper behind an OpenAI-compatible API) is `api = ["openai"]`
-too: run it on this machine to use its GPU, which an env doesn't reach.
+A speech server (whisper.cpp, faster-whisper) is `api = ["openai"]` too: run it on this machine
+to use its GPU, which an env doesn't reach. Agents start on a server with `anthropic` or
+`openai` ([model servers](model-servers.md)), so an Ollama server for agents and for code that
+calls its own API is `api = ["openai", "ollama"]`.
 
 ## What it costs
 
-A server on this machine runs with your privileges, outside the VM: code in the env reaches
-its API, and with it the server's request parsing. Sandboxing it and keeping it up to date is
+A server on this machine runs with your privileges, outside the VM: code in the env reaches its
+API, and with it the server's request parsing. Sandboxing it and keeping it up to date is
 yours.

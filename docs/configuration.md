@@ -118,7 +118,12 @@ url = "http://localhost:9000" # as this machine reaches it; the env calls host.d
 paths = ["/v1/**"]            # what code may call; with neither this nor `api`, every path
 token = "keyring:umpio/ocr"   # added by the gate; none for a keyless server
 # api = ["openai"]            # a known API's inference endpoints: anthropic, openai, ollama
-# param = "key"               # the token in the query instead of `authorization: Bearer`
+# methods = ["GET", "POST"]   # default: every method, or GET and POST with only `api`
+# model = "qwen3-coder"       # the model agents use there unless their own `model` says
+# context = 131072            # its context window in tokens, for agents that can't tell
+# header = "x-api-key"        # the token as it is in this header, not `authorization: Bearer`
+# param = "key"               # the token in the query instead of a header
+# private = true              # its host name is on your network or VPN
 # ws = true                   # websockets too
 # placeholder_env = { OCR_API_KEY = "placeholder" }   # for a client that wants a key
 
@@ -267,9 +272,8 @@ names the credential to reload.
   requests, and `actions` only as `read` (runs, their logs and artifacts); Workflows, Secrets,
   Administration and the others that reach CI secrets or account settings are refused
   ([why](../SECURITY.md#github)).
-- A branch whose commits change a workflow reaches GitHub only through you: in the env,
-  `sandbox request --push <branch>` asks, and `umpio approve <id>` (or `umpio ui`) shows its
-  commits and what they change under `.github/`, then pushes it with your own git.
+- A branch whose commits change a workflow reaches GitHub only through you: [a workflow
+  change](guides/workflow-push.md).
 - GraphQL (`gh pr create`) goes with the first GitHub credential that may write, and allows the
   mutations in its `graphql_mutations`: by default `createPullRequest` and `updatePullRequest`;
   `enablePullRequestAutoMerge` lets `gh pr merge --auto` through. The others open pull requests

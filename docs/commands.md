@@ -145,7 +145,7 @@ listing them and one question.
 
 In an env, `sandbox status` shows the policy and `sandbox request` asks you for a host, a port
 or tunnel, a package or tool, a variable, or a push that changes a workflow
-([the agents' briefing](../tools/assets/AGENTS.md) has each form). Only you approve, on the host
+(`sandbox request --help` has each form). Only you approve, on the host
 ([notifications](configuration.md#notifications)).
 
 A request for a tool, approved in `umpio ui`:
