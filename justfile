@@ -173,7 +173,7 @@ casts *tapes:
     trap 'exit 130' INT TERM
     for tape in {{ if tapes == "" { "docs/casts/*.tape" } else { tapes } }}; do vhs "$tape"; done
 
-# The docs' screenshots and the README's animation from a real env and `umpio ui` (needs the
+# The docs' screenshots and animation from a real env and `umpio ui` (needs the
 # runtime and ffmpeg; leaves nothing behind). Arguments go to Playwright: `just shots -g tool`.
 # The env is `demo` in a throwaway UMPIO_HOME, run by the debug build (the `umpio-dev` instance);
 # it refuses to run if umpio-dev has an env `demo`, so its cleanup can't touch an env of yours. The

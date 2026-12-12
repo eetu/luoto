@@ -1,31 +1,27 @@
 # Agent settings
 
-How to set up the agents in your envs: their model and effort, the arguments they start with,
-their credentials without the prompt, and commits without AI attribution. Your own settings
-(theme, status line, instructions): [Your settings in every env](your-settings.md). A model
-server of yours instead of the cloud: [Model servers](model-servers.md).
-What is known of each agent (hosts, credentials, what is verified) is in
-[agents.md](../agents.md).
+An agent's model, effort and arguments, its credential without the questions, and commits
+without AI attribution. Your own settings for an agent (theme, instructions):
+[your settings in every env](your-settings.md); a model server instead of the cloud:
+[model servers](model-servers.md); what each agent takes: [agents.md](../agents.md).
 
 ## Model and effort
 
-Per env in its config, for a team in `umpio.toml`, or for every env that has the agent in
-`config.toml`; the closest setting wins:
+Per env in its file, for a team in `umpio.toml`, or for every env that has the agent in
+`config.toml`; the closest wins:
 
 ```toml
 [agents.claude]
 model = "opus"        # an alias or a model name
-effort = "medium"     # Claude: low, medium, high, xhigh; Codex adds minimal
+effort = "medium"     # each agent's values: agents.md
 ```
 
-`up` writes them into the agent's own user settings, so they are the default and
-`/model` or `/effort` in a session still changes them until the next `up`. Claude Code and
-Codex take both, OpenCode takes `model`. `config.toml` gives options only: it adds no agent to
-an env.
+`up` writes them into the agent's own settings, so `/model` or `/effort` in a session still
+changes them until the next `up`.
 
 ## Arguments
 
-Arguments for the agent's own command line, in the same places as `model`:
+In the same places as `model`:
 
 ```toml
 [agents.claude]
@@ -33,15 +29,12 @@ args = ["--tools", "Bash,Read,Edit"]   # every start through umpio: `agent run`,
 headless_args = ["--bare"]             # `umpio run` only, after `args`
 ```
 
-They follow the agent's command (for `umpio run`, where its command line takes options: after
-`run` for OpenCode, `exec` for Codex), and `umpio agent run claude -- …` or
-`umpio run … -- …` adds more for one start. `claude` typed in a shell starts without them.
-Claude Code's `--bare` reads no subscription token, so it needs an `api_key` or a model server.
+They follow the agent's command, and `umpio agent run claude -- …` adds more for one start.
+`claude` typed in a shell starts without them. Claude Code's `--bare` needs an `api_key` or a
+model server ([agents.md](../agents.md#claude-code)).
 
-A team's `umpio.toml` may set them, shown in its review, but not the flags that turn off or
-loosen the agent's own permission prompts (its `yolo` flags and the ones its file in
-`shared/agents` lists as `prompt_flags`, such as Claude Code's `--permission-mode` and
-`--settings`, or Codex's `--full-auto` and `--config`): only you set those.
+A team's `umpio.toml` may set them, but not the flags that turn off or loosen the agent's
+permission prompts: only you set those.
 
 ## Credentials without the prompt
 
@@ -52,25 +45,15 @@ $ umpio agent add claude --credential oauth_token=op://Private/claude/token
 $ umpio init --agent claude --credential oauth_token=op://Private/claude/token
 ```
 
-It takes `KIND=REF`, `PROVIDER.KIND=REF` where two agents' providers share a kind, or
-`login_inside`; the reference must resolve. It replaces the provider's kind or `login_inside`,
-and its other settings (`server_tools`, `write`) stay. On a terminal, `umpio agent auth claude`
-does the same through the questions, opening on what the env has.
-
-## Your settings in every env
-
-`~/.config/umpio/home/` is copied into every env's home on `up`, an agent's own settings
-among your other files: `.claude/settings.json` with its `theme` and status line, `CLAUDE.md`,
-`rules/`, `skills/`. [Your settings in every env](your-settings.md) has what goes there for
-each agent and the keys `up` writes into the same files.
+It replaces the provider's credential and keeps its other settings (`server_tools`, `write`).
+Its `--help` lists the forms it takes.
 
 ## Commits without AI attribution
 
 Claude Code adds a `Co-Authored-By` trailer to commits and a "Generated with Claude Code" line
 to pull requests. `attribution` in its settings turns both off, but only by changing what
-Claude is told; a model can still write them. A `PreToolUse` hook enforces it: it refuses
-such a commit or pull request and Claude writes it again. In
-`~/.config/umpio/home/.claude/`:
+Claude is told; a model can still write them. A `PreToolUse` hook enforces it: it refuses such
+a commit or pull request, and Claude writes it again. In `~/.config/umpio/home/.claude/`:
 
 ```json
 {

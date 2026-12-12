@@ -22,9 +22,9 @@ tools/       `sandbox` helper (status/check/request/relay/mcp/selftest, internal
 cli/         `umpio` host binary: runtime driver, env lifecycle, commands, `umpio ui` (axum)
 frontend/    SvelteKit SPA embedded into `umpio` (rust-embed of frontend/dist)
 image/       umpio-base dev image
-docs/        first-session.md, configuration.md, projects.md, how-it-works.md, install.md
-             (the reference), agents.md (per-agent facts), guides/ (task by task), examples/,
-             design/ (designs and their measurements), screenshots/,
+docs/        first-session.md, commands.md, configuration.md, projects.md, how-it-works.md,
+             install.md (the reference), agents.md (per-agent facts), guides/ (task by task),
+             examples/, design/ (designs and their measurements), screenshots/,
              logo/ (README header, edited in nib with `just logo` and its `nib-local` MCP; its
              Inter is a subset of the letters it uses, so new text needs a new subset)
 packaging/   Homebrew/Scoop templates + render.sh (release steps in its README)
@@ -461,7 +461,7 @@ to one of these changes the test named for it, on purpose, and this list with it
   envs made and removed in the `umpio-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
-  screenshots and the README's animation, `e2e/reel.ts`; needs a runtime and ffmpeg).
+  screenshots and animation, `e2e/reel.ts`; needs a runtime and ffmpeg).
 - `just review-ui` renders the UI's corner cases (`frontend/e2e/review/scenarios.ts`) under
   a matrix of widths, themes, zoom and locale, fails on a UX problem the probes find that
   `known.ts` doesn't list, and writes a contact sheet (`playwright-report/review/`);
@@ -516,4 +516,4 @@ CHANGELOG.md is the release notes for people who use umpio, in Keep a Changelog 
 
 ## Out of scope
 
-See Limits in README.md.
+See Limits in docs/how-it-works.md.

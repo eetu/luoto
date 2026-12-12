@@ -17,42 +17,26 @@ env `my-app` from ~/dev/my-app
 Create it? [Y/n/c = customize]
 ```
 
-`init` read the folder before creating anything: node 24 from `.nvmrc`, the npm registry
-because of `package.json`. `Y` copies the folder, git history included, into the env and
-starts it; your folder stays as it was. `c` goes through the settings one at a time.
+`init` reads the folder before it creates anything. `Y` copies the folder, git history
+included, into the env and starts it; your folder stays as it was.
 
 ## 2. Give it credentials, without giving them to it
 
-The first `up` asked what the env may do with the folder's remote. To let it push and open
-pull requests, make a fine-grained GitHub token for this repository only, with Contents and
-Pull requests set to read and write, and give it to the env:
+The first `up` asked what the env may do with the folder's remote. To let it push and open pull
+requests, make a fine-grained GitHub token for this repository only, and answer "Read and
+push":
 
 ```console
 $ umpio repo auth you/my-app
-? What can the env do with you/my-app?
-  Fetch only, it's public            no token
-  Read it, it's private              token with Contents: read
-> Read and push, open pull requests  token with Contents + Pull requests: write
 ```
 
-It then asks where the token is kept (your OS keychain, 1Password, or a reference to another
-secret store) and writes this into the env's file, applied at once:
+The env's file keeps a reference to the token, and the token goes to the vault, outside the
+sandbox. Inside, `GH_TOKEN` is a placeholder; the gate adds the real token to requests for
+`you/my-app` and refuses pushes to `main` and `master`. `umpio agent add claude` (next step)
+asks for Claude Code's token the same way. Other changes:
+[changing an env](guides/changing-an-env.md).
 
-```toml
-[credentials.github]
-token = "op://Private/github-my-app/token"
-repos = ["you/my-app"]
-```
-
-The secret is read on your machine and handed to the vault, which lives outside the
-sandbox. Inside, `GH_TOKEN` is a placeholder; the gate puts the real token on requests to
-GitHub, for `you/my-app` only, and refuses pushes to `main` and `master`
-(`protected_branches`). Claude Code's token goes the same way: `umpio agent add claude` (next
-step) asks for it (`claude setup-token` on your machine makes one from your Claude
-subscription), and `umpio agent auth claude` changes it. Other changes, each a command:
-[Changing an env](guides/changing-an-env.md).
-
-`umpio ui` shows which credentials an env has, never their values:
+`umpio ui` shows each credential an env has, never its value:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/vault-dark.png">
@@ -71,27 +55,12 @@ attaches Zed, VS Code or Cursor over SSH, and `umpio shell` opens a terminal.
 
 ## 4. Run it and open it
 
-Start the project as usual in the env's terminal: `yarn dev` prints
-`http://localhost:5173/`, and clicking it opens the app in your browser. The background
-watcher (started by `up`, `shell`, editor sessions and `umpio ui`; `umpio logs watcher` shows
-its log) forwards each port a server in the env listens on, from 1024 up, to the same port on your
-machine for as long as it listens (at most 256 per env; never `umpio ui`'s own, 47878 and
-47879), so a sign-in's callback to `localhost` reaches the env. It
-goes through the runtime rather than a network path, so servers bound to the env's own
-localhost work too; a port already taken here is skipped (`umpio forward LOCAL:ENV` maps it
-elsewhere). `umpio status` and the env's panel in `umpio ui` list the forwarded ports as
-links, and only count those above 32767, ports a server was given rather than chose.
-`auto_forward = false` (an env's file or config.toml) turns forwarding off.
+Start the project in the env's terminal as usual: `yarn dev` prints `http://localhost:5173/`,
+and the link opens the app here, as umpio forwards each port a server in the env listens on
+([ports](how-it-works.md#ports)).
 
-`umpio ui` has a shell too: the panel button in its status bar, or ⌘J (Ctrl+` off
-macOS), opens its panel on one in the env shown, as the dev user in `/workspace`; ⌘\\
-(Ctrl+Shift+5) splits another beside it. The env holds a shell, so a reload, a dropped
-connection or a restart of `umpio ui` gives it back with its screen, and what runs in it (an
-agent, a build) keeps running meanwhile; closing it ends it. A shell with nothing running in
-it doesn't keep the env from its idle stop. The panel's output shows what the env's installs
-printed, and its edges, like the env list's and the side panel's, drag to resize; their
-toggles in the status bar hide them, and the gear in its header sets its theme. ⇧⌘P
-(Ctrl+Shift+P, or F1) lists everything the UI can do by name, with its key.
+`umpio ui` has a terminal too (⌘J), which keeps running across reloads; ⇧⌘P lists everything
+the UI can do:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/terminal-dark.png">
@@ -100,45 +69,22 @@ toggles in the status bar hide them, and the gear in its header sets its theme. 
 
 ## 5. See what it reached
 
-`umpio ui` (or `umpio egress`) lists every host the env tried: npm and GitHub allowed,
-anything else blocked, with a scoped allow next to it. One click lets a host through, for an
-hour if you like:
+`umpio ui` (or `umpio egress`) lists every host the env tried: npm and GitHub allowed, anything
+else blocked, with a scoped allow next to it. One click lets a host through, for an hour if you
+like:
 
 <img alt="umpio ui: example.com allowed for one hour after the earlier block" src="screenshots/egress-allowed.png">
 
-An agent that needs a host asks with `sandbox request`; only you can approve it, on your
-machine (`umpio approve`, which asks you to accept the rule's risks like `umpio allow` does;
-`--force` accepts them without asking). You can grant less than it asked, never more:
-`--read` for a write request, `--method`, `--path` within its paths, `--host` for one host of
-a wildcard or range, `--inspect` for a tunnel the gate can read; `umpio ui` offers the same,
-with the hosts the env tried, and shows the command its choice equals. `umpio reject --note`
-tells the agent why. It may ask for what a rule of yours may be, and you confirm its risks as
-you would your own: an HTTPS service on another port
-(`sandbox request https://nexus.corp:8443/`), websocket upgrades (`--ws`), a wildcard, or a
-protocol other than HTTP(S) as a host and port (`sandbox request db.example.com:5432`), which
-approved becomes an uninspected tunnel. A host on your network or behind your VPN is reached
-only with private access, which the request asks for (`sandbox request git.corp.example
---private`) and you grant apart from the rest: `umpio approve` asks about it (`--private`
-without a terminal), and the UI has a switch. A name that resolves to this machine is refused:
-only `host.docker.internal` names it. It asks the same way for a system package or a
-toolchain the env should keep (`sandbox request --package postgresql-client`,
-`--tool node@24`): approving installs it and writes it into the env's `[install] packages`
-or `[install.tools]`, so a recreated container has it too. A plain variable the code needs
-comes with a value to confirm (`sandbox request --var RUST_LOG=debug`); a secret you add
-yourself (`umpio var set`, [environment variables](guides/env-vars.md)).
+An agent that needs a host asks for it with `sandbox request`. Only you approve, with
+`umpio approve` or in `umpio ui`, and you can grant less than it asked
+([what it may ask](commands.md#inside-the-sandbox)).
 
-For a project whose needs you don't know yet: `umpio init --open` (or `umpio
-egress open` later) lets the env reach any HTTP(S) host for an hour (`--open-for 2h`, `--for 2h`
-for longer), every request still logged. `umpio egress keep` then offers presets that cover
-what it reached, else a rule per host, and when the hour ends the env is default-deny again.
-Hosts that get your credentials keep to their rules throughout, and muted hosts stay denied.
+For a project whose needs you don't know yet, `umpio init --open` lets the env reach any HTTP(S)
+host for an hour, every request logged; `umpio egress keep` then turns what it reached into
+presets or rules.
 
 ## 6. Bring files back and stop
 
-`umpio pull` brings files back to your folder when you need them there; it holds back git
-hooks and other files your own tools would run, and keeps yours where you changed a file
-too. `umpio down` stops the env, and it stops by
-itself after 30 minutes with nothing running in it (`idle_stop`). With podman on macOS and
-Windows, the VM stops too once no env has run for as long; on Apple's `container` each
-container is a VM of its own, which stops with its env. `umpio up` brings it back in about
-10 s and unlocks the vault anew.
+`umpio pull` brings the env's changes to your folder, holding back git hooks and other files
+your tools would run. `umpio down` stops the env, which also stops by itself when idle;
+`umpio up` brings it back.

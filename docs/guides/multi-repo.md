@@ -8,33 +8,12 @@ command line, from a file the team commits, or both.
 
 ```console
 $ umpio init ~/dev/platform --repo ~/dev/api --repo acme/web
-```
-
-`--repo` takes a folder (it starts with `/`, `~` or `.`, or exists), copied in on the first
-`up` and pulled back to it, or a remote (`owner/repo` on GitHub, an `https://` or `ssh://`
-URL, or `user@host:path`), cloned in the env through the gate. The repo's name is the last
-part of its path or URL. For an env that exists:
-
-```console
-$ umpio repo add ~/dev/lib
 $ umpio repo add https://dev.azure.com/fabrikam/Infra/_git/infra --name infra --branch main
-$ umpio repo list
-$ umpio repo rm lib
 ```
 
-They land in the env's config, which you can also edit (`umpio edit`):
-
-```toml
-[workspace]
-dir = "/Users/me/dev/platform"
-
-[workspace.repos.api]
-dir = "/Users/me/dev/api"       # a host folder
-
-[workspace.repos.web]
-url = "acme/web"                # a remote
-branch = "develop"              # default: the remote's
-```
+A folder is copied in on the first `up` and pulled back to it; a remote is cloned in the env
+through the gate. The env's file keeps them as `[workspace.repos.<name>]`
+([configuration](../configuration.md)).
 
 ## A virtual workspace
 
@@ -43,39 +22,21 @@ its repos, side by side, with nothing created on your machine:
 
 ```console
 $ umpio init --virtual --name platform --repo ~/dev/api --repo acme/web
-$ umpio repo add ~/dev/lib -e platform      # more, one at a time
 ```
-
-Two folders become one env, and Claude Code changes the API in a terminal workspace there
-(`umpio open --with <name>`) while it runs:
 
 ![A virtual workspace of two repos, opened in a terminal workspace where Claude Code adds a route](../casts/virtual-workspace.gif)
 
-```toml
-[workspace.repos.api]
-dir = "/Users/me/dev/api"
-
-[workspace.repos.web]
-url = "acme/web"
-```
-
-`/workspace` itself is never pulled, whatever is written there; `umpio pull` brings each repo
-copied from a folder back to that folder. Commands in a repo's folder find the env, and the
-env's own file is its only config: there is no `umpio.toml` of the workspace. Without
-`--repo` it starts empty, a sandbox with nothing from your machine (an agent's scratch space).
-
-When the env's folder is a git repository itself, its first `umpio repo add` (and `umpio init`
-with `--repo` there) stops and gives the `--virtual` command instead, since the repo would
-otherwise sit inside it. `--inside` nests it anyway; a launchpad, whose `umpio.toml` lists
-repos, takes them without it. An env made that way can't be turned virtual in place: bring its
-work out (`git push`, `umpio pull`), `umpio rm` it, and `umpio init --virtual` under the same
-name.
+`/workspace` itself is never pulled, so work goes in a repo's folder. The env's own file is its
+only config: there is no `umpio.toml` of the workspace. When an env's folder is a git
+repository, its first `umpio repo add` gives the `--virtual` command instead of nesting a repo
+inside it.
 
 ## From a launchpad
 
 A launchpad is a repository that holds a `umpio.toml` listing the remotes, and usually a
-`mise.toml` with the toolchains: [examples/launchpad](../examples/launchpad/). A clone of it and
-`umpio init` give every developer the same env:
+`mise.toml` with the toolchains of every repo under it
+([examples/launchpad](../examples/launchpad/)). A clone of it and `umpio init` give every
+developer the same env:
 
 ```console
 $ git clone https://github.com/acme/platform && cd platform && umpio init
@@ -83,19 +44,12 @@ $ git clone https://github.com/acme/platform && cd platform && umpio init
 
 Or with nothing on your machine: `umpio init acme/platform` clones the launchpad inside the
 env, and its repos once you accept its `umpio.toml` there
-([untrusted-repo.md](untrusted-repo.md)).
-
-`umpio.toml` is reviewed before it applies, like any repository's, and names remotes only,
-never your folders. Presets, agents, ports, `[install]`, `allow` rules and denies can go there
-too; `umpio project suggest` drafts one from an env that works.
-`mise.toml` at the launchpad applies to every repo under it; a repo's own version files win.
-Once `up` has cloned the repos, it offers the presets and toolchains their files suggest (the
-`npm` preset for a `package.json`), as `umpio init` does for a folder.
+([untrusted-repo.md](untrusted-repo.md)). What else the file may hold:
+[team settings](../projects.md#team-settings-umpiotoml).
 
 ## Both
 
-A local checkout replaces the launchpad's clone of the same name, as the env's own repo of a
-name always wins:
+A local checkout replaces the launchpad's clone of the same name:
 
 ```console
 $ umpio init --repo ~/dev/api
@@ -103,61 +57,22 @@ $ umpio init --repo ~/dev/api
 
 ## Credentials
 
-On a terminal, `umpio up` (and `umpio repo add`) asks what the env may do with each repo no
-credential covers: fetch it if it is public, read it, or read and push, with a token kept in
-your keychain, 1Password or wherever a reference points; one credential per GitHub owner and
-per Azure DevOps organization. It writes them into the env's config, and `umpio repo auth
-<repo>` asks again for one; without a terminal it prints them for you to add, and `umpio repo
-add` and `umpio repo auth` take the answer as `--access fetch|read|push` with `--token <ref>`.
-Each lists the repos it may write (push, pull requests; the gate refuses protected branches)
-and those it may only read:
+`umpio up` and `umpio repo add` ask what the env may do with each repo no credential covers:
+fetch it if it is public, read it, or read and push, with a token. `umpio repo auth <repo>` asks
+again.
 
-```toml
-[[credentials.github]]              # one per GitHub owner: a token reaches one owner's repos
-token = "op://Dev/github-acme/token"
-repos = ["acme/api", "acme/web"]
-read_repos = ["acme/secrets-schema"]
+- **GitHub:** a token reaches one owner's repos, so each owner gets a `[[credentials.github]]`.
+  A classic token that reaches several owners can be one credential for them all, and then
+  `gh pr create` reaches every repo.
+- **Azure DevOps:** one `[credentials.azure_devops]`, whose PAT reaches the repos of several
+  organizations.
+- **Any other forge** (GitLab, Forgejo, Gitea, Bitbucket): a `[[credentials.git]]` per host.
 
-[[credentials.github]]
-token = "op://Dev/github-globex/token"
-repos = ["globex/design-system"]
-
-[credentials.azure_devops]
-token = "op://Dev/ado/pat"          # PAT with Code (Read & write)
-repos = ["fabrikam/Infra/infra"]
-```
-
-Any other forge (GitLab, Forgejo, Gitea, Bitbucket, a self-hosted one) gets a
-`[[credentials.git]]` per host, which `up` asks for the same way:
-
-```toml
-[[credentials.git]]
-host = "git.acme.internal"
-token = "op://Dev/forgejo/token"
-username = "me"                     # GitLab takes oauth2; Forgejo and Gitea, the token's owner
-repos = ["platform/api"]
-private = true                      # on a private network
-ca = "~/certs/acme-ca.pem"          # its internal CA
-```
-
-When it asks for a token, the menu also offers the references the config already has: one
-token that reaches several owners (a classic token) becomes one credential listing all their
-repos, which also lets `gh pr create` reach every one of them.
-
-A public GitHub repo needs none to be cloned. SSH remotes to GitHub, Azure DevOps or a
-`[[credentials.git]]` host are rewritten to HTTPS in the env and use these; with
-`[credentials.ssh]` naming their host they stay on SSH, with a key that can't be limited to
-repos. GraphQL (`gh pr create`) goes with the first GitHub credential that may write; the
-others open pull requests over REST (`gh api repos/<owner>/<repo>/pulls`).
+Their keys, SSH remotes and pull requests: [git](../configuration.md#git).
 
 ## Moving files
 
-- **In:** from a git repository, `up` copies what git doesn't ignore, so ignored files
-  (`.env`, `*.tfvars`, state, `.kube/`) stay on your machine. A repo added later is copied or
-  cloned on the next `up`, or at once when the env runs.
-- **Out:** work leaves by `git push`. `umpio pull` writes the env's folder back, and each repo
-  copied from a host folder back to that folder; a cloned repo comes back only with
-  `umpio pull --repo <name>`, into the env's folder. Files host tools act on (`.git`,
-  `.envrc`, `.vscode`, …) are held back in every folder.
-- In the env, the repos are listed in the folder's `.git/info/exclude`, so a launchpad's
-  `git status` stays clean.
+Work leaves by `git push`, or `umpio pull` writes each repo copied from a host folder back to
+that folder ([pulls](../projects.md#folders-and-remotes)). A cloned repo comes back only with
+`umpio pull --repo <name>`, into the env's folder. In the env, the repos are listed in the
+folder's `.git/info/exclude`, so a launchpad's `git status` stays clean.

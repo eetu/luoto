@@ -119,9 +119,10 @@
             </div>
           </div>
           <figcaption>
-            On podman and Docker. On Apple's <code>container</code> the client runs in the env's
-            own VM, under Docker Desktop's Enhanced Container Isolation in the dev container; on
-            Windows the folder is an NTFS one, served into umpio's VM under WSL2.
+            On podman. Docker runs the same helper in its own VM, which shares your folders. On
+            Apple's <code>container</code> the client runs in the env's own VM, under Docker
+            Desktop's Enhanced Container Isolation in the dev container; on Windows the folder is
+            an NTFS one, served into umpio's VM under WSL2.
           </figcaption>
         </figure>
 
@@ -149,10 +150,10 @@
           <section class="halo-card">
             <h3>A server and client of its own.</h3>
             <p>
-              The server here is confined to the folder, takes an owner change as a no-op and puts
-              a deadline on every request. It tells the env's client what changed here, so the
-              env's kernel keeps names, listings and contents until told: a save here is in the env
-              in 8 ms.
+              The server here is confined to the folder; the env's client takes an owner change as
+              a no-op and puts a deadline on every request. The server tells the client what
+              changed here, so the env's kernel keeps names, listings and contents until told: a
+              save here is in the env in 8 ms.
             </p>
           </section>
         </div>

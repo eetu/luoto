@@ -5,107 +5,45 @@ nothing of the repository lands on your machine, and nothing it wrote runs, inst
 granted before you say yes. Use it to try a project you found, review a contributor's branch,
 or work on a repository you haven't cloned.
 
-## Create it
-
 ```console
 $ umpio init acme/web
-env `web` from acme/web
-  workspace  a remote: acme/web cloned in the env through the gate; nothing on this machine
-  isolation  gVisor: its own user-space kernel (builds about 1.6× slower)
-  presets    debian, github, github-releases, toolchains
-  toolchains and umpio.toml: read from the clone, shown before anything applies
-
-Create it? [Y/n/c = customize]
 ```
 
-The argument is `owner/repo` on GitHub, an `https://` or `ssh://` URL, `user@host:path`, or an
-Azure DevOps URL; `--branch dev` checks out another branch, `--name` picks the env's name.
-Anything that could be a folder is one: it exists, its parent exists, or it starts with `.`,
-`/` or `~`. So `./acme/web` makes a new folder, and the proposal's `workspace` line says which
-it took.
-
-`--no-sudo` leaves the env's user no way to root: what the repository runs can't change the
-system, and system packages come only through installs you approve
-([sudo](../configuration.md#sudo); podman and Docker). It matters most on Docker without
-gVisor, where root in the env is root in a container of Docker's.
+It takes `owner/repo` on GitHub or any git URL ([commands](../commands.md)), and `--branch`
+picks a branch. A path such as `./acme/web` is a folder, not a remote. `--no-sudo` leaves the
+env's user no way to root, so what the repository runs can't change the system
+([sudo](../configuration.md#sudo)).
 
 ## The first `up`
 
-1. **Access to the remote**, before the gate starts:
+`umpio up -e web`, which `init` runs, goes in this order:
 
-   ```console
-   acme/web (GitHub, the env is cloned from it) has no credential, so the env can only fetch
-   it if it is public.
-   ? What can the env do with acme/web?
-   > Fetch only, it's public            no token
-     Read it, it's private              token with Contents: read
-     Read and push, open pull requests  token with Contents + Pull requests: write
-     Later
-   ```
-
-   Enter keeps it public. A private repository needs `Read it` (a token that reads it);
-   `Read and push` lets the env push branches, never to protected ones. Other hosts take
-   `[[credentials.git]]` the same way. `Later` clones nothing yet; `umpio repo auth -e web
-   acme/web` asks again, as it does to change the answer.
-2. **The clone**, once the self-test has passed: into `/workspace`, as the env's user. Git
-   brings no hooks, submodules aren't fetched, and LFS files stay pointers. A clone that fails
-   leaves nothing behind; `umpio up -e web` tries again, and asks for access again if you had
-   called the repository public.
-3. **Its `umpio.toml`**, shown in full; Enter leaves it out. Read what reaches past the gate:
-   `image` (pulled outside the gate; it becomes the dev container), `ports` (published on
-   127.0.0.1 here), `run` (commands the env runs), `repos` (more clones), and any `WRITE`,
-   `TUNNEL` or `PRIVATE` in its `allow` rules. Left out, it waits: `umpio project -e web` shows
-   it, `umpio project apply -e web` applies it.
-4. **What the clone suggests**: presets for the registries its files use (Enter: no), then
-   what installing would do, asked once:
-
-   ```console
-   Installing reads the clone: mise installs what its files pin, and a mise.toml can run commands in the env.
-     toolchains node 22 (.nvmrc), pnpm 9.12.0 (package.json)
-     presets    npm, opened only while they install
-   Install them now? [Y/n]
-   ```
-
-   No leaves the env without them; each `umpio up -e web` asks again until a yes, and one
-   that can't ask (the UI, `up --all`) installs nothing.
+1. **Access to the remote**, before the gate starts. Enter treats it as public; a private
+   repository needs a token that reads it, and "Read and push" lets the env push branches.
+   "Later" clones nothing yet, and `umpio repo auth -e web acme/web` asks again.
+2. **The clone**, as the env's user, once the self-test has passed
+   ([what it leaves out](../../SECURITY.md#repositories-cloned-inside)).
+3. **Its `umpio.toml`**, shown in full: read what reaches past the gate. Enter leaves it out,
+   and `umpio project apply -e web` applies it later.
+4. **What the clone suggests**: presets for the registries its files use, then its installs:
+   mise installs what the clone's files pin, and a `mise.toml` can run commands in the env.
+   Until a yes, each `umpio up -e web` asks again.
 
 `umpio init acme/web --yes` asks nothing: the remote is public, the installs run, and its
-`umpio.toml` waits for `umpio project apply`. With `--no-up`, `umpio up -e web` does all of the
-above later.
-
-Until you answer, the env reaches what its default presets allow (Debian packages, GitHub and
-toolchain downloads, read-only) and the access you gave the remote.
+`umpio.toml` waits for `umpio project apply`.
 
 ## Working in it
 
-The env has no folder on this machine, so commands take `-e web`: `umpio shell -e web`,
-`umpio open -e web`, `umpio agent run -e web claude`. A shell, an editor or an agent starts
-mise in `/workspace`, which reads the clone's `mise.toml`: that runs inside the sandbox, with
-the egress the env has.
+It has no folder here, so commands take `-e web`: `umpio shell -e web`,
+`umpio agent run -e web claude`. A shell, an editor or an agent starts mise in `/workspace`,
+and the clone's `mise.toml` can run commands there, inside the sandbox.
 
-`umpio status -e web` says where the workspace comes from, and `umpio list` lists it under FROM.
-
-## Getting work out
-
-Push from the env once its access is `Read and push`: `umpio repo auth -e web acme/web`
-changes it. To copy files to your machine:
+To push from the env, answer "Read and push" in `umpio repo auth -e web acme/web`. To copy its
+files here, into a new or empty folder:
 
 ```console
 $ umpio pull -e web --to ~/review/web
 ```
 
-`--to` is required: a new or empty folder, or one you confirm on a terminal, never your home
-folder or one that holds it. The pull is reviewed like any other: `.git` stays out, and files
-your own tools act on (`.envrc`, `.vscode`, build wrappers, hooks) are held back unless you pass
-`--include-risky`.
-
-## Later
-
-- `umpio init acme/web` again finds the env (any spelling of the same repository), starts it
-  if needed, and offers what the clone suggests now. `--name web2` makes a second env.
-- A new VM (or a removed workspace volume) starts empty: the next `up` clones again.
-- `umpio rm -e web` first names each repo in the env with what no remote has: files not
-  committed, commits not pushed, stashes.
-
-A large repository fills the disk your other envs share (with podman, the VM's): that costs
-space, not isolation.
+The pull is reviewed like any other ([what it holds back](../projects.md#folders-and-remotes)).
+A new VM starts the env empty, and its next `up` clones again.
