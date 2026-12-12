@@ -63,6 +63,84 @@ pub enum Origin {
     },
 }
 
+/// For each binding with an injection that goes with some methods only, how the user lets it go
+/// with others (`Policy::grants`): a rule allowing more would send those requests without it.
+fn grants(
+    env: &str,
+    cfg: &EnvConfig,
+    injections: &[Injection],
+    origins: &BTreeMap<String, Origin>,
+) -> BTreeMap<String, String> {
+    let file = format!("in the env's file (`umpio edit -e {env}`)");
+    let creds = &cfg.credentials;
+    // A forge credential: its read-only repositories, then whether it has feeds.
+    let forge = |read: &[String], feeds: bool| {
+        let feeds = if feeds {
+            " Package feeds only read."
+        } else {
+            ""
+        };
+        match read {
+            [] => feeds.trim_start().to_string(),
+            [one] => format!(
+                "To let it push to {one}, the user runs `umpio repo auth -e {env} {one}` on the \
+                 host and picks Read and push.{feeds}"
+            ),
+            _ => format!(
+                "To let it push to a repository it reads, the user runs `umpio repo auth -e \
+                 {env} <repository>` on the host and picks Read and push.{feeds}"
+            ),
+        }
+    };
+    let mut out = BTreeMap::new();
+    for i in injections.iter().filter(|i| !i.methods.is_empty()) {
+        let Some(origin) = origins.get(&i.binding) else {
+            continue;
+        };
+        let text = match origin {
+            Origin::Provider { provider, .. } => {
+                match profiles::provider(provider).and_then(|p| p.access) {
+                    Some(shared::policy::AccessLevel::Read) => format!(
+                        "To let it write, the user sets `write = true` under \
+                         `[credentials.{provider}]` {file}."
+                    ),
+                    _ => format!("The {provider} credential only reads there."),
+                }
+            }
+            Origin::Custom(name) => format!(
+                "To let it write, the user sets `write = true` under \
+                 `[credentials.custom.{name}]` {file}."
+            ),
+            Origin::Azure(aud) if aud == "graph" => "Microsoft Graph stays read-only.".into(),
+            Origin::Azure(_) => format!(
+                "To let it write, the user sets `access = \"write\"` under \
+                 `[credentials.azure]` {file}."
+            ),
+            Origin::Server(name) => format!(
+                "To let it go with other methods, the user changes `methods` under \
+                 `[servers.{name}]` {file}."
+            ),
+            Origin::GitHub(n) => match creds.github.0.get(*n) {
+                Some(g) => forge(&g.read_repos, !g.feeds.is_empty()),
+                None => continue,
+            },
+            Origin::Git(n) => match creds.git.get(*n) {
+                Some(g) => forge(&g.read_repos, !g.feeds.is_empty()),
+                None => continue,
+            },
+            Origin::AzureDevops => match &creds.azure_devops {
+                Some(a) => forge(&a.read_repos, !a.feeds.is_empty()),
+                None => continue,
+            },
+            Origin::Ssh => continue,
+        };
+        if !text.is_empty() {
+            out.entry(i.binding.clone()).or_insert(text);
+        }
+    }
+    out
+}
+
 pub struct Compiled {
     pub policy: Policy,
     pub bindings: BTreeMap<String, BindingSpec>,
@@ -382,6 +460,7 @@ pub fn compile(
     check_server_tokens(&b.injections)?;
     check_custom_credentials(&b.injections)?;
     let trusted_cas = compile_cas(cfg, &b.injections, &mut upstream_cas)?;
+    let grants = grants(env, cfg, &b.injections, &b.origins);
     let policy = Policy {
         env: env.to_string(),
         rules: b.rules,
@@ -403,6 +482,7 @@ pub fn compile(
         plain_http_credentials: b.plain_http_credentials,
         redirects: b.redirects,
         upstream_cas,
+        grants,
     };
     // A tunnel passes bytes unread: one you or a repository wrote can't cover a host whose
     // credentials, forge guards or denies the gate applies (`umpio allow` refuses it too).

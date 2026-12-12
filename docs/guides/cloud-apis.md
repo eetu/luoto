@@ -69,9 +69,6 @@ backend there needs its keys in `[sandbox_secrets]`, inside the sandbox.
 
 ## Troubleshooting
 
-- **403 with `x-proxy-error: blocked-by-umpio`** on a POST, PUT, PATCH or DELETE: the env reads.
-  Add `write = true` under the cloud's credential; the `umpio allow --write` the 403 suggests
-  would send the request without the token.
 - **403 from the cloud** (its own JSON error): the token's permissions refused it, such as a
   Hetzner Read token on a write (`forbidden`). A 401 is a token the cloud doesn't know: revoked,
   expired, or a placeholder that reached it some other way.

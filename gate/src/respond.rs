@@ -183,6 +183,17 @@ fn fix(env: &str, method: &str, url: &str, host: &str, path: &str, reason: &Deny
                  sandbox request {asked} --private --reason \"<why; on your network or VPN>\""
             )
         }
+        // A rule allowing the method would send the request without the host's credential,
+        // which goes with other methods only: the credential is what changes.
+        DenyReason::MethodNotAllowed {
+            credential: Some(grant),
+            ..
+        } => format!(
+            "The env's credential for {host} doesn't go with {method}, so a rule allowing it \
+             would send the request without the credential. {grant}\n\
+             From inside the sandbox, ask the user for it; a request for a rule can't change a \
+             credential."
+        ),
         DenyReason::WebSocketNotAllowed => format!(
             "To allow websocket upgrades to it, the user can run on the host:\n  \
              umpio allow -e {env} {target} --ws\n\
@@ -243,6 +254,7 @@ mod tests {
             "/pkg.Svc/Get",
             &DenyReason::MethodNotAllowed {
                 allowed: "GET, HEAD".into(),
+                credential: None,
             },
         );
         assert_eq!(resp.status(), StatusCode::OK);
@@ -256,6 +268,26 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("%0A") && !msg.ends_with("%0A"), "{msg}");
+    }
+
+    #[test]
+    fn a_write_a_read_only_credential_refuses_names_the_credential_not_a_rule() {
+        let grant = "To let it write, the user sets `write = true` under \
+                     `[credentials.hetzner]` in the env's file (`umpio edit -e web`).";
+        let fix = fix_for(
+            "web",
+            "POST",
+            "api.hetzner.cloud",
+            "/v1/servers",
+            &DenyReason::MethodNotAllowed {
+                allowed: "read-only (GET, HEAD, OPTIONS)".into(),
+                credential: Some(grant.into()),
+            },
+        );
+        assert!(fix.contains(grant), "{fix}");
+        assert!(fix.contains("doesn't go with POST"), "{fix}");
+        assert!(!fix.contains("umpio allow"), "{fix}");
+        assert!(!fix.contains("sandbox request"), "{fix}");
     }
 
     #[test]

@@ -168,7 +168,15 @@ impl VaultClient {
                 .header(http::header::CONTENT_TYPE, "application/json")
                 .body(full(body.clone()))
                 .map_err(|e| failed(e.to_string()))?;
-            match tokio::time::timeout(Duration::from_secs(20), sender.send_request(req)).await {
+            // A kept connection takes a request only once hyper has finished the last answer
+            // on it, which may not have happened yet.
+            let sent = async {
+                if reused {
+                    sender.ready().await?;
+                }
+                sender.send_request(req).await
+            };
+            match tokio::time::timeout(Duration::from_secs(20), sent).await {
                 Err(_) => return Err(failed("vault request timed out".into())),
                 Ok(Err(_)) if reused => {}
                 Ok(Err(e)) => return Err(failed(format!("no answer from the vault: {e}"))),
@@ -549,8 +557,13 @@ mod tests {
         assert_eq!(client.get("b").await.unwrap().as_str(), "v2");
         client.flush();
         assert_eq!(client.get("a").await.unwrap().as_str(), "v3");
+        // Back to back, each call finds the connection the last one left.
+        for n in 4..=200 {
+            client.flush();
+            assert_eq!(client.get("a").await.unwrap().as_str(), format!("v{n}"));
+        }
         let counts = (asked.load(Ordering::SeqCst), conns.load(Ordering::SeqCst));
-        assert_eq!(counts, (3, 1));
+        assert_eq!(counts, (200, 1));
     }
 
     #[test]

@@ -697,6 +697,11 @@ pub struct Policy {
     /// `[cas]`, config.toml's `cas`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub upstream_cas: std::collections::BTreeMap<String, String>,
+    /// For a binding whose injections go with some methods only, how the user lets it go with
+    /// others, as a sentence (`To let it write, …`): a rule allowing more would send those
+    /// requests without it, so a denial names this instead of the rule.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub grants: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -713,16 +718,31 @@ pub struct RequestInfo<'a> {
 #[serde(tag = "code", rename_all = "snake_case")]
 pub enum DenyReason {
     NoRule,
-    Expired { rule: String },
-    MethodNotAllowed { allowed: String },
+    Expired {
+        rule: String,
+    },
+    MethodNotAllowed {
+        allowed: String,
+        /// The host's credential goes there without this method, so a rule allowing it would
+        /// send the request without the credential: how the user lets the credential go with
+        /// it ([`Policy::grants`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        credential: Option<String>,
+    },
     PathNotAllowed,
     WebSocketNotAllowed,
-    BodyTooLarge { max: u64 },
-    Explicit { reason: String },
+    BodyTooLarge {
+        max: u64,
+    },
+    Explicit {
+        reason: String,
+    },
     InvalidHost,
     PrivateAddress,
     Locked,
-    Guard { reason: String },
+    Guard {
+        reason: String,
+    },
 }
 
 impl DenyReason {
@@ -730,7 +750,7 @@ impl DenyReason {
         match self {
             DenyReason::NoRule => format!("no rule allows {host}"),
             DenyReason::Expired { rule } => format!("the rule for {host} expired ({rule})"),
-            DenyReason::MethodNotAllowed { allowed } => {
+            DenyReason::MethodNotAllowed { allowed, .. } => {
                 format!("{host} is allowed {allowed} only")
             }
             DenyReason::PathNotAllowed => format!("this path on {host} is not allowed"),
@@ -968,9 +988,33 @@ impl Policy {
             allowed.dedup();
             return Decision::Deny(DenyReason::MethodNotAllowed {
                 allowed: allowed.join("; "),
+                credential: self.credential_grant(req),
             });
         }
         Decision::Deny(DenyReason::PathNotAllowed)
+    }
+
+    /// How the user lets the credential `req`'s host gets elsewhere go with `req` too, when
+    /// none goes with it: a rule allowing `req` would send it without one.
+    fn credential_grant(&self, req: &RequestInfo<'_>) -> Option<String> {
+        if !self
+            .injections_for(req.method, req.host, req.port, req.path)
+            .is_empty()
+        {
+            return None;
+        }
+        let other = self.injections.iter().find(|i| {
+            i.port.is_none_or(|p| p == req.port)
+                && host_matches(&i.host, req.host)
+                && i.path_matches(req.path)
+        })?;
+        Some(self.grants.get(&other.binding).cloned().unwrap_or_else(|| {
+            format!(
+                "To let it go with {}, the user changes the credential in the env's file \
+                 (`umpio edit -e {}`).",
+                req.method, self.env
+            )
+        }))
     }
 
     /// Injections that apply to this request (method, host, port and path).
@@ -1861,6 +1905,57 @@ mod tests {
             allowed_by(p.decide(&req("registry.npmjs.org", "GET", "/react"), now)),
             Some("npm".into())
         );
+    }
+
+    #[test]
+    fn a_method_a_read_only_credential_refuses_names_its_grant() {
+        let now = Utc::now();
+        let injection = |binding: &str, host: &str, methods: &[&str]| Injection {
+            binding: binding.into(),
+            host: host.into(),
+            port: Some(443),
+            paths: vec![],
+            methods: methods.iter().map(|m| m.to_string()).collect(),
+            place: crate::creds::Placement::Header {
+                name: "authorization".into(),
+                format: "Bearer {secret}".into(),
+            },
+            ignore_case: false,
+        };
+        let mut p = policy();
+        p.env = "web".into();
+        p.rules
+            .push(rule("hetzner", Rule::read("api.hetzner.cloud")));
+        p.rules
+            .push(rule("anthropic", Rule::read("api.anthropic.com")));
+        p.rules.push(rule("other", Rule::read("other.example")));
+        p.injections.push(injection(
+            "hetzner.token",
+            "api.hetzner.cloud",
+            &["GET", "HEAD"],
+        ));
+        p.injections
+            .push(injection("anthropic", "api.anthropic.com", &[]));
+        p.grants.insert(
+            "hetzner.token".into(),
+            "To let it write, the user sets `write = true`.".into(),
+        );
+        let credential = |p: &Policy, host: &str| match p.decide(&req(host, "POST", "/v1/x"), now) {
+            Decision::Deny(DenyReason::MethodNotAllowed { credential, .. }) => credential,
+            d => panic!("{d:?}"),
+        };
+        // Its credential goes on reads only: a write rule would send it without one.
+        assert_eq!(
+            credential(&p, "api.hetzner.cloud").as_deref(),
+            Some("To let it write, the user sets `write = true`.")
+        );
+        // One that goes with every method goes with a write rule's requests too.
+        assert_eq!(credential(&p, "api.anthropic.com"), None);
+        assert_eq!(credential(&p, "other.example"), None);
+        // A credential without its grant still says the credential is what changes.
+        p.grants.clear();
+        let fallback = credential(&p, "api.hetzner.cloud").unwrap();
+        assert!(fallback.contains("`umpio edit -e web`"), "{fallback}");
     }
 
     #[test]
