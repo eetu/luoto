@@ -33,7 +33,7 @@ pushes exactly that commit to that branch, with your git, to the remote the env'
 never forced, without tags, never to a protected branch or the remote's default. `umpio ui`
 shows the same review, with "Push from this machine".
 
-It needs:
+A push from your machine needs:
 
 - a remote on GitHub: the env's clone URL, or the `origin` of the folder it was copied from;
 - your own git able to change workflows there: over SSH, or with a token that has the

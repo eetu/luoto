@@ -34,11 +34,11 @@ flowchart TB
   class umpio canvas
 ```
 
-- **It sees only the project.** The project is copied in, or mounted if you choose (`--mount`),
-  with any folder you share; your home folder, SSH keys and other repositories stay on your
-  machine.
-- **Your tokens stay outside it.** The tokens you give umpio stay in the vault; the gate adds
-  them to allowed requests, and code inside sees placeholders. A git token goes only to the
+- **A sandbox per project.** The env gets a copy of the project, or the folder itself if you
+  mount it (`--mount`), and any folder you share; your home folder, SSH keys and other
+  repositories stay on your machine.
+- **Your tokens stay outside the sandbox.** umpio keeps them in the vault, the gate adds them
+  to allowed requests, and code inside gets placeholders. A git token goes only to the
   repositories you named, but a GitHub token (not an App) on GraphQL reaches whatever it can.
   Secrets get inside as a variable the code reads, an agent logged in inside (the default for
   one added without a terminal), or what a cloud identity reads.
@@ -46,10 +46,10 @@ flowchart TB
   by per-host, per-method, per-path rules; read-only is enforced. A new env reads Debian's
   mirrors, GitHub, GitHub's release downloads and toolchain servers (its default presets).
   Tunnels you grant and git over SSH pass uninspected.
-- **Every attempt is visible.** The UI and `umpio egress` show each host the sandbox tried
+- **You see every attempt.** The UI and `umpio egress` show each host the sandbox tried
   (allowed, blocked, or only looked up), with a one-click scoped allow.
-- **Agents know where they are.** [Agents](agents.md) get a briefing and an MCP server: they
-  see the policy and ask you for access instead of guessing.
+- **Agents ask instead of guessing.** [Agents](agents.md) get a briefing and an MCP server,
+  through which they read the policy and ask you for access.
 
 [SECURITY.md](../SECURITY.md) has the threat model: what holds and what doesn't.
 

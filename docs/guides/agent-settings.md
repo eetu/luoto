@@ -29,7 +29,8 @@ args = ["--tools", "Bash,Read,Edit"]   # every start through umpio: `agent run`,
 headless_args = ["--bare"]             # `umpio run` only, after `args`
 ```
 
-They follow the agent's command, and `umpio agent run claude -- …` adds more for one start.
+`args` and `headless_args` follow the agent's command, and `umpio agent run claude -- …` adds
+more for one start.
 `claude` typed in a shell starts without them. Claude Code's `--bare` needs an `api_key` or a
 model server ([agents.md](../agents.md#claude-code)).
 
@@ -45,8 +46,8 @@ $ umpio agent add claude --credential oauth_token=op://Private/claude/token
 $ umpio init --agent claude --credential oauth_token=op://Private/claude/token
 ```
 
-It replaces the provider's credential and keeps its other settings (`server_tools`, `write`).
-Its `--help` lists the forms it takes.
+`--credential` replaces the provider's credential and keeps its other settings
+(`server_tools`, `write`). Each command's `--help` lists the forms it takes.
 
 ## Commits without AI attribution
 

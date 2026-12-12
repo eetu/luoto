@@ -43,7 +43,7 @@ pem = """
 """
 ```
 
-It holds what the `umpio.toml` column of [where each key
+A `umpio.toml` holds what the `umpio.toml` column of [where each key
 goes](configuration.md#where-each-key-goes) marks, and the team's remotes
 ([below](#several-repositories)); what is each developer's own, such as credentials, secrets,
 mutes, `[egress]` or `[workspace]`, it can only ask for in `[needs]`, if at all. Its rules and

@@ -16,14 +16,14 @@ these limits:
   An allowed host is also a way out ([covert channels](#covert-channels)). Tunnels and
   [git over SSH](#git-over-ssh) pass uninspected, and [open egress](#open-egress) lets out every
   HTTP(S) host while it lasts.
-- **The tokens you give umpio stay outside it.** The vault holds them and the gate adds them to
-  allowed requests; code inside sees placeholders ([secrets](#secrets)). What a token reaches is
+- **The tokens you give umpio stay outside the sandbox.** The vault holds them and the gate adds
+  them to allowed requests; code inside gets placeholders ([secrets](#secrets)). What a token reaches is
   the sandbox's to use: a GitHub token (not an App) reaches on GraphQL every repository it can
   ([GitHub](#github)), and what a credential reads lands inside. A secret is inside only where
   you put it: `[sandbox_secrets]`, or an agent that logs in inside, the default for one added
   without a terminal ([secrets inside](#secrets-inside-the-sandbox)).
-- **It sees the project and what you share into it.** It gets a copy of its folder and its
-  repos ([filesystem](#filesystem)) and the folders you [share](#shares). A [mounted
+- **The sandbox gets the project and what you share into it.** That is a copy of the env's
+  folder and its repos ([filesystem](#filesystem)) and the folders you [share](#shares). A [mounted
   folder](#mounted-folders) is the folder itself, both ways and unreviewed. Docker's VM shares
   your folders, so an [escape](#isolation) from a plain container there reaches them.
 
@@ -170,7 +170,7 @@ pipelines that trigger on it: keep their secrets behind approvals and branch che
 
 A `[[credentials.git]]` token goes only on the granted repositories' git and LFS paths, pushes
 pass the same guard, and push options are refused. The forge's API is not reachable with it.
-Its scope at the forge is the boundary, so prefer a project or repository token, and keep CI
+The token's scope at the forge is the boundary, so prefer a project or repository token, and keep CI
 secrets in protected variables. `private = true` lets the gate dial the host's private address,
 never loopback, cloud metadata or umpio's own networks.
 
@@ -241,7 +241,7 @@ server that echoes its request hands the token to the env.
 
 ### Filesystem
 
-The sandbox sees its env's folder, its repos' folders and what you share into it, as a copy
+The sandbox gets its env's folder, its repos' folders and what you share into it, as a copy
 without what git ignores, except a folder you mount ([Mounted folders](#mounted-folders)),
 which it reads and writes itself. A copied folder's work leaves through git pushes or
 `umpio pull`, or an unattended pull you turned on ([Unattended pulls](#unattended-pulls)). A pull offers what the env changed since the copy, keeps a file you changed too
@@ -268,7 +268,7 @@ matches what was judged. Written: what the env changed and you didn't. Never wri
 conflict, a deletion, what git ignores, what `pull` holds back, executables, tool configs that
 are code, manifests that editors and installs evaluate, `.gitignore` and your hooks folder. The
 complete list is `decide()` in [cli/src/autopull.rs](cli/src/autopull.rs), and the limits are
-in [headless runs](docs/guides/headless.md#its-changes-in-your-folder). After a run cut short,
+in [headless runs](docs/guides/headless.md#the-agents-changes-in-your-folder). After a run cut short,
 nothing is pulled until you review a pull.
 
 Whatever watches the folder runs what lands, outside the sandbox: a dev server, a test watcher,

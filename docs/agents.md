@@ -70,7 +70,7 @@ the rest. Set them through umpio, not in your file:
 ## Credentials
 
 A provider credential is read on your machine, kept in the vault's memory and added by the gate
-to the agent's requests to that provider; the agent sees a placeholder of the right format. One
+to the agent's requests to that provider; the agent gets a placeholder of the right format. One
 pasted into the OS keychain is kept as `keyring:umpio/<provider>.<kind>`.
 `umpio agent auth -e <env> <agent>` asks again, and `--credential KIND=REF` sets it without a
 terminal ([agent settings](guides/agent-settings.md#credentials-without-the-prompt)). OpenCode

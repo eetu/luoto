@@ -120,8 +120,8 @@ runs](guides/headless.md).
 $ umpio prune --envs --match 'job-*' --older-than 7d
 ```
 
-It removes the stopped envs nobody has used for 30 days, as `umpio rm` removes one, after
-listing them and one question.
+By default `umpio prune --envs` removes the stopped envs nobody has used for 30 days, as
+`umpio rm` removes one, after listing them and one question.
 
 - **Used** means started, running something (a shell, an agent, an editor session, a dev
   server: what `idle_stop` goes by) or stopped. `umpio list` shows each env's last use under

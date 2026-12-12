@@ -24,7 +24,7 @@ $ git diff | umpio run claude          # the prompt from stdin
 - **A login inside, done once.** An agent that logs in inside the env (`login_inside`) needs
   that login done by hand first: `umpio shell`, then the agent.
 
-## Its changes in your folder
+## The agent's changes in your folder
 
 The agent works on the env's copy. What it changed reaches your folder by `git push` from the
 env, or by a pull:

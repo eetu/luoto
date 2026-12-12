@@ -162,14 +162,15 @@
         <p>umpio gives each project a sandbox where that doesn't work:</p>
         <div class="three">
           <section class="halo-card">
-            <h3>It sees only the project.</h3>
+            <h3>A sandbox per project.</h3>
             <p>
-              The project is copied in, or mounted if you choose, with any folder you share; your
-              home folder, SSH keys and other repositories stay on your machine.
+              Each env gets a copy of the project, or the folder itself if you mount it, and any
+              folder you share; your home folder, SSH keys and other repositories stay on your
+              machine.
             </p>
           </section>
           <section class="halo-card">
-            <h3>It reaches only what you allowed.</h3>
+            <h3>You decide what the sandbox can reach.</h3>
             <p>
               Every request leaves through a gate with per-host rules, read-only by default beyond
               what installs and the agent's model need. Anything else is blocked and shown to
@@ -177,10 +178,10 @@
             </p>
           </section>
           <section class="halo-card">
-            <h3>Your tokens stay outside it.</h3>
+            <h3>Use your tokens without handing them over.</h3>
             <p>
               The agent, git and cloud tokens you give umpio stay in a vault outside the sandbox;
-              the gate adds them to the requests you allowed, and code inside sees placeholders.
+              the gate adds them to the requests you allowed, and code inside gets placeholders.
             </p>
           </section>
         </div>
@@ -219,7 +220,7 @@
         <h2 id="install">Install</h2>
         <div class="halo-card card-text">
           <p>
-            It needs a container runtime: Apple's <code>container</code>, podman or Docker. Once
+            umpio needs a container runtime: Apple's <code>container</code>, podman or Docker. Once
             installed, run:
           </p>
           <pre><code>umpio setup</code></pre>

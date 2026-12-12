@@ -26,7 +26,7 @@ model = "qwen3-coder"
 `context` is the window the server gave for the model picked. Where it gave none, write it
 yourself for agents that can't tell ([Claude Code](../agents.md#model-servers) among them).
 
-It is a [server](servers.md) like any other: the gate opens only its inference endpoints and
+A model server is a [server](servers.md) like any other: the gate opens only its inference endpoints and
 adds its token ([what the gate allows](servers.md#what-the-gate-allows)), and one on this
 machine runs outside the sandbox ([what it costs](servers.md#what-it-costs)).
 

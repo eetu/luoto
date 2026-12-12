@@ -9,7 +9,7 @@ or work on a repository you haven't cloned.
 $ umpio init acme/web
 ```
 
-It takes `owner/repo` on GitHub or any git URL ([commands](../commands.md)), and `--branch`
+`umpio init` takes `owner/repo` on GitHub or any git URL ([commands](../commands.md)), and `--branch`
 picks a branch. A path such as `./acme/web` is a folder, not a remote. `--no-sudo` leaves the
 env's user no way to root, so what the repository runs can't change the system
 ([sudo](../configuration.md#sudo)).
@@ -32,9 +32,9 @@ env's user no way to root, so what the repository runs can't change the system
 `umpio init acme/web --yes` asks nothing: the remote is public, the installs run, and its
 `umpio.toml` waits for `umpio project apply`.
 
-## Working in it
+## Working in the env
 
-It has no folder here, so commands take `-e web`: `umpio shell -e web`,
+The env has no folder here, so commands take `-e web`: `umpio shell -e web`,
 `umpio agent run -e web claude`. A shell, an editor or an agent starts mise in `/workspace`,
 and the clone's `mise.toml` can run commands there, inside the sandbox.
 

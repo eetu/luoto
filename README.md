@@ -52,7 +52,7 @@ writes only where you say ([how it works](docs/how-it-works.md)).
 ### Use your tokens without handing them over
 
 umpio keeps your tokens in a vault outside the sandbox and adds them to the requests you
-allow. Code inside sees placeholders.
+allow. Code inside gets placeholders.
 
 - From 1Password, your keychain or OpenBao ([credentials](docs/configuration.md#credentials))
 - Git tokens for the repositories you named only, and an SSH key that never leaves the vault
