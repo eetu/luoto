@@ -4,15 +4,6 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 
 ## The name: umpio
 
-luoto is umpio from 0.9.0 (Finnish: a sealed vessel); a Finnish company named Luoto works in
-the same field.
-
-- **Every channel forwards:** the repo moves to `umpio/umpio` (GitHub redirects the old URLs),
-  the tap to `umpio/homebrew-tap` with the formula renamed (`formula_renames.json`), the bucket
-  to `umpio/scoop-umpio` with `umpio.json` and a last `luoto.json` saying how to move, and
-  `TAP_TOKEN` reaches the `umpio` organization; the old images stay for older binaries. No
-  repo is ever made again at an old name, which would end its redirect.
-- **umpio.dev** for the landing page and the docs.
 - **luoto's bridge goes** once machines have moved (0.10): `cli/src/from_luoto.rs`,
   `tools/src/from_luoto.rs`, `cli/tests/from_luoto.rs`, luoto's installer test in
   `cli/tests/install.rs` and the blocks marked `luoto -> umpio` (install.sh, init.sh).

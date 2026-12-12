@@ -17,7 +17,7 @@ $ umpio import infra.umpio.tar
 
 Each lists what moves, and `import` asks first. `umpio up -e infra` starts the env, and asks
 for what it lacks here. An env set to pull when it stops
-([headless runs](headless.md#its-changes-in-your-folder)) pulls as the export stops it, and the
+([headless runs](headless.md#the-agents-changes-in-your-folder)) pulls as the export stops it, and the
 export exits with 75 when that pull left something out.
 
 A secret the source build keeps in the keychain (`keyring:umpio-dev/…`) works until
@@ -48,7 +48,7 @@ Copy the file over and run `umpio import` there (`--name` renames it). An export
 
 ## Keep the file as a secret
 
-It holds the env's whole workspace and home: work not pushed, files the sandbox wrote, shell
+The file holds the env's whole workspace and home: work not pushed, files the sandbox wrote, shell
 history, and agents' logins, which work from the file. `export` writes it readable only by you;
 delete it once the env is imported.
 

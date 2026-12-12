@@ -427,7 +427,7 @@ runtime. Which version wins, lowest first: what an agent needs (Node for Codex),
   Their presets open the registry and the providers' GitHub release downloads. Credentials for
   `plan` and `apply`: [Azure](guides/azure.md), [cloud APIs](guides/cloud-apis.md); AWS and
   Google Cloud aren't handled yet.
-- A host an install is denied that no preset knows is asked about; a yes saves it to
+- A host an install is denied that no preset names is asked about; a yes saves it to
   `[install] hosts` and the install runs again (without a terminal,
   `umpio approve <id> --install-host <host>`). An approved package or tool installs only its own
   part, so a tool that fails holds no package back.
@@ -489,6 +489,6 @@ The background watcher shows a desktop notification:
 - when a stop of an env set to pull on stop, an idle stop or one that went unseen, pulled its
   files: how many, into which folder, how many were held back.
 
-They are macOS and Linux only; Linux needs `notify-send`. Where they are off
+Desktop notifications are macOS and Linux only; Linux needs `notify-send`. Where they are off
 (`notifications = false` in `config.toml`) or missing, as on Windows, the bell in `umpio ui`
 gives browser notifications for requests.

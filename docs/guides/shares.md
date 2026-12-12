@@ -45,7 +45,7 @@ starts, and key folders inside it never cross.
 $ umpio share add -e web ~/dev/site --name site --mount
 ```
 
-The env sees every file, `.env`, `.git` and ignored folders included, and what it writes lands
+The env gets every file, `.env`, `.git` and ignored folders included, and what it writes lands
 here unreviewed: a changed `.git/config`, a hook or an `.envrc` runs on your next command here.
 Mount a folder only into an env you trust with it; for an env that only reads it, a relayed
 share does as well ([mounted folders](../../SECURITY.md#mounted-folders)).

@@ -26,7 +26,7 @@ The value is in your shell history and the env's file; keep secrets out of it.
 umpio var set DATABASE_URL
 ```
 
-It asks where the secret is kept, and the env's file keeps only that
+`umpio var set` asks where the secret is kept, and the env's file keeps only that
 [reference](../configuration.md#credentials). `up` reads the secret on your machine and puts it
 in the env's memory. Any code in the env can read it, a dependency's install script included,
 and send it anywhere the env's rules allow.
@@ -51,7 +51,7 @@ placeholder_env = { EXAMPLE_API_KEY = "umpio-placeholder" }
 # header = "authorization", format = "Bearer {secret}" are the defaults
 ```
 
-It reads (GET, HEAD and OPTIONS) unless you add `write = true`. Cloud CLIs and Azure have
+The token goes only with reads (GET, HEAD and OPTIONS) unless you add `write = true`. Cloud CLIs and Azure have
 theirs ready: [cloud APIs](cloud-apis.md), [Azure](azure.md).
 
 ## Listing and removing
