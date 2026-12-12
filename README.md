@@ -20,6 +20,46 @@ A malicious package runs with everything you have: your SSH keys, your tokens, y
 repositories. Coding agents run more code, faster, often with their prompts off. In umpio
 they see the project and what you share into it.
 
+## Features
+
+- **Default deny**: the env's gate is its only way out, by host, method and path, read-only
+  unless you allow writes ([how it works](docs/how-it-works.md))
+- **Tokens outside the sandbox**: agent, git and cloud tokens from 1Password, your keychain or
+  OpenBao stay in a vault; code inside sees placeholders
+  ([credentials](docs/configuration.md#credentials))
+- **Every attempt visible**: `umpio egress` and the web UI show each host the env tried; open
+  egress for a while, then keep what it needed
+  ([first session](docs/first-session.md#5-see-what-it-reached))
+- **Agents that ask**: Claude Code, Codex, OpenCode, Copilot CLI and Antigravity CLI, briefed
+  on the policy, ask for access you approve or narrow ([agents](docs/agents.md),
+  [settings](docs/guides/agent-settings.md))
+- **Feels local**: your editor over SSH, dev servers at localhost, toolchains from the
+  project's version files, your shell and git settings ([guide](docs/guides/your-settings.md))
+- **Work comes back reviewed**: `umpio pull` after you look, pushes only to the repositories
+  you named ([first session](docs/first-session.md#6-bring-files-back-and-stop))
+- **Untrusted repositories**: cloned inside, nothing of them run before your yes
+  ([guide](docs/guides/untrusted-repo.md))
+- **Several repositories in one env** ([guide](docs/guides/multi-repo.md))
+- **Headless runs**: an agent on one prompt for scripts and schedules, up to a pull request
+  ([guide](docs/guides/headless.md)); CI changes pushed from your machine
+  ([guide](docs/guides/workflow-push.md))
+- **Clouds**: Azure as a managed identity ([guide](docs/guides/azure.md)); Hetzner, UpCloud,
+  DigitalOcean and Cloudflare, read-only by default ([guide](docs/guides/cloud-apis.md))
+- **Private package feeds** ([guide](docs/guides/package-feeds.md)) and **environment
+  variables** ([guide](docs/guides/env-vars.md))
+- **Model servers**: agents on Ollama, LM Studio or any compatible server
+  ([guide](docs/guides/model-servers.md)); any API the code calls, its token added by the gate
+  ([guide](docs/guides/servers.md))
+- **Shares**: a folder of this machine or another env's, kept live or mounted
+  ([guide](docs/guides/shares.md))
+- **Portable envs**: one file to another install or machine
+  ([guide](docs/guides/moving-envs.md))
+- **For teams**: a repo's `umpio.toml`, applied after review ([projects](docs/projects.md)),
+  and a machine baseline no env loosens
+  ([baseline](docs/configuration.md#organization-baseline))
+- **Isolation**: gVisor under podman, a VM per container on Apple's `container`; macOS and
+  Linux, Windows not yet verified end to end ([platforms](docs/how-it-works.md#platforms))
+
 ## Install
 
 ```sh
