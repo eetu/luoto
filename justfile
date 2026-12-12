@@ -219,4 +219,4 @@ shots *args: ui-build
 # variants differ only in colours: an edit to one goes in the other too.
 # The README's logo in nib, an SVG editor, at http://127.0.0.1:3062/.
 logo:
-    npx -y @anarkisti/nib@^0.2.2 serve docs/logo
+    npx -y @anarkisti/nib@^0.3.0 serve docs/logo
