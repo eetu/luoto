@@ -117,9 +117,9 @@ roles and scopes stay out, and the token itself works nowhere.
   wasn't running. It is read again within a minute; `umpio vault reload` does it at once.
 - **403 with `AuthorizationFailed`** in Azure's JSON body: Azure's RBAC refused the identity,
   not the gate. Give it a role on that scope.
-- **403 from the gate** (`x-proxy-error: blocked-by-umpio`): a write needs `access = "write"`,
-  another vault or account its name in `key_vaults` or `storage_accounts`. The `umpio allow` it
-  suggests would send no token.
+- **403 from the gate** (`x-proxy-error: blocked-by-umpio`) at another vault or storage
+  account: name it in `key_vaults` or `storage_accounts`. The `umpio allow` the 403 suggests
+  would send no token.
 - **`az login --identity` failed** at `up`: `umpio egress -e <env> --denied --since 10m` shows
   what it was refused; `umpio up` tries again.
 - Only Azure's public cloud: sovereign clouds (Azure Government, Azure China) aren't supported.

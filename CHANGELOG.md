@@ -7,6 +7,12 @@ release may break.
 
 ## [Unreleased]
 
+### Fixed
+
+- A write the env's read-only credential refused (a cloud API's, Azure's, a custom one's)
+  got a 403 naming `umpio allow --write`, which sends it without the credential: the 403 now
+  names the credential's own setting.
+
 ## [0.9.2] - 2026-12-10
 
 ### Added

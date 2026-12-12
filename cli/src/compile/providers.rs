@@ -509,9 +509,26 @@ repos = ["o/r"]
                     "{name}: POST {host}{path}"
                 );
                 assert!(!token(&read, "DELETE", host, path), "{name}: DELETE {host}");
+                // A write rule would send it without the token: the denial names the setting.
+                match decide(&read.policy, host, "POST", path) {
+                    Decision::Deny(DenyReason::MethodNotAllowed {
+                        credential: Some(grant),
+                        ..
+                    }) => assert!(
+                        grant.contains(&format!("`write = true` under `[credentials.{name}]`"))
+                            && grant.contains("`umpio edit -e t`"),
+                        "{name}: {grant}"
+                    ),
+                    d => panic!("{name}: POST {host}{path}: {d:?}"),
+                }
             }
 
             let write = compiled("write = true");
+            assert!(
+                write.policy.grants.is_empty(),
+                "{name}: {:?}",
+                write.policy.grants
+            );
             for (host, path) in cloud.hosts {
                 for method in ["POST", "PUT", "PATCH", "DELETE"] {
                     assert!(allowed(&write, method, host, path), "{name}: {method}");
