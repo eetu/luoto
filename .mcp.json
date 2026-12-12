@@ -3,7 +3,7 @@
     "nib-local": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@anarkisti/nib@^0.2.2", "mcp", "docs/logo"]
+      "args": ["-y", "@anarkisti/nib@^0.3.0", "mcp", "docs/logo"]
     }
   }
 }
